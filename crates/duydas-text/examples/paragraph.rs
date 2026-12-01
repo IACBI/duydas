@@ -12,7 +12,8 @@
 
 use std::sync::Arc;
 
-use duydas_text::font::{Font, Rasterizer};
+use duydas_text::font::Font;
+use duydas_text::glyph_cache::GlyphCache;
 use duydas_text::layout::{Align, Position, ShapedText, TextOptions};
 
 const PARAGRAPHS: [(&str, Align); 5] = [
@@ -93,7 +94,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         height,
         pixels: vec![255; width * height],
     };
-    let mut rasterizer = Rasterizer::new();
+    let mut cache = GlyphCache::default();
     let mut top = MARGIN as f32;
     for (text, layout) in &layouts {
         let left = MARGIN as f32;
@@ -115,14 +116,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         for glyph in layout.glyphs() {
             let font = &fonts[glyph.font];
-            let x = left + glyph.x;
-            let y = top + glyph.y;
-            // Quarter-pixel horizontal positioning, as a glyph cache would bin it.
-            let x = (x * 4.0).round() / 4.0;
-            let Some(image) = rasterizer.rasterize(font, glyph.glyph, SIZE, x.fract(), 0.0)? else {
-                continue;
-            };
-            canvas.blend(&image, x.floor() as i64, y.round() as i64);
+            let (x, y) = (left + glyph.x, top + glyph.y);
+            if let Some(glyph) = cache.get(font, glyph.glyph, SIZE, x, y, Arc::new) {
+                canvas.blend(&glyph.image, i64::from(glyph.x), i64::from(glyph.y));
+            }
         }
         println!(
             "{} lines, {:.1} × {:.1} px: {:?}",
@@ -137,6 +134,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
         top += layout.height().ceil() + MARGIN as f32;
     }
+    let stats = cache.stats();
+    if stats.failures > 0 {
+        return Err(format!("{} glyphs could not be rasterized", stats.failures).into());
+    }
+    println!(
+        "glyph cache: {} lookups, {} rasterized, {} KB",
+        stats.hits + stats.misses,
+        stats.misses,
+        stats.bytes / 1024
+    );
     std::fs::write(&out, png(width, height, &canvas.pixels))?;
     println!("wrote {out} ({width}×{height})");
     Ok(())
@@ -170,9 +177,8 @@ impl Canvas {
         self.fill(x + w - 1.0, y, 1.0, h, gray);
     }
 
-    fn blend(&mut self, image: &duydas_text::font::GlyphImage, x: i64, baseline: i64) {
-        let left = x + i64::from(image.left);
-        let top = baseline + i64::from(image.top);
+    /// Draws `image` with its top-left pixel at (`left`, `top`).
+    fn blend(&mut self, image: &duydas_text::font::GlyphImage, left: i64, top: i64) {
         for row in 0..i64::from(image.height) {
             for col in 0..i64::from(image.width) {
                 let (px, py) = (left + col, top + row);

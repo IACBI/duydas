@@ -21,11 +21,15 @@
 //!
 //! Paragraph layout (ADR 0029): [`layout`] breaks shaped text into lines, reorders and places
 //! them, and finds the caret, hit-test positions and selection over them.
+//!
+//! Glyph cache (ADR 0030): [`glyph_cache`] keeps rasterized glyphs, at quarter-pixel
+//! positions, within a memory budget.
 
 pub mod bidi;
 #[rustfmt::skip]
 mod bidi_tables;
 pub mod font;
+pub mod glyph_cache;
 mod grapheme;
 pub mod layout;
 mod line;

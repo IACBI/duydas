@@ -70,6 +70,11 @@ impl Rasterizer {
         Self::default()
     }
 
+    /// The bytes its buffers hold on to between glyphs.
+    pub(crate) fn retained(&self) -> usize {
+        self.segments.capacity() * size_of::<Segment>() + self.cells.capacity() * size_of::<f32>()
+    }
+
     /// Rasterizes a glyph at `size` pixels per em, with the pen at `(offset_x, offset_y)`
     /// within its pixel (y down). Pass the fractional part of the pen position there, and add
     /// the integer part to the image's `left` and `top`.

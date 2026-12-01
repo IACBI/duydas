@@ -44,6 +44,7 @@ All notable changes to this project are documented here. The format follows [Kee
   - It finds the caret, hit-test positions, selection rectangles and arrow-key moves in bidirectional text.
   - `ShapedText` keeps the shaped text, so a layout at a new width reuses the glyphs of whole runs and shapes again only the pieces of runs that its breaks cut.
   - Font fallback can take a run's direction, counting a font with a character's mirror image (`shaping::itemize_with`).
+- `duydas-text::glyph_cache`: in-house glyph cache (ADR 0030), with no dependencies and no `unsafe`. It keeps glyphs rasterized at quarter-pixel positions within a memory budget, evicting the least recently used first, and hands out the same image while a glyph stays cached, so a glyph drawn again with the same position, color and clip adds no damage. A hit takes about 18 ns. The `paragraph` example now draws through it.
 - `duydas-text::shaping`: right-to-left shaping (ADR 0028), with mirroring, `rtla`/`rtlm`, HarfBuzz's modified combining classes and its Hebrew shaper. Over 403,788 runs on 437 installed faces, the output matches HarfBuzz 10.4.0 in both directions except in Arabic, which needs a joining shaper, and two documented cluster and COLR v1 differences.
 - CI: a `Unicode` workflow regenerates the Unicode tables and runs the full bidirectional conformance tests, weekly and on pull requests that touch them.
 

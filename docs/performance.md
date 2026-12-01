@@ -151,3 +151,14 @@ The mixed message, 284 characters in 14 runs, is itemized in 16–27 µs and ite
 | Mixed, 284 characters | 121–289 µs | 10 lines, 119–176 µs | 4 lines, 69–89 µs |
 
 Per character, `ShapedText::new` takes 412–845 ns for the Turkish and English messages, 857–1,716 ns for the Japanese one and 426–1,018 ns for the mixed one. A layout at 240 px, where every message wraps, takes 400–1,019 ns; one at 640 px, where the short messages fit on one line, 95–410 ns. A wrapped line costs about as much as shaping it again, because the runs its breaks cut are shaped again. From these numbers, a screen of 50 messages of 100 characters would take an estimated 2.1–8.6 ms to shape the first time (2.1–4.2 ms for Latin text, Japanese at the top end), and 2.0–5.1 ms to lay out again at a new width where the messages wrap. Details: [ADR 0029](adr/0029-paragraph-layout.md).
+
+## Baseline: glyph cache (2026-12-01)
+
+`cargo run --release -p duydas-text --example cache_bench` lays out the four sample messages (Turkish, Japanese and English) in turn, 50 of them, in a 640 px column over Segoe UI, Yu Gothic and Minion Pro. It times looking up every glyph of that screen in the glyph cache: empty, then filled, then over a budget of half the screen. Shaping, layout and drawing are not timed, and as the four messages repeat, the screen has few distinct glyphs. Same machine as above, ranges over five runs:
+
+| Scale | Glyphs (distinct) | Cached | Empty cache | From the cache | Half budget |
+|---|---|---|---|---|---|
+| 1× (15 px) | 3,455 (164) | 24 KB | 0.66–0.70 ms | 61–62 µs (17.6–18.0 ns a glyph) | 7.4–7.7 ms |
+| 2× (30 px) | 3,455 (165) | 60 KB | 0.86–0.92 ms | 61–67 µs (17.8–19.3 ns a glyph) | 10.0–10.8 ms |
+
+A hit took 34.8–38.4 ns with the standard library's SipHash, against 18.0–20.7 ns with the cache's own seeded hasher, over three interleaved runs with the hasher swapped. These runs predate the review's fixes, which interleaved runs on a busier machine found no slower. Looking up a screen in the same order over a budget too small for it evicts what it needs next, so the budget has to hold the screen; the default 8 MiB holds over a hundred screens like this one at 2×. ADR 0026 estimated 7–19 ms for the first frame of a screen with 2,000 distinct glyphs; this screen has 164, and its glyphs took under 1 ms to prepare. Details: [ADR 0030](adr/0030-glyph-cache.md).
