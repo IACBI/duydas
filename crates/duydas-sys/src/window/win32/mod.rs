@@ -383,14 +383,36 @@ fn run_erased(
 
     let mut msg = ffi::Msg::default();
     let outcome = loop {
+        if state.redraw_deferred.get() && is_visible(hwnd) {
+            // Shown since the request. Hand it to the paint path, as if made now: peeking below
+            // would retrieve, and so consume, a pending internal paint.
+            state.redraw_deferred.set(false);
+            // SAFETY: hwnd is live; null rect and region with this flag invalidate nothing.
+            unsafe { ffi::RedrawWindow(hwnd, ptr::null(), 0, ffi::RDW_INTERNALPAINT) };
+        }
         if state.redraw_deferred.get() {
             // SAFETY: msg is a live, writable MSG; PM_NOREMOVE only looks.
             let waiting = unsafe { ffi::PeekMessageW(&raw mut msg, 0, 0, 0, ffi::PM_NOREMOVE) };
+            if waiting != 0 && msg.message == ffi::WM_PAINT && msg.hwnd == hwnd {
+                // A handler run by a message sent during the peek showed the window and asked
+                // for a frame, and the peek consumed that internal paint: ask again.
+                // SAFETY: hwnd is live; null rect and region with this flag invalidate nothing.
+                unsafe { ffi::RedrawWindow(hwnd, ptr::null(), 0, ffi::RDW_INTERNALPAINT) };
+            }
             if waiting == 0 {
                 // Nothing else is waiting (input, wakes, a quit): an animating hidden window
                 // never starves them.
                 state.redraw_deferred.set(false);
-                state.push(Event::RedrawRequested);
+                // Nothing of a hidden window is on screen: the whole frame is new to the system.
+                let (width, height) = state.size.get();
+                state.push(Event::RedrawRequested {
+                    exposed: Some(Rect {
+                        x: 0,
+                        y: 0,
+                        width,
+                        height,
+                    }),
+                });
                 state.pump();
                 continue;
             }
@@ -548,7 +570,19 @@ fn hiword(value: usize) -> u16 {
     ((value >> 16) & 0xFFFF) as u16
 }
 
-/// Signed client coordinates packed in an LPARAM (GET_X_LPARAM / GET_Y_LPARAM).
+/// The part of the window a WM_PAINT says the system invalidated, or None when it is empty.
+fn exposed_rect(rect: ffi::Rect) -> Option<Rect> {
+    let width = u32::try_from(rect.right.checked_sub(rect.left)?).ok()?;
+    let height = u32::try_from(rect.bottom.checked_sub(rect.top)?).ok()?;
+    (width > 0 && height > 0).then_some(Rect {
+        x: rect.left,
+        y: rect.top,
+        width,
+        height,
+    })
+}
+
+/// Signed coordinates packed in an LPARAM (GET_X_LPARAM / GET_Y_LPARAM).
 fn point_from_lparam(lparam: isize) -> (i32, i32) {
     let bits = lparam as usize;
     (
@@ -615,7 +649,11 @@ fn handle(state: &State, hwnd: Handle, msg: u32, wparam: usize, lparam: isize) -
             unsafe { ffi::BeginPaint(hwnd, &raw mut paint) };
             // SAFETY: paint was filled in by BeginPaint.
             unsafe { ffi::EndPaint(hwnd, &raw const paint) };
-            state.push(Event::RedrawRequested);
+            // request_redraw invalidates nothing, so a non-empty region is what the system
+            // asked for: pixels it dropped or never had.
+            state.push(Event::RedrawRequested {
+                exposed: exposed_rect(paint.paint),
+            });
             Some(0)
         }
         // Every frame covers the whole client area: never let Windows clear it (flicker).
@@ -763,10 +801,21 @@ fn handle(state: &State, hwnd: Handle, msg: u32, wparam: usize, lparam: isize) -
         }
         ffi::WM_MOUSEWHEEL | ffi::WM_MOUSEHWHEEL => {
             let notches = f32::from(hiword(wparam) as i16) / ffi::WHEEL_DELTA;
-            state.push(if msg == ffi::WM_MOUSEWHEEL {
-                Event::Wheel { x: 0.0, y: notches }
+            // Unlike other mouse messages, wheel messages carry screen coordinates.
+            let (x, y) = point_from_lparam(lparam);
+            let mut point = ffi::Point { x, y };
+            // SAFETY: hwnd is our live window; point is a live, writable POINT.
+            unsafe { ffi::ScreenToClient(hwnd, &raw mut point) };
+            let (dx, dy) = if msg == ffi::WM_MOUSEWHEEL {
+                (0.0, notches)
             } else {
-                Event::Wheel { x: notches, y: 0.0 }
+                (notches, 0.0)
+            };
+            state.push(Event::Wheel {
+                dx,
+                dy,
+                x: point.x,
+                y: point.y,
             });
             Some(0)
         }
@@ -966,8 +1015,10 @@ impl Context {
             return;
         }
         if is_visible(self.hwnd) {
-            // SAFETY: hwnd is live; a null rect invalidates the whole client area.
-            unsafe { ffi::InvalidateRect(self.hwnd, ptr::null(), 0) };
+            // An internal paint posts one WM_PAINT, like InvalidateRect, but leaves the update
+            // region empty, so WM_PAINT can tell this request from the system's.
+            // SAFETY: hwnd is live; null rect and region with this flag invalidate nothing.
+            unsafe { ffi::RedrawWindow(self.hwnd, ptr::null(), 0, ffi::RDW_INTERNALPAINT) };
         } else {
             // Windows never paints a hidden window, but the first frame is drawn before showing
             // it. The loop delivers the request when no other message is waiting.
@@ -1082,6 +1133,28 @@ impl Context {
         if self.alive() {
             self.with_state(State::request_exit);
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn hwnd(&self) -> Handle {
+        self.hwnd
+    }
+
+    /// Invalidates part of the client area, as the system does when it drops pixels.
+    #[cfg(test)]
+    pub(crate) fn invalidate(&self, rect: Rect) {
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn InvalidateRect(hwnd: Handle, rect: *const ffi::Rect, erase: i32) -> i32;
+        }
+        let rect = ffi::Rect {
+            left: rect.x,
+            top: rect.y,
+            right: rect.x + rect.width as i32,
+            bottom: rect.y + rect.height as i32,
+        };
+        // SAFETY: hwnd is live; rect is a live RECT for the duration of the call.
+        unsafe { InvalidateRect(self.hwnd, &raw const rect, 0) };
     }
 
     /// Sends a message synchronously, as the OS would.

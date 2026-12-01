@@ -122,7 +122,7 @@ impl Context {
     }
 
     /// Asks for an [`Event::RedrawRequested`]. Requests made before the OS gets around to
-    /// painting merge into one.
+    /// painting merge into one, with each other and with the system's own requests.
     pub fn request_redraw(&mut self) {
         self.imp.request_redraw();
     }
@@ -298,8 +298,14 @@ pub enum Event {
         /// Physical pixels per logical pixel.
         scale: f32,
     },
-    /// The window needs to be drawn: present a full frame.
-    RedrawRequested,
+    /// Draw a frame and present what changed since the last one.
+    RedrawRequested {
+        /// The bounding box of the part of the window whose pixels the system dropped or never
+        /// had: the window is hidden, or was shown, grew, was restored or came back on screen.
+        /// Present it too, even if nothing in it changed. None when only
+        /// [`Context::request_redraw`] asked for the frame of a visible window.
+        exposed: Option<Rect>,
+    },
     /// The user asked to close the window. Call [`Context::exit`] to close it.
     CloseRequested,
     /// The window gained (true) or lost keyboard focus.
@@ -335,14 +341,19 @@ pub enum Event {
     /// button as released and cancel the drag; this is not a click.
     PointerCaptureLost,
     /// The wheel or touchpad scrolled, in notches: 1.0 is one wheel detent, fractions come
-    /// from high-resolution devices. Positive `y` means the wheel turned away from the user
-    /// (scroll content up, toward the start); positive `x` means right. How far a notch
+    /// from high-resolution devices. Positive `dy` means the wheel turned away from the user
+    /// (scroll content up, toward the start); positive `dx` means right. How far a notch
     /// scrolls is the toolkit's decision.
     Wheel {
         /// Horizontal notches.
-        x: f32,
+        dx: f32,
         /// Vertical notches.
-        y: f32,
+        dy: f32,
+        /// Horizontal pointer position. The wheel can scroll while the pointer is outside the
+        /// client area, so it may lie outside the window.
+        x: i32,
+        /// Vertical pointer position.
+        y: i32,
     },
     /// Input method activity.
     Ime(ImeEvent),

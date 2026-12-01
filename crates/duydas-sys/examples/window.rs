@@ -116,7 +116,7 @@ impl Handler for Demo {
                 self.paint_rect(full, None);
                 cx.request_redraw();
             }
-            Event::RedrawRequested => {
+            Event::RedrawRequested { .. } => {
                 // Show the window just before its first frame reaches it, so no unpainted
                 // window is ever on screen.
                 let first = !self.shown;

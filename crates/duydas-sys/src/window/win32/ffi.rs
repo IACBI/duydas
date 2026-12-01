@@ -210,6 +210,7 @@ pub(super) const HTCLIENT: u16 = 1;
 pub(super) const TME_LEAVE: u32 = 0x0002;
 pub(super) const XBUTTON1: u16 = 0x0001;
 pub(super) const WHEEL_DELTA: f32 = 120.0;
+pub(super) const RDW_INTERNALPAINT: u32 = 0x0002;
 /// DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, a pseudo-handle.
 pub(super) const DPI_PER_MONITOR_AWARE_V2: Handle = -4;
 pub(super) const USER_DEFAULT_SCREEN_DPI: u32 = 96;
@@ -328,7 +329,8 @@ unsafe extern "system" {
         flags: u32,
     ) -> i32;
     pub(super) fn GetClientRect(hwnd: Handle, rect: *mut Rect) -> i32;
-    pub(super) fn InvalidateRect(hwnd: Handle, rect: *const Rect, erase: i32) -> i32;
+    pub(super) fn RedrawWindow(hwnd: Handle, rect: *const Rect, region: Handle, flags: u32) -> i32;
+    pub(super) fn ScreenToClient(hwnd: Handle, point: *mut Point) -> i32;
     pub(super) fn BeginPaint(hwnd: Handle, paint: *mut PaintStruct) -> Handle;
     pub(super) fn EndPaint(hwnd: Handle, paint: *const PaintStruct) -> i32;
     pub(super) fn GetDC(hwnd: Handle) -> Handle;
