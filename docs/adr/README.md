@@ -33,3 +33,4 @@ Each ADR records one decision: context, decision, consequences. Copy [`template.
 | [0027](0027-text-shaping-and-font-fallback.md) | In-house text shaping and font fallback | Accepted; right-to-left text added by 0028 |
 | [0028](0028-bidi-and-right-to-left-shaping.md) | In-house bidirectional text and right-to-left shaping | Accepted; font fallback by direction added by 0029 |
 | [0029](0029-paragraph-layout.md) | In-house paragraph layout: line breaking, reordering, caret and selection | Accepted |
+| [0030](0030-glyph-cache.md) | In-house glyph cache | Accepted |
