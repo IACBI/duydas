@@ -1,0 +1,297 @@
+//! Buttons.
+
+use duydas_sys::window::Cursor;
+
+use crate::Element;
+use crate::event::{Event, Key, PointerButton, Status};
+use crate::geometry::{Padding, Size};
+use crate::layout::{Interest, Length, Limits, Node, Sizing};
+use crate::theme::mix;
+use crate::widget::{DrawCx, EventCx, LayoutCx, Widget};
+
+/// How a button looks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ButtonStyle {
+    /// Filled with the accent: the main action.
+    #[default]
+    Primary,
+    /// A surface with a border.
+    Secondary,
+    /// Text only, until hovered.
+    Text,
+}
+
+/// A button that publishes a message when clicked, or when Enter or Space is pressed while it
+/// has focus. Without a message it is disabled: it cannot be focused and does not react.
+#[derive(Debug)]
+pub struct Button<'a, M> {
+    content: Element<'a, M>,
+    on_press: Option<M>,
+    padding: Padding,
+    width: Length,
+    height: Length,
+    style: ButtonStyle,
+}
+
+/// A button around `content`.
+pub fn button<'a, M>(content: impl Into<Element<'a, M>>) -> Button<'a, M> {
+    Button {
+        content: content.into(),
+        on_press: None,
+        padding: Padding::symmetric(8.0, 16.0),
+        width: Length::Shrink,
+        height: Length::Shrink,
+        style: ButtonStyle::Primary,
+    }
+}
+
+/// Whether a click that started on the button is still over it.
+#[derive(Debug, Default)]
+struct Pressed {
+    /// A press on this button started the capture.
+    down: bool,
+    over: bool,
+}
+
+const RADIUS: f32 = 6.0;
+
+impl<M> Button<'_, M> {
+    /// The message a press publishes; without one the button is disabled.
+    #[must_use]
+    pub fn on_press(mut self, message: M) -> Self {
+        self.on_press = Some(message);
+        self
+    }
+
+    /// The message, or disabled when none.
+    #[must_use]
+    pub fn on_press_maybe(mut self, message: Option<M>) -> Self {
+        self.on_press = message;
+        self
+    }
+
+    /// Space around the content.
+    #[must_use]
+    pub fn padding(mut self, padding: impl Into<Padding>) -> Self {
+        self.padding = padding.into();
+        self
+    }
+
+    /// The width.
+    #[must_use]
+    pub fn width(mut self, width: impl Into<Length>) -> Self {
+        self.width = width.into();
+        self
+    }
+
+    /// The height.
+    #[must_use]
+    pub fn height(mut self, height: impl Into<Length>) -> Self {
+        self.height = height.into();
+        self
+    }
+
+    /// The look.
+    #[must_use]
+    pub fn style(mut self, style: ButtonStyle) -> Self {
+        self.style = style;
+        self
+    }
+}
+
+impl<M: Clone> Widget<M> for Button<'_, M> {
+    fn sizing(&self) -> Sizing {
+        Sizing {
+            width: self.width,
+            height: self.height,
+        }
+    }
+
+    fn layout(&self, cx: &mut LayoutCx<'_>, limits: &Limits) -> Node {
+        let limits = limits.width(self.width).height(self.height);
+        let id = cx.child_id(&self.content);
+        let mut child = cx.layout_child(id, &self.content, &limits.shrink(self.padding).loose());
+        let padded = Size::new(
+            child.size().width + self.padding.horizontal(),
+            child.size().height + self.padding.vertical(),
+        );
+        let size = limits.resolve(self.width, self.height, padded);
+        // Content is centred, as on every platform's buttons.
+        child.move_to(
+            ((size.width - child.size().width) / 2.0).max(0.0).floor(),
+            ((size.height - child.size().height) / 2.0).max(0.0).floor(),
+        );
+        let enabled = self.on_press.is_some();
+        Node::with_children(size, vec![child]).interest(Interest {
+            hover: enabled,
+            focusable: enabled,
+            ime: false,
+            cursor: enabled.then_some(Cursor::Pointer),
+        })
+    }
+
+    fn draw(&self, cx: &mut DrawCx<'_>, node: &Node) {
+        let theme = *cx.theme();
+        let bounds = node.bounds();
+        let enabled = self.on_press.is_some();
+        let pressed = cx.is_captured(node) && cx.state::<Pressed>(node).is_some_and(|p| p.over);
+        let hovered = cx.is_hovered(node);
+        let (fill, text) = match self.style {
+            ButtonStyle::Primary => (Some(theme.primary), theme.on_primary),
+            ButtonStyle::Secondary => (Some(theme.surface), theme.text),
+            ButtonStyle::Text => (None, theme.primary),
+        };
+        // States move the fill away from the label, so the label keeps its contrast.
+        let tint = |base: duydas_render::Color| {
+            if !enabled {
+                mix(base, theme.background, 0.5)
+            } else if pressed {
+                away(base, text, 0.2)
+            } else if hovered {
+                away(base, text, 0.1)
+            } else {
+                base
+            }
+        };
+        let background = match fill {
+            Some(color) => Some(tint(color)),
+            None if enabled && (hovered || pressed) => Some(tint(theme.surface)),
+            None => None,
+        };
+        if let Some(color) = background {
+            cx.fill_rounded(bounds, RADIUS, color);
+        }
+        if self.style == ButtonStyle::Secondary {
+            cx.stroke(bounds, RADIUS, 1.0, theme.border);
+        }
+        if cx.shows_focus(node) {
+            cx.stroke(bounds.expand(3.0), RADIUS + 3.0, 2.0, theme.focus);
+        }
+        let text = if enabled {
+            text
+        } else {
+            mix(text, theme.background, 0.45)
+        };
+        let [child] = node.children() else {
+            return;
+        };
+        // Inside the rounded fill, a scroll layer may clear to it only if the padding keeps the
+        // layer off the corners.
+        let behind = match background {
+            Some(color) if self.padding.min() >= RADIUS => color,
+            Some(_) => duydas_render::Color::TRANSPARENT,
+            None => cx.background(),
+        };
+        cx.with_background(behind, |cx| {
+            cx.with_text_color(text, |cx| cx.draw_child(&self.content, child));
+        });
+    }
+
+    fn event(&self, cx: &mut EventCx<'_, M>, node: &Node, event: &Event) -> Status {
+        // Events for a focused or captured widget inside go on to it.
+        if cx.target.is_some() && !cx.is_target(node) {
+            return cx.forward(std::slice::from_ref(&self.content), node.children(), event);
+        }
+        let Some(message) = &self.on_press else {
+            return Status::Ignored;
+        };
+        match event {
+            Event::PointerPressed {
+                button: PointerButton::Left,
+                ..
+            } => {
+                *cx.state::<Pressed>(node) = Pressed {
+                    down: true,
+                    over: true,
+                };
+                cx.capture(node);
+                Status::Captured
+            }
+            Event::PointerMoved { .. } if cx.is_captured(node) => {
+                let over = cx.hit(node);
+                let state = cx.state::<Pressed>(node);
+                if state.over != over {
+                    state.over = over;
+                    cx.request_redraw();
+                }
+                Status::Captured
+            }
+            Event::PointerReleased {
+                button: PointerButton::Left,
+                ..
+            } if cx.is_captured(node) => {
+                cx.release();
+                let state = std::mem::take(cx.state::<Pressed>(node));
+                // Only a press on this button clicks it: a widget that took over its slot
+                // mid-press inherits nothing.
+                if state.down && cx.hit(node) {
+                    cx.publish(message.clone());
+                }
+                Status::Captured
+            }
+            Event::PointerCancelled => {
+                *cx.state::<Pressed>(node) = Pressed::default();
+                cx.request_redraw();
+                Status::Captured
+            }
+            Event::Key(key)
+                if cx.is_target(node)
+                    && key.pressed
+                    && !key.repeat
+                    && !key.modifiers.alt
+                    && !key.modifiers.control
+                    && !key.modifiers.logo
+                    && matches!(key.key, Key::Enter | Key::Space) =>
+            {
+                cx.publish(message.clone());
+                Status::Captured
+            }
+            _ => Status::Ignored,
+        }
+    }
+}
+
+impl<'a, M: Clone + 'a> From<Button<'a, M>> for Element<'a, M> {
+    fn from(button: Button<'a, M>) -> Self {
+        Element::new(button)
+    }
+}
+
+/// `base` moved by `t` toward black or white, whichever contrasts more with `label`.
+pub(crate) fn away(
+    base: duydas_render::Color,
+    label: duydas_render::Color,
+    t: f32,
+) -> duydas_render::Color {
+    let darker = mix(base, duydas_render::Color::BLACK, t);
+    let lighter = mix(base, duydas_render::Color::WHITE, t);
+    if crate::theme::contrast_ratio(label, darker) >= crate::theme::contrast_ratio(label, lighter) {
+        darker
+    } else {
+        lighter
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::theme::{Theme, contrast_ratio};
+
+    #[test]
+    fn labels_keep_aa_contrast_in_every_enabled_state() {
+        for theme in [Theme::DARK, Theme::LIGHT] {
+            let pairs = [
+                (theme.primary, theme.on_primary),
+                (theme.surface, theme.text),
+                // A text button fills only while hovered or pressed.
+                (theme.surface, theme.primary),
+            ];
+            for (fill, label) in pairs {
+                for (state, t) in [("hovered", 0.1), ("pressed", 0.2)] {
+                    let ratio = contrast_ratio(label, away(fill, label, t));
+                    assert!(ratio >= 4.5, "{state} {fill:?} {label:?}: {ratio:.2}");
+                }
+            }
+        }
+    }
+}

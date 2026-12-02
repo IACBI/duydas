@@ -1,0 +1,514 @@
+//! The widget trait, elements and the contexts widgets lay out, draw and handle events in.
+
+use std::fmt;
+use std::hash::Hash;
+use std::sync::Arc;
+
+use duydas_render::{Color, IRect, Radii, Scene, ScrollLayer};
+
+use crate::event::{Event, Status};
+use crate::geometry::{Point, Rect, snap, snap_rect, to_render};
+use crate::id::{Id, key_of};
+use crate::layout::{Limits, Node, Sizing};
+use crate::store::Store;
+use crate::text::{Paragraph, TextStyle, TextSystem};
+use crate::theme::Theme;
+
+/// A piece of the interface: something that lays out, draws and handles events.
+///
+/// Widgets are built by [`App::view`](crate::App::view) and dropped after each pass, so they
+/// may borrow from the app. Whatever must last longer (a scroll offset, a drag) lives in state
+/// the contexts give out by widget id.
+pub trait Widget<M> {
+    /// The lengths the widget prefers, for its parent's layout.
+    fn sizing(&self) -> Sizing {
+        Sizing::default()
+    }
+
+    /// Lays the widget out within `limits`, its children's bounds relative to its own.
+    fn layout(&self, cx: &mut LayoutCx<'_>, limits: &Limits) -> Node;
+
+    /// Draws the widget; `node` is what [`layout`](Self::layout) returned, made absolute.
+    fn draw(&self, cx: &mut DrawCx<'_>, node: &Node);
+
+    /// Handles an event; containers pass it on with [`EventCx::forward`].
+    fn event(&self, cx: &mut EventCx<'_, M>, node: &Node, event: &Event) -> Status {
+        let _ = (cx, node, event);
+        Status::Ignored
+    }
+}
+
+/// A boxed widget, with the key that identifies it among its siblings.
+pub struct Element<'a, M> {
+    widget: Box<dyn Widget<M> + 'a>,
+    key: Option<u64>,
+    /// The widget's type, which tells a widget from another in the same slot.
+    kind: &'static str,
+}
+
+impl<'a, M> Element<'a, M> {
+    /// Boxes a widget.
+    pub fn new(widget: impl Widget<M> + 'a) -> Self {
+        Self {
+            kind: std::any::type_name_of_val(&widget),
+            widget: Box::new(widget),
+            key: None,
+        }
+    }
+
+    /// Identifies the element among its siblings by `key` instead of by position, so it keeps
+    /// its state, focus and scroll position when siblings before it come and go. Keys must be
+    /// unique among siblings; a repeated key falls back to the position. Keys are compared by
+    /// their 64-bit hash, so two keys whose hashes collide count as repeated.
+    #[must_use]
+    pub fn key(mut self, key: impl Hash) -> Self {
+        self.key = Some(key_of(&key));
+        self
+    }
+
+    /// The widget.
+    pub fn widget(&self) -> &(dyn Widget<M> + 'a) {
+        &*self.widget
+    }
+}
+
+impl<M> fmt::Debug for Element<'_, M> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Element")
+            .field("key", &self.key)
+            .finish_non_exhaustive()
+    }
+}
+
+/// What the toolkit knows about the pointer and the keyboard between passes.
+#[derive(Debug, Default)]
+pub(crate) struct Interaction {
+    /// The topmost widget under the pointer that cares about hover.
+    pub(crate) hovered: Option<Id>,
+    /// The widget with keyboard focus.
+    pub(crate) focused: Option<Id>,
+    /// Whether focus came from the keyboard, so a focus ring should show.
+    pub(crate) focus_visible: bool,
+    /// The widget that captured the pointer.
+    pub(crate) capture: Option<Id>,
+    /// The widget composing with the input method; none once it left the view.
+    pub(crate) ime_owner: Option<Id>,
+    /// A composition is under way, from its start to its end.
+    pub(crate) composing: bool,
+    /// Whether the window has keyboard focus.
+    pub(crate) window_focused: bool,
+}
+
+/// Lays widgets out.
+#[derive(Debug)]
+pub struct LayoutCx<'a> {
+    pub(crate) id: Id,
+    pub(crate) store: &'a mut Store,
+    pub(crate) text: &'a mut TextSystem,
+    pub(crate) scale: f32,
+    pub(crate) reveal: Option<Id>,
+    /// The window's size or scale changed since the last layout.
+    pub(crate) resizing: bool,
+    /// A widget settled for a cheaper layout during a resize and wants another pass once it
+    /// ends. Only ever set while resizing, so it cannot keep frames coming.
+    pub(crate) relayout: bool,
+}
+
+impl LayoutCx<'_> {
+    /// The id of the widget laying out.
+    pub fn id(&self) -> Id {
+        self.id
+    }
+
+    /// Physical pixels per logical pixel.
+    pub fn scale(&self) -> f32 {
+        self.scale
+    }
+
+    /// The state of the widget laying out, kept while the widget stays in the view.
+    pub fn state<S: Default + 'static>(&mut self) -> &mut S {
+        self.store.visit(self.id)
+    }
+
+    /// `text` shaped and laid out at this scale, with lines broken at `width` physical pixels
+    /// (none: only at line breaks). Cached, so asking again is cheap.
+    pub fn paragraph(
+        &mut self,
+        text: &str,
+        style: &TextStyle,
+        width: Option<f32>,
+    ) -> Arc<Paragraph> {
+        self.text.paragraph(text, style, self.scale, width)
+    }
+
+    /// The widget keyboard focus just moved to, which a scrollable around it should bring into
+    /// view.
+    pub fn reveal(&self) -> Option<Id> {
+        self.reveal
+    }
+
+    /// The ids of these children: by key where they have one, else by position. A key repeated
+    /// among the children falls back to the position.
+    pub fn child_ids<M>(&self, children: &[Element<'_, M>]) -> Vec<Id> {
+        let mut ids: Vec<Id> = Vec::with_capacity(children.len());
+        let mut seen = std::collections::HashSet::with_capacity(children.len());
+        for (index, child) in children.iter().enumerate() {
+            let id = match child.key {
+                Some(key) if seen.insert(key) => self.id.keyed(key),
+                _ => self.id.child(index),
+            };
+            ids.push(id);
+        }
+        ids
+    }
+
+    /// The id of an only child.
+    pub fn child_id<M>(&self, child: &Element<'_, M>) -> Id {
+        child
+            .key
+            .map_or_else(|| self.id.child(0), |key| self.id.keyed(key))
+    }
+
+    /// Lays out a child under `id` (from [`child_ids`](Self::child_ids)).
+    pub fn layout_child<M>(&mut self, id: Id, child: &Element<'_, M>, limits: &Limits) -> Node {
+        let parent = std::mem::replace(&mut self.id, id);
+        self.store.touch(id);
+        let mut node = child.widget.layout(self, limits);
+        self.id = parent;
+        node.id = Some(id);
+        node.kind = child.kind;
+        node
+    }
+}
+
+/// Draws widgets into the scene.
+///
+/// Geometry is in logical pixels; the context snaps every edge to physical pixels from the same
+/// origin, so shared edges stay shared and lines stay sharp at any scale.
+#[derive(Debug)]
+pub struct DrawCx<'a> {
+    pub(crate) scene: &'a mut Scene,
+    pub(crate) text: &'a mut TextSystem,
+    pub(crate) store: &'a Store,
+    pub(crate) theme: &'a Theme,
+    pub(crate) interaction: &'a Interaction,
+    pub(crate) scale: f32,
+    /// The top of the innermost scroll layer's viewport, in unscrolled physical pixels:
+    /// subtracted from everything drawn inside it (the renderer's content coordinates).
+    pub(crate) origin: i32,
+    pub(crate) background: Color,
+    pub(crate) text_color: Color,
+}
+
+impl DrawCx<'_> {
+    /// The theme.
+    pub fn theme(&self) -> &Theme {
+        self.theme
+    }
+
+    /// Physical pixels per logical pixel.
+    pub fn scale(&self) -> f32 {
+        self.scale
+    }
+
+    /// The color text takes unless it says otherwise.
+    pub fn text_color(&self) -> Color {
+        self.text_color
+    }
+
+    /// The opaque color behind what is being drawn.
+    pub fn background(&self) -> Color {
+        self.background
+    }
+
+    /// The rectangle in the scene's current coordinates.
+    pub fn snap(&self, rect: Rect) -> IRect {
+        snap_rect(rect, self.scale).translate(0, -self.origin)
+    }
+
+    /// Fills a rectangle.
+    pub fn fill(&mut self, rect: Rect, color: Color) {
+        let r = to_render(self.snap(rect));
+        self.scene.fill(r, color);
+    }
+
+    /// Fills a rectangle with rounded corners (`radius` in logical pixels).
+    pub fn fill_rounded(&mut self, rect: Rect, radius: f32, color: Color) {
+        let r = to_render(self.snap(rect));
+        self.scene
+            .fill_rounded(r, Radii::all(radius * self.scale), color);
+    }
+
+    /// Strokes the inside edge of a rounded rectangle, `width` logical pixels wide (at least one
+    /// physical pixel).
+    pub fn stroke(&mut self, rect: Rect, radius: f32, width: f32, color: Color) {
+        let r = to_render(self.snap(rect));
+        let width = (width * self.scale).round().max(1.0);
+        self.scene
+            .stroke_rounded(r, Radii::all(radius * self.scale), width, color);
+    }
+
+    /// Draws a paragraph with its top-left corner at `position`. Rows snap to whole pixels;
+    /// columns keep their subpixel position.
+    pub fn paragraph(&mut self, paragraph: &Paragraph, position: Point, color: Color) {
+        let x = position.x * self.scale;
+        let y = snap(position.y, self.scale) - self.origin;
+        self.text.draw(self.scene, paragraph, x, y, color);
+    }
+
+    /// Whether the widget is the topmost one under the pointer that cares about hover.
+    pub fn is_hovered(&self, node: &Node) -> bool {
+        self.interaction.hovered == node.id
+    }
+
+    /// Whether the widget holds the pointer captured.
+    pub fn is_captured(&self, node: &Node) -> bool {
+        self.interaction.capture == node.id
+    }
+
+    /// Whether the widget has keyboard focus.
+    pub fn is_focused(&self, node: &Node) -> bool {
+        self.interaction.focused == node.id
+    }
+
+    /// Whether the widget has keyboard focus that the keyboard gave it, so it should show a
+    /// focus ring (pointer users get none, as with CSS :focus-visible).
+    pub fn shows_focus(&self, node: &Node) -> bool {
+        self.is_focused(node) && self.interaction.focus_visible && self.interaction.window_focused
+    }
+
+    /// The widget's state, if it has one of this type.
+    pub fn state<S: 'static>(&self, node: &Node) -> Option<&S> {
+        self.store.get(node.id())
+    }
+
+    /// Draws a child.
+    pub fn draw_child<M>(&mut self, child: &Element<'_, M>, node: &Node) {
+        child.widget.draw(self, node);
+    }
+
+    /// Runs `f` with `color` as the background, when it is opaque (scroll layers need one).
+    pub fn with_background(&mut self, color: Color, f: impl FnOnce(&mut Self)) {
+        // Only an opaque color is a backdrop a scroll layer can clear to; anything else blends
+        // with what is under it, so the backdrop becomes unknown (transparent) inside.
+        let color = if color.a == 255 {
+            color
+        } else {
+            Color::TRANSPARENT
+        };
+        let saved = std::mem::replace(&mut self.background, color);
+        f(self);
+        self.background = saved;
+    }
+
+    /// Runs `f` with `color` as the default text color.
+    pub fn with_text_color(&mut self, color: Color, f: impl FnOnce(&mut Self)) {
+        let saved = std::mem::replace(&mut self.text_color, color);
+        f(self);
+        self.text_color = saved;
+    }
+
+    /// Runs `f` with drawing clipped to `rect`.
+    pub fn with_clip(&mut self, rect: Rect, f: impl FnOnce(&mut Self)) {
+        let clip = self.snap(rect);
+        self.scene.push_clip(clip);
+        f(self);
+        self.scene.pop_clip();
+    }
+
+    /// Runs `f` inside a scroll layer: `viewport` shows `node`'s content moved up by its scroll
+    /// offset (see [`Node::scroll`]), in the whole physical pixels the layout settled on, over
+    /// the current background. The renderer moves the layer's pixels when only the offset
+    /// changes, instead of drawing them again.
+    pub fn with_scroll_layer(&mut self, node: &Node, viewport: Rect, f: impl FnOnce(&mut Self)) {
+        let layer = ScrollLayer {
+            id: node.id().raw(),
+            viewport: self.snap(viewport),
+            offset: node.scroll,
+            background: self.background,
+        };
+        self.scene.push_scroll_layer(layer);
+        let saved = std::mem::replace(&mut self.origin, snap(viewport.y, self.scale));
+        f(self);
+        self.origin = saved;
+        self.scene.pop_scroll_layer();
+    }
+}
+
+/// Handles an event: routes it, collects messages and requests.
+#[derive(Debug)]
+pub struct EventCx<'a, M> {
+    pub(crate) messages: &'a mut Vec<M>,
+    pub(crate) store: &'a mut Store,
+    pub(crate) interaction: &'a mut Interaction,
+    pub(crate) scale: f32,
+    /// The pointer in physical window pixels.
+    pub(crate) pointer: Option<(i32, i32)>,
+    /// Physical pixels the enclosing scrollables moved their content up by.
+    pub(crate) translate: i32,
+    /// What the enclosing clips and viewports leave visible, in physical window pixels.
+    pub(crate) clip: IRect,
+    /// The preorder index of the widget a targeted event is for (focus, capture, composition).
+    pub(crate) target: Option<u32>,
+    /// Wheel movement still to scroll, in logical pixels.
+    pub(crate) wheel: (f32, f32),
+    pub(crate) redraw: bool,
+}
+
+impl<M> EventCx<'_, M> {
+    /// Sends a message to the app's update.
+    pub fn publish(&mut self, message: M) {
+        self.messages.push(message);
+        self.redraw = true;
+    }
+
+    /// Asks for a frame: the widget's look changed.
+    pub fn request_redraw(&mut self) {
+        self.redraw = true;
+    }
+
+    /// Physical pixels per logical pixel.
+    pub fn scale(&self) -> f32 {
+        self.scale
+    }
+
+    /// The widget's state.
+    pub fn state<S: Default + 'static>(&mut self, node: &Node) -> &mut S {
+        self.store.visit(node.id())
+    }
+
+    /// The pointer in the coordinates of the content being handled (scrolled content included),
+    /// in logical pixels.
+    pub fn pointer(&self) -> Option<Point> {
+        let (x, y) = self.pointer?;
+        let y = i64::from(y) + i64::from(self.translate);
+        Some(Point::new(x as f32 / self.scale, y as f32 / self.scale))
+    }
+
+    /// Whether the pointer is over the visible part of the node, judged on the same snapped
+    /// pixels it was drawn on.
+    pub fn hit(&self, node: &Node) -> bool {
+        self.hit_rect(node.bounds)
+    }
+
+    /// Whether the pointer is over the visible part of a rectangle in the content's
+    /// coordinates.
+    pub fn hit_rect(&self, rect: Rect) -> bool {
+        let Some((x, y)) = self.pointer else {
+            return false;
+        };
+        let r = snap_rect(rect, self.scale).translate(0, -self.translate);
+        let inside = |r: &IRect| x >= r.x0 && x < r.x1 && y >= r.y0 && y < r.y1;
+        inside(&r) && inside(&self.clip)
+    }
+
+    /// Whether this targeted event is for the node itself (not one of its descendants).
+    pub fn is_target(&self, node: &Node) -> bool {
+        self.target == Some(node.order.start)
+    }
+
+    /// Sends pointer moves and the release of the button that pressed to this widget until it
+    /// releases, wherever the pointer goes. The capture ends, with `PointerCancelled`, when
+    /// the window loses focus or the pointer; it ends silently when the widget leaves the view
+    /// or stops declaring an [`Interest`](crate::Interest).
+    pub fn capture(&mut self, node: &Node) {
+        self.interaction.capture = node.id;
+        self.redraw = true;
+    }
+
+    /// Ends this widget's capture.
+    pub fn release(&mut self) {
+        self.interaction.capture = None;
+        self.redraw = true;
+    }
+
+    /// Whether this widget holds the pointer.
+    pub fn is_captured(&self, node: &Node) -> bool {
+        self.interaction.capture == node.id
+    }
+
+    /// Whether this widget has keyboard focus.
+    pub fn is_focused(&self, node: &Node) -> bool {
+        self.interaction.focused == node.id
+    }
+
+    /// The wheel movement still to scroll, in logical pixels: positive y toward the start.
+    pub fn wheel(&self) -> (f32, f32) {
+        self.wheel
+    }
+
+    /// Takes scrolled movement off what is left for enclosing scrollables.
+    pub fn consume_wheel(&mut self, dx: f32, dy: f32) {
+        self.wheel.0 -= dx;
+        self.wheel.1 -= dy;
+    }
+
+    /// Passes the event to the children: a targeted event to the child holding its target, a
+    /// pointer event to the children under the pointer, topmost first, until one captures it.
+    pub fn forward(
+        &mut self,
+        children: &[Element<'_, M>],
+        nodes: &[Node],
+        event: &Event,
+    ) -> Status {
+        let pairs = children.iter().zip(nodes);
+        if let Some(target) = self.target {
+            for (child, node) in pairs {
+                if node.holds(target) {
+                    return self.inside(node, |cx| child.widget.event(cx, node, event));
+                }
+            }
+            return Status::Ignored;
+        }
+        for (child, node) in pairs.rev() {
+            if !self.hit(node) {
+                continue;
+            }
+            let status = self.inside(node, |cx| child.widget.event(cx, node, event));
+            // The wheel goes down one branch only, the topmost under the pointer: what its
+            // scrollables leave goes back up through its ancestors, never to a sibling.
+            if status.is_captured() || matches!(event, Event::Wheel { .. }) {
+                return status;
+            }
+        }
+        Status::Ignored
+    }
+
+    /// Runs `f` with hit tests limited to `node`'s rectangle, as for everything inside it:
+    /// what sticks out of a widget is neither hovered nor clicked.
+    fn inside(&mut self, node: &Node, f: impl FnOnce(&mut Self) -> Status) -> Status {
+        let rect = snap_rect(node.bounds, self.scale).translate(0, -self.translate);
+        let saved = self.clip;
+        self.clip = self.clip.intersect(&rect);
+        let status = f(self);
+        self.clip = saved;
+        status
+    }
+
+    /// [`forward`](Self::forward) into `node`'s children, moved up by its scroll offset (see
+    /// [`Node::scroll`]) as drawn and hit-tested, and visible only through `viewport`.
+    pub fn forward_scrolled(
+        &mut self,
+        children: &[Element<'_, M>],
+        node: &Node,
+        event: &Event,
+        viewport: Rect,
+    ) -> Status {
+        let (nodes, scroll) = (node.children(), node.scroll);
+        let visible = snap_rect(viewport, self.scale).translate(0, -self.translate);
+        let saved = (self.translate, self.clip);
+        self.clip = self.clip.intersect(&visible);
+        self.translate = add_translation(self.translate, scroll);
+        let status = self.forward(children, nodes, event);
+        (self.translate, self.clip) = saved;
+        status
+    }
+}
+
+/// Adds a scrollable's offset to the enclosing ones', kept within the range snapping produces,
+/// so nested offsets never overflow.
+pub(crate) fn add_translation(translate: i32, scroll: i32) -> i32 {
+    translate
+        .saturating_add(scroll)
+        .clamp(-crate::geometry::SNAP_LIMIT, crate::geometry::SNAP_LIMIT)
+}

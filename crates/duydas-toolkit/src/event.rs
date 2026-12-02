@@ -1,0 +1,69 @@
+//! The events widgets see.
+
+pub use duydas_sys::window::{ImeEvent, Key, KeyEvent, Modifiers, PointerButton};
+
+use crate::geometry::Point;
+
+/// An input event, in logical pixels.
+///
+/// Pointer positions are in window coordinates; inside a scrollable,
+/// [`EventCx::pointer`](crate::EventCx::pointer) gives the position in the content's
+/// coordinates, which is what a widget compares with its bounds.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub enum Event {
+    /// The pointer moved. Reaches the widget that captured the pointer; other widgets learn
+    /// about hover through [`DrawCx::is_hovered`](crate::DrawCx::is_hovered).
+    PointerMoved {
+        /// Where the pointer is.
+        position: Point,
+    },
+    /// A button went down over the widget.
+    PointerPressed {
+        /// Which button.
+        button: PointerButton,
+        /// Where the pointer is.
+        position: Point,
+    },
+    /// A button went up. Reaches the widget that captured the pointer, wherever the pointer is.
+    PointerReleased {
+        /// Which button.
+        button: PointerButton,
+        /// Where the pointer is.
+        position: Point,
+    },
+    /// The widget lost the pointer it had captured without a release: another window took it,
+    /// the window lost focus, or the system cancelled the drag. Not a click.
+    PointerCancelled,
+    /// The wheel turned over the widget. Scrollables take what they can of
+    /// [`EventCx::wheel`](crate::EventCx::wheel) and leave the rest to the scrollables around
+    /// them.
+    Wheel {
+        /// Where the pointer is.
+        position: Point,
+    },
+    /// A key went down or up while the widget had focus. Keys the input method consumed never
+    /// arrive.
+    Key(KeyEvent),
+    /// Text typed while the widget had focus.
+    Char(char),
+    /// Input method activity for the widget that owns the composition: the one that had focus
+    /// when it started, until it ends, even if focus has moved since.
+    Ime(ImeEvent),
+}
+
+/// Whether a widget handled an event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Status {
+    /// Not handled: the event goes on to other widgets.
+    Ignored,
+    /// Handled: no other widget sees it.
+    Captured,
+}
+
+impl Status {
+    /// Whether the event was handled.
+    pub fn is_captured(self) -> bool {
+        self == Self::Captured
+    }
+}

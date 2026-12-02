@@ -1,0 +1,100 @@
+//! Widget state that outlives the tree: hover-independent things like a scroll offset.
+
+use std::any::Any;
+use std::collections::HashMap;
+
+use crate::id::Id;
+
+/// States by widget id. Each layout pass marks the states it visits; a sweep after the pass drops
+/// the rest, so a widget that leaves the view leaves nothing behind.
+#[derive(Debug, Default)]
+pub(crate) struct Store {
+    slots: HashMap<Id, Slot>,
+    pass: u64,
+}
+
+#[derive(Debug)]
+struct Slot {
+    value: Box<dyn Any>,
+    pass: u64,
+}
+
+impl Store {
+    /// Starts a layout pass.
+    pub(crate) fn begin_pass(&mut self) {
+        self.pass += 1;
+    }
+
+    /// The state of `id`, created if missing or of another type (a different widget took the
+    /// id's place), and marked as visited by this pass.
+    pub(crate) fn visit<S: Default + 'static>(&mut self, id: Id) -> &mut S {
+        let pass = self.pass;
+        let slot = self.slots.entry(id).or_insert_with(|| Slot {
+            value: Box::new(S::default()),
+            pass,
+        });
+        slot.pass = pass;
+        if !slot.value.is::<S>() {
+            slot.value = Box::new(S::default());
+        }
+        slot.value
+            .downcast_mut::<S>()
+            .unwrap_or_else(|| unreachable!("the slot was just given an S"))
+    }
+
+    /// Keeps the state of `id`, if any, through this pass: its widget is still in the view, even
+    /// if it did not ask for its state while laying out.
+    pub(crate) fn touch(&mut self, id: Id) {
+        if let Some(slot) = self.slots.get_mut(&id) {
+            slot.pass = self.pass;
+        }
+    }
+
+    /// The state of `id` if it exists and has type `S`.
+    pub(crate) fn get<S: 'static>(&self, id: Id) -> Option<&S> {
+        self.slots.get(&id)?.value.downcast_ref()
+    }
+
+    /// Drops the states the last pass did not visit.
+    pub(crate) fn sweep(&mut self) {
+        let pass = self.pass;
+        self.slots.retain(|_, slot| slot.pass == pass);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.slots.len()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn states_survive_visits_and_go_when_unvisited() {
+        let mut store = Store::default();
+        let (a, b) = (Id::ROOT.child(0), Id::ROOT.child(1));
+        store.begin_pass();
+        *store.visit::<u32>(a) = 5;
+        *store.visit::<u32>(b) = 6;
+        store.sweep();
+        store.begin_pass();
+        assert_eq!(*store.visit::<u32>(a), 5);
+        store.sweep();
+        assert_eq!(store.get::<u32>(a), Some(&5));
+        assert_eq!(store.get::<u32>(b), None);
+        assert_eq!(store.len(), 1);
+    }
+
+    #[test]
+    fn another_type_starts_fresh() {
+        let mut store = Store::default();
+        let id = Id::ROOT;
+        store.begin_pass();
+        *store.visit::<u32>(id) = 5;
+        assert_eq!(store.visit::<String>(id).as_str(), "");
+        assert_eq!(store.get::<u32>(id), None);
+        assert_eq!(*store.visit::<u32>(id), 0);
+    }
+}

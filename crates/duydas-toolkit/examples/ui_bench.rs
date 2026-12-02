@@ -1,0 +1,180 @@
+//! Times the toolkit headless on a chat-like screen: 200 messages in a scrollable beside a
+//! sidebar of buttons, over the system fonts. Each frame builds the view, lays it out, records
+//! the scene and renders it on the CPU; presenting is not timed.
+//!
+//! cargo run --release -p duydas-toolkit --example ui_bench
+
+#![allow(clippy::print_stdout, reason = "a benchmark reports on stdout")]
+
+use std::time::{Duration, Instant};
+
+use duydas_render::{Canvas, Renderer, Scene};
+use duydas_sys::window;
+use duydas_toolkit::widgets::{button, column, container, row, scrollable, text, vertical_rule};
+use duydas_toolkit::{App, AppCx, Element, Fonts, Length, Theme, UserInterface};
+
+const SAMPLES: [&str; 4] = [
+    "Yarın İstanbul'daki toplantıya ılık bir çay ve şişli bir dosyayla geliyorum; sunum hazır, \
+     yalnızca son grafiği güncellemem gerekiyor.",
+    "明日の会議は十時からです。資料は共有フォルダに置いておきますので、事前に目を通してください。",
+    "Pushed the fix: the scroll offset now snaps to whole pixels once, so drawing and hit \
+     testing agree at every scale.",
+    "Iğdır'dan Ünye'ye: ÇĞİÖŞÜ çğıöşü — 東京 → İzmir, ok?",
+];
+const MESSAGES: usize = 200;
+const ROUNDS: usize = 60;
+
+/// Every message is distinct, as in a real history: no paragraph is shared with another.
+struct Chat {
+    messages: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+struct Pick;
+
+impl App for Chat {
+    type Message = Pick;
+
+    fn update(&mut self, _: Pick, _: &mut AppCx<'_, Pick>) {}
+
+    fn view(&self) -> Element<'_, Pick> {
+        let theme = Theme::DARK;
+        let sidebar = column((0..8).map(|i| {
+            button(text(SAMPLES[i % 4].split(' ').next().unwrap_or_default()))
+                .width(Length::Fill)
+                .on_press(Pick)
+                .into()
+        }))
+        .spacing(4.0)
+        .padding(16.0)
+        .width(240.0);
+        let history = scrollable(
+            column((0..self.messages.len()).map(|i| {
+                container(text(self.messages[i].as_str()))
+                    .padding(8.0)
+                    .width(Length::Fill)
+                    .background(theme.surface)
+                    .into()
+            }))
+            .spacing(4.0)
+            .padding(16.0)
+            .width(Length::Fill),
+        );
+        row([sidebar.into(), vertical_rule().into(), history.into()]).into()
+    }
+}
+
+fn chat() -> Chat {
+    Chat {
+        messages: (0..MESSAGES)
+            .map(|i| format!("{i}: {}", SAMPLES[i % SAMPLES.len()]))
+            .collect(),
+    }
+}
+
+struct Bench {
+    ui: UserInterface<Chat>,
+    renderer: Renderer,
+    canvas: Canvas,
+    scene: Scene,
+}
+
+impl Bench {
+    fn frame(&mut self) -> Duration {
+        let start = Instant::now();
+        self.ui.draw(&mut self.scene);
+        self.renderer
+            .render(&mut self.scene, &mut self.canvas, Theme::DARK.background);
+        start.elapsed()
+    }
+}
+
+fn stats(label: &str, mut samples: Vec<Duration>) {
+    samples.sort();
+    let at = |q: f64| samples[((samples.len() - 1) as f64 * q).round() as usize];
+    println!(
+        "  {label:<34} p50 {:>9.1?}  p95 {:>9.1?}  max {:>9.1?}",
+        at(0.5),
+        at(0.95),
+        at(1.0)
+    );
+}
+
+fn run(fonts: &Fonts, scale: f32) {
+    let (w, h) = ((1100.0 * scale) as u32, (720.0 * scale) as u32);
+    let Some(canvas) = Canvas::new(w, h, Theme::DARK.background) else {
+        println!("no canvas at {w}x{h}");
+        return;
+    };
+    let mut b = Bench {
+        ui: UserInterface::new(chat(), fonts.clone(), (w, h), scale),
+        renderer: Renderer::new(),
+        canvas,
+        scene: Scene::new(),
+    };
+    println!("{scale}x ({w}x{h}), {MESSAGES} messages:");
+    let first = b.frame();
+    println!("  {:<34} {first:>9.1?}", "first frame (cold caches)");
+
+    let idle: Vec<Duration> = (0..ROUNDS).map(|_| b.frame()).collect();
+    stats("unchanged frame", idle);
+
+    let mut hover = Vec::new();
+    for i in 0..ROUNDS * 10 {
+        let y = (40 + (i % 8) * 20) as i32;
+        let start = Instant::now();
+        b.ui.event(window::Event::PointerMoved {
+            x: (60.0 * scale) as i32,
+            y: (y as f32 * scale) as i32,
+        });
+        hover.push(start.elapsed());
+    }
+    stats("pointer move (no frame)", hover);
+
+    let mut scroll = Vec::new();
+    let x = (600.0 * scale) as i32;
+    let y = (300.0 * scale) as i32;
+    for _ in 0..ROUNDS {
+        let start = Instant::now();
+        b.ui.event(window::Event::Wheel {
+            dx: 0.0,
+            dy: -0.5,
+            x,
+            y,
+        });
+        scroll.push(start.elapsed() + b.frame());
+    }
+    stats("wheel event + frame", scroll);
+
+    let mut resize = Vec::new();
+    for i in 0..ROUNDS / 3 {
+        // A drag: every frame at a new width, so every paragraph wraps again.
+        let width = w - ((i + 1) as f32 * 8.0 * scale) as u32;
+        b.ui.event(window::Event::Resized { width, height: h });
+        let Some(canvas) = Canvas::new(width, h, Theme::DARK.background) else {
+            return;
+        };
+        b.canvas = canvas;
+        b.renderer.invalidate();
+        resize.push(b.frame());
+    }
+    stats("resize (relayout + full repaint)", resize);
+    let s = b.ui.stats();
+    println!(
+        "  views built {}, paragraphs shaped {}, laid out {}, cache hits {}",
+        s.views, s.text.shaped, s.text.laid_out, s.text.hits
+    );
+}
+
+fn main() {
+    let fonts = match Fonts::system() {
+        Ok(fonts) => fonts,
+        Err(error) => {
+            println!("skipped: {error}");
+            return;
+        }
+    };
+    for scale in [1.0, 2.0] {
+        run(&fonts, scale);
+    }
+}

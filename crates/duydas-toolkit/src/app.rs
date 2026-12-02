@@ -1,0 +1,430 @@
+//! The app trait, messages from other threads, and the window loop.
+
+use std::collections::VecDeque;
+use std::fmt;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use duydas_render::{Canvas, Renderer, Scene};
+use duydas_sys::window::{self, Context, Cursor, Frame, Handler, Proxy, WindowOptions};
+
+use crate::text::{Fonts, FontsError};
+use crate::theme::Theme;
+use crate::ui::UserInterface;
+use crate::widget::Element;
+
+/// An application in the Elm style: state, a view of it, and an update for each message.
+pub trait App {
+    /// What widgets and other threads send to the update.
+    type Message: Clone + Send + 'static;
+
+    /// Changes the state in response to a message.
+    fn update(&mut self, message: Self::Message, cx: &mut AppCx<'_, Self::Message>);
+
+    /// The interface for the current state. It may borrow from the app: it is dropped before the
+    /// next update.
+    fn view(&self) -> Element<'_, Self::Message>;
+
+    /// The colors to draw with.
+    fn theme(&self) -> Theme {
+        Theme::DARK
+    }
+}
+
+/// What an update can ask of the toolkit.
+#[derive(Debug)]
+pub struct AppCx<'a, M> {
+    pub(crate) sender: &'a Sender<M>,
+    pub(crate) exit: &'a mut bool,
+    pub(crate) title: &'a mut Option<String>,
+    pub(crate) language: &'a mut Option<String>,
+}
+
+impl<M> AppCx<'_, M> {
+    /// A handle other threads can send messages through.
+    pub fn sender(&self) -> Sender<M> {
+        self.sender.clone()
+    }
+
+    /// Closes the window once the update returns.
+    pub fn exit(&mut self) {
+        *self.exit = true;
+    }
+
+    /// Sets the window title.
+    pub fn set_title(&mut self, title: impl Into<String>) {
+        *self.title = Some(title.into());
+    }
+
+    /// Sets the language text is shaped for, as a BCP 47 tag such as `ja-JP`: call it when the
+    /// interface language changes, so fonts' language-specific forms follow.
+    pub fn set_language(&mut self, tag: impl Into<String>) {
+        *self.language = Some(tag.into());
+    }
+}
+
+/// Sends messages to the app from any thread. Messages are queued, then the event loop wakes
+/// and runs the update for them in order.
+pub struct Sender<M> {
+    inner: Arc<Mutex<Queue<M>>>,
+}
+
+/// Wakes the event loop; false once its window is gone.
+type Waker = Arc<dyn Fn() -> bool + Send + Sync>;
+
+struct Queue<M> {
+    messages: VecDeque<M>,
+    waker: Option<Waker>,
+    /// The loop has been told about the queued messages and has not drained them yet. Senders
+    /// post no wake while it is set: the loop wakes itself for the rest after a frame, so a
+    /// producer that never stops cannot keep a wake in the window's queue, ahead of input and
+    /// painting, all the time.
+    notified: bool,
+    /// The loop has ended.
+    closed: bool,
+}
+
+impl<M> Clone for Sender<M> {
+    fn clone(&self) -> Self {
+        Self {
+            inner: Arc::clone(&self.inner),
+        }
+    }
+}
+
+impl<M> fmt::Debug for Sender<M> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Sender")
+            .field("queued", &self.lock().messages.len())
+            .finish()
+    }
+}
+
+impl<M> Sender<M> {
+    pub(crate) fn new() -> Self {
+        Self {
+            inner: Arc::new(Mutex::new(Queue {
+                messages: VecDeque::new(),
+                waker: None,
+                notified: false,
+                closed: false,
+            })),
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Queue<M>> {
+        // A panic while holding the lock leaves a valid queue behind.
+        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Queues a message and wakes the event loop. Returns false once the loop has ended; the
+    /// message is dropped then.
+    pub fn send(&self, message: M) -> bool {
+        let waker = {
+            let mut queue = self.lock();
+            if queue.closed {
+                return false;
+            }
+            queue.messages.push_back(message);
+            if std::mem::replace(&mut queue.notified, true) {
+                return true;
+            }
+            queue.waker.clone()
+        };
+        // Queue first, then wake: a wake that finds the queue empty is harmless, a message
+        // without a wake would wait for the next event.
+        if let Some(wake) = waker
+            && !wake()
+        {
+            // Not posted: let the next send try again.
+            self.lock().notified = false;
+        }
+        true
+    }
+
+    /// Lets the sender wake the loop. Returns whether messages already wait, for the loop to
+    /// wake itself.
+    pub(crate) fn set_proxy(&self, proxy: Proxy) -> bool {
+        self.set_waker(Arc::new(move || proxy.wake()))
+    }
+
+    pub(crate) fn set_waker(&self, waker: Waker) -> bool {
+        let mut queue = self.lock();
+        queue.waker = Some(waker);
+        !queue.messages.is_empty()
+    }
+
+    /// The loop has ended: later sends fail.
+    pub(crate) fn close(&self) {
+        let mut queue = self.lock();
+        queue.closed = true;
+        queue.waker = None;
+        queue.messages.clear();
+    }
+
+    /// Up to `limit` messages, oldest first, and whether more wait. Senders stay quiet until
+    /// [`settle`](Self::settle): messages the updates send go into this batch's backlog.
+    pub(crate) fn take(&self, limit: usize) -> (Vec<M>, bool) {
+        let mut queue = self.lock();
+        let n = queue.messages.len().min(limit);
+        let messages = queue.messages.drain(..n).collect();
+        (messages, !queue.messages.is_empty())
+    }
+
+    /// Whether messages wait with no wake on its way, because posting one failed. If so, marks
+    /// the loop notified, as a wake would, so senders stay quiet while it takes them itself.
+    pub(crate) fn claim_stranded(&self) -> bool {
+        let mut queue = self.lock();
+        let stranded = !queue.notified && !queue.messages.is_empty();
+        queue.notified |= stranded;
+        stranded
+    }
+
+    /// After a batch and its frame: true when messages wait, for the loop to wake itself;
+    /// otherwise the next send wakes it. Done under the lock, so no send falls between.
+    pub(crate) fn settle(&self) -> bool {
+        let mut queue = self.lock();
+        let more = !queue.messages.is_empty();
+        queue.notified = more;
+        more
+    }
+}
+
+/// How the window starts.
+#[derive(Debug, Clone)]
+pub struct Settings {
+    /// The title.
+    pub title: String,
+    /// The client size in logical pixels.
+    pub size: (u32, u32),
+    /// The smallest client size, in logical pixels.
+    pub min_size: Option<(u32, u32)>,
+    /// The fonts; the system's UI fonts when none.
+    pub fonts: Option<Fonts>,
+    /// The BCP 47 language of the text, for fonts' language-specific forms.
+    pub language: Option<String>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            title: String::new(),
+            size: (1100, 720),
+            min_size: Some((640, 480)),
+            fonts: None,
+            language: None,
+        }
+    }
+}
+
+/// Why the app could not run.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum Error {
+    /// The window could not be created or run.
+    Window(window::Error),
+    /// The fonts could not be loaded.
+    Fonts(FontsError),
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Window(error) => write!(f, "window: {error}"),
+            Self::Fonts(error) => write!(f, "fonts: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+/// Messages handled per wake before the window gets a frame in: a flood from another thread
+/// cannot starve input and drawing.
+const BATCH: usize = 256;
+
+/// Opens a window and runs the app until it exits; returns the app.
+///
+/// The loop does nothing between events: no timers and no frames unless something changed.
+/// Frames present only the pixels that changed, plus whatever the system exposed.
+///
+/// # Errors
+/// When the fonts cannot be loaded or the window cannot be created.
+pub fn run<A: App + 'static>(settings: Settings, app: A) -> Result<A, Error> {
+    let fonts = match settings.fonts {
+        Some(fonts) => fonts,
+        None => Fonts::system().map_err(Error::Fonts)?,
+    };
+    let dark = app.theme().dark;
+    let mut ui = UserInterface::new(app, fonts, (0, 0), 1.0);
+    if let Some(language) = &settings.language {
+        ui.set_language(language);
+    }
+    let runner = Runner {
+        ui,
+        renderer: Renderer::new(),
+        canvas: None,
+        scene: Scene::new(),
+        shown: false,
+        cursor: Cursor::Default,
+        ime_allowed: false,
+        pending_wake: false,
+        proxied: false,
+        exiting: false,
+    };
+    let options = WindowOptions {
+        title: settings.title,
+        size: settings.size,
+        min_size: settings.min_size,
+        visible: false,
+        dark_title_bar: dark,
+    };
+    let sender = runner.ui.sender();
+    let result = window::run(options, runner);
+    sender.close();
+    Ok(result.map_err(Error::Window)?.ui.into_app())
+}
+
+struct Runner<A: App> {
+    ui: UserInterface<A>,
+    renderer: Renderer,
+    canvas: Option<Canvas>,
+    scene: Scene,
+    shown: bool,
+    cursor: Cursor,
+    ime_allowed: bool,
+    /// A batch of messages ran: once its frame is up, settle the queue and wake again if more
+    /// wait.
+    pending_wake: bool,
+    /// The sender has the loop's proxy.
+    proxied: bool,
+    /// The window is closing: no more updates run.
+    exiting: bool,
+}
+
+impl<A: App> Runner<A> {
+    fn redraw(&mut self, cx: &mut Context, exposed: Option<window::Rect>) {
+        let Some(canvas) = self.canvas.as_mut() else {
+            // No surface at this size (zero, or past the renderer's limit): show the window
+            // anyway, and keep handling messages without frames between batches.
+            if !self.shown {
+                self.shown = true;
+                cx.set_visible(true);
+            }
+            self.wake_if_more(cx);
+            return;
+        };
+        self.ui.draw(&mut self.scene);
+        let background = self.ui.background();
+        self.renderer.render(&mut self.scene, canvas, background);
+        if !self.shown {
+            // Hidden frames expose the whole window, so this first frame goes up in full.
+            self.shown = true;
+            cx.set_visible(true);
+        }
+        let damage: Vec<window::Rect> = self
+            .renderer
+            .damage()
+            .iter()
+            .map(|r| window::Rect {
+                x: r.x0,
+                y: r.y0,
+                width: r.width(),
+                height: r.height(),
+            })
+            .chain(exposed)
+            .collect();
+        let presented = Frame::new(canvas.pixels(), canvas.width(), canvas.height())
+            .is_some_and(|frame| cx.present(frame, &damage).is_ok());
+        if !presented {
+            // The screen missed this frame: the next one goes up in full.
+            self.renderer.invalidate();
+        }
+        self.wake_if_more(cx);
+    }
+
+    /// After a batch's frame: wake for the next batch if messages wait. When the wake cannot
+    /// be posted (the window's queue is full), the next batch runs now instead, and its frame,
+    /// which needs no posted message, brings the next try.
+    fn wake_if_more(&mut self, cx: &mut Context) {
+        if std::mem::take(&mut self.pending_wake)
+            && !self.exiting
+            && self.ui.settle_messages()
+            && !cx.proxy().wake()
+        {
+            self.run_batch();
+        }
+    }
+
+    fn run_batch(&mut self) {
+        if self.exiting {
+            return;
+        }
+        self.ui.process_messages(BATCH);
+        // Senders stay quiet until the frame is up: the loop wakes itself then if more wait,
+        // so input and painting get their turn between batches.
+        self.pending_wake = true;
+    }
+
+    /// Passes what the interface wants on to the window.
+    fn apply(&mut self, cx: &mut Context) {
+        if self.ui.take_exit() {
+            self.exiting = true;
+        }
+        if self.exiting {
+            cx.exit();
+            return;
+        }
+        // A sender's wake failed to post: the loop takes the messages itself, one batch a frame
+        // as with wakes.
+        if !self.pending_wake && self.ui.claim_stranded_messages() {
+            self.run_batch();
+            if self.ui.take_exit() {
+                self.exiting = true;
+                cx.exit();
+                return;
+            }
+        }
+        if self.ui.take_redraw() || self.pending_wake {
+            cx.request_redraw();
+        }
+        let cursor = self.ui.cursor();
+        if cursor != self.cursor {
+            self.cursor = cursor;
+            cx.set_cursor(cursor);
+        }
+        let ime = self.ui.ime_allowed();
+        if ime != self.ime_allowed {
+            self.ime_allowed = ime;
+            cx.set_ime_allowed(ime);
+        }
+        if let Some(title) = self.ui.take_title() {
+            cx.set_title(&title);
+        }
+    }
+}
+
+impl<A: App> Handler for Runner<A> {
+    fn event(&mut self, cx: &mut Context, event: window::Event) {
+        if !self.proxied {
+            self.proxied = true;
+            if self.ui.sender().set_proxy(cx.proxy()) {
+                cx.proxy().wake();
+            }
+        }
+        match event {
+            window::Event::RedrawRequested { exposed } => self.redraw(cx, exposed),
+            window::Event::CloseRequested => {
+                self.exiting = true;
+                cx.exit();
+                return;
+            }
+            window::Event::Resized { width, height } => {
+                self.ui.event(event);
+                let background = self.ui.background();
+                self.canvas = Canvas::new(width, height, background);
+            }
+            window::Event::Wake => self.run_batch(),
+            other => self.ui.event(other),
+        }
+        self.apply(cx);
+    }
+}

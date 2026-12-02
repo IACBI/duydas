@@ -1,0 +1,1588 @@
+//! Toolkit tests, headless, on the box font: at 16 px a narrow character is 8 px wide, a wide
+//! one 16 px and a space 4 px; lines are 1.5 em (24 px) tall.
+
+use duydas_render::{Canvas, Renderer, Scene};
+use duydas_sys::window::{self, Key, KeyEvent, Modifiers, PointerButton};
+use duydas_text::font::Font;
+use duydas_text::testing::boxes;
+
+use crate::widgets::{
+    ContainerStyle, Space, button, column, container, row, scrollable, text, vertical_rule,
+};
+use crate::*;
+
+#[derive(Debug, Clone, PartialEq)]
+enum Msg {
+    Press(u32),
+    Ime(u32, String),
+    Add,
+}
+
+struct Harness<S> {
+    state: S,
+    view: for<'a> fn(&'a S) -> Element<'a, Msg>,
+    update: fn(&mut S, &Msg),
+    log: Vec<Msg>,
+}
+
+impl<S> App for Harness<S> {
+    type Message = Msg;
+
+    fn update(&mut self, message: Msg, _cx: &mut AppCx<'_, Msg>) {
+        (self.update)(&mut self.state, &message);
+        self.log.push(message);
+    }
+
+    fn view(&self) -> Element<'_, Msg> {
+        (self.view)(&self.state)
+    }
+}
+
+fn fonts() -> Fonts {
+    let font = Font::from_data(boxes(), 0).expect("the box font parses");
+    Fonts::new(vec![font], Vec::new())
+}
+
+fn ui<S>(state: S, view: for<'a> fn(&'a S) -> Element<'a, Msg>) -> UserInterface<Harness<S>> {
+    ui_with(state, view, |_, _| {}, (400, 300), 1.0)
+}
+
+fn ui_with<S>(
+    state: S,
+    view: for<'a> fn(&'a S) -> Element<'a, Msg>,
+    update: fn(&mut S, &Msg),
+    size: (u32, u32),
+    scale: f32,
+) -> UserInterface<Harness<S>> {
+    let app = Harness {
+        state,
+        view,
+        update,
+        log: Vec::new(),
+    };
+    UserInterface::new(app, fonts(), size, scale)
+}
+
+fn log<S>(ui: &UserInterface<Harness<S>>) -> &[Msg] {
+    &ui.app().log
+}
+
+fn move_to<A: App>(ui: &mut UserInterface<A>, x: i32, y: i32) {
+    ui.event(window::Event::PointerMoved { x, y });
+}
+
+fn button_event<A: App>(ui: &mut UserInterface<A>, pressed: bool, x: i32, y: i32) {
+    ui.event(window::Event::PointerButton {
+        button: PointerButton::Left,
+        pressed,
+        x,
+        y,
+    });
+}
+
+fn click<A: App>(ui: &mut UserInterface<A>, x: i32, y: i32) {
+    move_to(ui, x, y);
+    button_event(ui, true, x, y);
+    button_event(ui, false, x, y);
+}
+
+fn key<A: App>(ui: &mut UserInterface<A>, key: Key, shift: bool) {
+    for pressed in [true, false] {
+        ui.event(window::Event::Key(KeyEvent {
+            key,
+            scancode: 0,
+            pressed,
+            repeat: false,
+            modifiers: Modifiers {
+                shift,
+                ..Modifiers::default()
+            },
+        }));
+    }
+}
+
+fn wheel<A: App>(ui: &mut UserInterface<A>, x: i32, y: i32, notches: f32) {
+    ui.event(window::Event::Wheel {
+        dx: 0.0,
+        dy: notches,
+        x,
+        y,
+    });
+}
+
+fn label(content: &str) -> Element<'_, Msg> {
+    text(content).size(16.0).into()
+}
+
+// Layout.
+
+#[test]
+fn rows_lay_out_fixed_and_shrinking_children_then_share_the_rest() {
+    let mut ui = ui((), |_| {
+        row([
+            Space::new(50.0, 10.0).into(),
+            label("abcd"),
+            Space::new(Length::Fill, 10.0).into(),
+            Space::new(Length::FillPortion(2), 10.0).into(),
+        ])
+        .spacing(10.0)
+        .width(Length::Fill)
+        .into()
+    });
+    let root = ui.layout_tree();
+    let xs: Vec<(f32, f32)> = root
+        .children()
+        .iter()
+        .map(|n| (n.bounds().x, n.bounds().width))
+        .collect();
+    // 400 - 3 gaps - 50 - 32 = 288, shared 1:2.
+    assert_eq!(
+        xs,
+        [(0.0, 50.0), (60.0, 32.0), (102.0, 96.0), (208.0, 192.0)]
+    );
+    assert_eq!(root.size(), Size::new(400.0, 24.0));
+}
+
+#[test]
+fn text_beside_a_button_wraps_at_the_width_it_really_gets() {
+    // 30 narrow characters (240 px) beside a button: the text must not be measured against the
+    // whole row and then squeezed.
+    let mut ui = ui((), |_| {
+        row([
+            text("aaaa aaaa aaaa aaaa aaaa aaaa")
+                .size(16.0)
+                .width(Length::Fill)
+                .into(),
+            button(label("Send")).on_press(Msg::Add).into(),
+        ])
+        .spacing(8.0)
+        .width(220.0)
+        .into()
+    });
+    let root = ui.layout_tree();
+    let (paragraph, button) = (&root.children()[0], &root.children()[1]);
+    // The button: "Send" (32 px) plus 16 px padding each side.
+    assert_eq!(button.size(), Size::new(64.0, 40.0));
+    assert_eq!(button.bounds().x, 220.0 - 64.0);
+    let width = 220.0 - 64.0 - 8.0;
+    assert_eq!(paragraph.size().width, width);
+    let laid = paragraph.text().expect("a paragraph");
+    assert_eq!(laid.width(), Some(width));
+    // 148 px holds three words (36 + 4 + 36 + 4 + 36 = 116) a line: two lines.
+    assert_eq!(laid.layout().lines().len(), 2);
+    assert_eq!(paragraph.size().height, 48.0);
+    assert!(laid.layout().lines().iter().all(|l| l.width <= width));
+}
+
+#[test]
+fn filling_under_an_unbounded_limit_shrinks_and_filling_across_stretches() {
+    let mut ui = ui((), |_| {
+        scrollable(
+            column([
+                Space::new(Length::Fill, Length::Fill).into(),
+                row([label("ab"), vertical_rule().into()]).into(),
+            ])
+            .width(Length::Fill),
+        )
+        .into()
+    });
+    let root = ui.layout_tree();
+    let content = &root.children()[0];
+    let filler = &content.children()[0];
+    // Fill height inside a scrollable has nothing to fill: it shrinks to nothing.
+    assert_eq!(filler.size(), Size::new(400.0, 0.0));
+    let rule = &content.children()[1].children()[1];
+    assert_eq!(
+        rule.size(),
+        Size::new(1.0, 24.0),
+        "the rule stretches to the row"
+    );
+}
+
+#[test]
+fn aligned_text_lands_inside_its_shrunk_box() {
+    let mut ui = ui((), |_| {
+        container(text("ab").size(16.0).align(Align::Right))
+            .width(Length::Fill)
+            .into()
+    });
+    let root = ui.layout_tree();
+    let paragraph = &root.children()[0];
+    assert_eq!(paragraph.size().width, 16.0);
+    let laid = paragraph.text().expect("a paragraph");
+    // Laid out again at its own width: right alignment puts the glyphs at its left edge, not
+    // 384 px away at the edge of the room it was offered.
+    assert_eq!(laid.layout().glyphs()[0].x, 0.0);
+}
+
+#[test]
+fn containers_pad_align_and_cap_their_width() {
+    let mut ui = ui((), |_| {
+        container(label("ab"))
+            .padding(10.0)
+            .width(Length::Fill)
+            .max_width(200.0)
+            .align_x(Alignment::Center)
+            .into()
+    });
+    let root = ui.layout_tree();
+    assert_eq!(root.size(), Size::new(200.0, 44.0));
+    assert_eq!(
+        root.children()[0].bounds(),
+        Rect::new(10.0 + 82.0, 10.0, 16.0, 24.0)
+    );
+}
+
+// Identity and state.
+
+#[derive(Default)]
+struct Rows {
+    banner: bool,
+    keyed: bool,
+}
+
+fn rows_view(state: &Rows) -> Element<'_, Msg> {
+    let mut children: Vec<Element<'_, Msg>> = Vec::new();
+    if state.banner {
+        children.push(label("banner"));
+    }
+    let list = scrollable(column(
+        (0..40).map(|i| label(if i % 2 == 0 { "even" } else { "odd" })),
+    ))
+    .height(100.0);
+    let list: Element<'_, Msg> = list.into();
+    children.push(if state.keyed {
+        list.key("history")
+    } else {
+        list
+    });
+    column(children).width(Length::Fill).into()
+}
+
+fn scroll_offset<S>(ui: &mut UserInterface<Harness<S>>) -> i32 {
+    let root = ui.layout_tree();
+    let list = root.children().last().expect("the list");
+    list.scroll
+}
+
+#[test]
+fn keyed_widgets_keep_their_state_when_siblings_arrive() {
+    for keyed in [true, false] {
+        let mut ui = ui_with(
+            Rows {
+                banner: false,
+                keyed,
+            },
+            rows_view,
+            |state, _| state.banner = true,
+            (400, 300),
+            1.0,
+        );
+        ui.layout_tree();
+        wheel(&mut ui, 50, 50, -2.0);
+        assert_eq!(scroll_offset(&mut ui), 96);
+        ui.update(Msg::Add);
+        let offset = scroll_offset(&mut ui);
+        if keyed {
+            assert_eq!(offset, 96, "a keyed list keeps its offset");
+        } else {
+            assert_eq!(offset, 0, "an unkeyed list's id moved with its index");
+        }
+    }
+}
+
+// Buttons, capture and messages.
+
+fn two_buttons(_: &()) -> Element<'_, Msg> {
+    row([
+        button(label("one")).on_press(Msg::Press(1)).into(),
+        button(label("two")).on_press(Msg::Press(2)).into(),
+        button(label("off")).into(),
+    ])
+    .spacing(10.0)
+    .into()
+}
+
+#[test]
+fn a_click_is_a_press_and_a_release_on_the_button() {
+    let mut ui = ui((), two_buttons);
+    ui.layout_tree();
+    // Buttons are 56 x 40 ("one" is 24 px plus 32 of padding), 10 apart.
+    click(&mut ui, 20, 20);
+    assert_eq!(log(&ui), [Msg::Press(1)]);
+    // While pressed, the button remembers the pointer is over it across passes: moving
+    // within it changes nothing.
+    move_to(&mut ui, 20, 20);
+    button_event(&mut ui, true, 20, 20);
+    ui.take_redraw();
+    move_to(&mut ui, 22, 21);
+    assert!(!ui.take_redraw());
+    button_event(&mut ui, false, 22, 21);
+    assert_eq!(log(&ui), [Msg::Press(1), Msg::Press(1)]);
+    let log_len = 2;
+    // Pressed on one, released on two: nothing, and two never saw a press.
+    move_to(&mut ui, 20, 20);
+    button_event(&mut ui, true, 20, 20);
+    move_to(&mut ui, 80, 20);
+    button_event(&mut ui, false, 80, 20);
+    assert_eq!(log(&ui).len(), log_len);
+    // Pressed, then the system took the pointer: no click, and nothing stays captured.
+    button_event(&mut ui, true, 20, 20);
+    ui.event(window::Event::PointerCaptureLost);
+    button_event(&mut ui, false, 20, 20);
+    assert_eq!(log(&ui).len(), log_len);
+    // A disabled button does nothing.
+    click(&mut ui, 150, 20);
+    assert_eq!(log(&ui).len(), log_len);
+}
+
+#[test]
+fn losing_window_focus_cancels_a_press() {
+    let mut ui = ui((), two_buttons);
+    ui.layout_tree();
+    move_to(&mut ui, 20, 20);
+    button_event(&mut ui, true, 20, 20);
+    ui.event(window::Event::Focused(false));
+    button_event(&mut ui, false, 20, 20);
+    assert_eq!(log(&ui), []);
+}
+
+#[test]
+fn tab_moves_focus_in_order_and_keys_activate() {
+    let mut ui = ui((), two_buttons);
+    ui.layout_tree();
+    key(&mut ui, Key::Tab, false);
+    let first = ui.focused();
+    key(&mut ui, Key::Enter, false);
+    assert_eq!(log(&ui), [Msg::Press(1)]);
+    key(&mut ui, Key::Tab, false);
+    key(&mut ui, Key::Space, false);
+    assert_eq!(log(&ui), [Msg::Press(1), Msg::Press(2)]);
+    // The disabled button is skipped: Tab wraps to the first.
+    key(&mut ui, Key::Tab, false);
+    assert_eq!(ui.focused(), first);
+    key(&mut ui, Key::Tab, true);
+    assert_ne!(ui.focused(), first);
+    // A key the input method consumed is not Tab.
+    let focused = ui.focused();
+    key(&mut ui, Key::ImeProcess, false);
+    assert_eq!(ui.focused(), focused);
+}
+
+#[test]
+fn clicks_focus_without_a_ring_and_tab_focus_shows_one() {
+    let mut ui = ui((), two_buttons);
+    ui.layout_tree();
+    click(&mut ui, 20, 20);
+    assert!(ui.focused().is_some());
+    assert!(!ui.core_focus_visible());
+    key(&mut ui, Key::Tab, false);
+    assert!(ui.core_focus_visible());
+    // A click on nothing focusable clears focus.
+    click(&mut ui, 300, 200);
+    assert_eq!(ui.focused(), None);
+}
+
+// Hover and idling.
+
+#[test]
+fn pointer_moves_update_hover_without_building_the_view() {
+    let mut ui = ui((), two_buttons);
+    let mut scene = Scene::new();
+    ui.draw(&mut scene);
+    assert!(!ui.take_redraw(), "nothing changed since the frame");
+    let views = ui.stats().views;
+    move_to(&mut ui, 20, 20);
+    assert!(ui.hovered().is_some());
+    assert!(ui.take_redraw(), "hovering a button changes its look");
+    assert_eq!(ui.cursor(), window::Cursor::Pointer);
+    move_to(&mut ui, 25, 22);
+    assert!(
+        !ui.take_redraw(),
+        "moving within the button changes nothing"
+    );
+    move_to(&mut ui, 300, 200);
+    assert!(ui.take_redraw());
+    assert_eq!(ui.cursor(), window::Cursor::Default);
+    move_to(&mut ui, 310, 210);
+    assert!(
+        !ui.take_redraw(),
+        "an idle pointer over nothing costs no frame"
+    );
+    assert_eq!(ui.stats().views, views);
+}
+
+#[test]
+fn widgets_that_leave_the_view_lose_focus_and_capture() {
+    let mut ui = ui_with(
+        true,
+        |shown| {
+            if *shown {
+                two_buttons(&())
+            } else {
+                label("gone")
+            }
+        },
+        |shown, _| *shown = false,
+        (400, 300),
+        1.0,
+    );
+    ui.layout_tree();
+    key(&mut ui, Key::Tab, false);
+    move_to(&mut ui, 20, 20);
+    button_event(&mut ui, true, 20, 20);
+    ui.update(Msg::Add);
+    ui.layout_tree();
+    assert_eq!(ui.focused(), None);
+    button_event(&mut ui, false, 20, 20);
+    assert_eq!(log(&ui), [Msg::Add], "no click from a button that left");
+}
+
+// Scrolling.
+
+fn nested(_: &()) -> Element<'_, Msg> {
+    let inner = scrollable(column((0..10).map(|_| label("inner")))).height(48.0);
+    let outer = column([inner.into()])
+        .push(column((0..20).map(|_| label("outer"))))
+        .width(Length::Fill);
+    scrollable(outer).height(200.0).into()
+}
+
+#[test]
+fn the_wheel_scrolls_the_innermost_scrollable_then_passes_the_rest_on() {
+    let mut ui = ui((), nested);
+    ui.layout_tree();
+    let offsets = |ui: &mut UserInterface<Harness<()>>| {
+        let root = ui.layout_tree();
+        let inner = &root.children()[0].children()[0];
+        (inner.scroll, root.scroll)
+    };
+    // Over the inner list (10 lines, 240 px, in 48 px): one notch scrolls it 48 px.
+    wheel(&mut ui, 50, 10, -1.0);
+    assert_eq!(offsets(&mut ui), (48, 0));
+    // It can scroll 192 px in all; the rest of 5 notches (240 px) goes to the outer list.
+    wheel(&mut ui, 50, 10, -5.0);
+    assert_eq!(offsets(&mut ui), (192, 96));
+    // Scrolling back toward the start goes to the inner list first again.
+    wheel(&mut ui, 50, 10, 1.0);
+    // The inner list moved up with the outer one: the pointer is now over the outer content.
+    let (inner, outer) = offsets(&mut ui);
+    assert_eq!(inner + outer, 192 + 96 - 48);
+}
+
+#[test]
+fn scroll_offsets_are_whole_physical_pixels_and_scrolling_moves_pixels() {
+    let mut ui = ui_with(
+        (),
+        |_| {
+            scrollable(column(
+                (0..200).map(|i| label(if i % 3 == 0 { "line ab" } else { "line" })),
+            ))
+            .into()
+        },
+        |_, _| {},
+        (300, 200),
+        1.25,
+    );
+    let mut renderer = Renderer::new();
+    let mut canvas = Canvas::new(300, 200, Theme::DARK.background).expect("canvas");
+    let mut scene = Scene::new();
+    let mut frame = |ui: &mut UserInterface<Harness<()>>| {
+        ui.draw(&mut scene);
+        renderer.render(&mut scene, &mut canvas, Theme::DARK.background)
+    };
+    let first = frame(&mut ui);
+    assert!(first.full);
+    let same = frame(&mut ui);
+    assert_eq!(
+        (same.repainted, same.scrolled),
+        (0, 0),
+        "an unchanged frame costs nothing"
+    );
+    // A touchpad's fraction of a notch: 0.3 x 48 = 14.4 logical = 18 physical pixels.
+    wheel(&mut ui, 100, 100, -0.3);
+    let root = ui.layout_tree();
+    assert_eq!(root.scroll, 18);
+    let scrolled = frame(&mut ui);
+    assert!(scrolled.scrolled > 0, "{scrolled:?}");
+    assert!(
+        scrolled.repainted < u64::from(300_u32 * 200) / 2,
+        "{scrolled:?}"
+    );
+}
+
+#[test]
+fn tab_brings_a_focused_widget_into_view() {
+    let mut ui = ui((), |_| {
+        scrollable(
+            column((0..20).map(|i| button(label("go")).on_press(Msg::Press(i)).into()))
+                .spacing(10.0),
+        )
+        .height(100.0)
+        .into()
+    });
+    ui.layout_tree();
+    for _ in 0..5 {
+        key(&mut ui, Key::Tab, false);
+    }
+    let root = ui.layout_tree();
+    // The fifth button spans 200..240 in the content; the 100 px viewport must show it.
+    assert_eq!(root.scroll, 140);
+    key(&mut ui, Key::Enter, false);
+    assert_eq!(log(&ui), [Msg::Press(4)]);
+}
+
+// Input methods.
+
+struct ImeProbe(u32);
+
+impl Widget<Msg> for ImeProbe {
+    fn layout(&self, _cx: &mut LayoutCx<'_>, _limits: &Limits) -> Node {
+        Node::new(Size::new(50.0, 20.0)).interest(Interest {
+            focusable: true,
+            ime: true,
+            ..Interest::default()
+        })
+    }
+
+    fn draw(&self, _cx: &mut DrawCx<'_>, _node: &Node) {}
+
+    fn event(&self, cx: &mut EventCx<'_, Msg>, node: &Node, event: &Event) -> Status {
+        match event {
+            Event::Ime(ime) if cx.is_target(node) => {
+                cx.publish(Msg::Ime(self.0, format!("{ime:?}")));
+                Status::Captured
+            }
+            Event::Key(key) if cx.is_target(node) => {
+                cx.publish(Msg::Ime(self.0, format!("{:?}", key.key)));
+                Status::Captured
+            }
+            _ => Status::Ignored,
+        }
+    }
+}
+
+/// Takes focus and keys like `ImeProbe`, but no text from the input method.
+struct KeyProbe(u32);
+
+impl Widget<Msg> for KeyProbe {
+    fn layout(&self, _cx: &mut LayoutCx<'_>, _limits: &Limits) -> Node {
+        Node::new(Size::new(50.0, 20.0)).interest(Interest {
+            focusable: true,
+            ..Interest::default()
+        })
+    }
+
+    fn draw(&self, _cx: &mut DrawCx<'_>, _node: &Node) {}
+
+    fn event(&self, cx: &mut EventCx<'_, Msg>, node: &Node, event: &Event) -> Status {
+        ImeProbe(self.0).event(cx, node, event)
+    }
+}
+
+#[test]
+fn text_from_the_input_method_skips_a_focused_widget_that_takes_none() {
+    let mut ui = ui_with(
+        false,
+        |plain| {
+            if *plain {
+                Element::new(KeyProbe(1))
+            } else {
+                Element::new(ImeProbe(0))
+            }
+        },
+        |plain, _| *plain = true,
+        (400, 300),
+        1.0,
+    );
+    ui.layout_tree();
+    key(&mut ui, Key::Tab, false);
+    ui.update(Msg::Add);
+    // Still focused, as it is still focusable, but it no longer takes text.
+    ui.event(window::Event::Ime(window::ImeEvent::Commit("x".into())));
+    assert!(ui.focused().is_some());
+    assert!(!ui.ime_allowed());
+    // Only Tab's release reached it, as a key.
+    assert_eq!(log(&ui), [Msg::Ime(0, "Tab".into()), Msg::Add]);
+}
+
+#[test]
+fn a_composition_stays_with_its_owner_when_focus_moves() {
+    let mut ui = ui((), |_| {
+        row([Element::new(ImeProbe(0)), Element::new(ImeProbe(1))]).into()
+    });
+    ui.layout_tree();
+    click(&mut ui, 25, 10);
+    assert!(ui.ime_allowed());
+    // Keys the input method consumed never reach the widget: no shortcut, no Enter.
+    key(&mut ui, Key::ImeProcess, false);
+    assert_eq!(log(&ui), []);
+    ui.event(window::Event::Ime(window::ImeEvent::Start));
+    // The probe takes every key, so Tab moves focus only when the probe passes it on: move it
+    // the way a click would.
+    click(&mut ui, 75, 10);
+    // Disabling the IME on the focus change confirms the composition afterwards.
+    ui.event(window::Event::Ime(window::ImeEvent::Commit("日本".into())));
+    ui.event(window::Event::Ime(window::ImeEvent::End));
+    ui.event(window::Event::Ime(window::ImeEvent::Commit("x".into())));
+    let owners: Vec<u32> = log(&ui)
+        .iter()
+        .map(|m| match m {
+            Msg::Ime(owner, _) => *owner,
+            _ => 99,
+        })
+        .collect();
+    assert_eq!(owners, [0, 0, 0, 1]);
+}
+
+// Messages from other threads, and caches.
+
+#[test]
+fn sent_messages_run_in_order_in_bounded_batches() {
+    let mut ui = ui((), two_buttons);
+    let sender = ui.sender();
+    let thread = std::thread::spawn(move || {
+        for i in 0..5 {
+            assert!(sender.send(Msg::Press(i)));
+        }
+    });
+    thread.join().expect("sending thread");
+    assert!(ui.process_messages(3), "two more wait");
+    assert!(!ui.process_messages(3));
+    let expected: Vec<Msg> = (0..5).map(Msg::Press).collect();
+    assert_eq!(log(&ui), expected);
+    assert!(ui.take_redraw());
+}
+
+#[test]
+fn text_is_shaped_once_while_it_stays_in_view() {
+    let mut ui = ui((), two_buttons);
+    let mut scene = Scene::new();
+    ui.draw(&mut scene);
+    let first = ui.stats().text;
+    ui.draw(&mut scene);
+    ui.event(window::Event::Resized {
+        width: 500,
+        height: 300,
+    });
+    ui.draw(&mut scene);
+    let after = ui.stats().text;
+    assert_eq!(
+        after.shaped, first.shaped,
+        "neither a frame nor a resize reshapes"
+    );
+    assert!(after.hits > first.hits);
+}
+
+// Review regressions.
+
+#[derive(Default)]
+struct Slot {
+    stage: u8,
+}
+
+fn slot_view(slot: &Slot) -> Element<'_, Msg> {
+    let child: Element<'_, Msg> = match slot.stage {
+        0 => button(label("one")).on_press(Msg::Press(1)).into(),
+        1 => Space::new(56.0, 40.0).into(),
+        2 => button(label("two")).on_press(Msg::Press(2)).into(),
+        _ => button(label("off")).into(),
+    };
+    row([child]).into()
+}
+
+#[test]
+fn a_widget_that_takes_a_pressed_buttons_slot_inherits_no_press() {
+    let mut ui = ui_with(
+        Slot::default(),
+        slot_view,
+        |slot, m| {
+            if *m == Msg::Add {
+                slot.stage += 1;
+            }
+        },
+        (400, 300),
+        1.0,
+    );
+    ui.layout_tree();
+    move_to(&mut ui, 20, 20);
+    button_event(&mut ui, true, 20, 20);
+    ui.update(Msg::Add);
+    ui.layout_tree();
+    ui.update(Msg::Add);
+    ui.layout_tree();
+    button_event(&mut ui, false, 20, 20);
+    assert_eq!(log(&ui), [Msg::Add, Msg::Add]);
+}
+
+#[test]
+fn a_button_that_becomes_disabled_loses_focus() {
+    let mut ui = ui_with(
+        Slot { stage: 2 },
+        slot_view,
+        |slot, _| slot.stage = 3,
+        (400, 300),
+        1.0,
+    );
+    ui.layout_tree();
+    key(&mut ui, Key::Tab, false);
+    assert!(ui.focused().is_some());
+    ui.update(Msg::Add);
+    ui.layout_tree();
+    assert_eq!(ui.focused(), None);
+}
+
+#[test]
+fn only_the_button_that_pressed_ends_a_capture() {
+    let mut ui = ui((), two_buttons);
+    ui.layout_tree();
+    move_to(&mut ui, 20, 20);
+    button_event(&mut ui, true, 20, 20);
+    for pressed in [true, false] {
+        ui.event(window::Event::PointerButton {
+            button: PointerButton::Right,
+            pressed,
+            x: 20,
+            y: 20,
+        });
+    }
+    assert_eq!(
+        log(&ui),
+        [],
+        "the right button neither clicks nor ends the press"
+    );
+    button_event(&mut ui, false, 20, 20);
+    assert_eq!(log(&ui), [Msg::Press(1)]);
+}
+
+#[test]
+fn a_composition_whose_owner_left_goes_nowhere() {
+    let mut ui = ui_with(
+        true,
+        |both| {
+            let mut children = Vec::new();
+            if *both {
+                children.push(Element::new(ImeProbe(0)).key(0));
+            }
+            children.push(Element::new(ImeProbe(1)).key(1));
+            row(children).into()
+        },
+        |both, _| *both = false,
+        (400, 300),
+        1.0,
+    );
+    ui.layout_tree();
+    click(&mut ui, 25, 10);
+    ui.event(window::Event::Ime(window::ImeEvent::Start));
+    ui.update(Msg::Add);
+    // The owner is gone; the other probe now sits under the pointer and takes focus.
+    click(&mut ui, 25, 10);
+    ui.event(window::Event::Ime(window::ImeEvent::Commit("日本".into())));
+    ui.event(window::Event::Ime(window::ImeEvent::End));
+    let to_second = log(&ui)
+        .iter()
+        .filter(|m| matches!(m, Msg::Ime(1, _)))
+        .count();
+    assert_eq!(to_second, 0, "{:?}", log(&ui));
+    // The next composition goes to the focused probe.
+    ui.event(window::Event::Ime(window::ImeEvent::Start));
+    assert!(matches!(log(&ui).last(), Some(Msg::Ime(1, _))));
+}
+
+#[test]
+fn tab_sees_widgets_added_since_the_last_frame() {
+    let mut ui = ui_with(
+        false,
+        |shown| {
+            if *shown {
+                two_buttons(&())
+            } else {
+                label("nothing")
+            }
+        },
+        |shown, _| *shown = true,
+        (400, 300),
+        1.0,
+    );
+    ui.draw(&mut Scene::new());
+    ui.update(Msg::Add);
+    key(&mut ui, Key::Tab, false);
+    assert!(ui.focused().is_some());
+}
+
+#[test]
+fn keys_reach_a_focused_widget_inside_a_button() {
+    let mut ui = ui((), |_| {
+        button(Element::new(ImeProbe(7))).on_press(Msg::Add).into()
+    });
+    ui.layout_tree();
+    key(&mut ui, Key::Tab, false);
+    key(&mut ui, Key::Tab, false);
+    key(&mut ui, Key::Enter, false);
+    // The probe takes every key it gets (the second Tab's release included); the button gets
+    // none of them.
+    assert!(
+        log(&ui).contains(&Msg::Ime(7, "Enter".into())),
+        "{:?}",
+        log(&ui)
+    );
+    assert!(!log(&ui).contains(&Msg::Add));
+}
+
+#[test]
+fn alt_space_does_not_press_a_button() {
+    let mut ui = ui((), two_buttons);
+    ui.layout_tree();
+    key(&mut ui, Key::Tab, false);
+    ui.event(window::Event::Key(KeyEvent {
+        key: Key::Space,
+        scancode: 0,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers {
+            alt: true,
+            ..Modifiers::default()
+        },
+    }));
+    assert_eq!(log(&ui), []);
+}
+
+#[test]
+fn hover_and_clicks_agree_on_what_sticks_out_of_its_parent() {
+    let mut ui = ui((), |_| {
+        row([
+            Space::new(50.0, 10.0).into(),
+            container(button(label("x")).on_press(Msg::Add))
+                .padding(Padding {
+                    top: 0.0,
+                    right: 0.0,
+                    bottom: 0.0,
+                    left: -20.0,
+                })
+                .into(),
+        ])
+        .into()
+    });
+    ui.layout_tree();
+    // The button starts at x 30, its container at x 50.
+    move_to(&mut ui, 40, 10);
+    let hovered = ui.hovered().is_some();
+    click(&mut ui, 40, 10);
+    assert_eq!(hovered, !log(&ui).is_empty(), "hover and click disagree");
+}
+
+#[test]
+fn revealing_through_nested_scrollables_shows_the_target() {
+    let mut ui = ui((), |_| {
+        let inner = scrollable(
+            column((0..10).map(|i| button(label("go")).on_press(Msg::Press(i)).into()))
+                .spacing(0.0),
+        )
+        .height(60.0);
+        scrollable(column([inner.into(), Space::new(10.0, 200.0).into()]))
+            .height(100.0)
+            .into()
+    });
+    ui.layout_tree();
+    for _ in 0..5 {
+        key(&mut ui, Key::Tab, false);
+    }
+    // The fifth button spans 160..200 in the inner content: the inner list scrolls by 140, and
+    // the outer one need not move, since the inner viewport is in view.
+    let root = ui.layout_tree();
+    let inner = &root.children()[0].children()[0];
+    assert_eq!((inner.scroll, root.scroll), (140, 0));
+    key(&mut ui, Key::Enter, false);
+    assert_eq!(log(&ui), [Msg::Press(4)]);
+}
+
+#[test]
+fn a_scrollbar_does_not_keep_itself_after_a_widening() {
+    let mut first = ui((), |_| scrollable(label("aa aa")).height(30.0).into());
+    let mut bars = Vec::new();
+    for width in [30, 40] {
+        first.event(window::Event::Resized { width, height: 300 });
+        let root = first.layout_tree();
+        bars.push(root.clip.map(|c| c.width) != Some(root.size().width));
+    }
+    // 36 px of text: at 30 px it wraps to two 24 px lines and overflows, so it takes the bar;
+    // at 40 px it would still wrap beside the bar, but fits on one line without it.
+    assert_eq!(bars, [true, false]);
+    let mut second = ui((), |_| scrollable(label("aa aa aa")).height(30.0).into());
+    let mut bars = Vec::new();
+    for width in [40, 70] {
+        second.event(window::Event::Resized { width, height: 300 });
+        let root = second.layout_tree();
+        bars.push(root.clip.map(|c| c.width) != Some(root.size().width));
+    }
+    // "aa aa aa" is 56 px: at 40 px it overflows and takes the bar; at 70 px it fits without.
+    assert_eq!(bars, [true, false]);
+}
+
+#[test]
+fn filling_across_takes_the_room_offered() {
+    // A rule fills the row's height, so the row takes the window's.
+    let mut ruled = ui((), |_| row([label("ab"), vertical_rule().into()]).into());
+    let root = ruled.layout_tree();
+    assert_eq!(root.size().height, 300.0);
+    assert_eq!(root.children()[1].size(), Size::new(1.0, 300.0));
+    // A filling child keeps its width beside a narrow sibling in a shrinking column.
+    let mut ui = ui((), |_| {
+        column([
+            scrollable(label("ab")).height(30.0).into(),
+            Space::new(10.0, 10.0).into(),
+        ])
+        .into()
+    });
+    let root = ui.layout_tree();
+    assert_eq!(root.children()[0].size().width, 400.0);
+}
+
+#[test]
+fn zero_portions_count_as_one() {
+    let mut ui = ui((), |_| {
+        row([
+            Space::new(Length::FillPortion(0), 10.0).into(),
+            Space::new(Length::Fill, 10.0).into(),
+        ])
+        .width(Length::Fill)
+        .into()
+    });
+    let root = ui.layout_tree();
+    let widths: Vec<f32> = root.children().iter().map(|n| n.size().width).collect();
+    assert_eq!(widths, [200.0, 200.0]);
+}
+
+#[test]
+fn text_metrics_follow_the_scale_even_at_the_same_physical_size() {
+    let mut ui = ui_with(
+        16.0_f32,
+        |size| text("ab").size(*size).into(),
+        |size, _| *size = 8.0,
+        (400, 300),
+        1.0,
+    );
+    assert_eq!(ui.layout_tree().size().width, 16.0);
+    ui.update(Msg::Add);
+    ui.event(window::Event::ScaleFactorChanged { scale: 2.0 });
+    // 8 logical px at 2x is the same 16 physical px, so the shaping is shared, but in logical
+    // pixels the text is half as wide.
+    assert_eq!(ui.layout_tree().size().width, 8.0);
+}
+
+#[test]
+fn bad_wheel_deltas_and_deep_offsets_are_harmless() {
+    let mut ui = ui((), |_| {
+        let deep = |inner: Element<'static, Msg>| -> Element<'static, Msg> {
+            scrollable(column([inner, Space::new(10.0, 3.0e9).into()]))
+                .height(100.0)
+                .into()
+        };
+        deep(deep(deep(Space::new(10.0, 3.0e9).into())))
+    });
+    ui.layout_tree();
+    wheel(&mut ui, 5, 5, -1.0e12);
+    wheel(&mut ui, 5, 5, f32::NAN);
+    wheel(&mut ui, 5, 5, f32::INFINITY);
+    let root = ui.layout_tree();
+    assert!(root.scroll > 0);
+    wheel(&mut ui, 5, 5, 1.0e12);
+    assert_eq!(ui.layout_tree().scroll, 0, "the offset stayed a number");
+}
+
+#[test]
+fn the_end_of_a_scroll_reaches_the_last_physical_row() {
+    // Bottom edges at 100.6 and 100.4 snap to 101 and 100: one row to scroll.
+    let mut past = ui((), |_| {
+        scrollable(Space::new(10.0, 100.6)).height(100.4).into()
+    });
+    past.layout_tree();
+    wheel(&mut past, 5, 5, -1.0);
+    assert_eq!(past.layout_tree().scroll, 1);
+    // At 100.4 and 100.2 both snap to 100: scrolling would only show a blank row.
+    let mut flush = ui((), |_| {
+        scrollable(Space::new(10.0, 100.4)).height(100.2).into()
+    });
+    flush.layout_tree();
+    wheel(&mut flush, 5, 5, -1.0);
+    assert_eq!(flush.layout_tree().scroll, 0);
+}
+
+#[test]
+fn a_press_just_below_the_drawn_thumb_pages() {
+    let mut ui = ui((), |_| {
+        scrollable(Space::new(10.0, 410.0)).height(100.0).into()
+    });
+    ui.layout_tree();
+    // The thumb is 100 * 100 / 410 = 24.39 px tall, drawn over rows 0 to 23.
+    click(&mut ui, 395, 24);
+    // A page is 90% of the viewport.
+    assert_eq!(ui.layout_tree().scroll, 90);
+}
+
+#[test]
+fn a_translucent_box_shows_through_a_scrollable_inside_it() {
+    let mut ui = ui((), |_| {
+        container(scrollable(Space::new(10.0, 1000.0)))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .background(Color::rgba(255, 0, 0, 128))
+            .into()
+    });
+    let mut renderer = Renderer::new();
+    let mut canvas = Canvas::new(400, 300, Theme::DARK.background).expect("canvas");
+    let mut scene = Scene::new();
+    ui.draw(&mut scene);
+    renderer.render(&mut scene, &mut canvas, Theme::DARK.background);
+    let pixel = canvas.pixels()[150 * 400 + 200];
+    let background = canvas.pixels()[0];
+    assert_eq!(pixel, background, "same tint everywhere inside the box");
+    let red_channel = (pixel >> 16) & 0xff;
+    assert!(
+        red_channel > 100,
+        "the tint survived the scroll layer: {pixel:#x}"
+    );
+}
+
+#[test]
+fn text_that_does_not_fit_is_cut_to_its_box() {
+    let mut ui = ui((), |_| row([text("a").size(16.0).width(4.0).into()]).into());
+    let mut renderer = Renderer::new();
+    let mut canvas = Canvas::new(400, 300, Theme::DARK.background).expect("canvas");
+    let mut scene = Scene::new();
+    ui.draw(&mut scene);
+    renderer.render(&mut scene, &mut canvas, Theme::DARK.background);
+    let background = canvas.pixels()[399];
+    // The box glyph covers x 0.8 to 7.2 and its row 10 is inked; the box ends at x 4.
+    assert_ne!(
+        canvas.pixels()[10 * 400 + 2],
+        background,
+        "the glyph is drawn"
+    );
+    assert_eq!(
+        canvas.pixels()[10 * 400 + 6],
+        background,
+        "but not past the box"
+    );
+}
+
+#[test]
+fn senders_wake_the_loop_once_per_batch() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let mut ui = ui((), two_buttons);
+    let sender = ui.sender();
+    let wakes = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&wakes);
+    assert!(!sender.set_waker(Arc::new(move || {
+        counter.fetch_add(1, Ordering::Relaxed);
+        true
+    })));
+    let count = || wakes.load(Ordering::Relaxed);
+    for _ in 0..5 {
+        assert!(sender.send(Msg::Add));
+    }
+    // One wake covers the backlog: while it is unhandled, sends post nothing.
+    assert_eq!(count(), 1);
+    assert!(ui.process_messages(3));
+    assert!(!ui.process_messages(3));
+    // An update that sends again does not wake the loop either: its frame comes first, and
+    // only settling after it decides whether to go on.
+    assert!(sender.send(Msg::Add));
+    assert_eq!(count(), 1);
+    assert!(
+        ui.settle_messages(),
+        "a message waits: the loop wakes itself"
+    );
+    assert!(!ui.process_messages(3));
+    assert!(!ui.settle_messages());
+    assert!(sender.send(Msg::Add));
+    assert_eq!(count(), 2, "a settled queue is woken again");
+    sender.close();
+    assert!(!sender.send(Msg::Add));
+}
+
+#[test]
+fn a_wake_that_fails_lets_the_next_send_try_again() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let ui = ui((), two_buttons);
+    let sender = ui.sender();
+    let tries = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&tries);
+    sender.set_waker(Arc::new(move || {
+        counter.fetch_add(1, Ordering::Relaxed) > 0
+    }));
+    assert!(sender.send(Msg::Add));
+    assert!(sender.send(Msg::Add));
+    assert_eq!(tries.load(Ordering::Relaxed), 2);
+    assert!(sender.send(Msg::Add));
+    assert_eq!(
+        tries.load(Ordering::Relaxed),
+        2,
+        "the second wake got through"
+    );
+}
+
+#[test]
+fn a_key_never_reaches_a_widget_its_own_layout_retires() {
+    let mut ui = ui_with(
+        Morph::default(),
+        morph_view,
+        |morph, _| morph.stage = 1,
+        (400, 300),
+        1.0,
+    );
+    ui.layout_tree();
+    key(&mut ui, Key::Tab, false);
+    ui.update(Msg::Add);
+    // No frame between: the End key's own layout finds the scrollable no longer focusable.
+    key(&mut ui, Key::End, false);
+    assert_eq!(ui.layout_tree().children()[0].scroll, 0);
+}
+
+#[test]
+fn a_captured_button_does_not_click_outside_its_parent() {
+    let mut ui = ui((), |_| {
+        row([
+            Space::new(50.0, 10.0).into(),
+            container(button(label("x")).on_press(Msg::Add))
+                .padding(Padding {
+                    top: 0.0,
+                    right: 0.0,
+                    bottom: 0.0,
+                    left: -20.0,
+                })
+                .into(),
+        ])
+        .into()
+    });
+    ui.layout_tree();
+    move_to(&mut ui, 55, 10);
+    button_event(&mut ui, true, 55, 10);
+    // x 40 is on the button but outside its container: as unclickable as it is unhoverable.
+    move_to(&mut ui, 40, 10);
+    button_event(&mut ui, false, 40, 10);
+    assert_eq!(log(&ui), []);
+}
+
+#[test]
+fn far_pointer_positions_during_a_drag_are_harmless() {
+    let mut ui = ui((), |_| {
+        let inner = scrollable(Space::new(10.0, 1000.0)).height(100.0);
+        scrollable(
+            column([Space::new(10.0, 48.0).into(), inner.into()]).push(Space::new(10.0, 1000.0)),
+        )
+        .into()
+    });
+    ui.layout_tree();
+    wheel(&mut ui, 5, 5, -1.0);
+    // The inner list's thumb (x 380 to 390, beside the outer bar), 48 px down the content, is
+    // now at the top of the window: drag it with the outer offset in play.
+    move_to(&mut ui, 385, 2);
+    button_event(&mut ui, true, 385, 2);
+    move_to(&mut ui, 385, i32::MAX);
+    move_to(&mut ui, 385, i32::MIN);
+    button_event(&mut ui, false, 385, i32::MIN);
+}
+
+#[test]
+fn a_shrinking_scrollable_too_narrow_for_a_bar_keeps_none() {
+    let mut ui = ui((), |_| {
+        scrollable(Space::new(5.0, 1000.0))
+            .width(Length::Shrink)
+            .height(100.0)
+            .into()
+    });
+    assert_eq!(ui.layout_tree().size(), Size::new(5.0, 100.0));
+}
+
+#[test]
+fn a_thin_border_survives_a_scrollable_inside_its_box() {
+    let mut ui = ui((), |_| {
+        container(scrollable(Space::new(10.0, 1000.0)))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .padding(0.25)
+            .style(ContainerStyle {
+                background: Some(Color::rgba(200, 0, 0, 255)),
+                border: Some((Color::rgba(255, 255, 255, 255), 0.25)),
+                ..ContainerStyle::default()
+            })
+            .into()
+    });
+    let mut renderer = Renderer::new();
+    let mut canvas = Canvas::new(400, 300, Theme::DARK.background).expect("canvas");
+    let mut scene = Scene::new();
+    ui.draw(&mut scene);
+    renderer.render(&mut scene, &mut canvas, Theme::DARK.background);
+    let edge = canvas.pixels()[150 * 400];
+    let inside = canvas.pixels()[150 * 400 + 200];
+    assert_ne!(edge, inside, "the border at x 0 was cleared: {edge:#x}");
+}
+
+#[test]
+fn a_zero_width_border_still_survives_a_scrollable_inside_its_box() {
+    let mut ui = ui((), |_| {
+        container(scrollable(Space::new(10.0, 1000.0)))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(ContainerStyle {
+                background: Some(Color::rgba(200, 0, 0, 255)),
+                border: Some((Color::rgba(255, 255, 255, 255), 0.0)),
+                ..ContainerStyle::default()
+            })
+            .into()
+    });
+    let mut renderer = Renderer::new();
+    let mut canvas = Canvas::new(400, 300, Theme::DARK.background).expect("canvas");
+    let mut scene = Scene::new();
+    ui.draw(&mut scene);
+    renderer.render(&mut scene, &mut canvas, Theme::DARK.background);
+    let edge = canvas.pixels()[150 * 400];
+    let inside = canvas.pixels()[150 * 400 + 200];
+    assert_ne!(edge, inside, "the border at x 0 was cleared: {edge:#x}");
+}
+
+#[test]
+fn what_sticks_out_of_the_root_is_not_clicked() {
+    let mut ui = ui((), |_| {
+        container(button(label("x")).width(70.0).on_press(Msg::Add))
+            .width(50.0)
+            .padding(Padding {
+                top: 0.0,
+                right: -20.0,
+                bottom: 0.0,
+                left: 0.0,
+            })
+            .into()
+    });
+    assert_eq!(ui.layout_tree().children()[0].bounds().width, 70.0);
+    move_to(&mut ui, 40, 10);
+    button_event(&mut ui, true, 40, 10);
+    move_to(&mut ui, 60, 10);
+    button_event(&mut ui, false, 60, 10);
+    assert_eq!(log(&ui), []);
+    click(&mut ui, 40, 10);
+    assert_eq!(log(&ui), [Msg::Add]);
+}
+
+#[test]
+fn the_end_of_a_scroll_lands_on_the_last_row_wherever_the_viewport_sits() {
+    // At y 0.4, the viewport's bottom edge (100.4) snaps to 100 and the content's (100.6) to
+    // 101: one row to scroll, though the heights alone snap alike.
+    let mut ui = ui((), |_| {
+        column([
+            Space::new(10.0, 0.4).into(),
+            scrollable(Space::new(10.0, 100.2)).height(100.0).into(),
+        ])
+        .into()
+    });
+    ui.layout_tree();
+    wheel(&mut ui, 5, 50, -1.0);
+    assert_eq!(ui.layout_tree().children()[1].scroll, 1);
+}
+
+#[test]
+fn a_bar_kept_through_a_resize_goes_once_the_width_settles() {
+    // 21 words of 16 px and 20 spaces: 416 px.
+    let mut ui = ui((), |_| {
+        scrollable(text("aa ".repeat(21).trim_end().to_owned()).size(16.0))
+            .height(25.0)
+            .into()
+    });
+    // At 200 px (210 less the bar) it wraps to three lines, 72 px: over twice the viewport.
+    ui.event(window::Event::Resized {
+        width: 210,
+        height: 300,
+    });
+    ui.layout_tree();
+    let _ = ui.take_redraw();
+    // At 420 it is one line, 24 px, and fits; with the bar kept, as a resize does without
+    // asking, it is two lines at 410 and still overflows.
+    ui.event(window::Event::Resized {
+        width: 420,
+        height: 300,
+    });
+    let _ = ui.take_redraw();
+    let kept = ui.layout_tree();
+    assert_eq!(kept.clip.map(|c| c.width), Some(410.0));
+    assert!(
+        ui.take_redraw(),
+        "a kept bar asks for a pass that checks it"
+    );
+    let checked = ui.layout_tree();
+    assert_eq!(checked.clip.map(|c| c.width), Some(420.0));
+    assert!(!ui.take_redraw());
+    // The same through frames: the frame that keeps the bar asks for the one that checks it.
+    let mut scene = Scene::new();
+    ui.event(window::Event::Resized {
+        width: 210,
+        height: 300,
+    });
+    ui.draw(&mut scene);
+    ui.event(window::Event::Resized {
+        width: 420,
+        height: 300,
+    });
+    ui.draw(&mut scene);
+    assert!(ui.take_redraw());
+    ui.draw(&mut scene);
+    assert!(!ui.take_redraw());
+    assert_eq!(ui.layout_tree().clip.map(|c| c.width), Some(420.0));
+}
+
+/// Measures its child at one width, then lays it out at another, as some containers do.
+struct Twice<'a>(Element<'a, Msg>);
+
+impl Widget<Msg> for Twice<'_> {
+    fn layout(&self, cx: &mut LayoutCx<'_>, _limits: &Limits) -> Node {
+        let id = cx.child_id(&self.0);
+        for width in [300.0, 310.0] {
+            let limits = Limits::new(Size::ZERO, Size::new(width, 100.0));
+            let child = cx.layout_child(id, &self.0, &limits);
+            if width == 310.0 {
+                return Node::with_children(child.size(), vec![child]);
+            }
+        }
+        unreachable!()
+    }
+
+    fn draw(&self, cx: &mut DrawCx<'_>, node: &Node) {
+        cx.draw_child(&self.0, &node.children()[0]);
+    }
+
+    fn event(&self, _cx: &mut EventCx<'_, Msg>, _node: &Node, _event: &Event) -> Status {
+        Status::Ignored
+    }
+}
+
+#[test]
+fn a_scrollable_laid_out_at_two_widths_settles_in_a_still_window() {
+    let mut ui = ui((), |_| {
+        let list = scrollable(text("aa ".repeat(60).trim_end().to_owned()).size(16.0)).height(25.0);
+        Element::new(Twice(list.into()))
+    });
+    let mut scene = Scene::new();
+    for _ in 0..3 {
+        ui.draw(&mut scene);
+    }
+    assert!(!ui.take_redraw(), "frames keep coming in a still window");
+    // The same while the window is resized: one more frame once it ends, then none.
+    ui.event(window::Event::Resized {
+        width: 500,
+        height: 300,
+    });
+    ui.draw(&mut scene);
+    ui.draw(&mut scene);
+    ui.draw(&mut scene);
+    assert!(!ui.take_redraw());
+}
+
+#[test]
+fn reveal_spares_no_pixels_it_has_no_room_for() {
+    let mut ui = ui((), |_| {
+        // A one-pixel target in a one-pixel viewport, under an inner list scrolled by a
+        // fraction: sparing a pixel around it would leave no room for the target itself.
+        let target = scrollable(Space::new(10.0, 1.0))
+            .height(1.0)
+            .focusable(true);
+        let inner = scrollable(column([
+            Space::new(10.0, 5.25).into(),
+            target.into(),
+            Space::new(10.0, 100.0).into(),
+        ]))
+        .height(20.0);
+        scrollable(column([
+            Space::new(10.0, 5.0).into(),
+            inner.into(),
+            Space::new(10.0, 100.0).into(),
+        ]))
+        .height(1.0)
+        .into()
+    });
+    ui.layout_tree();
+    wheel(&mut ui, 5, 0, -10.0 / 48.0);
+    // The inner list is under the pointer now, 5 px up: scroll it by a quarter pixel.
+    wheel(&mut ui, 5, 0, -0.25 / 48.0);
+    key(&mut ui, Key::Tab, false);
+    ui.layout_tree();
+    let visible = ui.focused_visible().expect("a target");
+    assert!(
+        !visible.is_empty(),
+        "the target is clipped away: {visible:?}"
+    );
+}
+
+#[test]
+fn a_wake_that_fails_leaves_the_messages_to_the_loop() {
+    use std::sync::Arc;
+
+    let mut ui = ui((), two_buttons);
+    let sender = ui.sender();
+    let tries = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counter = Arc::clone(&tries);
+    sender.set_waker(Arc::new(move || {
+        counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        false
+    }));
+    let tries = || tries.load(std::sync::atomic::Ordering::Relaxed);
+    assert!(!ui.claim_stranded_messages());
+    assert!(sender.send(Msg::Add));
+    assert_eq!(tries(), 1);
+    assert!(ui.claim_stranded_messages());
+    // Claimed: the loop has them, and senders stay quiet as after a wake.
+    assert!(!ui.claim_stranded_messages());
+    assert!(sender.send(Msg::Add));
+    assert_eq!(tries(), 1);
+    assert!(!ui.process_messages(10));
+    assert!(!ui.settle_messages());
+    assert!(!ui.claim_stranded_messages());
+}
+
+#[derive(Default)]
+struct Morph {
+    stage: u8,
+}
+
+/// A slot that holds a focusable, overflowing scrollable, then the same scrollable not
+/// focusable, then a button.
+fn morph_view(morph: &Morph) -> Element<'_, Msg> {
+    let child: Element<'_, Msg> = match morph.stage {
+        0 | 1 => scrollable(Space::new(10.0, 1000.0))
+            .height(100.0)
+            .focusable(morph.stage == 0)
+            .into(),
+        _ => button(label("one")).on_press(Msg::Press(1)).into(),
+    };
+    column([child]).width(Length::Fill).into()
+}
+
+#[test]
+fn focus_leaves_a_widget_that_stops_being_focusable() {
+    let mut ui = ui_with(
+        Morph::default(),
+        morph_view,
+        |morph, _| morph.stage = 1,
+        (400, 300),
+        1.0,
+    );
+    ui.layout_tree();
+    key(&mut ui, Key::Tab, false);
+    assert!(ui.focused().is_some());
+    ui.update(Msg::Add);
+    ui.layout_tree();
+    // Still there and still hoverable, but no longer focusable.
+    assert_eq!(ui.focused(), None);
+}
+
+#[test]
+fn a_drag_survives_its_scrollable_changing_how_it_takes_focus() {
+    let mut ui = ui_with(
+        Morph::default(),
+        morph_view,
+        |morph, _| morph.stage = 1,
+        (400, 300),
+        1.0,
+    );
+    ui.layout_tree();
+    move_to(&mut ui, 395, 5);
+    button_event(&mut ui, true, 395, 5);
+    ui.update(Msg::Add);
+    move_to(&mut ui, 395, 50);
+    assert!(ui.captured());
+    assert!(
+        ui.layout_tree().children()[0].scroll > 0,
+        "the drag scrolled"
+    );
+}
+
+#[test]
+fn a_button_that_replaces_a_dragged_scrollbar_is_not_clicked() {
+    let mut ui = ui_with(
+        Morph { stage: 1 },
+        morph_view,
+        |morph, _| morph.stage = 2,
+        (400, 300),
+        1.0,
+    );
+    ui.layout_tree();
+    // Grab the thumb at the top of the bar.
+    move_to(&mut ui, 395, 5);
+    button_event(&mut ui, true, 395, 5);
+    assert!(ui.captured());
+    ui.update(Msg::Add);
+    ui.layout_tree();
+    assert!(
+        !ui.captured(),
+        "the button inherited the scrollbar's capture"
+    );
+    // The slot is a button now, under the pointer; the drag's release is not its click.
+    move_to(&mut ui, 20, 20);
+    button_event(&mut ui, false, 20, 20);
+    assert_eq!(log(&ui), [Msg::Add]);
+}
+
+#[test]
+fn a_revealed_target_is_in_view_as_drawn_through_fractional_scrollables() {
+    let mut ui = ui((), |_| {
+        // A one-pixel focus target 14 px into an inner list that sits at 60.5 in the outer.
+        let target = scrollable(Space::new(10.0, 1.0))
+            .height(1.0)
+            .focusable(true);
+        let inner = scrollable(column([
+            Space::new(10.0, 14.0).into(),
+            target.into(),
+            Space::new(10.0, 100.0).into(),
+        ]))
+        .height(10.0);
+        scrollable(column([
+            Space::new(10.0, 60.5).into(),
+            inner.into(),
+            Space::new(10.0, 200.0).into(),
+        ]))
+        .height(50.0)
+        .into()
+    });
+    ui.layout_tree();
+    // The outer by 15 px, then the inner, now at 45.5, by 5.25.
+    wheel(&mut ui, 5, 5, -15.0 / 48.0);
+    wheel(&mut ui, 5, 47, -5.25 / 48.0);
+    key(&mut ui, Key::Tab, false);
+    ui.layout_tree();
+    let visible = ui.focused_visible().expect("a target");
+    assert!(
+        !visible.is_empty(),
+        "the target is clipped away: {visible:?}"
+    );
+}
+
+#[test]
+fn revealing_upward_through_nested_scrollables_moves_the_outer_one_too() {
+    let mut ui = ui((), |_| {
+        let inner = scrollable(column(
+            (0..10).map(|i| button(label("go")).on_press(Msg::Press(i)).into()),
+        ))
+        .height(60.0);
+        scrollable(column([inner.into(), Space::new(10.0, 200.0).into()]))
+            .height(50.0)
+            .into()
+    });
+    ui.layout_tree();
+    for _ in 0..10 {
+        key(&mut ui, Key::Tab, false);
+    }
+    let offsets = |ui: &mut UserInterface<Harness<()>>| {
+        let root = ui.layout_tree();
+        (root.children()[0].children()[0].scroll, root.scroll)
+    };
+    // The last button (360..400) at the inner list's bottom: its 20..60 shows through an
+    // outer list scrolled by 10.
+    assert_eq!(offsets(&mut ui), (340, 10));
+    key(&mut ui, Key::Tab, true);
+    // The one before it (320..360) moves to the inner list's top, 0..40: the outer list must
+    // scroll back to show it.
+    assert_eq!(offsets(&mut ui), (320, 0));
+}

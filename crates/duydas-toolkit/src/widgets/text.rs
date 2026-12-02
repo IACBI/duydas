@@ -1,0 +1,141 @@
+//! Text.
+
+use std::borrow::Cow;
+
+use duydas_render::Color;
+use duydas_text::layout::{Align, LineHeight};
+
+use crate::event::{Event, Status};
+use crate::layout::{Length, Limits, Node, Sizing};
+use crate::text::{TextStyle, Weight};
+use crate::widget::{DrawCx, EventCx, LayoutCx, Widget};
+use crate::{Element, Point};
+
+/// A paragraph of text that wraps at the width it is given.
+#[derive(Debug, Clone)]
+pub struct Text<'a> {
+    content: Cow<'a, str>,
+    style: TextStyle,
+    color: Option<Color>,
+    width: Length,
+    height: Length,
+}
+
+/// Text, 15 logical pixels by default, in the surrounding text color.
+pub fn text<'a>(content: impl Into<Cow<'a, str>>) -> Text<'a> {
+    Text {
+        content: content.into(),
+        style: TextStyle::default(),
+        color: None,
+        width: Length::Shrink,
+        height: Length::Shrink,
+    }
+}
+
+impl Text<'_> {
+    /// The font size in logical pixels.
+    #[must_use]
+    pub fn size(mut self, size: f32) -> Self {
+        self.style.size = size;
+        self
+    }
+
+    /// The weight.
+    #[must_use]
+    pub fn weight(mut self, weight: Weight) -> Self {
+        self.style.weight = weight;
+        self
+    }
+
+    /// The line height.
+    #[must_use]
+    pub fn line_height(mut self, line_height: LineHeight) -> Self {
+        self.style.line_height = line_height;
+        self
+    }
+
+    /// Where lines sit across the width.
+    #[must_use]
+    pub fn align(mut self, align: Align) -> Self {
+        self.style.align = align;
+        self
+    }
+
+    /// The color, instead of the surrounding text color.
+    #[must_use]
+    pub fn color(mut self, color: Color) -> Self {
+        self.color = Some(color);
+        self
+    }
+
+    /// The width.
+    #[must_use]
+    pub fn width(mut self, width: impl Into<Length>) -> Self {
+        self.width = width.into();
+        self
+    }
+
+    /// The height.
+    #[must_use]
+    pub fn height(mut self, height: impl Into<Length>) -> Self {
+        self.height = height.into();
+        self
+    }
+}
+
+impl<M> Widget<M> for Text<'_> {
+    fn sizing(&self) -> Sizing {
+        Sizing {
+            width: self.width,
+            height: self.height,
+        }
+    }
+
+    fn layout(&self, cx: &mut LayoutCx<'_>, limits: &Limits) -> Node {
+        let limits = limits.width(self.width).height(self.height);
+        let scale = cx.scale();
+        let max = limits.max().width;
+        let width = max.is_finite().then_some(max * scale);
+        let mut paragraph = cx.paragraph(&self.content, &self.style, width);
+        let size = limits.resolve(self.width, self.height, paragraph.size());
+        // Lines are placed across the width they were broken at; lay them out again at the
+        // final width so alignment (and right-to-left text) lands inside the box. The content's
+        // own width, in physical pixels exactly, breaks no line that fit before.
+        let final_width = if size.width == paragraph.size().width {
+            paragraph.layout().width()
+        } else {
+            size.width * scale
+        };
+        if paragraph.width() != Some(final_width) {
+            paragraph = cx.paragraph(&self.content, &self.style, Some(final_width));
+        }
+        Node::new(size).paragraph(paragraph)
+    }
+
+    fn draw(&self, cx: &mut DrawCx<'_>, node: &Node) {
+        if let Some(paragraph) = node.text() {
+            let color = self.color.unwrap_or_else(|| cx.text_color());
+            let bounds = node.bounds();
+            let size = paragraph.size();
+            // Text that does not fit the box it got (a grapheme wider than the width, more lines
+            // than the height) is cut to the box rather than drawn over its neighbours.
+            if size.width > bounds.width || size.height > bounds.height {
+                cx.with_clip(bounds, |cx| {
+                    cx.paragraph(paragraph, Point::new(bounds.x, bounds.y), color);
+                });
+            } else {
+                cx.paragraph(paragraph, Point::new(bounds.x, bounds.y), color);
+            }
+        }
+    }
+
+    fn event(&self, _cx: &mut EventCx<'_, M>, _node: &Node, _event: &Event) -> Status {
+        Status::Ignored
+    }
+}
+
+impl<'a, M> From<Text<'a>> for Element<'a, M> {
+    fn from(text: Text<'a>) -> Self {
+        Element::new(text)
+    }
+}

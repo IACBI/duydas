@@ -35,6 +35,8 @@ pub mod layout;
 mod line;
 mod props;
 pub mod shaping;
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
 #[rustfmt::skip]
 mod shaping_tables;
 #[rustfmt::skip]

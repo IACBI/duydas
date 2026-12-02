@@ -728,6 +728,16 @@ name = "duydas-text"
 version = "0.0.1"
 
 [[package]]
+name = "duydas-toolkit"
+version = "0.0.1"
+dependencies = [
+ "duydas-i18n",
+ "duydas-render",
+ "duydas-sys",
+ "duydas-text",
+]
+
+[[package]]
 name = "duydas-ui"
 version = "0.0.1"
 dependencies = [
