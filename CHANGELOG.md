@@ -47,6 +47,15 @@ All notable changes to this project are documented here. The format follows [Kee
 - `duydas-text::glyph_cache`: in-house glyph cache (ADR 0030), with no dependencies and no `unsafe`. It keeps glyphs rasterized at quarter-pixel positions within a memory budget, evicting the least recently used first, and hands out the same image while a glyph stays cached, so a glyph drawn again with the same position, color and clip adds no damage. A hit takes about 18 ns. The `paragraph` example now draws through it.
 - `duydas-text::shaping`: right-to-left shaping (ADR 0028), with mirroring, `rtla`/`rtlm`, HarfBuzz's modified combining classes and its Hebrew shaper. Over 403,788 runs on 437 installed faces, the output matches HarfBuzz 10.4.0 in both directions except in Arabic, which needs a joining shaper, and two documented cluster and COLR v1 differences.
 - CI: a `Unicode` workflow regenerates the Unicode tables and runs the full bidirectional conformance tests, weekly and on pull requests that touch them.
+- `duydas-toolkit`: the in-house UI toolkit's core (ADR 0031), with no `unsafe`. An Elm-style `App` (update and view) runs in a `duydas-sys` window through `run`, or headless through `UserInterface`. It has:
+  - layout in logical pixels with fixed, shrinking and filling lengths, drawn snapped to physical pixels;
+  - widget state kept by id across rebuilds, with keys for widgets that move;
+  - pointer capture, Tab focus, input-method routing to the widget that started a composition, and wheel scrolling that passes what an inner list cannot use outward;
+  - caches for shaped text and line layouts, so an unchanged frame reshapes nothing;
+  - `text`, `container`, `row`, `column`, `space`, `rule`, `button` and `scrollable`, with dark and light themes.
+
+  An idle window does no work, and pointer moves update hover without rebuilding the view. In the headless benchmark (200 messages, 1×), an unchanged frame takes about 0.8 ms and a wheel step about 1 ms. The `shell` example runs the localized shell on it.
+- `duydas-text`: a `testing` feature with a small font of box glyphs, for other crates' layout tests.
 
 ### Changed
 

@@ -162,3 +162,17 @@ Per character, `ShapedText::new` takes 412–845 ns for the Turkish and English 
 | 2× (30 px) | 3,455 (165) | 60 KB | 0.86–0.92 ms | 61–67 µs (17.8–19.3 ns a glyph) | 10.0–10.8 ms |
 
 A hit took 34.8–38.4 ns with the standard library's SipHash, against 18.0–20.7 ns with the cache's own seeded hasher, over three interleaved runs with the hasher swapped. These runs predate the review's fixes, which interleaved runs on a busier machine found no slower. Looking up a screen in the same order over a budget too small for it evicts what it needs next, so the budget has to hold the screen; the default 8 MiB holds over a hundred screens like this one at 2×. ADR 0026 estimated 7–19 ms for the first frame of a screen with 2,000 distinct glyphs; this screen has 164, and its glyphs took under 1 ms to prepare. Details: [ADR 0030](adr/0030-glyph-cache.md).
+
+## Baseline: UI toolkit core (2026-12-03)
+
+`cargo run --release -p duydas-toolkit --example ui_bench` times a chat-like screen through `duydas-toolkit` without a window: 200 distinct messages (Turkish, Japanese, English and mixed) in a scrollable beside 8 buttons, over Segoe UI, Yu Gothic and Segoe UI Symbol. A frame builds the view, lays it out, records the scene and renders it on the CPU; presenting is not timed. Same machine as above, ranges over six runs:
+
+| Measure | 1× (1100×720) | 2× (2200×1440) |
+|---|---|---|
+| First frame, cold caches (shapes 204 paragraphs) | 28–31 ms | 31–36 ms |
+| Unchanged frame, p50 | 0.72–0.84 ms | 0.72–0.77 ms |
+| Pointer move, no frame | under 1 µs | under 1 µs |
+| Wheel event and frame, p50 | 0.94–1.0 ms | 1.5 ms |
+| Resize drag, every message wraps again, p50 | 8.7–10 ms | 10.4–11 ms |
+
+The history is not virtualized here: every frame lays out all 200 messages, from the text caches when nothing changed, and a resize wraps all of them again. The virtual list port lays out only what is on screen. Details: [ADR 0031](adr/0031-ui-core.md).

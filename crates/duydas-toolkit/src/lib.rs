@@ -1,0 +1,34 @@
+//! Duydaş's in-house widget toolkit (ADR 0031): Elm-style apps, layout, widgets, event
+//! routing and the update loop, on the in-house window layer, renderer and text stack.
+//!
+//! An [`App`] has an update and a view. The view is a tree of [`Element`]s built again for
+//! each event and frame; what must outlive it (scroll offsets, presses) lives in state the
+//! toolkit keeps by widget [`Id`]. Layout is in logical pixels, drawing snaps to physical ones.
+//! [`run`] opens a window; [`UserInterface`] runs the same logic without one.
+
+mod app;
+mod event;
+mod geometry;
+mod id;
+mod layout;
+mod store;
+mod text;
+mod theme;
+mod ui;
+mod widget;
+pub mod widgets;
+
+#[cfg(test)]
+mod tests;
+
+pub use app::{App, AppCx, Error, Sender, Settings, run};
+pub use duydas_render::Color;
+pub use duydas_text::layout::{Align, LineHeight};
+pub use event::{Event, ImeEvent, Key, KeyEvent, Modifiers, PointerButton, Status};
+pub use geometry::{Padding, Point, Rect, Size};
+pub use id::Id;
+pub use layout::{Alignment, Interest, Length, Limits, Node, Sizing};
+pub use text::{Fonts, FontsError, Paragraph, TextStats, TextStyle, Weight};
+pub use theme::{Theme, contrast_ratio, mix};
+pub use ui::{UiStats, UserInterface};
+pub use widget::{DrawCx, Element, EventCx, LayoutCx, Widget};
