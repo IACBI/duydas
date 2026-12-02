@@ -103,6 +103,8 @@ pub(crate) struct Interaction {
 #[derive(Debug)]
 pub struct LayoutCx<'a> {
     pub(crate) id: Id,
+    /// The type of the widget laying out.
+    pub(crate) kind: &'static str,
     pub(crate) store: &'a mut Store,
     pub(crate) text: &'a mut TextSystem,
     pub(crate) scale: f32,
@@ -127,7 +129,7 @@ impl LayoutCx<'_> {
 
     /// The state of the widget laying out, kept while the widget stays in the view.
     pub fn state<S: Default + 'static>(&mut self) -> &mut S {
-        self.store.visit(self.id)
+        self.store.visit(self.id, self.kind)
     }
 
     /// `text` shaped and laid out at this scale, with lines broken at `width` physical pixels
@@ -172,9 +174,11 @@ impl LayoutCx<'_> {
     /// Lays out a child under `id` (from [`child_ids`](Self::child_ids)).
     pub fn layout_child<M>(&mut self, id: Id, child: &Element<'_, M>, limits: &Limits) -> Node {
         let parent = std::mem::replace(&mut self.id, id);
-        self.store.touch(id);
+        let parent_kind = std::mem::replace(&mut self.kind, child.kind);
+        self.store.touch(id, child.kind);
         let mut node = child.widget.layout(self, limits);
         self.id = parent;
+        self.kind = parent_kind;
         node.id = Some(id);
         node.kind = child.kind;
         node
@@ -374,7 +378,7 @@ impl<M> EventCx<'_, M> {
 
     /// The widget's state.
     pub fn state<S: Default + 'static>(&mut self, node: &Node) -> &mut S {
-        self.store.visit(node.id())
+        self.store.visit(node.id(), node.kind)
     }
 
     /// The pointer in the coordinates of the content being handled (scrolled content included),

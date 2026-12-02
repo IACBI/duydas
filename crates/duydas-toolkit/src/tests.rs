@@ -16,6 +16,7 @@ enum Msg {
     Press(u32),
     Ime(u32, String),
     Add,
+    Exit,
 }
 
 struct Harness<S> {
@@ -28,7 +29,10 @@ struct Harness<S> {
 impl<S> App for Harness<S> {
     type Message = Msg;
 
-    fn update(&mut self, message: Msg, _cx: &mut AppCx<'_, Msg>) {
+    fn update(&mut self, message: Msg, cx: &mut AppCx<'_, Msg>) {
+        if message == Msg::Exit {
+            cx.exit();
+        }
         (self.update)(&mut self.state, &message);
         self.log.push(message);
     }
@@ -1414,6 +1418,62 @@ fn reveal_spares_no_pixels_it_has_no_room_for() {
         !visible.is_empty(),
         "the target is clipped away: {visible:?}"
     );
+}
+
+#[test]
+fn no_update_runs_after_one_asks_to_exit() {
+    let mut ui = ui((), two_buttons);
+    let sender = ui.sender();
+    for message in [Msg::Add, Msg::Exit, Msg::Add, Msg::Add] {
+        sender.send(message);
+    }
+    assert!(!ui.process_messages(10));
+    assert_eq!(log(&ui), [Msg::Add, Msg::Exit]);
+    assert!(ui.take_exit());
+}
+
+#[test]
+fn a_bar_goes_when_the_viewport_grows_taller_at_the_same_width() {
+    let mut ui = ui_with(
+        20.0_f32,
+        |height| {
+            scrollable(text("aa ".repeat(21).trim_end().to_owned()).size(16.0))
+                .height(*height)
+                .into()
+        },
+        |height, _| *height = 25.0,
+        (420, 300),
+        1.0,
+    );
+    // 416 px of text: one 24 px line at 420, two at 410 beside the bar. Too tall for 20.
+    assert_eq!(ui.layout_tree().clip.map(|c| c.width), Some(410.0));
+    ui.update(Msg::Add);
+    // At 25 the one line fits once the bar's column is back.
+    assert_eq!(ui.layout_tree().clip.map(|c| c.width), Some(420.0));
+}
+
+#[test]
+fn a_widget_back_in_its_slot_does_not_find_the_state_it_left() {
+    let mut ui = ui_with(
+        false,
+        |away| {
+            if *away {
+                Space::new(10.0, 10.0).into()
+            } else {
+                scrollable(Space::new(10.0, 1000.0)).height(100.0).into()
+            }
+        },
+        |away, _| *away = !*away,
+        (400, 300),
+        1.0,
+    );
+    ui.layout_tree();
+    wheel(&mut ui, 5, 5, -1.0);
+    assert_eq!(ui.layout_tree().scroll, 48);
+    ui.update(Msg::Add);
+    ui.layout_tree();
+    ui.update(Msg::Add);
+    assert_eq!(ui.layout_tree().scroll, 0);
 }
 
 #[test]

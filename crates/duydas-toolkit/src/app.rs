@@ -265,7 +265,7 @@ pub fn run<A: App + 'static>(settings: Settings, app: A) -> Result<A, Error> {
         scene: Scene::new(),
         shown: false,
         cursor: Cursor::Default,
-        ime_allowed: false,
+        ime_allowed: None,
         pending_wake: false,
         proxied: false,
         exiting: false,
@@ -290,7 +290,8 @@ struct Runner<A: App> {
     scene: Scene,
     shown: bool,
     cursor: Cursor,
-    ime_allowed: bool,
+    /// What the window was last told; none yet, so the first frame tells it either way.
+    ime_allowed: Option<bool>,
     /// A batch of messages ran: once its frame is up, settle the queue and wake again if more
     /// wait.
     pending_wake: bool,
@@ -392,8 +393,8 @@ impl<A: App> Runner<A> {
             cx.set_cursor(cursor);
         }
         let ime = self.ui.ime_allowed();
-        if ime != self.ime_allowed {
-            self.ime_allowed = ime;
+        if self.ime_allowed != Some(ime) {
+            self.ime_allowed = Some(ime);
             cx.set_ime_allowed(ime);
         }
         if let Some(title) = self.ui.take_title() {

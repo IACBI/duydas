@@ -50,6 +50,8 @@ struct State {
     viewport: f32,
     /// The widest the content could be when `overflowed` was found.
     width: f32,
+    /// The tallest the scrollable could be then.
+    height: f32,
     /// Whether `overflowed` at `width` was found with the bar's column given back, when the
     /// bar might not be needed; false after a resize kept the bar without asking.
     checked: bool,
@@ -123,6 +125,7 @@ impl<M> Widget<M> for Scrollable<'_, M> {
     fn layout(&self, cx: &mut LayoutCx<'_>, limits: &Limits) -> Node {
         let limits = limits.width(self.width).height(self.height);
         let max_width = limits.max().width;
+        let max_height = limits.max().height;
         let id = cx.child_id(&self.content);
         // A scrollable too narrow to give up the bar's column scrolls without a bar.
         let room = max_width >= 2.0 * GUTTER;
@@ -135,7 +138,7 @@ impl<M> Widget<M> for Scrollable<'_, M> {
         // long list is not laid out twice on every frame. The first layout after the resize
         // checks. A wrong guess costs one more pass, and the second always agrees: narrower
         // content is never shorter.
-        let same = state.width == max_width;
+        let same = state.width == max_width && state.height == max_height;
         let long = state.content > 2.0 * state.viewport && max_width >= 20.0 * GUTTER;
         let unchecked = resizing && room && state.overflowed && !same && long;
         let mut overflow = room && state.overflowed && ((same && state.checked) || unchecked);
@@ -193,6 +196,7 @@ impl<M> Widget<M> for Scrollable<'_, M> {
         let state = cx.state::<State>();
         state.overflowed = overflows;
         state.width = max_width;
+        state.height = max_height;
         state.checked = checked;
         state.content = child.size().height;
         state.viewport = size.height;

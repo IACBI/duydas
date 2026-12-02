@@ -47,7 +47,7 @@ Step 5 lands in several pull requests. This ADR covers the first: the core and t
     Both text caches check the full key on a hit, not just its hash. The layout cache's key includes the scale, since the same physical text has other logical metrics at another scale. Once a cache passes 2,048 entries, what the last two layout passes did not use is dropped.
 
 - **Widget state lives in a store, keyed by id.**
-  - Hover, presses, focus and scroll offsets must survive rebuilds.
+  - Hover, presses, focus and scroll offsets must survive rebuilds. State belongs to the widget type that made it: a widget of another type in the slot, even for one layout, discards it.
   - A widget's id derives from its parent's id and either its index among its siblings or a key the view gives it (`.key(...)`). A key is for a widget whose position changes, such as a list after a banner appears above it. Keys are scoped to their parent, and a duplicate key falls back to the index.
   - States that a frame's layout does not visit are dropped, so a widget that leaves the view leaves nothing behind.
   - Focus, pointer capture and the input method's owner are cleared when their widget leaves the view, or when the widget in its slot stops taking them (a disabled button loses focus). A capture also ends when a widget of another type takes its slot, so a button that replaces a dragged scrollbar inherits nothing, while a drag survives its own widget changing whether it takes focus. Types are told apart by name, as widgets may borrow and so have no `TypeId`; two local types of the same name in one function count as one. Targets are looked up after the layout each event triggers, so a widget that layout retires gets nothing more.

@@ -213,6 +213,17 @@ impl<A: App> UserInterface<A> {
         self.core.redraw = true;
     }
 
+    /// Runs the update for each message in order, until one asks to exit: the rest go with the
+    /// window.
+    fn update_all(&mut self, messages: Vec<A::Message>) {
+        for message in messages {
+            if self.core.exit {
+                break;
+            }
+            self.update(message);
+        }
+    }
+
     /// Updates the app with up to `limit` messages from its [`Sender`]s; true when more wait.
     ///
     /// Senders stay quiet from then on, whatever the updates send, until
@@ -220,9 +231,7 @@ impl<A: App> UserInterface<A> {
     /// is up, so a stream of messages cannot crowd out input and drawing.
     pub fn process_messages(&mut self, limit: usize) -> bool {
         let (messages, more) = self.core.sender.take(limit);
-        for message in messages {
-            self.update(message);
-        }
+        self.update_all(messages);
         more
     }
 
@@ -455,9 +464,7 @@ impl<A: App> UserInterface<A> {
             .and_then(|id| core.hits.iter().find(|h| h.id == id))
             .map(|h| h.kind);
         drop(root);
-        for message in messages {
-            self.update(message);
-        }
+        self.update_all(messages);
     }
 
     /// Builds the view, lays it out and sends it the event: to `target` and its ancestors'
@@ -482,9 +489,7 @@ impl<A: App> UserInterface<A> {
         }
         let (status, messages) = self.core.dispatch(&root, &node, event, target, wheel);
         drop(root);
-        for message in messages {
-            self.update(message);
-        }
+        self.update_all(messages);
         status
     }
 
@@ -550,6 +555,7 @@ impl<M> Core<M> {
         );
         let mut cx = LayoutCx {
             id: Id::ROOT,
+            kind: "",
             store: &mut self.store,
             text: &mut self.text,
             scale: self.scale,

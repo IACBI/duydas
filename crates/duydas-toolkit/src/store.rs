@@ -17,6 +17,8 @@ pub(crate) struct Store {
 struct Slot {
     value: Box<dyn Any>,
     pass: u64,
+    /// The type of the widget the state belongs to.
+    kind: &'static str,
 }
 
 impl Store {
@@ -25,27 +27,32 @@ impl Store {
         self.pass += 1;
     }
 
-    /// The state of `id`, created if missing or of another type (a different widget took the
-    /// id's place), and marked as visited by this pass.
-    pub(crate) fn visit<S: Default + 'static>(&mut self, id: Id) -> &mut S {
+    /// The state of `id`'s widget of type `kind`, created if missing, of another type, or left
+    /// by a widget of another kind that had the id before, and marked as visited by this pass.
+    pub(crate) fn visit<S: Default + 'static>(&mut self, id: Id, kind: &'static str) -> &mut S {
         let pass = self.pass;
         let slot = self.slots.entry(id).or_insert_with(|| Slot {
             value: Box::new(S::default()),
             pass,
+            kind,
         });
         slot.pass = pass;
-        if !slot.value.is::<S>() {
+        if slot.kind != kind || !slot.value.is::<S>() {
             slot.value = Box::new(S::default());
+            slot.kind = kind;
         }
         slot.value
             .downcast_mut::<S>()
             .unwrap_or_else(|| unreachable!("the slot was just given an S"))
     }
 
-    /// Keeps the state of `id`, if any, through this pass: its widget is still in the view, even
-    /// if it did not ask for its state while laying out.
-    pub(crate) fn touch(&mut self, id: Id) {
-        if let Some(slot) = self.slots.get_mut(&id) {
+    /// Keeps the state of `id`, if any, through this pass: its widget, of type `kind`, is still
+    /// in the view, even if it did not ask for its state while laying out. State a widget of
+    /// another kind left there goes, so it never comes back when that kind returns.
+    pub(crate) fn touch(&mut self, id: Id, kind: &'static str) {
+        if self.slots.get(&id).is_some_and(|slot| slot.kind != kind) {
+            self.slots.remove(&id);
+        } else if let Some(slot) = self.slots.get_mut(&id) {
             slot.pass = self.pass;
         }
     }
@@ -76,11 +83,11 @@ mod tests {
         let mut store = Store::default();
         let (a, b) = (Id::ROOT.child(0), Id::ROOT.child(1));
         store.begin_pass();
-        *store.visit::<u32>(a) = 5;
-        *store.visit::<u32>(b) = 6;
+        *store.visit::<u32>(a, "w") = 5;
+        *store.visit::<u32>(b, "w") = 6;
         store.sweep();
         store.begin_pass();
-        assert_eq!(*store.visit::<u32>(a), 5);
+        assert_eq!(*store.visit::<u32>(a, "w"), 5);
         store.sweep();
         assert_eq!(store.get::<u32>(a), Some(&5));
         assert_eq!(store.get::<u32>(b), None);
@@ -92,9 +99,23 @@ mod tests {
         let mut store = Store::default();
         let id = Id::ROOT;
         store.begin_pass();
-        *store.visit::<u32>(id) = 5;
-        assert_eq!(store.visit::<String>(id).as_str(), "");
+        *store.visit::<u32>(id, "w") = 5;
+        assert_eq!(store.visit::<String>(id, "w").as_str(), "");
         assert_eq!(store.get::<u32>(id), None);
-        assert_eq!(*store.visit::<u32>(id), 0);
+        assert_eq!(*store.visit::<u32>(id, "w"), 0);
+    }
+
+    #[test]
+    fn another_kind_of_widget_starts_fresh() {
+        let mut store = Store::default();
+        let id = Id::ROOT;
+        store.begin_pass();
+        *store.visit::<u32>(id, "a") = 5;
+        assert_eq!(*store.visit::<u32>(id, "b"), 0);
+        *store.visit::<u32>(id, "a") = 5;
+        store.begin_pass();
+        store.touch(id, "b");
+        store.sweep();
+        assert_eq!(store.get::<u32>(id), None);
     }
 }
