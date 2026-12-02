@@ -5,13 +5,37 @@ use std::cell::Cell;
 use std::ffi::c_void;
 
 use super::ffi::{self, Handle};
-use super::{ime, keys, point_from_lparam, present};
+use super::{exposed_rect, ime, keys, point_from_lparam, present};
 use crate::window::{
     self, Context, Error, Event, Frame, Handler, Key, Modifiers, Rect, WindowOptions,
 };
 
 fn lparam_point(x: i16, y: i16) -> isize {
     ((usize::from(y as u16) << 16) | usize::from(x as u16)) as isize
+}
+
+#[link(name = "user32")]
+unsafe extern "system" {
+    fn ClientToScreen(hwnd: Handle, point: *mut ffi::Point) -> i32;
+    fn GetQueueStatus(flags: u32) -> u32;
+}
+
+/// Whether a paint is waiting in this thread's queue.
+fn paint_pending() -> bool {
+    const QS_PAINT: u32 = 0x0020;
+    // SAFETY: plain flags; the high word is what the queue holds now.
+    unsafe { GetQueueStatus(QS_PAINT) >> 16 & QS_PAINT != 0 }
+}
+
+/// A client point as the screen coordinates a wheel message carries.
+fn screen_lparam(hwnd: Handle, x: i32, y: i32) -> isize {
+    let mut point = ffi::Point { x, y };
+    // SAFETY: hwnd is a live window; point is a live, writable POINT.
+    assert_ne!(unsafe { ClientToScreen(hwnd, &raw mut point) }, 0);
+    lparam_point(
+        i16::try_from(point.x).expect("on screen"),
+        i16::try_from(point.y).expect("on screen"),
+    )
 }
 
 #[test]
@@ -67,6 +91,29 @@ fn points_are_signed() {
         point_from_lparam(lparam_point(32767, -32768)),
         (32767, -32768)
     );
+}
+
+#[test]
+fn paint_regions_become_exposed_rects() {
+    let rect = |left, top, right, bottom| ffi::Rect {
+        left,
+        top,
+        right,
+        bottom,
+    };
+    assert_eq!(exposed_rect(rect(0, 0, 0, 0)), None);
+    assert_eq!(exposed_rect(rect(5, 5, 5, 9)), None);
+    assert_eq!(exposed_rect(rect(9, 9, 5, 5)), None);
+    assert_eq!(
+        exposed_rect(rect(-2, 3, 8, 7)),
+        Some(Rect {
+            x: -2,
+            y: 3,
+            width: 10,
+            height: 4
+        })
+    );
+    assert_eq!(exposed_rect(rect(i32::MIN, 0, i32::MAX, 1)), None);
 }
 
 #[test]
@@ -197,7 +244,11 @@ impl Handler for Recorder {
             );
             imp.send(ffi::WM_KEYDOWN, usize::from(ffi::VK_PROCESSKEY), 1);
             imp.send(ffi::WM_MOUSEMOVE, 0, lparam_point(-5, 7));
-            imp.send(ffi::WM_MOUSEWHEEL, usize::from((-240_i16) as u16) << 16, 0);
+            imp.send(
+                ffi::WM_MOUSEWHEEL,
+                usize::from((-240_i16) as u16) << 16,
+                screen_lparam(imp.hwnd(), -3, 4),
+            );
             // Re-enters the window procedure with WM_SIZE while this handler runs.
             imp.resize_outer(640, 480);
             imp.send(ffi::WM_CLOSE, 0, 0);
@@ -241,7 +292,7 @@ fn messages_become_events_in_order_without_reentrancy() {
             "key Enter 0x1c true true",
             "key ImeProcess 0x0 true false",
             "PointerMoved { x: -5, y: 7 }",
-            "Wheel { x: 0.0, y: -2.0 }",
+            "Wheel { dx: 0.0, dy: -2.0, x: -3, y: 4 }",
             "resized",
             "CloseRequested",
         ]
@@ -386,7 +437,7 @@ impl Handler for HiddenAnimation {
                 }));
                 cx.request_redraw();
             }
-            Event::RedrawRequested => {
+            Event::RedrawRequested { .. } => {
                 self.redraws += 1;
                 cx.request_redraw();
             }
@@ -565,7 +616,7 @@ impl Handler for QuitDuringAnimation {
     fn event(&mut self, cx: &mut Context, event: Event) {
         match event {
             Event::Resized { .. } if self.redraws == 0 => cx.request_redraw(),
-            Event::RedrawRequested => {
+            Event::RedrawRequested { .. } => {
                 self.redraws += 1;
                 if self.redraws == 3 {
                     ffi::PostQuitMessage(0);
@@ -583,4 +634,122 @@ fn hidden_animations_do_not_block_quit() {
     let animation =
         window::run(WindowOptions::default(), QuitDuringAnimation::default()).expect("run");
     assert!(animation.redraws >= 3, "redraws: {}", animation.redraws);
+}
+
+/// Drives a shown window through a script of redraws: each redraw's exposed area is recorded and
+/// the script says what to do next. A watchdog ends a run whose expected paint never comes.
+struct Exposes {
+    /// Whether the first size event also shows the window, after deferring a hidden request.
+    show_at_start: bool,
+    size: (u32, u32),
+    redraws: Vec<Option<Rect>>,
+    /// How many redraws the script expects; after the last, it waits for stray paints.
+    expected: usize,
+    /// Whether a paint was still waiting when the run ended.
+    paint_pending_at_exit: bool,
+}
+
+const KNOWN: Rect = Rect {
+    x: 10,
+    y: 20,
+    width: 30,
+    height: 40,
+};
+
+fn wake_after(cx: &Context, ms: u64) {
+    let proxy = cx.proxy();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(ms));
+        proxy.wake();
+    });
+}
+
+impl Handler for Exposes {
+    fn event(&mut self, cx: &mut Context, event: Event) {
+        match event {
+            Event::Resized { width, height } => {
+                let first = self.size == (0, 0);
+                self.size = (width, height);
+                if first {
+                    wake_after(cx, 5_000);
+                    cx.request_redraw();
+                    if self.show_at_start {
+                        cx.set_visible(true);
+                    }
+                }
+            }
+            Event::RedrawRequested { exposed } => {
+                self.redraws.push(exposed);
+                let step = self.redraws.len();
+                if step == self.expected {
+                    // Long enough for a repeated paint to arrive before the wake.
+                    wake_after(cx, 300);
+                } else if self.show_at_start {
+                    cx.request_redraw();
+                } else {
+                    match step {
+                        1 => cx.set_visible(true),
+                        2 => cx.request_redraw(),
+                        // A system invalidation and a request in one paint.
+                        3 => {
+                            cx.imp().invalidate(KNOWN);
+                            cx.request_redraw();
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            Event::Wake => {
+                // Posted messages overtake paints: one still queued would otherwise go unseen.
+                self.paint_pending_at_exit = paint_pending();
+                cx.exit();
+            }
+            _ => {}
+        }
+    }
+}
+
+fn run_exposes(show_at_start: bool, expected: usize) -> Exposes {
+    // Small enough to fit any screen: the system exposes only the part that is on it.
+    let options = WindowOptions {
+        size: (320, 240),
+        ..WindowOptions::default()
+    };
+    let exposes = Exposes {
+        show_at_start,
+        size: (0, 0),
+        redraws: Vec::new(),
+        expected,
+        paint_pending_at_exit: false,
+    };
+    let exposes = window::run(options, exposes).expect("run");
+    assert!(!exposes.paint_pending_at_exit, "{:?}", exposes.redraws);
+    exposes
+}
+
+fn full(exposes: &Exposes) -> Option<Rect> {
+    Some(Rect {
+        x: 0,
+        y: 0,
+        width: exposes.size.0,
+        height: exposes.size.1,
+    })
+}
+
+/// A hidden window's frames and the frame after showing expose everything; requested frames
+/// expose nothing; a system invalidation exposes its area; each paints once.
+#[test]
+fn redraws_report_what_the_system_exposed() {
+    let exposes = run_exposes(false, 4);
+    let full = full(&exposes);
+    assert_eq!(exposes.redraws, [full, full, None, Some(KNOWN)]);
+}
+
+/// A request deferred while hidden must survive showing the window, and must not swallow the
+/// requests that follow (retrieving an internal paint consumes it, even when only peeking).
+#[test]
+fn a_request_deferred_while_hidden_survives_showing() {
+    let exposes = run_exposes(true, 3);
+    let full = full(&exposes);
+    assert_eq!(exposes.redraws, [full, None, None]);
 }

@@ -46,13 +46,15 @@ It must cost nothing while idle. ADR 0018 measured that repainting the whole win
 - **Pointer:**
   - Capture keeps drags working outside the window.
   - `Event::PointerCaptureLost` reports a drag that another window or the system menu ended.
-  - Wheel deltas are in notches, and the toolkit decides how far a notch scrolls.
+  - Wheel deltas are in notches, and the toolkit decides how far a notch scrolls. Wheel events carry the pointer position, converted from the screen coordinates Windows sends, so the toolkit scrolls what is under the pointer rather than what was under the last move.
 - **DPI:** the window is created under a per-monitor v2 context set on its own thread, so neither a manifest nor a host can change it. `WM_DPICHANGED` applies the suggested rectangle. Sizes are read from `GetClientRect`, not from 16-bit message fields.
 - **Presentation:**
   - `SetDIBitsToDevice` copies each damaged rectangle of a top-down 32-bit frame. A test pins down GDI's bottom-up source coordinates by reading pixels back from an off-screen bitmap.
-  - `WM_ERASEBKGND` is suppressed, because every frame covers the window.
+  - `WM_ERASEBKGND` is suppressed, because the app presents every pixel the system invalidates.
   - Showing the window cloaks it, without activating it, until the current event is handled. The first frame is presented in the same event, so an unpainted window is never on screen. Activation (focus and input-method setup) takes about as long as everything before it, so it comes after the frame is up. Deferring it halved the time to the first frame, from 31 ms to 16 ms.
-  - `WM_PAINT` asks for a full redraw. With desktop composition, Windows keeps every window's last frame, so it sends paints only after resizes, restores and our own invalidations, and most of those need a full frame anyway.
+  - `WM_PAINT` reports the bounding box of the area the system invalidated as `exposed`. With desktop composition, Windows keeps every window's last frame, so it invalidates only when the window is shown, grows, is restored or comes back on screen. Our own redraw requests post an internal paint (`RedrawWindow` with `RDW_INTERNALPAINT`), which invalidates nothing. A frame the app asked for then presents only its damage, and a frame the system asked for presents the exposed area as well. A hidden window's frames expose the whole window, so the frame that shows it is complete.
+  - Retrieving an internal paint consumes it, even with `PeekMessageW(PM_NOREMOVE)`. The hidden-window check above peeks, so a request still deferred when the window is shown is turned into an internal paint before the loop peeks again.
+  - Amended 2026-12-01 for the toolkit (ADR 0031): paints used to mean "present a full frame", but requests invalidated the whole window, so the app could not tell the two apart. It had to present every frame in full, or risk stale pixels after a restore.
 
 ## Measurements
 

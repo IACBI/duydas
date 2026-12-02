@@ -52,6 +52,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 - Third-party crates are being replaced with in-house code (ADR 0021). Done so far: localization (own FTL parser and resolver, hand-written CLDR data for en, tr and ja), permissions flags and system language detection (`duydas-sys`, the only crate allowed `unsafe`). Our crates no longer depend on ICU4X, Fluent, sys-locale, unic-langid or bitflags directly. sys-locale and bitflags remain in `Cargo.lock` through Iced until the in-house UI replaces it.
 - The build now fails on invalid FTL in any locale: syntax errors, duplicate ids, references to missing messages, terms or attributes, and reference cycles.
+- `duydas-sys::window`: `Event::RedrawRequested` now says which area the system exposed, so frames the app requested can present only their damage. `Event::Wheel` carries the pointer position, and its deltas are now `dx` and `dy`.
 
 ### Fixed
 

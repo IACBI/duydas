@@ -1012,7 +1012,7 @@ impl Windowed {
         }
     }
 
-    fn redraw(&mut self, cx: &mut Context) {
+    fn redraw(&mut self, cx: &mut Context, exposed: Option<window::Rect>) {
         let (Some(session), Some(canvas)) = (self.session.as_mut(), self.canvas.as_mut()) else {
             return;
         };
@@ -1089,6 +1089,7 @@ impl Windowed {
                 width: r.width(),
                 height: r.height(),
             })
+            .chain(exposed)
             .collect();
         let t = Instant::now();
         let presented = Frame::new(canvas.pixels(), canvas.width(), canvas.height())
@@ -1115,7 +1116,7 @@ impl Handler for Windowed {
                 self.canvas = Canvas::new(width, height, RAIL);
                 cx.request_redraw();
             }
-            Event::RedrawRequested => self.redraw(cx),
+            Event::RedrawRequested { exposed } => self.redraw(cx, exposed),
             Event::CloseRequested => cx.exit(),
             _ => {}
         }
