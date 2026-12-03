@@ -55,6 +55,16 @@ All notable changes to this project are documented here. The format follows [Kee
   - `text`, `container`, `row`, `column`, `space`, `rule`, `button` and `scrollable`, with dark and light themes.
 
   An idle window does no work, and pointer moves update hover without rebuilding the view. In the headless benchmark (200 messages, 1×), an unchanged frame takes about 0.8 ms and a wheel step about 1 ms. The `shell` example runs the localized shell on it.
+- `duydas-toolkit`: text editing (ADR 0032). `text_editor` (multi-line) and `text_input` (single-line) edit a `Content` the app owns. They have:
+  - selection with the pointer and the keyboard, by grapheme, word, line and page, in bidirectional text;
+  - the clipboard, read only when the user pastes;
+  - undo and redo, a word at a time;
+  - input-method composition drawn inline, with the candidate window at the caret;
+  - Enter to submit and Shift+Enter for a new line. Enter never submits while a composition is under way.
+
+  `duydas-text`'s layout gains `grapheme_at`, the grapheme under a point.
+
+  A keystroke in a 300-character draft, frame included, takes about 1.2 ms in the headless benchmark. The `shell` example's composer now uses it.
 - `duydas-text`: a `testing` feature with a small font of box glyphs, for other crates' layout tests.
 
 ### Changed

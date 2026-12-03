@@ -102,11 +102,29 @@ impl Layout {
     /// The position nearest to a point: on the first line that ends below `y` (the last line
     /// if none does), at the nearest grapheme edge to `x`.
     pub fn hit(&self, x: f32, y: f32) -> Position {
-        let line = self
-            .lines
+        self.hit_line(self.line_at(y), x)
+    }
+
+    /// The grapheme under a point, as a byte range: on the line [`hit`](Self::hit) picks, the
+    /// one whose cell holds `x`. A double click selects the word around it, even where the
+    /// nearest caret position is the edge of a neighbouring grapheme, at a change of direction
+    /// say. `None` beyond the line's ends, for `x` not a number, and on a line with nothing
+    /// that takes room.
+    pub fn grapheme_at(&self, x: f32, y: f32) -> Option<Range<usize>> {
+        let order = self.visual(self.line_at(y));
+        let (&first, &last) = (order.first()?, order.last()?);
+        if x.is_nan() || x < self.cells[first].left || x >= self.cells[last].right {
+            return None;
+        }
+        let k = order[order.partition_point(|&k| self.cells[k].right <= x)];
+        Some(self.cells[k].start..self.cell_end(k))
+    }
+
+    /// The first line that ends below `y`, or the last line if none does.
+    fn line_at(&self, y: f32) -> usize {
+        self.lines
             .partition_point(|l| l.top + l.height <= y)
-            .min(self.lines.len() - 1);
-        self.hit_line(line, x)
+            .min(self.lines.len() - 1)
     }
 
     /// The position on line `line` (the last line, if there are fewer) at the nearest

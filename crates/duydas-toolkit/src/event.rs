@@ -50,6 +50,14 @@ pub enum Event {
     /// Input method activity for the widget that owns the composition: the one that had focus
     /// when it started, until it ends, even if focus has moved since.
     Ime(ImeEvent),
+    /// The clipboard's text, for the focused widget that asked for it with
+    /// [`EventCx::request_paste`](crate::EventCx::request_paste). Empty when the clipboard holds
+    /// no text.
+    Paste(String),
+    /// The clipboard now holds this text, which the widget cut with
+    /// [`EventCx::cut`](crate::EventCx::cut): the widget removes it now, and only now, so a
+    /// clipboard another program keeps locked loses no text.
+    Cut(String),
 }
 
 /// Whether a widget handled an event.

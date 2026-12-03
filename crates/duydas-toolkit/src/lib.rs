@@ -7,6 +7,7 @@
 //! [`run`] opens a window; [`UserInterface`] runs the same logic without one.
 
 mod app;
+pub mod editor;
 mod event;
 mod geometry;
 mod id;

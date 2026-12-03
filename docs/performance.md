@@ -176,3 +176,14 @@ A hit took 34.8–38.4 ns with the standard library's SipHash, against 18.0–20
 | Resize drag, every message wraps again, p50 | 8.7–10 ms | 10.4–11 ms |
 
 The history is not virtualized here: every frame lays out all 200 messages, from the text caches when nothing changed, and a resize wraps all of them again. The virtual list port lays out only what is on screen. Details: [ADR 0031](adr/0031-ui-core.md).
+
+## Baseline: text editing (2026-12-03)
+
+The same benchmark now has a composer under the history. It loads a 300-character draft of the four sample messages, then times 60 keystrokes, each with its frame. Every keystroke shapes the whole draft again. Ranges over six runs:
+
+| Measure | 1× | 2× |
+|---|---|---|
+| Keystroke and frame, p50 | 1.2 ms | 1.2 ms |
+| Keystroke and frame, p95 | 1.2–1.4 ms | 1.3–1.5 ms |
+
+That is well inside the budget of two frames from keystroke to present (33 ms at 60 Hz), presenting aside. With the composer on screen, the other measures stayed within 1 ms of the core's baseline. Details: [ADR 0032](adr/0032-text-editing.md).

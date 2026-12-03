@@ -1,6 +1,6 @@
-//! Times the toolkit headless on a chat-like screen: 200 messages in a scrollable beside a
-//! sidebar of buttons, over the system fonts. Each frame builds the view, lays it out, records
-//! the scene and renders it on the CPU; presenting is not timed.
+//! Times the toolkit headless on a chat-like screen: 200 messages in a scrollable above a
+//! composer, beside a sidebar of buttons, over the system fonts. Each frame builds the view,
+//! lays it out, records the scene and renders it on the CPU; presenting is not timed.
 //!
 //! cargo run --release -p duydas-toolkit --example ui_bench
 
@@ -10,7 +10,10 @@ use std::time::{Duration, Instant};
 
 use duydas_render::{Canvas, Renderer, Scene};
 use duydas_sys::window;
-use duydas_toolkit::widgets::{button, column, container, row, scrollable, text, vertical_rule};
+use duydas_toolkit::editor::{Action, Content};
+use duydas_toolkit::widgets::{
+    button, column, container, row, scrollable, text, text_editor, vertical_rule,
+};
 use duydas_toolkit::{App, AppCx, Element, Fonts, Length, Theme, UserInterface};
 
 const SAMPLES: [&str; 4] = [
@@ -27,22 +30,30 @@ const ROUNDS: usize = 60;
 /// Every message is distinct, as in a real history: no paragraph is shared with another.
 struct Chat {
     messages: Vec<String>,
+    composer: Content,
 }
 
 #[derive(Debug, Clone)]
-struct Pick;
+enum Msg {
+    Pick,
+    Edit(Action),
+}
 
 impl App for Chat {
-    type Message = Pick;
+    type Message = Msg;
 
-    fn update(&mut self, _: Pick, _: &mut AppCx<'_, Pick>) {}
+    fn update(&mut self, message: Msg, _: &mut AppCx<'_, Msg>) {
+        if let Msg::Edit(action) = message {
+            self.composer.perform(action);
+        }
+    }
 
-    fn view(&self) -> Element<'_, Pick> {
+    fn view(&self) -> Element<'_, Msg> {
         let theme = Theme::DARK;
         let sidebar = column((0..8).map(|i| {
             button(text(SAMPLES[i % 4].split(' ').next().unwrap_or_default()))
                 .width(Length::Fill)
-                .on_press(Pick)
+                .on_press(Msg::Pick)
                 .into()
         }))
         .spacing(4.0)
@@ -60,7 +71,15 @@ impl App for Chat {
             .padding(16.0)
             .width(Length::Fill),
         );
-        row([sidebar.into(), vertical_rule().into(), history.into()]).into()
+        let composer = container(
+            text_editor(&self.composer)
+                .on_action(Msg::Edit)
+                .max_height(240.0),
+        )
+        .padding(16.0)
+        .width(Length::Fill);
+        let conversation = column([history.into(), composer.into()]).width(Length::Fill);
+        row([sidebar.into(), vertical_rule().into(), conversation.into()]).into()
     }
 }
 
@@ -69,6 +88,7 @@ fn chat() -> Chat {
         messages: (0..MESSAGES)
             .map(|i| format!("{i}: {}", SAMPLES[i % SAMPLES.len()]))
             .collect(),
+        composer: Content::new(),
     }
 }
 
@@ -145,6 +165,34 @@ fn run(fonts: &Fonts, scale: f32) {
         scroll.push(start.elapsed() + b.frame());
     }
     stats("wheel event + frame", scroll);
+
+    // A draft of four sample messages, about 300 characters on several lines, then a key a
+    // frame: every key shapes the draft again.
+    b.ui.event(window::Event::PointerButton {
+        button: window::PointerButton::Left,
+        pressed: true,
+        x: (600.0 * scale) as i32,
+        y: h as i32 - (40.0 * scale) as i32,
+    });
+    b.ui.event(window::Event::PointerButton {
+        button: window::PointerButton::Left,
+        pressed: false,
+        x: (600.0 * scale) as i32,
+        y: h as i32 - (40.0 * scale) as i32,
+    });
+    if !b.ui.ime_allowed() {
+        println!("  the composer did not take focus");
+        return;
+    }
+    b.ui.update(Msg::Edit(Action::Insert(SAMPLES.join("\n"))));
+    b.frame();
+    let mut typing = Vec::new();
+    for i in 0..ROUNDS {
+        let start = Instant::now();
+        b.ui.event(window::Event::Char(if i % 6 == 5 { ' ' } else { 'a' }));
+        typing.push(start.elapsed() + b.frame());
+    }
+    stats("keystroke + frame (300-char draft)", typing);
 
     let mut resize = Vec::new();
     for i in 0..ROUNDS / 3 {

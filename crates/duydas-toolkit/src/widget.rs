@@ -3,6 +3,7 @@
 use std::fmt;
 use std::hash::Hash;
 use std::sync::Arc;
+use std::time::Instant;
 
 use duydas_render::{Color, IRect, Radii, Scene, ScrollLayer};
 
@@ -97,6 +98,8 @@ pub(crate) struct Interaction {
     pub(crate) composing: bool,
     /// Whether the window has keyboard focus.
     pub(crate) window_focused: bool,
+    /// The modifier keys held, as of the last key event.
+    pub(crate) modifiers: crate::event::Modifiers,
 }
 
 /// Lays widgets out.
@@ -200,8 +203,13 @@ pub struct DrawCx<'a> {
     /// The top of the innermost scroll layer's viewport, in unscrolled physical pixels:
     /// subtracted from everything drawn inside it (the renderer's content coordinates).
     pub(crate) origin: i32,
+    /// Physical pixels the enclosing scroll layers moved their content up by.
+    pub(crate) translate: i32,
     pub(crate) background: Color,
     pub(crate) text_color: Color,
+    /// Where the input method's caret is, in physical window pixels, as the widget taking its
+    /// text drew it.
+    pub(crate) ime_area: Option<duydas_sys::window::Rect>,
 }
 
 impl DrawCx<'_> {
@@ -275,6 +283,35 @@ impl DrawCx<'_> {
         self.interaction.focused == node.id
     }
 
+    /// Whether the window has keyboard focus: a caret shows only then.
+    pub fn is_window_focused(&self) -> bool {
+        self.interaction.window_focused
+    }
+
+    /// Whether input-method text goes to the widget: it owns the composition under way, or, when
+    /// none is, it has focus.
+    pub fn takes_ime(&self, node: &Node) -> bool {
+        let interaction = self.interaction;
+        if interaction.composing {
+            interaction.ime_owner == node.id
+        } else {
+            interaction.focused == node.id
+        }
+    }
+
+    /// Tells the input method where the caret is, a rectangle in the content's coordinates, so
+    /// its candidate window opens beside it instead of over it. For the widget that
+    /// [takes its text](Self::takes_ime).
+    pub fn set_ime_area(&mut self, rect: Rect) {
+        let r = snap_rect(rect, self.scale).translate(0, -self.translate);
+        self.ime_area = Some(duydas_sys::window::Rect {
+            x: r.x0,
+            y: r.y0,
+            width: r.width(),
+            height: r.height(),
+        });
+    }
+
     /// Whether the widget has keyboard focus that the keyboard gave it, so it should show a
     /// focus ring (pointer users get none, as with CSS :focus-visible).
     pub fn shows_focus(&self, node: &Node) -> bool {
@@ -332,11 +369,21 @@ impl DrawCx<'_> {
             background: self.background,
         };
         self.scene.push_scroll_layer(layer);
-        let saved = std::mem::replace(&mut self.origin, snap(viewport.y, self.scale));
+        let saved = (self.origin, self.translate);
+        self.origin = snap(viewport.y, self.scale);
+        self.translate = add_translation(self.translate, node.scroll);
         f(self);
-        self.origin = saved;
+        (self.origin, self.translate) = saved;
         self.scene.pop_scroll_layer();
     }
+}
+
+/// A widget that asked for something done after the event, by id and type: a widget of another
+/// type in its slot by then gets nothing.
+pub(crate) type Requester = (Id, &'static str);
+
+fn requester(node: &Node) -> Option<Requester> {
+    node.id.map(|id| (id, node.kind))
 }
 
 /// Handles an event: routes it, collects messages and requests.
@@ -357,6 +404,13 @@ pub struct EventCx<'a, M> {
     /// Wheel movement still to scroll, in logical pixels.
     pub(crate) wheel: (f32, f32),
     pub(crate) redraw: bool,
+    /// When the event is handled.
+    pub(crate) now: Instant,
+    /// Text a widget copied, for the window to put on the clipboard, and the widget that cut
+    /// it, if it was cut.
+    pub(crate) clipboard: &'a mut Option<(String, Option<Requester>)>,
+    /// The widget that asked for the clipboard's text.
+    pub(crate) paste: &'a mut Option<Requester>,
 }
 
 impl<M> EventCx<'_, M> {
@@ -374,6 +428,34 @@ impl<M> EventCx<'_, M> {
     /// Physical pixels per logical pixel.
     pub fn scale(&self) -> f32 {
         self.scale
+    }
+
+    /// The modifier keys held, as of the last key event: Shift with a click extends a
+    /// selection.
+    pub fn modifiers(&self) -> crate::event::Modifiers {
+        self.interaction.modifiers
+    }
+
+    /// When the event is handled, to tell a double click from two clicks.
+    pub fn now(&self) -> Instant {
+        self.now
+    }
+
+    /// Puts text on the clipboard once the event is handled.
+    pub fn set_clipboard(&mut self, text: impl Into<String>) {
+        *self.clipboard = Some((text.into(), None));
+    }
+
+    /// Puts text on the clipboard once the event is handled, then sends the widget
+    /// [`Event::Cut`] if the text is there: the widget removes the text only then.
+    pub fn cut(&mut self, node: &Node, text: impl Into<String>) {
+        *self.clipboard = Some((text.into(), requester(node)));
+    }
+
+    /// Asks for the clipboard's text: it arrives as [`Event::Paste`] once this event is handled,
+    /// if the widget still has focus then. The clipboard is read only when a widget asks.
+    pub fn request_paste(&mut self, node: &Node) {
+        *self.paste = requester(node);
     }
 
     /// The widget's state.

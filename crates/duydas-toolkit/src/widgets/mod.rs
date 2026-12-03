@@ -7,6 +7,7 @@ mod rule;
 mod scrollable;
 mod space;
 mod text;
+mod text_editor;
 
 pub use button::{Button, ButtonStyle, button};
 pub use container::{Container, ContainerStyle, container};
@@ -15,3 +16,4 @@ pub use rule::{Rule, horizontal_rule, vertical_rule};
 pub use scrollable::{Scrollable, scrollable};
 pub use space::{Space, horizontal_space, vertical_space};
 pub use text::{Text, text};
+pub use text_editor::{TextEditor, text_editor, text_input};

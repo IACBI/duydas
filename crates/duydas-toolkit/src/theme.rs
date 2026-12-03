@@ -20,6 +20,8 @@ pub struct Theme {
     pub primary: Color,
     /// Text on the accent.
     pub on_primary: Color,
+    /// Selected text's background, under text in the text color.
+    pub selection: Color,
     /// Borders and rules.
     pub border: Color,
     /// The keyboard focus ring.
@@ -40,6 +42,7 @@ impl Theme {
         text_muted: Color::hex(0xa9a59f),
         primary: Color::hex(0xf2a93b),
         on_primary: Color::hex(0x12141a),
+        selection: Color::hex(0x5c482c),
         border: Color::hex(0x2e323d),
         focus: Color::hex(0x7fb2ff),
         scrollbar: Color::hex(0x4a4f5c),
@@ -55,6 +58,7 @@ impl Theme {
         text_muted: Color::hex(0x5c5e66),
         primary: Color::hex(0x9a5b00),
         on_primary: Color::hex(0xffffff),
+        selection: Color::hex(0xe6cfa8),
         border: Color::hex(0xd8d3cb),
         focus: Color::hex(0x1d5fd1),
         scrollbar: Color::hex(0xb9b4ac),
@@ -118,6 +122,10 @@ mod tests {
             }
             assert!(contrast_ratio(theme.primary, theme.background) >= 4.5);
             assert!(contrast_ratio(theme.on_primary, theme.primary) >= 4.5);
+            assert!(
+                contrast_ratio(theme.text, theme.selection) >= 4.5,
+                "{theme:?}"
+            );
             // Non-text contrast (WCAG 1.4.11): focus rings need 3:1.
             assert!(contrast_ratio(theme.focus, theme.background) >= 3.0);
             assert!(contrast_ratio(theme.focus, theme.surface) >= 3.0);
