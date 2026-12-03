@@ -1,9 +1,10 @@
 //! The headless engine: builds the view, lays it out, routes events and draws.
 
 use std::collections::HashMap;
+use std::time::Instant;
 
 use duydas_render::{IRect, Scene};
-use duydas_sys::window::{self, Cursor, ImeEvent, Key};
+use duydas_sys::window::{self, Cursor, ImeEvent, Key, Modifiers};
 use duydas_text::shaping::Language;
 
 use crate::app::{App, AppCx, Sender};
@@ -13,7 +14,7 @@ use crate::id::Id;
 use crate::layout::{Interest, Limits, Node};
 use crate::store::Store;
 use crate::text::{Fonts, TextStats, TextSystem};
-use crate::widget::{DrawCx, Element, EventCx, Interaction, LayoutCx, add_translation};
+use crate::widget::{DrawCx, Element, EventCx, Interaction, LayoutCx, Requester, add_translation};
 
 /// Who an event goes to. Targets are looked up after the layout the event triggers, so a
 /// widget that layout retires (it left, or stopped taking focus or input-method text) gets
@@ -83,12 +84,26 @@ struct Core<M> {
     /// The type of the widget that captured: a widget of another type in its slot does not
     /// inherit the capture.
     capture_kind: Option<&'static str>,
+    /// The type of the widget composing, for the same reason.
+    ime_kind: Option<&'static str>,
     sender: Sender<M>,
     redraw: bool,
     cursor: Cursor,
     exit: bool,
     title: Option<String>,
     views: u64,
+    /// Text a widget copied, for the window's clipboard, and the widget that cut it.
+    clipboard: Option<(String, Option<Requester>)>,
+    /// The widget that asked for the clipboard's text.
+    paste: Option<Requester>,
+    /// The scan codes of the keys whose presses the input method consumed, until their release.
+    ime_keys: Vec<u16>,
+    /// Characters still to come from repeats of those keys, which go nowhere either.
+    skip_chars: u32,
+    /// Where the input method's caret was last drawn.
+    ime_area: Option<window::Rect>,
+    /// The time events see instead of the system's, in tests.
+    clock: Option<Instant>,
 }
 
 impl<A: App> UserInterface<A> {
@@ -112,12 +127,19 @@ impl<A: App> UserInterface<A> {
                 reveal: None,
                 capture_button: None,
                 capture_kind: None,
+                ime_kind: None,
                 sender: Sender::new(),
                 redraw: true,
                 cursor: Cursor::Default,
                 exit: false,
                 title: None,
                 views: 0,
+                clipboard: None,
+                paste: None,
+                ime_keys: Vec::new(),
+                skip_chars: 0,
+                ime_area: None,
+                clock: None,
             },
         }
     }
@@ -161,6 +183,64 @@ impl<A: App> UserInterface<A> {
             .hits
             .iter()
             .any(|hit| Some(hit.id) == focused && hit.interest.ime)
+    }
+
+    /// If a widget copied or cut text, puts it on the clipboard with `write`, which says
+    /// whether it could. A widget that cut the text gets [`Event::Cut`] once the text is there,
+    /// if it still has focus.
+    pub fn write_clipboard_with(&mut self, write: impl FnOnce(&str) -> bool) {
+        let Some((text, cut)) = self.core.clipboard.take() else {
+            return;
+        };
+        if write(&text)
+            && let Some(who) = cut
+        {
+            self.deliver(who, || Event::Cut(text));
+        }
+    }
+
+    /// If a widget asked for the clipboard's text and still has focus, reads the text with
+    /// `read` and hands it to the widget as [`Event::Paste`]. The clipboard is not read
+    /// otherwise.
+    pub fn paste_with(&mut self, read: impl FnOnce() -> Option<String>) {
+        if let Some(who) = self.core.paste.take() {
+            self.deliver(who, || Event::Paste(read().unwrap_or_default()));
+        }
+    }
+
+    /// Sends the widget that asked for something the event `make` makes, if it still has
+    /// focus in the view as it is now: the update after its request may have removed it,
+    /// disabled it or put a widget of another type in its slot. The view checked is the one the
+    /// event goes to, and `make` runs only if it does.
+    fn deliver(&mut self, (id, kind): Requester, make: impl FnOnce() -> Event) {
+        let root = self.app.view();
+        self.core.views += 1;
+        let node = self.core.layout(&root);
+        let core = &self.core;
+        if core.interaction.focused != Some(id)
+            || !core.hits.iter().any(|h| h.id == id && h.kind == kind)
+        {
+            return;
+        }
+        let event = make();
+        let messages = self
+            .core
+            .dispatch(&root, &node, &event, Some(id), (0.0, 0.0))
+            .1;
+        drop(root);
+        self.update_all(messages);
+    }
+
+    /// Where the input method's caret is, in physical pixels, as the last frame drew it: where
+    /// its candidate window should open.
+    pub fn ime_cursor_area(&self) -> Option<window::Rect> {
+        self.core.ime_area
+    }
+
+    /// Makes events see this time instead of the system's.
+    #[cfg(test)]
+    pub(crate) fn set_clock(&mut self, now: Instant) {
+        self.core.clock = Some(now);
     }
 
     /// Whether the app asked to exit, and clears the request.
@@ -277,10 +357,13 @@ impl<A: App> UserInterface<A> {
             interaction: &core.interaction,
             scale: core.scale,
             origin: 0,
+            translate: 0,
             background: theme.background.with_alpha(255),
             text_color: theme.text,
+            ime_area: None,
         };
         root.widget().draw(&mut cx, &node);
+        core.ime_area = cx.ime_area;
     }
 
     /// Handles an event from the window layer. Redraws, exposure and closing are the caller's.
@@ -296,8 +379,16 @@ impl<A: App> UserInterface<A> {
             }
             window::Event::Focused(focused) => {
                 self.core.interaction.window_focused = focused;
+                // Keys released while another window had focus never reach this one.
+                self.core.interaction.modifiers = Modifiers::default();
                 if !focused {
                     self.cancel_capture();
+                    // The input method may keep a composition through the focus change and never
+                    // end it here; end it for the widgets. A commit that comes later goes to the
+                    // focused widget.
+                    if self.core.interaction.composing {
+                        self.ime(ImeEvent::End);
+                    }
                 }
                 self.core.redraw = true;
             }
@@ -374,8 +465,48 @@ impl<A: App> UserInterface<A> {
                 self.core.update_hover();
             }
             window::Event::Key(key) => {
-                // The input method consumed it: never a shortcut, never Tab or Enter.
+                // The window layer reports the modifiers as they are after the key, both Shift
+                // keys together; a press holds its own modifier whatever a test says.
+                let mut held = key.modifiers;
+                match key.key {
+                    Key::Shift => held.shift |= key.pressed,
+                    Key::Control => held.control |= key.pressed,
+                    Key::Alt => held.alt |= key.pressed,
+                    Key::Logo => held.logo |= key.pressed,
+                    _ => {}
+                }
+                self.core.interaction.modifiers = held;
+                // The input method consumed it: never a shortcut, never Tab or Enter. Its repeats
+                // and its release are the input method's too, even once they arrive as the key
+                // itself after the composition is confirmed: holding the Enter that confirmed a
+                // word must not send it. A fresh press of the key is the key's again.
                 if key.key == Key::ImeProcess {
+                    let keys = &mut self.core.ime_keys;
+                    keys.retain(|&k| k != key.scancode);
+                    if key.pressed && key.scancode != 0 {
+                        keys.push(key.scancode);
+                    }
+                    return;
+                }
+                if let Some(at) = self.core.ime_keys.iter().position(|&k| k == key.scancode) {
+                    if key.pressed && !key.repeat {
+                        self.core.ime_keys.swap_remove(at);
+                    } else {
+                        if key.pressed {
+                            // The window layer follows a repeat with the character it types.
+                            self.core.skip_chars += 1;
+                        } else {
+                            self.core.ime_keys.swap_remove(at);
+                        }
+                        return;
+                    }
+                }
+                if key.pressed {
+                    self.core.skip_chars = 0;
+                }
+                // Nor does an Enter reach anyone while a composition is under way, even in
+                // another widget than the one composing (ADR 0015).
+                if self.core.interaction.composing && key.key == Key::Enter {
                     return;
                 }
                 let handled = self.core.interaction.focused.is_some()
@@ -393,7 +524,9 @@ impl<A: App> UserInterface<A> {
                 }
             }
             window::Event::Char(c) => {
-                if self.core.interaction.focused.is_some() {
+                if self.core.skip_chars > 0 {
+                    self.core.skip_chars -= 1;
+                } else if self.core.interaction.focused.is_some() {
                     self.dispatch(&Event::Char(c), Route::Focus, (0.0, 0.0));
                 }
             }
@@ -411,10 +544,25 @@ impl<A: App> UserInterface<A> {
     fn ime(&mut self, ime: ImeEvent) {
         let interaction = &mut self.core.interaction;
         let end = matches!(ime, ImeEvent::End);
-        if matches!(ime, ImeEvent::Start) {
+        // A composition update that comes after the composition ended here (the window lost
+        // focus during it) starts it again, so its end comes back to the same widget.
+        let starts = match ime {
+            ImeEvent::Start => true,
+            ImeEvent::Preedit { .. } => !interaction.composing,
+            _ => false,
+        };
+        if starts {
             interaction.composing = true;
             interaction.ime_owner = interaction.focused;
+            let owner = interaction.ime_owner;
+            self.core.ime_kind = self
+                .core
+                .hits
+                .iter()
+                .find(|h| Some(h.id) == owner)
+                .map(|h| h.kind);
         }
+        let interaction = &mut self.core.interaction;
         let target = if interaction.composing {
             interaction.ime_owner
         } else {
@@ -426,6 +574,7 @@ impl<A: App> UserInterface<A> {
         if end {
             self.core.interaction.composing = false;
             self.core.interaction.ime_owner = None;
+            self.core.ime_kind = None;
         }
     }
 
@@ -594,6 +743,14 @@ impl<M> Core<M> {
         let had_capture = interaction.capture.is_some();
         keep(&mut interaction.focused, |i| i.focusable);
         keep(&mut interaction.ime_owner, |i| i.ime);
+        let ime_kind = self.ime_kind;
+        if let Some(id) = interaction.ime_owner
+            && !hits
+                .iter()
+                .any(|h| h.id == id && ime_kind.is_none_or(|kind| kind == h.kind))
+        {
+            interaction.ime_owner = None;
+        }
         let kind = self.capture_kind;
         if let Some(id) = interaction.capture
             && !hits
@@ -621,15 +778,18 @@ impl<M> Core<M> {
         let rect = snap_rect(node.bounds, self.scale)
             .translate(0, -translate)
             .intersect(&clip);
-        let id = node.id();
-        self.orders.insert(id, node.order.start);
-        if node.has_interest() {
-            self.hits.push(Hit {
-                id,
-                rect,
-                interest: node.interest,
-                kind: node.kind,
-            });
+        // A node a widget made for itself, not through `layout_child`, has no id: it is part of
+        // that widget and takes part in no input of its own.
+        if let Some(id) = node.id {
+            self.orders.insert(id, node.order.start);
+            if node.has_interest() {
+                self.hits.push(Hit {
+                    id,
+                    rect,
+                    interest: node.interest,
+                    kind: node.kind,
+                });
+            }
         }
         let clip = match node.clip {
             Some(c) => rect.intersect(&snap_rect(c, self.scale).translate(0, -translate)),
@@ -733,6 +893,9 @@ impl<M> Core<M> {
             target,
             wheel,
             redraw: false,
+            now: self.clock.unwrap_or_else(Instant::now),
+            clipboard: &mut self.clipboard,
+            paste: &mut self.paste,
         };
         let status = if target.is_some() || cx.hit(node) {
             root.widget().event(&mut cx, node, event)

@@ -93,7 +93,7 @@ Step 5 lands in several pull requests. This ADR covers the first: the core and t
   A `Theme` gives colors, dark and light. The text colors meet WCAG AA contrast on both backgrounds, which a test checks.
 
 - **Not in this step:**
-  - text editing (next);
+  - text editing (ADR 0032);
   - pick lists and other overlays;
   - the virtual list port;
   - timers and animations;
@@ -117,10 +117,10 @@ An unchanged frame still builds and lays out the whole tree, all 200 messages, w
 ## Consequences
 
 - **Next in step 5:**
-  - text editing: single and multi-line, selection, clipboard, IME preedit, undo, and the Enter and Shift+Enter bindings;
+  - text editing, which ADR 0032 adds;
   - overlays and the pick list;
   - the virtual list port;
   - system theme detection;
   - the switch that removes Iced.
 - Rebuilding the tree on every event that can change something trades some work for simplicity: no diffing and no invalidation bugs. Pointer moves, the most frequent event, skip it.
-- An app gets no timers yet. Caret blinking and animations need deadlines in the loop, which come with text editing.
+- An app gets no timers yet. Caret blinking and animations need deadlines in the loop, which come after text editing (ADR 0032).

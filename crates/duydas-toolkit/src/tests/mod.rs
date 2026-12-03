@@ -11,12 +11,16 @@ use crate::widgets::{
 };
 use crate::*;
 
+mod editing;
+
 #[derive(Debug, Clone, PartialEq)]
 enum Msg {
     Press(u32),
     Ime(u32, String),
     Add,
     Exit,
+    Edit(usize, editor::Action),
+    Send,
 }
 
 struct Harness<S> {

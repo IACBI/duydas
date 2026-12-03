@@ -1,34 +1,32 @@
 //! The Phase 0 shell on the in-house toolkit: localized copy, a language switch that takes
-//! effect at once, and a history that scrolls. The composer arrives with text editing, so Send
-//! posts sample messages for now.
+//! effect at once, a history that scrolls, and a composer: Enter sends, Shift+Enter starts a
+//! line, and input methods compose inline.
 //!
 //! cargo run --release -p duydas-toolkit --example shell
 
 use duydas_i18n::{Key, Localizer, UiLocale, args};
+use duydas_toolkit::editor::{Action, Content};
 use duydas_toolkit::widgets::{
-    ButtonStyle, button, column, container, horizontal_rule, row, scrollable, text, vertical_rule,
+    ButtonStyle, button, column, container, horizontal_rule, row, scrollable, text, text_editor,
+    vertical_rule,
 };
-use duydas_toolkit::{App, AppCx, Element, Length, Settings, Theme, Weight};
+use duydas_toolkit::{Alignment, App, AppCx, Element, Length, Settings, Theme, Weight};
 
-/// Sample messages: user data, not UI copy, so not localized.
-const SAMPLES: [&str; 4] = [
-    "Yarın İstanbul'daki toplantıya ılık bir çay ve şişli bir dosyayla geliyorum.",
-    "明日の会議は十時からです。資料を共有しますね。",
-    "Pushed the fix; the scroll offset now snaps to whole pixels.",
-    "Iğdır'dan Ünye'ye: ÇĞİÖŞÜ çğıöşü — ok?",
-];
+/// The history is not virtualized yet (ADR 0018), so it is kept short.
 const MAX_MESSAGES: usize = 200;
+/// The composer's tallest before it scrolls, so a long paste cannot squeeze the history away.
+const COMPOSER_MAX_HEIGHT: f32 = 240.0;
 
 struct Shell {
     l10n: Localizer,
-    sent: Vec<&'static str>,
-    /// Sends so far, to cycle through the samples.
-    sends: usize,
+    sent: Vec<String>,
+    composer: Content,
 }
 
 #[derive(Debug, Clone)]
 enum Message {
     Locale(UiLocale),
+    Edit(Action),
     Send,
 }
 
@@ -42,12 +40,16 @@ impl App for Shell {
                 cx.set_language(locale.tag());
                 cx.set_title(self.l10n.tr(Key::AppName));
             }
+            Message::Edit(action) => self.composer.perform(action),
             Message::Send => {
-                if self.sent.len() == MAX_MESSAGES {
-                    self.sent.remove(0);
+                let body = self.composer.text().trim();
+                if !body.is_empty() {
+                    if self.sent.len() == MAX_MESSAGES {
+                        self.sent.remove(0);
+                    }
+                    self.sent.push(body.to_owned());
+                    self.composer = Content::new();
                 }
-                self.sent.push(SAMPLES[self.sends % SAMPLES.len()]);
-                self.sends += 1;
             }
         }
     }
@@ -69,7 +71,7 @@ impl App for Shell {
         let theme = self.theme();
         let history = Element::from(scrollable(
             column(self.sent.iter().map(|m| {
-                container(text(*m))
+                container(text(m.as_str()))
                     .padding(8.0)
                     .width(Length::Fill)
                     .background(theme.surface)
@@ -81,20 +83,20 @@ impl App for Shell {
         .key("history");
 
         let composer = row([
-            container(
-                text(l.tr_args(Key::ComposerPlaceholder, &args!(channel = "general")))
-                    .color(theme.text_muted),
-            )
-            .padding(12.0)
-            .width(Length::Fill)
-            .background(theme.surface)
-            .into(),
+            text_editor(&self.composer)
+                .placeholder(l.tr_args(Key::ComposerPlaceholder, &args!(channel = "general")))
+                .on_action(Message::Edit)
+                .on_submit(Message::Send)
+                .padding(12.0)
+                .max_height(COMPOSER_MAX_HEIGHT)
+                .into(),
             button(text(l.tr(Key::ComposerSend)))
                 .on_press(Message::Send)
                 .padding(12.0)
                 .into(),
         ])
         .spacing(8.0)
+        .align_items(Alignment::End)
         .width(Length::Fill);
 
         let conversation = column([
@@ -182,7 +184,7 @@ fn main() -> Result<(), duydas_toolkit::Error> {
         Shell {
             l10n,
             sent: Vec::new(),
-            sends: 0,
+            composer: Content::new(),
         },
     )?;
     Ok(())

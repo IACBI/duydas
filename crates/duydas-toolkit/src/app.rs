@@ -266,6 +266,7 @@ pub fn run<A: App + 'static>(settings: Settings, app: A) -> Result<A, Error> {
         shown: false,
         cursor: Cursor::Default,
         ime_allowed: None,
+        ime_area: None,
         pending_wake: false,
         proxied: false,
         exiting: false,
@@ -292,6 +293,8 @@ struct Runner<A: App> {
     cursor: Cursor,
     /// What the window was last told; none yet, so the first frame tells it either way.
     ime_allowed: Option<bool>,
+    /// Where the window was last told the input method's caret is.
+    ime_area: Option<window::Rect>,
     /// A batch of messages ran: once its frame is up, settle the queue and wake again if more
     /// wait.
     pending_wake: bool,
@@ -397,6 +400,12 @@ impl<A: App> Runner<A> {
             self.ime_allowed = Some(ime);
             cx.set_ime_allowed(ime);
         }
+        if let Some(area) = self.ui.ime_cursor_area()
+            && self.ime_area != Some(area)
+        {
+            self.ime_area = Some(area);
+            cx.set_ime_cursor_area(area);
+        }
         if let Some(title) = self.ui.take_title() {
             cx.set_title(&title);
         }
@@ -426,6 +435,10 @@ impl<A: App> Handler for Runner<A> {
             window::Event::Wake => self.run_batch(),
             other => self.ui.event(other),
         }
+        // A clipboard another program keeps locked loses a copy, and a cut keeps its text.
+        self.ui
+            .write_clipboard_with(|text| cx.set_clipboard_text(text).is_ok());
+        self.ui.paste_with(|| cx.clipboard_text());
         self.apply(cx);
     }
 }

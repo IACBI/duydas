@@ -251,6 +251,22 @@ fn words_wider_than_the_line_break_between_graphemes() {
 }
 
 #[test]
+fn the_grapheme_under_a_point_is_the_one_whose_cell_holds_it() {
+    let layout = shaped("ab\n\ncd").layout(None, Align::Start);
+    // Past the middle of "a", the nearest caret position is after it, but "a" is under it.
+    assert_eq!(layout.hit(px(400), 1.0), Position::new(1));
+    assert_eq!(layout.grapheme_at(px(400), 1.0), Some(0..1));
+    assert_eq!(layout.grapheme_at(px(600), 1.0), Some(1..2));
+    // Beyond a line's ends there is none; a line break takes no room.
+    assert_eq!(layout.grapheme_at(-1.0, 1.0), None);
+    assert_eq!(layout.grapheme_at(px(1000), 1.0), None);
+    assert_eq!(layout.grapheme_at(f32::NAN, 1.0), None);
+    // Nor on an empty line.
+    let empty = layout.lines()[1].top + 1.0;
+    assert_eq!(layout.grapheme_at(px(100), empty), None);
+}
+
+#[test]
 fn line_breaks_end_lines_and_draw_nothing() {
     let layout = shaped("ab\ncd\r\n").layout(None, Align::Start);
     assert_eq!(ranges(&layout), [(0, 3), (3, 7), (7, 7)]);
