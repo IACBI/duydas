@@ -12,6 +12,7 @@ use crate::widgets::{
 use crate::*;
 
 mod editing;
+mod popup;
 
 #[derive(Debug, Clone, PartialEq)]
 enum Msg {
@@ -21,6 +22,8 @@ enum Msg {
     Exit,
     Edit(usize, editor::Action),
     Send,
+    Pick(&'static str),
+    Toggle(&'static str),
 }
 
 struct Harness<S> {

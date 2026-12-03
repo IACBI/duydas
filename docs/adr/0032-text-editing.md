@@ -129,7 +129,7 @@ The budget is two frames, 33 ms at 60 Hz. Each keystroke shapes the whole draft 
 - **Not covered yet:**
   - password masking and a maximum length, needed with accounts;
   - read-only selectable text;
-  - the context menu, which needs overlays;
+  - the context menu, which can now be built on pop-ups (ADR 0033);
   - drag and drop;
   - scrolling while a drag rests outside the field, which needs deadlines;
   - reconversion, and the composition's clause attributes, since the window layer reports only the composition's text and caret;

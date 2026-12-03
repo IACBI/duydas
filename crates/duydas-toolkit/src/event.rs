@@ -45,6 +45,11 @@ pub enum Event {
     /// A key went down or up while the widget had focus. Keys the input method consumed never
     /// arrive.
     Key(KeyEvent),
+    /// A key went down or up while the widget is the root of the open pop-up: it comes before
+    /// the focused widget sees the key as [`Key`](Self::Key), and only if the pop-up ignores it
+    /// does the focused widget get it. A menu moves its highlight with it; widgets that act
+    /// on keys only with focus ignore it.
+    PopupKey(KeyEvent),
     /// Text typed while the widget had focus.
     Char(char),
     /// Input method activity for the widget that owns the composition: the one that had focus

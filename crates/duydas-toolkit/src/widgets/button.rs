@@ -7,7 +7,7 @@ use crate::event::{Event, Key, PointerButton, Status};
 use crate::geometry::{Padding, Size};
 use crate::layout::{Interest, Length, Limits, Node, Sizing};
 use crate::theme::mix;
-use crate::widget::{DrawCx, EventCx, LayoutCx, Widget};
+use crate::widget::{DrawCx, EventCx, LayoutCx, OverlayCx, Widget};
 
 /// How a button looks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -248,6 +248,9 @@ impl<M: Clone> Widget<M> for Button<'_, M> {
             }
             _ => Status::Ignored,
         }
+    }
+    fn overlay<'b>(&'b self, cx: &OverlayCx<'_>, node: &Node) -> Option<Element<'b, M>> {
+        cx.forward(std::slice::from_ref(&self.content), node.children())
     }
 }
 

@@ -11,6 +11,8 @@ use crate::id::Id;
 pub(crate) struct Store {
     slots: HashMap<Id, Slot>,
     pass: u64,
+    /// The ids visited since [`record`](Self::record), while recording.
+    recorded: Option<Vec<Id>>,
 }
 
 #[derive(Debug)]
@@ -31,6 +33,9 @@ impl Store {
     /// by a widget of another kind that had the id before, and marked as visited by this pass.
     pub(crate) fn visit<S: Default + 'static>(&mut self, id: Id, kind: &'static str) -> &mut S {
         let pass = self.pass;
+        if let Some(recorded) = &mut self.recorded {
+            recorded.push(id);
+        }
         let slot = self.slots.entry(id).or_insert_with(|| Slot {
             value: Box::new(S::default()),
             pass,
@@ -50,6 +55,9 @@ impl Store {
     /// in the view, even if it did not ask for its state while laying out. State a widget of
     /// another kind left there goes, so it never comes back when that kind returns.
     pub(crate) fn touch(&mut self, id: Id, kind: &'static str) {
+        if let Some(recorded) = &mut self.recorded {
+            recorded.push(id);
+        }
         if self.slots.get(&id).is_some_and(|slot| slot.kind != kind) {
             self.slots.remove(&id);
         } else if let Some(slot) = self.slots.get_mut(&id) {
@@ -60,6 +68,24 @@ impl Store {
     /// The state of `id` if it exists and has type `S`.
     pub(crate) fn get<S: 'static>(&self, id: Id) -> Option<&S> {
         self.slots.get(&id)?.value.downcast_ref()
+    }
+
+    /// Starts recording the ids visited, for [`forget_recorded`](Self::forget_recorded).
+    pub(crate) fn record(&mut self) {
+        self.recorded = Some(Vec::new());
+    }
+
+    /// Stops recording, and keeps what was visited.
+    pub(crate) fn keep_recorded(&mut self) {
+        self.recorded = None;
+    }
+
+    /// Stops recording, and drops the states visited since recording started: what laid them
+    /// out did not make it into the view after all.
+    pub(crate) fn forget_recorded(&mut self) {
+        for id in self.recorded.take().unwrap_or_default() {
+            self.slots.remove(&id);
+        }
     }
 
     /// Drops the states the last pass did not visit.
@@ -103,6 +129,23 @@ mod tests {
         assert_eq!(store.visit::<String>(id, "w").as_str(), "");
         assert_eq!(store.get::<u32>(id), None);
         assert_eq!(*store.visit::<u32>(id, "w"), 0);
+    }
+
+    #[test]
+    fn recorded_visits_can_be_forgotten() {
+        let mut store = Store::default();
+        let (a, b, c) = (Id::ROOT.child(0), Id::ROOT.child(1), Id::ROOT.child(2));
+        store.begin_pass();
+        *store.visit::<u32>(a, "w") = 1;
+        store.record();
+        *store.visit::<u32>(b, "w") = 2;
+        store.touch(c, "w");
+        store.forget_recorded();
+        *store.visit::<u32>(c, "w") = 3;
+        store.sweep();
+        assert_eq!(store.get::<u32>(a), Some(&1));
+        assert_eq!(store.get::<u32>(b), None);
+        assert_eq!(store.get::<u32>(c), Some(&3), "recording ended");
     }
 
     #[test]

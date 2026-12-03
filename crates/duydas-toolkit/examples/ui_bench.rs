@@ -1,5 +1,5 @@
 //! Times the toolkit headless on a chat-like screen: 200 messages in a scrollable above a
-//! composer, beside a sidebar of buttons, over the system fonts. Each frame builds the view,
+//! composer, beside a sidebar of a pick list and buttons, over the system fonts. Each frame builds the view,
 //! lays it out, records the scene and renders it on the CPU; presenting is not timed.
 //!
 //! cargo run --release -p duydas-toolkit --example ui_bench
@@ -12,7 +12,7 @@ use duydas_render::{Canvas, Renderer, Scene};
 use duydas_sys::window;
 use duydas_toolkit::editor::{Action, Content};
 use duydas_toolkit::widgets::{
-    button, column, container, row, scrollable, text, text_editor, vertical_rule,
+    button, column, container, pick_list, row, scrollable, text, text_editor, vertical_rule,
 };
 use duydas_toolkit::{App, AppCx, Element, Fonts, Length, Theme, UserInterface};
 
@@ -25,37 +25,57 @@ const SAMPLES: [&str; 4] = [
     "Iğdır'dan Ünye'ye: ÇĞİÖŞÜ çğıöşü — 東京 → İzmir, ok?",
 ];
 const MESSAGES: usize = 200;
+/// The pick list's options: its menu shows eight and scrolls.
+const CHANNELS: [&str; 12] = [
+    "genel",
+    "duyurular",
+    "yardım",
+    "rastgele",
+    "müzik",
+    "oyun",
+    "kod",
+    "tasarım",
+    "çeviri",
+    "日本語",
+    "etkinlik",
+    "arşiv",
+];
 const ROUNDS: usize = 60;
 
 /// Every message is distinct, as in a real history: no paragraph is shared with another.
 struct Chat {
     messages: Vec<String>,
     composer: Content,
+    channel: &'static str,
 }
 
 #[derive(Debug, Clone)]
 enum Msg {
     Pick,
     Edit(Action),
+    Channel(&'static str),
 }
 
 impl App for Chat {
     type Message = Msg;
 
     fn update(&mut self, message: Msg, _: &mut AppCx<'_, Msg>) {
-        if let Msg::Edit(action) = message {
-            self.composer.perform(action);
+        match message {
+            Msg::Edit(action) => self.composer.perform(action),
+            Msg::Channel(channel) => self.channel = channel,
+            Msg::Pick => {}
         }
     }
 
     fn view(&self) -> Element<'_, Msg> {
         let theme = Theme::DARK;
-        let sidebar = column((0..8).map(|i| {
+        let channels = pick_list(&CHANNELS, Some(self.channel), Msg::Channel).width(Length::Fill);
+        let sidebar = column(std::iter::once(channels.into()).chain((0..8).map(|i| {
             button(text(SAMPLES[i % 4].split(' ').next().unwrap_or_default()))
                 .width(Length::Fill)
                 .on_press(Msg::Pick)
                 .into()
-        }))
+        })))
         .spacing(4.0)
         .padding(16.0)
         .width(240.0);
@@ -89,6 +109,7 @@ fn chat() -> Chat {
             .map(|i| format!("{i}: {}", SAMPLES[i % SAMPLES.len()]))
             .collect(),
         composer: Content::new(),
+        channel: CHANNELS[0],
     }
 }
 
@@ -193,6 +214,37 @@ fn run(fonts: &Fonts, scale: f32) {
         typing.push(start.elapsed() + b.frame());
     }
     stats("keystroke + frame (300-char draft)", typing);
+
+    // The pick list's menu open over the sidebar: a pointer move over it builds the view to
+    // move the highlight, and a frame draws it.
+    let at = |x: f32, y: f32| ((x * scale) as i32, (y * scale) as i32);
+    let (px, py) = at(60.0, 30.0);
+    for pressed in [true, false] {
+        b.ui.event(window::Event::PointerButton {
+            button: window::PointerButton::Left,
+            pressed,
+            x: px,
+            y: py,
+        });
+    }
+    b.frame();
+    let mut menu = Vec::new();
+    for i in 0..ROUNDS {
+        // The first two rows' middles in turn: every move changes the highlight.
+        let (x, y) = at(80.0, 78.0 + (i % 2) as f32 * 38.5);
+        let start = Instant::now();
+        b.ui.event(window::Event::PointerMoved { x, y });
+        menu.push(start.elapsed() + b.frame());
+    }
+    stats("pointer move over a menu + frame", menu);
+    b.ui.event(window::Event::Key(window::KeyEvent {
+        key: window::Key::Escape,
+        scancode: 1,
+        pressed: true,
+        repeat: false,
+        modifiers: window::Modifiers::default(),
+    }));
+    b.frame();
 
     let mut resize = Vec::new();
     for i in 0..ROUNDS / 3 {

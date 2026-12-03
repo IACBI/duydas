@@ -187,3 +187,14 @@ The same benchmark now has a composer under the history. It loads a 300-characte
 | Keystroke and frame, p95 | 1.2–1.4 ms | 1.3–1.5 ms |
 
 That is well inside the budget of two frames from keystroke to present (33 ms at 60 Hz), presenting aside. With the composer on screen, the other measures stayed within 1 ms of the core's baseline. Details: [ADR 0032](adr/0032-text-editing.md).
+
+## Baseline: pop-ups (2026-12-03)
+
+The sidebar now starts with a pick list of twelve channels. With its menu open, the benchmark times 60 pointer moves between the middles of the menu's first two rows, each changing the highlight. Each move builds and lays out the view, and is timed with the frame after it. Ranges over six runs:
+
+| Measure | 1× | 2× |
+|---|---|---|
+| Pointer move over an open menu and frame, p50 | 0.92–1.1 ms | 1.0–1.1 ms |
+| Pointer move over an open menu and frame, p95 | 1.0–1.7 ms | 1.1–1.4 ms |
+
+The machine was busier than for the baselines above. Builds of `main` and of this change, run in turns five times each, had overlapping unchanged-frame, wheel, keystroke and resize times. Details: [ADR 0033](adr/0033-pop-ups-and-pick-list.md).
