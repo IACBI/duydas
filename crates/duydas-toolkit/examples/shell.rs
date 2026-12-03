@@ -1,13 +1,15 @@
-//! The Phase 0 shell on the in-house toolkit: localized copy, a language switch that takes
+//! The Phase 0 shell on the in-house toolkit: localized copy, a language pick list that takes
 //! effect at once, a history that scrolls, and a composer: Enter sends, Shift+Enter starts a
 //! line, and input methods compose inline.
 //!
 //! cargo run --release -p duydas-toolkit --example shell
 
+use std::fmt;
+
 use duydas_i18n::{Key, Localizer, UiLocale, args};
 use duydas_toolkit::editor::{Action, Content};
 use duydas_toolkit::widgets::{
-    ButtonStyle, button, column, container, horizontal_rule, row, scrollable, text, text_editor,
+    button, column, container, horizontal_rule, pick_list, row, scrollable, text, text_editor,
     vertical_rule,
 };
 use duydas_toolkit::{Alignment, App, AppCx, Element, Length, Settings, Theme, Weight};
@@ -17,8 +19,19 @@ const MAX_MESSAGES: usize = 200;
 /// The composer's tallest before it scrolls, so a long paste cannot squeeze the history away.
 const COMPOSER_MAX_HEIGHT: f32 = 240.0;
 
+/// A language as the pick list shows it: in its own name.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Language(UiLocale);
+
+impl fmt::Display for Language {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.0.autonym())
+    }
+}
+
 struct Shell {
     l10n: Localizer,
+    languages: Vec<Language>,
     sent: Vec<String>,
     composer: Content,
 }
@@ -127,20 +140,9 @@ impl App for Shell {
 impl Shell {
     fn sidebar(&self) -> Element<'_, Message> {
         let l = &self.l10n;
-        let current = l.ui_locale();
-        let languages = column(UiLocale::selectable().into_iter().map(|locale| {
-            let style = if locale == current {
-                ButtonStyle::Primary
-            } else {
-                ButtonStyle::Secondary
-            };
-            button(text(locale.autonym()))
-                .style(style)
-                .width(Length::Fill)
-                .on_press(Message::Locale(locale))
-                .into()
-        }))
-        .spacing(4.0)
+        let languages = pick_list(&self.languages, Some(Language(l.ui_locale())), |language| {
+            Message::Locale(language.0)
+        })
         .width(Length::Fill);
         let date = l.format_date(2026, 11, 21).unwrap_or_default();
         column([
@@ -183,6 +185,7 @@ fn main() -> Result<(), duydas_toolkit::Error> {
         settings,
         Shell {
             l10n,
+            languages: UiLocale::selectable().into_iter().map(Language).collect(),
             sent: Vec::new(),
             composer: Content::new(),
         },

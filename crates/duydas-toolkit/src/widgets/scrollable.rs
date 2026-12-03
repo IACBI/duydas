@@ -5,7 +5,7 @@ use crate::event::{Event, Key, PointerButton, Status};
 use crate::geometry::{Rect, Size};
 use crate::layout::{Interest, Length, Limits, Node, Sizing};
 use crate::theme::mix;
-use crate::widget::{DrawCx, EventCx, LayoutCx, Widget};
+use crate::widget::{DrawCx, EventCx, LayoutCx, OverlayCx, Widget};
 
 /// The scrollbar's column, reserved only while the content overflows.
 const GUTTER: f32 = 10.0;
@@ -304,6 +304,9 @@ impl<M> Widget<M> for Scrollable<'_, M> {
             }
         }
         Status::Ignored
+    }
+    fn overlay<'b>(&'b self, cx: &OverlayCx<'_>, node: &Node) -> Option<Element<'b, M>> {
+        cx.forward(std::slice::from_ref(&self.content), node.children())
     }
 }
 

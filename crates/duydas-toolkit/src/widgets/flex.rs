@@ -4,7 +4,7 @@ use crate::Element;
 use crate::event::{Event, Status};
 use crate::geometry::{Padding, Size};
 use crate::layout::{Alignment, Length, Limits, Node, Sizing};
-use crate::widget::{DrawCx, EventCx, LayoutCx, Widget};
+use crate::widget::{DrawCx, EventCx, LayoutCx, OverlayCx, Widget};
 
 /// Children side by side (a row) or one above the other (a column).
 ///
@@ -253,6 +253,9 @@ impl<'a, M> Widget<M> for Flex<'a, M> {
 
     fn event(&self, cx: &mut EventCx<'_, M>, node: &Node, event: &Event) -> Status {
         cx.forward(&self.children, node.children(), event)
+    }
+    fn overlay<'b>(&'b self, cx: &OverlayCx<'_>, node: &Node) -> Option<Element<'b, M>> {
+        cx.forward(&self.children, node.children())
     }
 }
 

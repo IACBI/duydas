@@ -94,7 +94,7 @@ Step 5 lands in several pull requests. This ADR covers the first: the core and t
 
 - **Not in this step:**
   - text editing (ADR 0032);
-  - pick lists and other overlays;
+  - pick lists and other overlays (ADR 0033);
   - the virtual list port;
   - timers and animations;
   - system theme changes;
@@ -118,7 +118,7 @@ An unchanged frame still builds and lays out the whole tree, all 200 messages, w
 
 - **Next in step 5:**
   - text editing, which ADR 0032 adds;
-  - overlays and the pick list;
+  - overlays and the pick list, which ADR 0033 adds;
   - the virtual list port;
   - system theme detection;
   - the switch that removes Iced.

@@ -65,6 +65,12 @@ All notable changes to this project are documented here. The format follows [Kee
   `duydas-text`'s layout gains `grapheme_at`, the grapheme under a point.
 
   A keystroke in a 300-character draft, frame included, takes about 1.2 ms in the headless benchmark. The `shell` example's composer now uses it.
+- `duydas-toolkit`: pop-ups and the pick list (ADR 0033). A widget opens one pop-up at a time above the window's content, anchored to where it shows, below it or above it where there is more room. While it is open:
+  - a click or the wheel outside it only closes it;
+  - nothing under it is hovered;
+  - keys go to it first.
+
+  `pick_list` shows the selected option and opens a menu of the options. The menu works with the pointer and the keyboard, scrolls past eight options, and picks on release after a press on the pick list. A pointer move over an open menu, frame included, takes about 1 ms in the headless benchmark. The `shell` example's language switch now uses it.
 - `duydas-text`: a `testing` feature with a small font of box glyphs, for other crates' layout tests.
 
 ### Changed

@@ -6,7 +6,7 @@ use crate::Element;
 use crate::event::{Event, Status};
 use crate::geometry::{Padding, Size};
 use crate::layout::{Alignment, Length, Limits, Node, Sizing};
-use crate::widget::{DrawCx, EventCx, LayoutCx, Widget};
+use crate::widget::{DrawCx, EventCx, LayoutCx, OverlayCx, Widget};
 
 /// How a container looks.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -212,6 +212,9 @@ impl<M> Widget<M> for Container<'_, M> {
             }
             _ => cx.forward(std::slice::from_ref(&self.content), node.children(), event),
         }
+    }
+    fn overlay<'b>(&'b self, cx: &OverlayCx<'_>, node: &Node) -> Option<Element<'b, M>> {
+        cx.forward(std::slice::from_ref(&self.content), node.children())
     }
 }
 

@@ -32,4 +32,4 @@ pub use layout::{Alignment, Interest, Length, Limits, Node, Sizing};
 pub use text::{Fonts, FontsError, Paragraph, TextStats, TextStyle, Weight};
 pub use theme::{Theme, contrast_ratio, mix};
 pub use ui::{UiStats, UserInterface};
-pub use widget::{DrawCx, Element, EventCx, LayoutCx, Widget};
+pub use widget::{DrawCx, Element, EventCx, LayoutCx, OverlayCx, Widget};

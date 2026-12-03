@@ -37,6 +37,48 @@ pub trait Widget<M> {
         let _ = (cx, node, event);
         Status::Ignored
     }
+
+    /// The pop-up the widget opened with [`EventCx::open_popup`]: what to show above everything
+    /// else, next to the widget, while it stays open. The toolkit asks only the widget that
+    /// opened it ([`OverlayCx::is_target`]); containers pass the request on with
+    /// [`OverlayCx::forward`]. `None` closes the pop-up.
+    fn overlay<'b>(&'b self, cx: &OverlayCx<'_>, node: &Node) -> Option<Element<'b, M>> {
+        let _ = (cx, node);
+        None
+    }
+}
+
+/// Finds the widget whose pop-up is open, for [`Widget::overlay`].
+#[derive(Debug, Clone, Copy)]
+pub struct OverlayCx<'a> {
+    /// The preorder index of the widget that opened the pop-up.
+    pub(crate) target: u32,
+    pub(crate) store: &'a Store,
+}
+
+impl OverlayCx<'_> {
+    /// The widget's state, if it has one of this type.
+    pub fn state<S: 'static>(&self, node: &Node) -> Option<&S> {
+        self.store.get(node.id())
+    }
+
+    /// Whether the node is the widget that opened the pop-up.
+    pub fn is_target(&self, node: &Node) -> bool {
+        node.order.start == self.target
+    }
+
+    /// Asks the child that holds the widget that opened the pop-up.
+    pub fn forward<'b, M>(
+        &self,
+        children: &'b [Element<'_, M>],
+        nodes: &[Node],
+    ) -> Option<Element<'b, M>> {
+        let (child, node) = children
+            .iter()
+            .zip(nodes)
+            .find(|(_, node)| node.holds(self.target))?;
+        child.widget.overlay(self, node)
+    }
 }
 
 /// A boxed widget, with the key that identifies it among its siblings.
@@ -100,6 +142,9 @@ pub(crate) struct Interaction {
     pub(crate) window_focused: bool,
     /// The modifier keys held, as of the last key event.
     pub(crate) modifiers: crate::event::Modifiers,
+    /// The widget whose pop-up is open, and its type: a widget of another type in its slot
+    /// does not inherit it.
+    pub(crate) popup: Option<(Id, &'static str)>,
 }
 
 /// Lays widgets out.
@@ -281,6 +326,11 @@ impl DrawCx<'_> {
     /// Whether the widget has keyboard focus.
     pub fn is_focused(&self, node: &Node) -> bool {
         self.interaction.focused == node.id
+    }
+
+    /// Whether the widget's pop-up is open.
+    pub fn is_popup_open(&self, node: &Node) -> bool {
+        is_popup_of(self.interaction, node)
     }
 
     /// Whether the window has keyboard focus: a caret shows only then.
@@ -518,6 +568,30 @@ impl<M> EventCx<'_, M> {
         self.interaction.focused == node.id
     }
 
+    /// Opens the widget's pop-up, which [`Widget::overlay`] gives, closing any other: only one
+    /// is open at a time. It stays open while the widget has focus and shows, until a press or
+    /// the wheel outside it, the window losing focus, or [`close_popup`](Self::close_popup).
+    /// Meanwhile keys go to the pop-up first, then to the focused widget, and nothing under it
+    /// is hovered or clicked.
+    pub fn open_popup(&mut self, node: &Node) {
+        if let Some(id) = node.id {
+            self.interaction.popup = Some((id, node.kind));
+            self.redraw = true;
+        }
+    }
+
+    /// Closes the open pop-up, whichever widget opened it.
+    pub fn close_popup(&mut self) {
+        if self.interaction.popup.take().is_some() {
+            self.redraw = true;
+        }
+    }
+
+    /// Whether the widget's pop-up is open.
+    pub fn is_popup_open(&self, node: &Node) -> bool {
+        is_popup_of(self.interaction, node)
+    }
+
     /// The wheel movement still to scroll, in logical pixels: positive y toward the start.
     pub fn wheel(&self) -> (f32, f32) {
         self.wheel
@@ -589,6 +663,11 @@ impl<M> EventCx<'_, M> {
         (self.translate, self.clip) = saved;
         status
     }
+}
+
+fn is_popup_of(interaction: &Interaction, node: &Node) -> bool {
+    node.id
+        .is_some_and(|id| interaction.popup == Some((id, node.kind)))
 }
 
 /// Adds a scrollable's offset to the enclosing ones', kept within the range snapping produces,

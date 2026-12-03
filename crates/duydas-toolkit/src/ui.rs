@@ -9,12 +9,14 @@ use duydas_text::shaping::Language;
 
 use crate::app::{App, AppCx, Sender};
 use crate::event::Event;
-use crate::geometry::{Point, Size, snap_rect};
+use crate::geometry::{Point, Size, snap, snap_rect};
 use crate::id::Id;
 use crate::layout::{Interest, Limits, Node};
 use crate::store::Store;
 use crate::text::{Fonts, TextStats, TextSystem};
-use crate::widget::{DrawCx, Element, EventCx, Interaction, LayoutCx, Requester, add_translation};
+use crate::widget::{
+    DrawCx, Element, EventCx, Interaction, LayoutCx, OverlayCx, Requester, add_translation,
+};
 
 /// Who an event goes to. Targets are looked up after the layout the event triggers, so a
 /// widget that layout retires (it left, or stopped taking focus or input-method text) gets
@@ -33,6 +35,15 @@ enum Route {
 
 /// How far one wheel notch scrolls, in logical pixels: three 16-pixel lines.
 const WHEEL_STEP: f32 = 48.0;
+
+/// The key of a pop-up's id under the widget that opened it.
+const POPUP_KEY: u64 = 0x706F_7075_705F_6964;
+
+/// A laid-out view: the tree, and the open pop-up with its own.
+struct Laid<'r, M> {
+    node: Node,
+    popup: Option<(Element<'r, M>, Node)>,
+}
 
 /// Counters for tests and benchmarks.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -102,6 +113,10 @@ struct Core<M> {
     skip_chars: u32,
     /// Where the input method's caret was last drawn.
     ime_area: Option<window::Rect>,
+    /// Where the open pop-up is, in physical window pixels, as the last layout placed it.
+    popup_rect: Option<IRect>,
+    /// Where the pop-up's widgets start in the hit list.
+    popup_hits: usize,
     /// The time events see instead of the system's, in tests.
     clock: Option<Instant>,
 }
@@ -139,6 +154,8 @@ impl<A: App> UserInterface<A> {
                 ime_keys: Vec::new(),
                 skip_chars: 0,
                 ime_area: None,
+                popup_rect: None,
+                popup_hits: 0,
                 clock: None,
             },
         }
@@ -215,7 +232,7 @@ impl<A: App> UserInterface<A> {
     fn deliver(&mut self, (id, kind): Requester, make: impl FnOnce() -> Event) {
         let root = self.app.view();
         self.core.views += 1;
-        let node = self.core.layout(&root);
+        let laid = self.core.layout(&root);
         let core = &self.core;
         if core.interaction.focused != Some(id)
             || !core.hits.iter().any(|h| h.id == id && h.kind == kind)
@@ -225,8 +242,9 @@ impl<A: App> UserInterface<A> {
         let event = make();
         let messages = self
             .core
-            .dispatch(&root, &node, &event, Some(id), (0.0, 0.0))
+            .dispatch(&root, &laid, &event, Some(id), (0.0, 0.0))
             .1;
+        drop(laid);
         drop(root);
         self.update_all(messages);
     }
@@ -347,7 +365,7 @@ impl<A: App> UserInterface<A> {
         self.core.views += 1;
         // This frame answers the requests so far; its own layout may ask for another.
         self.core.redraw = false;
-        let node = self.core.layout(&root);
+        let laid = self.core.layout(&root);
         let core = &mut self.core;
         let mut cx = DrawCx {
             scene,
@@ -362,7 +380,11 @@ impl<A: App> UserInterface<A> {
             text_color: theme.text,
             ime_area: None,
         };
-        root.widget().draw(&mut cx, &node);
+        root.widget().draw(&mut cx, &laid.node);
+        // The pop-up goes above everything, outside every clip and scroll layer.
+        if let Some((popup, node)) = &laid.popup {
+            popup.widget().draw(&mut cx, node);
+        }
         core.ime_area = cx.ime_area;
     }
 
@@ -389,21 +411,20 @@ impl<A: App> UserInterface<A> {
                     if self.core.interaction.composing {
                         self.ime(ImeEvent::End);
                     }
+                    self.core.interaction.popup = None;
                 }
                 self.core.redraw = true;
             }
             window::Event::PointerMoved { x, y } => {
                 self.core.pointer = Some((x, y));
                 let position = self.core.logical(x, y);
-                match self.core.interaction.capture {
-                    Some(_) => {
-                        self.dispatch(
-                            &Event::PointerMoved { position },
-                            Route::Capture,
-                            (0.0, 0.0),
-                        );
-                    }
-                    None => self.core.update_hover(),
+                let event = Event::PointerMoved { position };
+                if self.core.interaction.capture.is_some() {
+                    self.dispatch(&event, Route::Capture, (0.0, 0.0));
+                } else if self.core.interaction.popup.is_some() {
+                    self.over_popup(&event, (0.0, 0.0));
+                } else {
+                    self.core.update_hover();
                 }
             }
             window::Event::PointerLeft => {
@@ -441,6 +462,8 @@ impl<A: App> UserInterface<A> {
                     if self.core.interaction.capture.is_some() {
                         self.core.capture_button = Some(button);
                     }
+                } else if self.core.interaction.popup.is_some() {
+                    self.over_popup(&Event::PointerReleased { button, position }, (0.0, 0.0));
                 } else {
                     self.dispatch(
                         &Event::PointerReleased { button, position },
@@ -457,11 +480,15 @@ impl<A: App> UserInterface<A> {
                 }
                 self.core.pointer = Some((x, y));
                 let position = self.core.logical(x, y);
-                self.dispatch(
-                    &Event::Wheel { position },
-                    Route::Pointer,
+                let (event, wheel) = (
+                    Event::Wheel { position },
                     (dx * WHEEL_STEP, dy * WHEEL_STEP),
                 );
+                if self.core.interaction.popup.is_some() {
+                    self.over_popup(&event, wheel);
+                } else {
+                    self.dispatch(&event, Route::Pointer, wheel);
+                }
                 self.core.update_hover();
             }
             window::Event::Key(key) => {
@@ -582,17 +609,65 @@ impl<A: App> UserInterface<A> {
     fn refresh(&mut self) {
         let root = self.app.view();
         self.core.views += 1;
-        self.core.layout(&root);
+        drop(self.core.layout(&root));
+    }
+
+    /// A pointer move, a release or the wheel while a pop-up is open, judged against the pop-up
+    /// where a fresh layout puts it and sent on that same layout. Over the pop-up, it goes to the
+    /// pop-up, which follows the pointer with its highlight. Outside it, a move goes nowhere, a
+    /// release goes to the pop-up's root so a press that began elsewhere arms nothing there, and
+    /// the wheel closes it and scrolls nothing: what is under the pop-up would move away from
+    /// it. Once the layout closed the pop-up, the release and the wheel go where they would.
+    fn over_popup(&mut self, event: &Event, wheel: (f32, f32)) {
+        let root = self.app.view();
+        self.core.views += 1;
+        let laid = self.core.layout(&root);
+        let core = &mut self.core;
+        let inside = core
+            .pointer
+            .zip(core.popup_rect)
+            .is_some_and(|((x, y), r)| contains(&r, x, y));
+        let messages = match (&laid.popup, event) {
+            (_, Event::PointerMoved { .. }) if !inside => Vec::new(),
+            (None, _) => self.core.dispatch(&root, &laid, event, None, wheel).1,
+            _ if inside => self.core.dispatch(&root, &laid, event, None, wheel).1,
+            (Some(_), Event::Wheel { .. }) => {
+                core.interaction.popup = None;
+                core.redraw = true;
+                Vec::new()
+            }
+            (Some((_, popup)), _) => {
+                let id = popup.id();
+                self.core.dispatch(&root, &laid, event, Some(id), wheel).1
+            }
+        };
+        drop(laid);
+        drop(root);
+        self.update_all(messages);
     }
 
     /// A press focuses the focusable widget under the pointer (or clears focus), then goes to
-    /// the widgets under it.
+    /// the widgets under it. While a pop-up is open, a press goes to it, and one outside it
+    /// only closes it.
     fn press(&mut self, event: &Event) {
         let root = self.app.view();
         self.core.views += 1;
-        let node = self.core.layout(&root);
+        let laid = self.core.layout(&root);
         let core = &mut self.core;
-        if let Some((x, y)) = core.pointer {
+        if laid.popup.is_some() {
+            let inside = core
+                .pointer
+                .zip(core.popup_rect)
+                .is_some_and(|((x, y), r)| contains(&r, x, y));
+            if !inside {
+                core.interaction.popup = None;
+                core.redraw = true;
+                drop(laid);
+                drop(root);
+                self.refresh();
+                return;
+            }
+        } else if let Some((x, y)) = core.pointer {
             let target = core
                 .hits
                 .iter()
@@ -605,13 +680,14 @@ impl<A: App> UserInterface<A> {
             }
             core.interaction.focus_visible = false;
         }
-        let messages = self.core.dispatch(&root, &node, event, None, (0.0, 0.0)).1;
+        let messages = self.core.dispatch(&root, &laid, event, None, (0.0, 0.0)).1;
         let core = &mut self.core;
         core.capture_kind = core
             .interaction
             .capture
             .and_then(|id| core.hits.iter().find(|h| h.id == id))
             .map(|h| h.kind);
+        drop(laid);
         drop(root);
         self.update_all(messages);
     }
@@ -621,7 +697,29 @@ impl<A: App> UserInterface<A> {
     fn dispatch(&mut self, event: &Event, route: Route, wheel: (f32, f32)) -> crate::Status {
         let root = self.app.view();
         self.core.views += 1;
-        let node = self.core.layout(&root);
+        let laid = self.core.layout(&root);
+        // Keys go to an open pop-up first, then to the focused widget.
+        let mut messages = Vec::new();
+        if let (Event::Key(key), Some((_, popup))) = (event, &laid.popup) {
+            let popup_key = Event::PopupKey(*key);
+            let (status, first) =
+                self.core
+                    .dispatch(&root, &laid, &popup_key, Some(popup.id()), wheel);
+            messages = first;
+            if status.is_captured() {
+                drop(laid);
+                drop(root);
+                self.update_all(messages);
+                return status;
+            }
+            // Tab the pop-up does not take closes it, whatever the focused widget does with it,
+            // even when focus comes round to the pop-up's widget.
+            let m = key.modifiers;
+            if key.pressed && key.key == Key::Tab && !m.control && !m.alt && !m.logo {
+                self.core.interaction.popup = None;
+                self.core.redraw = true;
+            }
+        }
         let interaction = &self.core.interaction;
         let target = match route {
             Route::Pointer => None,
@@ -633,10 +731,14 @@ impl<A: App> UserInterface<A> {
                 .focused
                 .filter(|&id| self.core.hits.iter().any(|h| h.id == id && h.interest.ime)),
         };
-        if route != Route::Pointer && target.is_none() {
-            return crate::Status::Ignored;
-        }
-        let (status, messages) = self.core.dispatch(&root, &node, event, target, wheel);
+        let status = if route != Route::Pointer && target.is_none() {
+            crate::Status::Ignored
+        } else {
+            let (status, more) = self.core.dispatch(&root, &laid, event, target, wheel);
+            messages.extend(more);
+            status
+        };
+        drop(laid);
         drop(root);
         self.update_all(messages);
         status
@@ -651,16 +753,41 @@ impl<A: App> UserInterface<A> {
     #[cfg(test)]
     pub(crate) fn layout_tree(&mut self) -> Node {
         let root = self.app.view();
-        self.core.layout(&root)
+        self.core.layout(&root).node
     }
 
-    /// Tells the widget holding the pointer that it lost it, without a click.
+    /// Builds and lays out the view, and gives the open pop-up's tree.
+    #[cfg(test)]
+    pub(crate) fn popup_tree(&mut self) -> Option<Node> {
+        let root = self.app.view();
+        self.core.layout(&root).popup.map(|(_, node)| node)
+    }
+
+    /// Tells the widget holding the pointer that it lost it, without a click; without one, an
+    /// open pop-up's root, as a press that opened it may be under way.
     fn cancel_capture(&mut self) {
         if self.core.interaction.capture.is_some() {
             self.dispatch(&Event::PointerCancelled, Route::Capture, (0.0, 0.0));
             self.core.interaction.capture = None;
             self.core.capture_button = None;
             self.core.redraw = true;
+        } else if self.core.interaction.popup.is_some() {
+            let root = self.app.view();
+            self.core.views += 1;
+            let laid = self.core.layout(&root);
+            let popup = laid.popup.as_ref().map(|(_, node)| node.id());
+            let messages = match popup {
+                Some(id) => {
+                    let event = Event::PointerCancelled;
+                    self.core
+                        .dispatch(&root, &laid, &event, Some(id), (0.0, 0.0))
+                        .1
+                }
+                None => Vec::new(),
+            };
+            drop(laid);
+            drop(root);
+            self.update_all(messages);
         }
     }
 }
@@ -695,13 +822,16 @@ impl<M> Core<M> {
     /// Lays the view out at the window's size, then refreshes everything derived from the
     /// layout: the hit list, the states and caches kept, focus and capture of widgets that left,
     /// and hover.
-    fn layout(&mut self, root: &Element<'_, M>) -> Node {
+    fn layout<'r>(&mut self, root: &'r Element<'_, M>) -> Laid<'r, M> {
         self.store.begin_pass();
         self.text.begin_pass();
         let size = Size::new(
             self.size.0 as f32 / self.scale,
             self.size.1 as f32 / self.scale,
         );
+        let resizing = self
+            .laid_out
+            .is_some_and(|laid_out| laid_out != (self.size, self.scale));
         let mut cx = LayoutCx {
             id: Id::ROOT,
             kind: "",
@@ -709,9 +839,7 @@ impl<M> Core<M> {
             text: &mut self.text,
             scale: self.scale,
             reveal: self.reveal.take(),
-            resizing: self
-                .laid_out
-                .is_some_and(|laid_out| laid_out != (self.size, self.scale)),
+            resizing,
             relayout: false,
         };
         let mut node = cx.layout_child(Id::ROOT, root, &Limits::new(Size::ZERO, size));
@@ -721,8 +849,6 @@ impl<M> Core<M> {
         self.laid_out = Some((self.size, self.scale));
         let mut next = 0;
         node.finish(0.0, 0.0, &mut next, self.scale);
-        self.store.sweep();
-        self.text.end_pass();
 
         self.hits.clear();
         self.orders.clear();
@@ -743,6 +869,12 @@ impl<M> Core<M> {
         let had_capture = interaction.capture.is_some();
         keep(&mut interaction.focused, |i| i.focusable);
         keep(&mut interaction.ime_owner, |i| i.ime);
+        let popup = self.lay_out_popup(root, &node, &mut next, resizing);
+        // States are kept for what this layout visited, the pop-up's included.
+        self.store.sweep();
+        self.text.end_pass();
+        let interaction = &mut self.interaction;
+        let hits = &self.hits;
         let ime_kind = self.ime_kind;
         if let Some(id) = interaction.ime_owner
             && !hits
@@ -768,7 +900,98 @@ impl<M> Core<M> {
             self.redraw = true;
         }
         self.update_hover();
-        node
+        Laid { node, popup }
+    }
+
+    /// Lays out the open pop-up next to the widget that opened it, below it or, when there is
+    /// more room there, above it, and inside the window across. The pop-up closes when that
+    /// widget left, lost focus or no longer shows, or gives no pop-up; the window losing focus
+    /// closes it as that happens.
+    fn lay_out_popup<'r>(
+        &mut self,
+        root: &'r Element<'_, M>,
+        node: &Node,
+        next: &mut u32,
+        resizing: bool,
+    ) -> Option<(Element<'r, M>, Node)> {
+        self.popup_rect = None;
+        self.popup_hits = self.hits.len();
+        let (owner, kind) = self.interaction.popup?;
+        let anchor = self
+            .hits
+            .iter()
+            .find(|h| h.id == owner && h.kind == kind)
+            .map(|h| h.rect)
+            .filter(|r| !r.is_empty());
+        let element = match (anchor, self.orders.get(&owner)) {
+            (Some(_), Some(&target)) if self.interaction.focused == Some(owner) => {
+                let cx = OverlayCx {
+                    target,
+                    store: &self.store,
+                };
+                root.widget().overlay(&cx, node)
+            }
+            _ => None,
+        };
+        let (Some(anchor), Some(element)) = (anchor, element) else {
+            self.interaction.popup = None;
+            self.redraw = true;
+            return None;
+        };
+        let scale = self.scale;
+        let window = self.window();
+        let logical = |v: i32| v as f32 / scale;
+        let (width, height) = (logical(window.x1), logical(window.y1));
+        let (top, bottom) = (logical(anchor.y0), logical(anchor.y1));
+        let below = (height - bottom).max(0.0);
+        let above = top.max(0.0);
+        let limits = Limits::new(
+            Size::new(logical(anchor.x1 - anchor.x0).min(width), 0.0),
+            Size::new(width, below.max(above)),
+        );
+        // A pop-up turned down below leaves no state, or it would come back with the next one.
+        self.store.record();
+        let mut cx = LayoutCx {
+            id: owner,
+            kind,
+            store: &mut self.store,
+            text: &mut self.text,
+            scale,
+            reveal: None,
+            resizing,
+            relayout: false,
+        };
+        let mut popup = cx.layout_child(owner.keyed(POPUP_KEY), &element, &limits);
+        if cx.relayout {
+            self.redraw = true;
+        }
+        let size = popup.size();
+        // Judged on the pixels it would be drawn on: below, it ends where its bottom snaps.
+        let fits_below = snap(bottom + size.height, scale) <= window.y1;
+        let y = if fits_below || below >= above {
+            bottom
+        } else {
+            top - size.height
+        };
+        let x = logical(anchor.x0).min(width - size.width).max(0.0);
+        popup.finish(x, y, next, scale);
+        let rect = snap_rect(popup.bounds, scale).intersect(&window);
+        // A pop-up with no room to show, even a pixel, would take keys while unseen.
+        if rect.is_empty() {
+            self.store.forget_recorded();
+            self.interaction.popup = None;
+            self.redraw = true;
+            return None;
+        }
+        self.store.keep_recorded();
+        self.index(&popup, 0, window);
+        // Focus stays with the widget that opened the pop-up: nothing in it takes focus or text.
+        for hit in &mut self.hits[self.popup_hits..] {
+            hit.interest.focusable = false;
+            hit.interest.ime = false;
+        }
+        self.popup_rect = Some(rect);
+        Some((element, popup))
     }
 
     /// Records the input-taking widgets with what of them is visible. A widget's children are
@@ -803,11 +1026,17 @@ impl<M> Core<M> {
 
     /// Hover and cursor from the last layout's hit list.
     fn update_hover(&mut self) {
+        // Under an open pop-up, nothing is hovered. One closed since the last layout no longer
+        // hides anything, and its widgets are gone, though the hit list still holds them.
+        let above = match (self.interaction.popup, self.popup_rect) {
+            (Some(_), Some(_)) => &self.hits[self.popup_hits..],
+            // Nothing in it is there any more.
+            _ => &self.hits[..self.popup_hits],
+        };
         let (hovered, cursor) = match self.pointer {
             Some((x, y)) => {
                 let under = |h: &&Hit| contains(&h.rect, x, y);
-                let hovered = self
-                    .hits
+                let hovered = above
                     .iter()
                     .rev()
                     .filter(under)
@@ -815,8 +1044,7 @@ impl<M> Core<M> {
                     .map(|h| h.id);
                 let cursor = match self.interaction.capture {
                     Some(capture) => self.hits.iter().find(|h| h.id == capture),
-                    None => self
-                        .hits
+                    None => above
                         .iter()
                         .rev()
                         .filter(under)
@@ -863,10 +1091,12 @@ impl<M> Core<M> {
         self.redraw = true;
     }
 
+    /// Sends the event into the tree that holds `target`, or by position into the open pop-up,
+    /// or the view when none is open.
     fn dispatch(
         &mut self,
         root: &Element<'_, M>,
-        node: &Node,
+        laid: &Laid<'_, M>,
         event: &Event,
         target: Option<Id>,
         wheel: (f32, f32),
@@ -878,6 +1108,11 @@ impl<M> Core<M> {
                 None => return (crate::Status::Ignored, Vec::new()),
             },
             None => None,
+        };
+        let (element, node) = match (&laid.popup, target) {
+            (Some((popup, node)), Some(order)) if node.holds(order) => (popup, node),
+            (Some((popup, node)), None) => (popup, node),
+            _ => (root, &laid.node),
         };
         let mut messages = Vec::new();
         let window = self.window();
@@ -898,7 +1133,7 @@ impl<M> Core<M> {
             paste: &mut self.paste,
         };
         let status = if target.is_some() || cx.hit(node) {
-            root.widget().event(&mut cx, node, event)
+            element.widget().event(&mut cx, node, event)
         } else {
             crate::Status::Ignored
         };
