@@ -21,7 +21,7 @@ Each ADR records one decision: context, decision, consequences. Copy [`template.
 | [0015](0015-spike-text-and-ime.md) | Spike: Turkish/Japanese text and IME | Pending: needs manual runs |
 | [0016](0016-spike-accessibility.md) | Spike: screen-reader support | Pending |
 | [0017](0017-spike-renderer-baseline.md) | Spike: renderer, startup and memory baseline | Windows measured: low-power wgpu with DX12 recommended for Iced; startup open; macOS and Linux pending |
-| [0018](0018-spike-virtual-list.md) | Spike: virtualized message list | Windows measured: pass on wgpu, fail on tiny-skia; macOS and Linux pending |
+| [0018](0018-spike-virtual-list.md) | Spike: virtualized message list | Windows measured: pass on wgpu, fail on tiny-skia; macOS and Linux pending; ported to the in-house toolkit by 0034 |
 | [0019](0019-spike-audio-pipeline.md) | Spike: audio pipeline | Pending |
 | [0020](0020-spike-update-trust.md) | Spike: Velopack + update metadata verification | Pending |
 | [0021](0021-in-house-implementation.md) | Write the stack in-house; libraries only for Opus and cryptography | Accepted |
@@ -34,6 +34,7 @@ Each ADR records one decision: context, decision, consequences. Copy [`template.
 | [0028](0028-bidi-and-right-to-left-shaping.md) | In-house bidirectional text and right-to-left shaping | Accepted; font fallback by direction added by 0029 |
 | [0029](0029-paragraph-layout.md) | In-house paragraph layout: line breaking, reordering, caret and selection | Accepted |
 | [0030](0030-glyph-cache.md) | In-house glyph cache | Accepted |
-| [0031](0031-ui-core.md) | In-house UI toolkit core: widgets, layout, events and the update loop | Accepted; text editing added by 0032, pop-ups by 0033 |
+| [0031](0031-ui-core.md) | In-house UI toolkit core: widgets, layout, events and the update loop | Accepted; text editing added by 0032, pop-ups by 0033, the virtual list by 0034 |
 | [0032](0032-text-editing.md) | Text editing: app-owned content, editor widgets, input methods and the clipboard | Accepted |
 | [0033](0033-pop-ups-and-pick-list.md) | Pop-ups and the pick list | Accepted |
+| [0034](0034-virtual-list.md) | The virtual list | Accepted |

@@ -248,6 +248,14 @@ pub struct Node {
     pub(crate) order: Range<u32>,
     /// The type of the widget that laid it out.
     pub(crate) kind: &'static str,
+    /// How tall the scrolled content is, when the children do not say: a list that lays out
+    /// only the rows in view.
+    pub(crate) extent: Option<f32>,
+    /// What the widget that laid the node out keeps with it.
+    pub(crate) tag: u64,
+    /// Space after the lowest child that belongs to the scrolled content, when no extent is
+    /// given: a list's bottom padding.
+    pub(crate) trailing: f32,
 }
 
 impl Node {
@@ -289,6 +297,25 @@ impl Node {
             0.0
         };
         self
+    }
+
+    /// The node with its scrolled content this tall, in the children's coordinates, instead of
+    /// down to its lowest child: for a widget that lays out only the part of its content in view.
+    pub fn extent(mut self, height: f32) -> Self {
+        self.extent = height.is_finite().then_some(height.max(0.0));
+        self
+    }
+
+    /// The node with a number its widget keeps with it, such as which of its layouts made it:
+    /// a parent may lay a child out more than once and keep any of the nodes.
+    pub fn tagged(mut self, tag: u64) -> Self {
+        self.tag = tag;
+        self
+    }
+
+    /// The number [`tagged`](Self::tagged) gave the node; 0 by default.
+    pub fn tag(&self) -> u64 {
+        self.tag
     }
 
     /// The node with laid-out text.
@@ -390,13 +417,28 @@ impl Node {
     /// of the content and the viewport, and exactly that at the end, so the last row of the
     /// content is reached and never followed by a blank one.
     fn physical_scroll(&self, top: f32, scale: f32) -> i32 {
-        let content = self
-            .children
-            .iter()
-            .map(|c| c.bounds.bottom())
-            .fold(0.0_f32, f32::max);
-        let viewport = self.clip.map_or(self.bounds.height, |c| c.bottom());
-        let end = (snap(top + content, scale) - snap(top + viewport, scale)).max(0);
+        let trailing = self.trailing;
+        let (content, edge) = match self.extent {
+            Some(extent) => (extent, snap(top + extent, scale)),
+            // Each child's bottom edge rounded as it will be drawn: its top is placed first and
+            // its height added after, and in f32 the order can move the edge by a pixel.
+            None => self
+                .children
+                .iter()
+                .fold((0.0_f32, snap(top, scale)), |(c, e), child| {
+                    let drawn = ((child.bounds.y + top) + child.bounds.height) + trailing;
+                    (
+                        c.max(child.bounds.bottom() + trailing),
+                        e.max(snap(drawn, scale)),
+                    )
+                }),
+        };
+        // The viewport's bottom edge as the clip will be drawn, in the same order.
+        let (viewport, viewport_edge) = match self.clip {
+            Some(c) => (c.bottom(), snap((c.y + top) + c.height, scale)),
+            None => (self.bounds.height, snap(top + self.bounds.height, scale)),
+        };
+        let end = (edge - viewport_edge).max(0);
         if self.offset >= content - viewport {
             end
         } else {
@@ -466,6 +508,20 @@ mod tests {
         .scroll(offset);
         node.finish(0.0, top, &mut 0, 1.0);
         node.scroll
+    }
+
+    #[test]
+    fn the_end_is_taken_from_edges_as_they_are_drawn() {
+        // A clip and a child 20 px down, finished at a top a millionth of a pixel down: their
+        // bottom edges snap to 25 and 28 as drawn, so the end scrolls 3 pixels.
+        let tiny = 1.0 / 1_048_576.0;
+        let mut child = Node::new(Size::new(10.0, 8.5 - 2.0 * tiny));
+        child.move_to(0.0, 20.0);
+        let mut node = Node::with_children(Size::new(10.0, 30.0), vec![child])
+            .clip(Rect::new(0.0, 20.0, 10.0, 5.5 - 2.0 * tiny))
+            .scroll(3.0);
+        node.finish(0.0, tiny, &mut 0, 1.0);
+        assert_eq!(node.scroll, 3);
     }
 
     #[test]

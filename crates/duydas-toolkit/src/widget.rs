@@ -27,6 +27,10 @@ pub trait Widget<M> {
     }
 
     /// Lays the widget out within `limits`, its children's bounds relative to its own.
+    ///
+    /// A parent may lay a child out more than once in a pass, to try another width say, and
+    /// then keeps the last layout: a widget may keep what that layout found, such as a scroll
+    /// offset, as its state.
     fn layout(&self, cx: &mut LayoutCx<'_>, limits: &Limits) -> Node;
 
     /// Draws the widget; `node` is what [`layout`](Self::layout) returned, made absolute.

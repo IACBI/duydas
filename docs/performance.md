@@ -198,3 +198,16 @@ The sidebar now starts with a pick list of twelve channels. With its menu open, 
 | Pointer move over an open menu and frame, p95 | 1.0–1.7 ms | 1.1–1.4 ms |
 
 The machine was busier than for the baselines above. Builds of `main` and of this change, run in turns five times each, had overlapping unchanged-frame, wheel, keystroke and resize times. Details: [ADR 0033](adr/0033-pop-ups-and-pick-list.md).
+
+## Baseline: the virtual list (2026-12-04)
+
+`cargo run --release -p duydas-toolkit --example list_bench` runs ADR 0018's scrolling script on the in-house toolkit, headless at 900 × 700 logical pixels. It covers 10,000 messages, 1,200 scroll steps, eight pages of older history added, two jumps and two resizes. Each step is timed with its frame, presenting aside. Ranges over six runs:
+
+| Measure | 1× | 2× |
+|---|---|---|
+| Scroll step and frame, p50 | 0.34–0.36 ms | 0.80–0.96 ms |
+| Scroll step and frame, p99 | 0.66–0.86 ms | 1.4–1.9 ms |
+| Worst frame | 1.4–1.9 ms | 1.9–6.2 ms |
+| Frames over 50 ms | 0 | 0 |
+
+The criterion is p99 at most 16.7 ms and no frame over 50 ms (ADR 0018). Details: [ADR 0034](adr/0034-virtual-list.md).

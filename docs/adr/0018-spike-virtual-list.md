@@ -53,6 +53,6 @@ Building the view takes ≤ 68 µs at p99 in every configuration. Single slow fr
 
 ## Consequences
 
-- Virtualization is feasible in Iced 0.14 without forking. Phase 1 turns the prototype into a proper widget that addresses findings 2–5.
+- Virtualization is feasible in Iced 0.14 without forking. Phase 1 turns the prototype into a proper widget that addresses findings 2–5. ADR 0034 does so in the in-house toolkit, which also passes this criterion on the CPU renderer.
 - The renderer decision moves to wgpu (ADR 0017).
 - `cargo xtask vlist` stays as the regression benchmark. Once CI runner variance is known, it can gate the cost runs.

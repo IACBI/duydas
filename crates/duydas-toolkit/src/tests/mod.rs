@@ -12,6 +12,7 @@ use crate::widgets::{
 use crate::*;
 
 mod editing;
+mod list;
 mod popup;
 
 #[derive(Debug, Clone, PartialEq)]
