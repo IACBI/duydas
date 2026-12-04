@@ -10,6 +10,7 @@ mod app;
 pub mod editor;
 mod event;
 mod geometry;
+mod heights;
 mod id;
 mod layout;
 mod store;

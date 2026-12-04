@@ -71,6 +71,7 @@ All notable changes to this project are documented here. The format follows [Kee
   - keys go to it first.
 
   `pick_list` shows the selected option and opens a menu of the options. The menu works with the pointer and the keyboard, scrolls past eight options, and picks on release after a press on the pick list. A pointer move over an open menu, frame included, takes about 1 ms in the headless benchmark. The `shell` example's language switch now uses it.
+- `duydas-toolkit`: the virtual list (ADR 0034), the port of ADR 0018's prototype. `virtual_list` lays out only the rows near the view, measures them as they come, and keeps the first row in view where it is while rows are added, removed or measured elsewhere. It can follow its end like a chat, jump to a row, and ask for more history as either end comes near. Adding older history moves no pixel on screen. On ADR 0018's script, 10,000 messages scroll at a p99 of 0.66–0.86 ms a frame at 1× and 1.4–1.9 ms at 2× on the CPU renderer, with no stalls. The `shell` example's history now uses it, with no cap on its length.
 - `duydas-text`: a `testing` feature with a small font of box glyphs, for other crates' layout tests.
 
 ### Changed

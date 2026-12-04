@@ -9,6 +9,7 @@ mod scrollable;
 mod space;
 mod text;
 mod text_editor;
+mod virtual_list;
 
 pub use button::{Button, ButtonStyle, button};
 pub use container::{Container, ContainerStyle, container};
@@ -19,3 +20,4 @@ pub use scrollable::{Scrollable, scrollable};
 pub use space::{Space, horizontal_space, vertical_space};
 pub use text::{Text, text};
 pub use text_editor::{TextEditor, text_editor, text_input};
+pub use virtual_list::{Jump, VirtualList, virtual_list};

@@ -9,13 +9,11 @@ use std::fmt;
 use duydas_i18n::{Key, Localizer, UiLocale, args};
 use duydas_toolkit::editor::{Action, Content};
 use duydas_toolkit::widgets::{
-    button, column, container, horizontal_rule, pick_list, row, scrollable, text, text_editor,
-    vertical_rule,
+    button, column, container, horizontal_rule, pick_list, row, text, text_editor, vertical_rule,
+    virtual_list,
 };
 use duydas_toolkit::{Alignment, App, AppCx, Element, Length, Settings, Theme, Weight};
 
-/// The history is not virtualized yet (ADR 0018), so it is kept short.
-const MAX_MESSAGES: usize = 200;
 /// The composer's tallest before it scrolls, so a long paste cannot squeeze the history away.
 const COMPOSER_MAX_HEIGHT: f32 = 240.0;
 
@@ -32,7 +30,9 @@ impl fmt::Display for Language {
 struct Shell {
     l10n: Localizer,
     languages: Vec<Language>,
-    sent: Vec<String>,
+    /// The messages sent, with the ids the history keys its rows by.
+    sent: Vec<(u64, String)>,
+    next_id: u64,
     composer: Content,
 }
 
@@ -57,10 +57,8 @@ impl App for Shell {
             Message::Send => {
                 let body = self.composer.text().trim();
                 if !body.is_empty() {
-                    if self.sent.len() == MAX_MESSAGES {
-                        self.sent.remove(0);
-                    }
-                    self.sent.push(body.to_owned());
+                    self.sent.push((self.next_id, body.to_owned()));
+                    self.next_id += 1;
                     self.composer = Content::new();
                 }
             }
@@ -82,17 +80,26 @@ impl App for Shell {
         let count = i64::try_from(self.sent.len()).unwrap_or(i64::MAX);
         let count_args = args!(count = count, countText = l.format_integer(count));
         let theme = self.theme();
-        let history = Element::from(scrollable(
-            column(self.sent.iter().map(|m| {
-                container(text(m.as_str()))
-                    .padding(8.0)
-                    .width(Length::Fill)
-                    .background(theme.surface)
-                    .into()
-            }))
+        // Only the messages in view are laid out, however long the history grows; it starts at
+        // the newest and follows new ones while it is there.
+        let history = Element::from(
+            virtual_list(
+                &self.sent,
+                |(id, _)| *id,
+                move |(_, body)| {
+                    container(text(body.as_str()))
+                        .padding(8.0)
+                        .width(Length::Fill)
+                        .background(theme.surface)
+                        .into()
+                },
+            )
             .spacing(4.0)
-            .width(Length::Fill),
-        ))
+            .estimate(40.0)
+            // The history only grows, by sending: the next id counts its changes.
+            .revision(self.next_id)
+            .follow_end(true),
+        )
         .key("history");
 
         let composer = row([
@@ -187,6 +194,7 @@ fn main() -> Result<(), duydas_toolkit::Error> {
             l10n,
             languages: UiLocale::selectable().into_iter().map(Language).collect(),
             sent: Vec::new(),
+            next_id: 0,
             composer: Content::new(),
         },
     )?;
