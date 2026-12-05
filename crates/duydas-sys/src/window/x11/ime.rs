@@ -741,11 +741,19 @@ fn named_server(modifiers: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
+
+    /// `cargo test` runs these on threads of one process, and setlocale is process-wide:
+    /// its returned string is only valid until the next call.
+    static LOCALE: Mutex<()> = Mutex::new(());
 
     /// A program that never chose a locale runs in "C", where XIM has no multibyte text.
     #[test]
     fn the_locale_becomes_one_xim_has_text_in() {
         let Some(x) = ffi::xlib() else { return };
+        let _locale = LOCALE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         ensure_locale(x);
         // SAFETY: a null locale only queries the current one.
         let current = unsafe { ffi::setlocale(ffi::LC_CTYPE, ptr::null()) };
@@ -820,6 +828,9 @@ mod tests {
         assert_eq!(decode(&text(true, none, 0)), None);
         // Multibyte text is in the locale's encoding: UTF-8 here, as the window sets it when
         // the environment names none.
+        let _locale = LOCALE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         // SAFETY: a C string that lives for the call; LC_CTYPE only.
         unsafe { ffi::setlocale(ffi::LC_CTYPE, c"C.UTF-8".as_ptr()) };
         let mut utf8 = *b"\xc4\x9f\xe6\x97\xa5x\0";
