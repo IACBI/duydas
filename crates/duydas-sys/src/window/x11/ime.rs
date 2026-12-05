@@ -278,9 +278,9 @@ impl Ime {
         };
         // None offered if the query failed: the plainest style.
         let mut offered: Vec<XIMStyle> = Vec::new();
-        if failed.is_null() && !styles.is_null() {
+        if let Some(list) = ptr::NonNull::new(styles).filter(|_| failed.is_null()) {
             // SAFETY: Xlib returned a live XIMStyles.
-            let list = unsafe { &*styles };
+            let list = unsafe { list.as_ref() };
             if !list.supported_styles.is_null() {
                 // SAFETY: the list holds count_styles styles.
                 let supported = unsafe {
