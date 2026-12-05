@@ -1087,6 +1087,13 @@ fn each_key_the_input_method_consumed_stays_its_own_until_released() {
     key_event(&mut ui, Key::Character('1'), 0x02, true, false, none);
     ui.event(window::Event::Char('1'));
     assert_eq!(content(&ui).text(), "か候補1");
+    // A quick second tap the input method consumes before the first tap's release comes back:
+    // that release is the first tap's, and the second tap's repeats stay the input method's.
+    key_event(&mut ui, Key::ImeProcess, 0x02, true, false, none);
+    key_event(&mut ui, Key::Character('1'), 0x02, false, false, none);
+    key_event(&mut ui, Key::Character('1'), 0x02, true, true, none);
+    ui.event(window::Event::Char('1'));
+    assert_eq!(content(&ui).text(), "か候補1");
 }
 
 #[test]
