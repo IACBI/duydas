@@ -109,6 +109,8 @@ struct Core<M> {
     paste: Option<Requester>,
     /// The scan codes of the keys whose presses the input method consumed, until their release.
     ime_keys: Vec<u16>,
+    /// The scan codes of the keys whose presses were delivered as the key, until their release.
+    named_keys: Vec<u16>,
     /// Characters still to come from repeats of those keys, which go nowhere either.
     skip_chars: u32,
     /// Where the input method's caret was last drawn.
@@ -152,6 +154,7 @@ impl<A: App> UserInterface<A> {
                 clipboard: None,
                 paste: None,
                 ime_keys: Vec::new(),
+                named_keys: Vec::new(),
                 skip_chars: 0,
                 ime_area: None,
                 popup_rect: None,
@@ -403,6 +406,7 @@ impl<A: App> UserInterface<A> {
                 self.core.interaction.window_focused = focused;
                 // Keys released while another window had focus never reach this one.
                 self.core.interaction.modifiers = Modifiers::default();
+                self.core.named_keys.clear();
                 if !focused {
                     self.cancel_capture();
                     // The input method may keep a composition through the focus change and never
@@ -515,9 +519,14 @@ impl<A: App> UserInterface<A> {
                     }
                     return;
                 }
+                let named = self.core.named_keys.iter().position(|&k| k == key.scancode);
                 if let Some(at) = self.core.ime_keys.iter().position(|&k| k == key.scancode) {
                     if key.pressed && !key.repeat {
                         self.core.ime_keys.swap_remove(at);
+                    } else if !key.pressed && named.is_some() {
+                        // The release of a press delivered before the input method took the key
+                        // again, in a quick second tap: delivered, and the second tap stays the
+                        // input method's.
                     } else {
                         if key.pressed {
                             // The window layer follows a repeat with the character it types.
@@ -527,6 +536,15 @@ impl<A: App> UserInterface<A> {
                         }
                         return;
                     }
+                }
+                if key.pressed && !key.repeat {
+                    if named.is_none() {
+                        self.core.named_keys.push(key.scancode);
+                    }
+                } else if !key.pressed
+                    && let Some(at) = named
+                {
+                    self.core.named_keys.swap_remove(at);
                 }
                 if key.pressed {
                     self.core.skip_chars = 0;

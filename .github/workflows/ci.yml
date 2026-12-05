@@ -64,7 +64,35 @@ jobs:
       - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: cargo-nextest
-      - run: cargo nextest run --workspace --locked
+      - name: Install an X server for the X11 backend's tests
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends xvfb libxtst6 ibus x11-utils
+      # -noreset: Xvfb would otherwise reset, refusing connections, each time a test process
+      # (its last client) exits.
+      - if: runner.os == 'Linux'
+        run: xvfb-run -a -s "-screen 0 1280x1024x24 -noreset" cargo nextest run --workspace --locked
+        env:
+          DUYDAS_REQUIRE_X11: "1"
+      # The X11 tests again with IBus as the input method server (XIM), as on GNOME desktops,
+      # once it has registered with the X server.
+      - name: X11 tests with IBus
+        if: runner.os == 'Linux'
+        run: |
+          xvfb-run -a -s "-screen 0 1280x1024x24 -noreset" dbus-run-session -- bash -ec '
+            # First a window that is open before the server starts, then the rest.
+            DUYDAS_TEST_XIM_LATE="ibus-daemon --xim --daemonize --replace" XMODIFIERS=@im=ibus \
+              cargo nextest run -p duydas-sys --locked \
+              -E "test(x11_input_method_servers_are_found_when_they_start_later)"
+            for _ in $(seq 100); do
+              xprop -root XIM_SERVERS 2>/dev/null | grep -q ibus && break
+              sleep 0.1
+            done
+            xprop -root XIM_SERVERS | grep -q ibus
+            XMODIFIERS=@im=ibus cargo nextest run -p duydas-sys --locked -E "test(/::x11_/)"'
+        env:
+          DUYDAS_REQUIRE_X11: "1"
+      - if: runner.os != 'Linux'
+        run: cargo nextest run --workspace --locked
       - run: cargo test --workspace --doc --locked
 
   deny:

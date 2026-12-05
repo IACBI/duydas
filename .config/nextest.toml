@@ -2,3 +2,11 @@
 # instead of blocking CI until the job timeout.
 [profile.default]
 slow-timeout = { period = "30s", terminate-after = 4 }
+
+# The X11 window tests share one X server: its focus, pointer, clipboard and resources.
+[test-groups]
+x-server = { max-threads = 1 }
+
+[[profile.default.overrides]]
+filter = 'test(/::x11_/)'
+test-group = 'x-server'

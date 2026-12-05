@@ -24,6 +24,15 @@ All notable changes to this project are documented here. The format follows [Kee
   - damage-based presentation of CPU-rendered frames.
 
   In the example on Windows 11: first frame 14 ms (p50) / 16 ms (p95) after `main` over 21 runs, 5.8 MB private memory, 0.0 ms CPU over a 3 s idle sample.
+- `duydas-sys::window`: an X11 backend (ADR 0035), loaded at run time with no build-time X11 files. It has:
+  - a blocking event loop with cross-thread wakes;
+  - keyboard input with Windows-compatible scan codes, and text through XIM with inline preedit, dead keys through Xlib's own input method (in password fields too), and a server found when it starts after the window or restarts;
+  - pointer, wheel and capture-loss events;
+  - clipboard text by ICCCM, incremental for large text, handed to a clipboard manager on close;
+  - scale from `Xft.dpi`, followed while the window runs;
+  - damage-based presentation, with the first frame drawn before the window appears.
+
+  Its tests drive real windows under Xvfb, which CI now runs on Linux, once alone and once with IBus as the input method server. Under Xvfb, the example's first frame comes 12 ms (p50) / 13 ms (p95) after `main` over 21 runs, with 5.6 MB PSS and no CPU while idle.
 - `duydas-render`: in-house CPU renderer (ADR 0024), with no runtime dependencies and no `unsafe` (its windowed example uses `duydas-sys`). It has:
   - anti-aliased rectangles, rounded rectangles and borders;
   - glyph and icon masks, and images with rounded corners;
@@ -82,6 +91,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Fixed
 
+- `duydas-toolkit`: a key's release reaches the widget that got its press even when the input method consumed a quick second tap of the key first, and that second tap's repeats stay the input method's.
 - Plain Enter sends only while the composer is focused and no IME composition is tracked; Shift+Enter is left to Iced. Testing with real input methods is still pending.
 - Messages missing a value or failing to resolve now fall back to English instead of showing partial text.
 - Message counts use locale grouping (`1.234 mesaj`).

@@ -56,6 +56,7 @@ The composer must handle input methods correctly. **Enter while a composition is
 | Linux Wayland (GNOME) | IBus + Mozc | | | | | |
 | Linux Wayland (KDE) | fcitx5 + Mozc | | | | | |
 | Linux X11 | fcitx5 + Mozc | | | | | |
+| Linux X11 | IBus + Mozc | | | | | |
 
 Also check:
 
@@ -65,6 +66,15 @@ Also check:
 - closing the window while dragging its border.
 
 For the in-house window layer (ADR 0023), run `cargo run -p duydas-sys --example window` on Windows 10 version 1703 or later. It has no composer, so check that the preedit appears in brackets in the title bar, the candidate window follows the caret area, and Enter commits the text once. Also move the window between monitors with different scaling during a composition, and close it while resizing.
+
+Run the same example on an X11 session (ADR 0035), with `XMODIFIERS=@im=ibus` and with `XMODIFIERS=@im=fcitx`, and check:
+
+- the preedit and the Enter commit, as above;
+- a dead key (`´` then `e`) types `é`, also in a password field while IBus or fcitx5 runs;
+- the window appears with its first frame already drawn, under a compositing window manager too;
+- changing the desktop's scale (`Xft.dpi`) resizes the window and keeps its layout;
+- text copied with Ctrl+C can still be pasted after the window closes, when a clipboard manager runs;
+- the same checks under XWayland on a GNOME or KDE Wayland session.
 
 ## Fonts
 

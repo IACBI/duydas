@@ -1,4 +1,5 @@
-//! Placeholder for platforms whose backend is not written yet (Wayland/X11 and Cocoa are next).
+//! Placeholder for platforms without a backend yet: macOS until the Cocoa backend lands, and
+//! Unix systems other than Linux.
 
 use super::{Error, Frame, Handler, Rect, WindowOptions};
 

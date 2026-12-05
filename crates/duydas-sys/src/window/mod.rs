@@ -37,7 +37,11 @@ use std::marker::PhantomData;
 #[path = "win32/mod.rs"]
 mod imp;
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+#[path = "x11/mod.rs"]
+mod imp;
+
+#[cfg(not(any(windows, target_os = "linux")))]
 #[path = "unsupported.rs"]
 mod imp;
 
@@ -101,7 +105,7 @@ pub struct Context {
 
 impl Context {
     #[cfg_attr(
-        not(windows),
+        not(any(windows, target_os = "linux")),
         allow(dead_code, reason = "no backend constructs a Context")
     )]
     pub(crate) fn new(imp: imp::Context) -> Self {
@@ -191,7 +195,7 @@ impl Context {
         self.imp.exit();
     }
 
-    #[cfg(all(test, windows))]
+    #[cfg(all(test, any(windows, target_os = "linux")))]
     pub(crate) fn imp(&self) -> &imp::Context {
         &self.imp
     }
