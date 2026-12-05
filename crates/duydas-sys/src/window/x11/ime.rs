@@ -276,22 +276,24 @@ impl Ime {
                 ptr::null::<c_char>(),
             )
         };
-        if !failed.is_null() || styles.is_null() {
-            return ffi::XIM_PREEDIT_NOTHING | ffi::XIM_STATUS_NOTHING;
-        }
-        // SAFETY: Xlib returned a live XIMStyles.
-        let list = unsafe { &*styles };
-        let offered: Vec<XIMStyle> = if list.supported_styles.is_null() {
-            Vec::new()
-        } else {
-            // SAFETY: the list holds count_styles styles.
-            unsafe {
-                std::slice::from_raw_parts(list.supported_styles, usize::from(list.count_styles))
+        // None offered if the query failed: the plainest style.
+        let mut offered: Vec<XIMStyle> = Vec::new();
+        if failed.is_null() && !styles.is_null() {
+            // SAFETY: Xlib returned a live XIMStyles.
+            let list = unsafe { &*styles };
+            if !list.supported_styles.is_null() {
+                // SAFETY: the list holds count_styles styles.
+                let supported = unsafe {
+                    std::slice::from_raw_parts(
+                        list.supported_styles,
+                        usize::from(list.count_styles),
+                    )
+                };
+                offered = supported.to_vec();
             }
-            .to_vec()
-        };
-        // SAFETY: the styles came from XGetIMValues and are freed once.
-        unsafe { (self.x.XFree)(styles.cast()) };
+            // SAFETY: the styles came from XGetIMValues and are freed once.
+            unsafe { (self.x.XFree)(styles.cast()) };
+        }
         preferred_style(&offered)
     }
 
