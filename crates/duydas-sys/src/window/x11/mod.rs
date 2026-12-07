@@ -779,8 +779,14 @@ impl Inner {
                     Some(whole)
                 };
                 self.push(Event::RedrawRequested { exposed });
+                // Before anything else is translated: a resize must not reach the window's
+                // state ahead of the frame and the handler after it.
+                if let Some(payload) = self.deliver(cx, handler) {
+                    return Some(payload);
+                }
                 continue;
             }
+            frame_waited = false;
             self.conn.flush();
             if self.conn.pending() {
                 continue;

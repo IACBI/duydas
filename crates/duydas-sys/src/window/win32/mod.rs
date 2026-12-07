@@ -399,13 +399,15 @@ fn run_erased(
         if state.redraw_deferred.get() {
             // SAFETY: msg is a live, writable MSG; PM_NOREMOVE only looks.
             let waiting = unsafe { ffi::PeekMessageW(&raw mut msg, 0, 0, 0, ffi::PM_NOREMOVE) };
-            if waiting != 0 && msg.message == ffi::WM_PAINT && msg.hwnd == hwnd {
+            let painting = waiting != 0 && msg.message == ffi::WM_PAINT && msg.hwnd == hwnd;
+            let quitting = waiting != 0 && msg.message == ffi::WM_QUIT;
+            if painting {
                 // A handler run by a message sent during the peek showed the window and asked
                 // for a frame, and the peek consumed that internal paint: ask again.
                 // SAFETY: hwnd is live; null rect and region with this flag invalidate nothing.
                 unsafe { ffi::RedrawWindow(hwnd, ptr::null(), 0, ffi::RDW_INTERNALPAINT) };
             }
-            if waiting == 0 || frame_first {
+            if waiting == 0 || (frame_first && !painting && !quitting) {
                 // Nothing else is waiting (input, wakes, a quit): an animating hidden window
                 // never starves them. A second wake does not go first.
                 state.redraw_deferred.set(false);
