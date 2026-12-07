@@ -1,7 +1,7 @@
 # A hung test (for example a window event loop that never exits) fails after 2 minutes
 # instead of blocking CI until the job timeout.
 [profile.default]
-# CI has the only Mac: one run should show every failure.
+# CI has the only Macs: one run should show every failure.
 fail-fast = false
 slow-timeout = { period = "30s", terminate-after = 4 }
 

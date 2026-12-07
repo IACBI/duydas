@@ -45,13 +45,34 @@ There is no Mac to develop on. The code is checked for both Apple targets on Win
 - **Clipboard.** Plain text on the general pasteboard.
 - **Quitting** from the Dock, or logging out, arrives as `CloseRequested`. The app's own answer decides, so a logout waits for the user to try again.
 
+## Measurements
+
+On GitHub's Intel Macs: virtual machines with macOS 15 and 26, a 1920×1080 screen at 30 Hz and no graphics card. Release build of `examples/window.rs`, 1024×720 (scale 1). No real Mac has been measured.
+
+| | macOS 15 | macOS 26 |
+|---|---|---|
+| `main` → first successful present, p50 of 21 runs (in-process clock) | 201 ms | 341 ms |
+| Present cost, full frame vs one 48×48 damage rectangle | 1.6 ms vs 115 µs | 1.9 ms vs 131 µs |
+| Peak memory footprint | 13.7 MB | 14.9 MB |
+| Events while idle | none after the focus that follows showing the window | the same |
+| Example binary | 0.5 MB | the same |
+
 ## Consequences
 
-- **Verified by tests** with real windows on CI's Mac, in a test binary of their own (`tests/cocoa`): Rust's test harness keeps the main thread, so this one has its own, which understands `cargo test` and `cargo nextest`. They run one at a time.
-- **Not verified automatically:** real input methods, touchpads, several screens, full screen, live resizing and Intel Macs. These join the manual matrix in `docs/i18n-guide.md`.
+- **Verified by tests** with real windows on CI's Macs, Apple silicon and Intel:
+  - startup order, the first frame, hiding and showing again, resizing, closing;
+  - a frame read back from the screen;
+  - frame pacing, and frames and wakes not holding each other back;
+  - key names and typed text, and Command shortcuts through AppKit's own dispatch;
+  - compositions, as input methods call the view, and the candidate window's position;
+  - the pointer, the wheel and the clipboard;
+  - handler panics, and `run` on another thread or inside itself.
+
+  They are a test binary of their own (`tests/cocoa`). Rust's test harness keeps the main thread, so this one has its own, which understands `cargo test` and `cargo nextest`.
+- **Not verified automatically:** real input methods, touchpads, Retina screens, several screens, full screen and live resizing. These join the manual matrix in `docs/i18n-guide.md`.
 - **Limitations:**
   - No menu bar, and so none of the shortcuts menus bring. The toolkit's editing shortcuts still use Control.
   - Timer pacing can miss or double a refresh now and then.
   - Hiding a full-screen window leaves its space empty until the user switches.
   - No drag and drop, touch, window icon or system theme changes, as on the other platforms.
-- **Next:** Command and Option shortcuts in the toolkit, then system fonts on Linux, then the desktop app leaves Iced.
+- **Next:** Command and Option shortcuts in the toolkit, then system fonts on Linux and macOS, then the desktop app leaves Iced.

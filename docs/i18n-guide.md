@@ -84,6 +84,17 @@ Run it natively on GNOME (IBus) and KDE (fcitx5) Wayland sessions too (ADR 0036)
 - touchpad scrolling at a sensible speed, in both directions;
 - copying to and pasting from other apps, both native Wayland and XWayland ones.
 
+And on macOS 11 or later (ADR 0037), with the Japanese, Korean (2-Set) and Pinyin input methods, and check:
+
+- the preedit, the candidate window's position and the Enter commit, as above;
+- a dead key (Option+E, then `e`) types `é`;
+- the emoji picker (Control+Command+Space) inserts an emoji;
+- a click during a composition commits it;
+- sharp drawing on a Retina screen, also after moving the window to a screen with another scale;
+- resizing by the border and going full screen and back, without stretched or blank frames;
+- touchpad scrolling at a sensible speed, in both directions;
+- Command+Q, Command+W, Command+H and Command+M, and Quit from the Dock.
+
 ## Fonts
 
 Japanese text needs Japanese glyph forms. cosmic-text picks its Han fallback font from the system locale, so on an English system kanji can render with Chinese shapes. [ADR 0015](adr/0015-spike-text-and-ime.md) records the issue. The in-house text stack (ADR 0021 step 4) will handle font fallback, with Japanese glyph forms preferred.
