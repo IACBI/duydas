@@ -316,10 +316,80 @@ fn shared_points_and_tuples() {
     let at = [(0.0, 0.0), (10.0, 0.0), (20.0, 0.0)];
     let still = vec![(0.0, 0.0); 3];
     let deltas = |glyph, budget: u32| gvar.deltas(glyph, &at, &[], &mut budget.clone());
-    assert_eq!(deltas(1, 3), Ok(vec![(0.0, 0.0), (7.0, 0.0), (-5.0, 0.0)]));
-    assert_eq!(deltas(1, 2), Err(FontError::TooLarge));
-    assert_eq!(deltas(0, 3), Ok(still.clone()));
-    assert_eq!(deltas(9, 3), Ok(still), "past the last glyph");
+    // The shared points, the tuple, and each point of the glyph and of the tuple's.
+    let cost = 2 + 1 + 3 + 2;
+    assert_eq!(
+        deltas(1, cost),
+        Ok(vec![(0.0, 0.0), (7.0, 0.0), (-5.0, 0.0)])
+    );
+    assert_eq!(deltas(1, cost - 1), Err(FontError::TooLarge));
+    assert_eq!(deltas(0, 0), Ok(still.clone()));
+    assert_eq!(deltas(9, 0), Ok(still), "past the last glyph");
+}
+
+#[test]
+fn deltas_that_do_not_apply_cost_too() {
+    let bold = Tuple {
+        peak: 1.0,
+        region: None,
+        points: &[],
+        deltas: &[(1, 1); 4],
+    };
+    let table = gvar(&[tuples(&[bold])]);
+    let thin = variations::Gvar {
+        table: &table,
+        coords: &[-16384],
+    };
+    let deltas = |budget: u32| thin.deltas(0, &[(0.0, 0.0); 4], &[], &mut budget.clone());
+    assert_eq!(deltas(1), Ok(vec![(0.0, 0.0); 4]));
+    assert_eq!(deltas(0), Err(FontError::TooLarge));
+}
+
+#[test]
+fn stores_may_lack_data() {
+    // The first data's offset is null, and read as an offset it would lead to a delta of 16.
+    let mut table = u16s(&[1]);
+    table.extend(u32s(&[0x0001_0003]));
+    table.extend(u16s(&[2]));
+    table.extend(u32s(&[0, 16]));
+    table.resize(0x0001_0003, 0);
+    table.extend(u16s(&[1, 3]));
+    for _ in 0..3 {
+        table.extend(f2dot14s(&[0.0, 1.0, 1.0]));
+    }
+    let store = variations::Store {
+        table: &table,
+        coords: &[16384],
+    };
+    assert_eq!(store.delta(0, 0), 0.0);
+    assert_eq!(store.scalars(0), None);
+}
+
+#[test]
+fn stores_are_read_within_limits() {
+    // One delta set of `regions` deltas of 1, all for a region that always applies.
+    let delta = |axes: u16, regions: u16| {
+        let mut table = u16s(&[1]);
+        table.extend(u32s(&[12]));
+        table.extend(u16s(&[1]));
+        let data = 16 + 6 * u32::from(axes);
+        table.extend(u32s(&[data]));
+        table.extend(u16s(&[axes, 1]));
+        table.resize(data as usize, 0);
+        table.extend(u16s(&[1, 0, regions]));
+        table.resize(table.len() + 2 * usize::from(regions), 0);
+        table.resize(table.len() + usize::from(regions), 1);
+        let coords = [16384];
+        let store = variations::Store {
+            table: &table,
+            coords: &coords,
+        };
+        store.delta(0, 0)
+    };
+    assert_eq!(delta(64, 4096), 4096.0);
+    assert_eq!(delta(65, 1), 0.0);
+    assert_eq!(delta(1, 4097), 0.0);
+    assert_eq!(delta(u16::MAX, u16::MAX), 0.0);
 }
 
 /// CFF2's INDEX has a wider count.
@@ -330,6 +400,33 @@ fn index2(items: &[Vec<u8>]) -> Vec<u8> {
 /// A CFF2 font. Glyphs: 0 empty; 1 a square, larger when bold; 2 the same through a subroutine;
 /// 3 two operands blended at once; 4 ends with endchar, which CFF2 has not.
 pub(super) fn cff2_font() -> Vec<u8> {
+    cff2_font_with(&Cff2::default())
+}
+
+/// What a CFF2 font has besides.
+struct Cff2 {
+    /// Operators in the top DICT and the font DICT.
+    top: Vec<u8>,
+    font_dict: Vec<u8>,
+    fd_select: Option<Vec<u8>>,
+    store: Vec<u8>,
+    /// A glyph 5.
+    glyph: Vec<u8>,
+}
+
+impl Default for Cff2 {
+    fn default() -> Self {
+        Self {
+            top: Vec::new(),
+            font_dict: Vec::new(),
+            fd_select: None,
+            store: store(&[0]),
+            glyph: Vec::new(),
+        }
+    }
+}
+
+fn cff2_font_with(extra: &Cff2) -> Vec<u8> {
     const BLEND: &[u8] = &[16];
     const CALLGSUBR: &[u8] = &[29];
     let side = |length: i32, delta: i32, operator: u8| {
@@ -349,18 +446,25 @@ pub(super) fn cff2_font() -> Vec<u8> {
         ]
         .concat(),
         [start, ENDCHAR.to_vec()].concat(),
+        extra.glyph.clone(),
     ];
     let globals = index2(&[sides]);
     let cs = index2(&charstrings);
     // vsindex 0
     let private = op(&[0], &[22]);
-    let store = store(&[0]);
-    const TOP: usize = 19;
-    let cs_at = 5 + TOP + globals.len();
+    let store = &extra.store;
+    let select = extra.fd_select.clone();
+    let top_len = 19 + extra.top.len() + select.as_ref().map_or(0, |_| 7);
+    let cs_at = 5 + top_len + globals.len();
     let private_at = cs_at + cs.len();
     let store_at = private_at + private.len();
-    let fonts_at = store_at + 2 + store.len();
+    let select_at = store_at + 2 + store.len();
+    let fonts_at = select_at + select.as_ref().map_or(0, Vec::len);
     let top = [
+        extra.top.clone(),
+        select
+            .as_ref()
+            .map_or(Vec::new(), |_| [int5(select_at), vec![12, 37]].concat()),
         int5(cs_at),
         vec![17],
         int5(store_at),
@@ -369,16 +473,23 @@ pub(super) fn cff2_font() -> Vec<u8> {
         vec![12, 36],
     ]
     .concat();
-    assert_eq!(top.len(), TOP);
-    let font_dict = [int5(private.len()), int5(private_at), vec![18]].concat();
+    assert_eq!(top.len(), top_len);
+    let font_dict = [
+        extra.font_dict.clone(),
+        int5(private.len()),
+        int5(private_at),
+        vec![18],
+    ]
+    .concat();
     let cff2 = [
-        vec![2, 0, 5, 0, TOP as u8],
+        vec![2, 0, 5, 0, top_len as u8],
         top,
         globals,
         cs,
         private,
         u16s(&[store.len() as u16]),
-        store,
+        store.clone(),
+        select.unwrap_or_default(),
         index2(&[font_dict]),
     ]
     .concat();
@@ -418,4 +529,61 @@ fn cff2_operands_blend() {
     );
     assert_eq!(outline(&bold, 4), Err(FontError::Malformed("CFF")));
     assert_eq!(bold.advance(GlyphId(1)), Some(500), "without HVAR");
+}
+
+#[test]
+fn cff2_dicts() {
+    let plain = outline(&parse(cff2_font()), 1);
+    assert!(plain.is_ok());
+    // maxstack, which early fonts have.
+    let maxstack = Cff2 {
+        top: op(&[193], &[25]),
+        ..Cff2::default()
+    };
+    assert_eq!(outline(&parse(cff2_font_with(&maxstack)), 1), plain);
+    // Only the top DICT may have a FontMatrix.
+    let matrix = Cff2 {
+        font_dict: op(&[1, 0, 0, 1, 0, 0], &[12, 7]),
+        ..Cff2::default()
+    };
+    assert_eq!(outline(&parse(cff2_font_with(&matrix)), 1), plain);
+    // FDSelect format 4: glyph 3 on is in a font DICT the font has not.
+    let mut ranges = vec![4];
+    ranges.extend(u32s(&[2]));
+    for (first, fd) in [(0, 0), (3, 7)] {
+        ranges.extend(u32s(&[first]));
+        ranges.extend(u16s(&[fd]));
+    }
+    ranges.extend(u32s(&[6]));
+    let select = Cff2 {
+        fd_select: Some(ranges),
+        ..Cff2::default()
+    };
+    let font = parse(cff2_font_with(&select));
+    assert_eq!(outline(&font, 1), plain);
+    assert!(outline(&font, 2).is_ok());
+    assert_eq!(outline(&font, 3), Err(FontError::Malformed("CFF")));
+}
+
+#[test]
+fn cff2_blending_is_limited() {
+    // 500 regions to look up, after each vsindex.
+    let mut store = u16s(&[1]);
+    store.extend(u32s(&[12]));
+    store.extend(u16s(&[1]));
+    store.extend(u32s(&[22]));
+    store.extend(u16s(&[1, 1]));
+    store.extend(f2dot14s(&[0.0, 1.0, 1.0]));
+    store.extend(u16s(&[0, 0, 500]));
+    store.extend([0; 1000]);
+    let font = |times| {
+        let glyph = [op(&[0], &[15]), op(&[0], &[16])].concat().repeat(times);
+        parse(cff2_font_with(&Cff2 {
+            store: store.clone(),
+            glyph,
+            ..Cff2::default()
+        }))
+    };
+    assert_eq!(outline(&font(2000), 5), Ok(vec![]));
+    assert_eq!(outline(&font(2100), 5), Err(FontError::TooLarge));
 }

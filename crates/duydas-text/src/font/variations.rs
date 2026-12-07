@@ -10,6 +10,8 @@ const MALFORMED: FontError = FontError::Malformed("gvar");
 
 /// Axes a font may have; a font with more has none, and only its default instance.
 const MAX_AXES: usize = 64;
+/// Regions a set of deltas may have, so that reading one stays cheap; more count as none.
+const MAX_REGIONS: usize = 4096;
 
 /// An axis a variable font varies along, such as its weight.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -162,7 +164,22 @@ impl Store<'_> {
         if u16_at(t, 0)? != 1 || outer >= u16_at(t, 6)? {
             return None;
         }
-        within(t, 0, u32_at(t, 8 + 4 * usize::from(outer))?)
+        let offset = u32_at(t, 8 + 4 * usize::from(outer)).filter(|&o| o != 0)?;
+        within(t, 0, offset)
+    }
+
+    /// How many regions the delta sets at `data` have.
+    fn regions(&self, data: usize) -> Option<usize> {
+        u16_at(self.table, data + 4)
+            .map(usize::from)
+            .filter(|&regions| regions <= MAX_REGIONS)
+    }
+
+    /// How many positions on axes a delta of `outer` may depend on.
+    pub(super) fn cost(&self, outer: u16) -> usize {
+        self.data(outer)
+            .and_then(|data| self.regions(data))
+            .map_or(0, |regions| regions * self.coords.len())
     }
 
     fn read(&self, outer: u16, inner: u16) -> Option<f32> {
@@ -172,7 +189,7 @@ impl Store<'_> {
             return None;
         }
         let words = u16_at(t, data + 2)?;
-        let regions = usize::from(u16_at(t, data + 4)?);
+        let regions = self.regions(data)?;
         let long = words & 0x8000 != 0;
         let words = usize::from(words & 0x7FFF).min(regions);
         let half = words + regions;
@@ -200,7 +217,7 @@ impl Store<'_> {
         let t = self.table;
         let list = within(t, 0, u32_at(t, 2)?)?;
         let axes = usize::from(u16_at(t, list)?);
-        if region >= u16_at(t, list + 2)? {
+        if axes > MAX_AXES || region >= u16_at(t, list + 2)? {
             return None;
         }
         let start = usize::from(region)
@@ -221,8 +238,7 @@ impl Store<'_> {
     /// How much of each delta of a CFF2 `blend` applies.
     pub(super) fn scalars(&self, outer: u16) -> Option<Vec<f32>> {
         let data = self.data(outer)?;
-        let regions = usize::from(u16_at(self.table, data + 4)?);
-        (0..regions)
+        (0..self.regions(data)?)
             .map(|k| self.scalar(u16_at(self.table, data + 6 + 2 * k)?))
             .collect()
     }
@@ -277,8 +293,8 @@ impl<'a> Gvar<'a> {
     /// How far each of a glyph's points moves. `points` are the glyph's own, then four for its
     /// metrics; a composite has one for each component, which is where the component goes.
     /// `ends` has the last point of each contour. Points the font says nothing of move with
-    /// their neighbours on the contour. Each set of deltas takes a point of `budget` for each
-    /// point of the glyph.
+    /// their neighbours on the contour. A set of deltas takes 1 of `budget`, and if it
+    /// applies, 1 for each point of the glyph and for each point it lists.
     pub(super) fn deltas(
         &self,
         glyph: u16,
@@ -301,13 +317,19 @@ impl<'a> Gvar<'a> {
         let count = headers.u16().ok_or(MALFORMED)?;
         let start = usize::from(headers.u16().ok_or(MALFORMED)?);
         let mut body = Reader::at(data, start).ok_or(MALFORMED)?;
+        let mut spend = |cost: usize| {
+            let left = u32::try_from(cost).ok().and_then(|c| budget.checked_sub(c));
+            *budget = left.ok_or(FontError::TooLarge)?;
+            Ok(())
+        };
         let shared = if count & SHARED_POINTS != 0 {
             packed_points(&mut body).ok_or(MALFORMED)?
         } else {
             Vec::new()
         };
-        let cost = u32::try_from(points.len()).map_err(|_| FontError::TooLarge)?;
+        spend(shared.len())?;
         for _ in 0..count & INDEX {
+            spend(1)?;
             let size = usize::from(headers.u16().ok_or(MALFORMED)?);
             let flags = headers.u16().ok_or(MALFORMED)?;
             let mut tuple = || headers.bytes(2 * self.coords.len()).ok_or(MALFORMED);
@@ -326,13 +348,13 @@ impl<'a> Gvar<'a> {
             if scalar == 0.0 {
                 continue;
             }
-            *budget = budget.checked_sub(cost).ok_or(FontError::TooLarge)?;
             let private = if flags & PRIVATE_POINTS != 0 {
                 Some(packed_points(&mut r).ok_or(MALFORMED)?)
             } else {
                 None
             };
             let chosen = private.as_ref().unwrap_or(&shared);
+            spend(points.len() + chosen.len())?;
             // No point numbers at all stands for every point.
             let all = chosen.is_empty();
             let n = if all { points.len() } else { chosen.len() };

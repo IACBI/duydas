@@ -171,9 +171,12 @@ impl Glyf {
                 Ok(metrics)
             }
             Err(_) => {
+                if depth >= MAX_DEPTH {
+                    return Err(FontError::Malformed("glyf: composite nesting"));
+                }
                 // To `gvar`, a component is a point, where its offset puts it.
                 let count = if cx.gvar.is_some() {
-                    component_count(r).ok_or(MALFORMED)?
+                    component_count(r, &mut cx.budget)?
                 } else {
                     0
                 };
@@ -198,9 +201,6 @@ impl Glyf {
         const SCALED_OFFSET: u16 = 0x0800;
         const UNSCALED_OFFSET: u16 = 0x1000;
 
-        if depth >= MAX_DEPTH {
-            return Err(FontError::Malformed("glyf: composite nesting"));
-        }
         // Point numbers count from this composite's first point.
         let start = out.points.len();
         let mut metrics = None;
@@ -304,11 +304,12 @@ const MORE: u16 = 0x0020;
 const XY_SCALE: u16 = 0x0040;
 const TWO_BY_TWO: u16 = 0x0080;
 
-/// How many components a composite glyph has.
-fn component_count(mut r: Reader<'_>) -> Option<usize> {
+/// How many components a composite glyph has, each taking 1 of `budget`.
+fn component_count(mut r: Reader<'_>, budget: &mut u32) -> Result<usize, FontError> {
     let mut count = 0;
     loop {
-        let flags = r.u16()?;
+        *budget = budget.checked_sub(1).ok_or(FontError::TooLarge)?;
+        let flags = r.u16().ok_or(MALFORMED)?;
         let args = if flags & WORDS != 0 { 4 } else { 2 };
         let matrix = if flags & SCALE != 0 {
             2
@@ -319,10 +320,10 @@ fn component_count(mut r: Reader<'_>) -> Option<usize> {
         } else {
             0
         };
-        r.skip(2 + args + matrix)?;
+        r.skip(2 + args + matrix).ok_or(MALFORMED)?;
         count += 1;
         if flags & MORE == 0 {
-            return Some(count);
+            return Ok(count);
         }
     }
 }

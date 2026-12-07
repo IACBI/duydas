@@ -24,7 +24,7 @@ Without instances, those systems would have no headings in their own font, or th
   - which features apply (`FeatureVariations`);
   - the weight the font reports.
 - **`avar`** version 1 bends the axes. Of version 2, only what version 1 has is read.
-- **Malformed fonts fail, never panic,** as in ADR 0026. The sets of deltas a glyph applies count against its work limit, a point for each point of the glyph.
+- **Malformed fonts fail, never panic,** as in ADR 0026. The deltas a glyph reads count against its work limit, those of a kerning pair against the text's, and a font's regions and axes are limited.
 - **Rounding follows HarfBuzz:** outlines keep fractions, and advances and positions round to whole font units, halves up.
 
 ## Not covered

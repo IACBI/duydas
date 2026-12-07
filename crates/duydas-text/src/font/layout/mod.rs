@@ -999,18 +999,22 @@ impl<'a> Gdef<'a> {
         Self { coords, ..self }
     }
 
-    /// What the VariationIndex table at `at` of `t` adds to a value at the font's instance.
-    fn delta(&self, t: &[u8], at: usize) -> i32 {
+    /// What the VariationIndex table at `at` of `t` adds to a value at the font's instance, and
+    /// what reading it cost (see [`Store::cost`]).
+    fn delta(&self, t: &[u8], at: usize) -> (i32, usize) {
         if self.store == 0 || self.coords.is_empty() || u16_at(t, at + 4) != Some(0x8000) {
-            return 0;
+            return (0, 0);
         }
         let store = Store {
             table: self.table.get(self.store..).unwrap_or(&[]),
             coords: self.coords,
         };
         match (u16_at(t, at), u16_at(t, at + 2)) {
-            (Some(outer), Some(inner)) => round(store.delta(outer, inner)) as i32,
-            _ => 0,
+            (Some(outer), Some(inner)) => {
+                let delta = round(store.delta(outer, inner)) as i32;
+                (delta, store.cost(outer))
+            }
+            _ => (0, 0),
         }
     }
 

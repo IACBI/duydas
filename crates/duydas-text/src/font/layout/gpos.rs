@@ -2,7 +2,7 @@
 
 use super::super::reader::{i16_at, u16_at};
 use super::{
-    Apply, Gdef, IGNORE_FLAGS, IGNORE_MARKS, Lookup, MARK, MAX_NESTING, RIGHT_TO_LEFT, class_def,
+    Apply, IGNORE_FLAGS, IGNORE_MARKS, Lookup, MARK, MAX_NESTING, RIGHT_TO_LEFT, class_def,
     class_in, coverage, offset,
 };
 
@@ -29,30 +29,6 @@ fn value_size(format: u16) -> usize {
     (format & 0xFF).count_ones() as usize * 2
 }
 
-/// The ValueRecord at `at`, whose offsets are from `base`.
-fn read_value(gdef: &Gdef<'_>, t: &[u8], base: usize, at: usize, format: u16) -> Option<Value> {
-    let mut value = [0; 4];
-    let mut p = at;
-    for (bit, slot) in value.iter_mut().enumerate() {
-        if format & (1 << bit) != 0 {
-            *slot = i32::from(i16_at(t, p)?);
-            p += 2;
-        }
-    }
-    if !gdef.coords.is_empty() {
-        for (bit, slot) in value.iter_mut().enumerate() {
-            if format & (0x10 << bit) != 0 {
-                let device = u16_at(t, p)?;
-                p += 2;
-                if device != 0 {
-                    *slot = slot.wrapping_add(gdef.delta(t, base + usize::from(device)));
-                }
-            }
-        }
-    }
-    Some(value)
-}
-
 impl Position {
     pub(crate) fn with_advance(x_advance: i32) -> Self {
         Self {
@@ -77,23 +53,57 @@ impl Position {
     }
 }
 
-/// An anchor point (formats 1 to 3; the contour point and device tables are not used).
-fn anchor(gdef: &Gdef<'_>, t: &[u8], at: usize) -> Option<(i32, i32)> {
-    let format = u16_at(t, at)?;
-    if !(1..=3).contains(&format) {
-        return None;
-    }
-    let delta = |offset: usize| match u16_at(t, at + offset) {
-        Some(device) if format == 3 && device != 0 => gdef.delta(t, at + usize::from(device)),
-        _ => 0,
-    };
-    Some((
-        i32::from(i16_at(t, at + 2)?).wrapping_add(delta(6)),
-        i32::from(i16_at(t, at + 4)?).wrapping_add(delta(8)),
-    ))
-}
-
 impl Apply<'_, '_> {
+    /// What the VariationIndex table at `at` adds to a value at the font's instance.
+    fn delta(&self, at: usize) -> i32 {
+        let (delta, cost) = self.gdef.delta(self.t, at);
+        // A region's axis is much less work than a step.
+        self.charge(cost.div_ceil(16));
+        delta
+    }
+
+    /// The ValueRecord at `at`, whose offsets are from `base`.
+    fn value(&self, base: usize, at: usize, format: u16) -> Option<Value> {
+        let t = self.t;
+        let mut value = [0; 4];
+        let mut p = at;
+        for (bit, slot) in value.iter_mut().enumerate() {
+            if format & (1 << bit) != 0 {
+                *slot = i32::from(i16_at(t, p)?);
+                p += 2;
+            }
+        }
+        if !self.gdef.coords.is_empty() {
+            for (bit, slot) in value.iter_mut().enumerate() {
+                if format & (0x10 << bit) != 0 {
+                    let device = u16_at(t, p)?;
+                    p += 2;
+                    if device != 0 {
+                        *slot = slot.wrapping_add(self.delta(base + usize::from(device)));
+                    }
+                }
+            }
+        }
+        Some(value)
+    }
+
+    /// An anchor point (formats 1 to 3; the contour point and device tables are not used).
+    fn anchor(&self, at: usize) -> Option<(i32, i32)> {
+        let t = self.t;
+        let format = u16_at(t, at)?;
+        if !(1..=3).contains(&format) {
+            return None;
+        }
+        let delta = |offset: usize| match u16_at(t, at + offset) {
+            Some(device) if format == 3 && device != 0 => self.delta(at + usize::from(device)),
+            _ => 0,
+        };
+        Some((
+            i32::from(i16_at(t, at + 2)?).wrapping_add(delta(6)),
+            i32::from(i16_at(t, at + 4)?).wrapping_add(delta(8)),
+        ))
+    }
+
     /// Applies a positioning subtable of type `kind` at glyph `i`.
     pub(super) fn position_at(
         &mut self,
@@ -117,10 +127,10 @@ impl Apply<'_, '_> {
         let index = coverage(t, at + usize::from(u16_at(t, at + 2)?), self.info[i].glyph)?;
         let format = u16_at(t, at + 4)?;
         let value = match u16_at(t, at)? {
-            1 => read_value(&self.gdef, t, at, at + 6, format)?,
+            1 => self.value(at, at + 6, format)?,
             2 if index < u16_at(t, at + 6)? => {
                 let record = at + 8 + usize::from(index) * value_size(format);
-                read_value(&self.gdef, t, at, record, format)?
+                self.value(at, record, format)?
             }
             _ => return None,
         };
@@ -187,8 +197,8 @@ impl Apply<'_, '_> {
             }
             _ => return None,
         };
-        let value1 = read_value(&self.gdef, t, base, record, format1)?;
-        let value2 = read_value(&self.gdef, t, base, record + size1, format2)?;
+        let value1 = self.value(base, record, format1)?;
+        let value2 = self.value(base, record + size1, format2)?;
         self.pos[i].add(value1);
         self.pos[j].add(value2);
         Some(if format2 != 0 { j + 1 } else { j })
@@ -202,13 +212,12 @@ impl Apply<'_, '_> {
         if u16_at(t, at)? != 1 {
             return None;
         }
-        let gdef = self.gdef;
         let cov = at + usize::from(u16_at(t, at + 2)?);
         let count = u16_at(t, at + 4)?;
         let point = |glyph: u16, which: usize| -> Option<(i32, i32)> {
             let index = coverage(t, cov, glyph)?;
             let record = at + 6 + 4 * usize::from(index) + which;
-            anchor(&gdef, t, offset(t, at, record, count, index)?)
+            self.anchor(offset(t, at, record, count, index)?)
         };
         let (entry_x, entry_y) = point(self.info[j].glyph, 0)?;
         let i = self.prev_match(lookup, j, false, |info| !info.ignorable)?;
@@ -421,8 +430,7 @@ impl Apply<'_, '_> {
         if class >= classes {
             return None;
         }
-        let gdef = self.gdef;
-        let (mark_x, mark_y) = anchor(&gdef, t, marks + usize::from(u16_at(t, record + 2)?))?;
+        let (mark_x, mark_y) = self.anchor(marks + usize::from(u16_at(t, record + 2)?))?;
         let slot = row
             .checked_mul(classes)?
             .checked_add(class)?
@@ -431,7 +439,7 @@ impl Apply<'_, '_> {
             .filter(|&slot| slot < t.len())?;
         let (base_x, base_y) = match u16_at(t, slot)? {
             0 => return None,
-            o => anchor(&gdef, t, table + usize::from(o))?,
+            o => self.anchor(table + usize::from(o))?,
         };
         let pos = &mut self.pos[i];
         pos.x_offset = base_x.wrapping_sub(mark_x);

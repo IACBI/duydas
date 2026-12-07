@@ -3,7 +3,7 @@
 
 use super::FontError;
 use super::outline::{OutlineSink, Transform, Transformed};
-use super::reader::{Reader, Span, u8_at, u16_at};
+use super::reader::{Reader, Span, u8_at, u16_at, u32_at};
 use super::variations::Store;
 
 const MAX_STACK: usize = 48;
@@ -141,7 +141,8 @@ fn parse_dict(
                 len = 0;
                 continue;
             }
-            22..=24 if version == Version::Two => {
+            // Early CFF2 fonts have `maxstack` (25).
+            22..=25 if version == Version::Two => {
                 op(u16::from(b0), &stack[..len])?;
                 len = 0;
                 continue;
@@ -281,7 +282,8 @@ fn font_dicts(
         parse_dict(fonts.get(cff, i).ok_or(MALFORMED)?, version, |op, args| {
             match op {
                 18 => private = Some((to_usize(args.first())?, to_usize(args.get(1))?)),
-                1207 => matrix = Some(font_matrix(args)?),
+                // CFF2 has a matrix only in the top DICT.
+                1207 if version == Version::One => matrix = Some(font_matrix(args)?),
                 _ => {}
             }
             Ok(())
@@ -386,6 +388,8 @@ enum FdSelect {
     Array(usize),
     /// Ranges of glyphs sharing a font DICT.
     Ranges { start: usize, count: u16 },
+    /// The same in CFF2, with wider fields.
+    WideRanges { start: usize, count: usize },
 }
 
 impl FdSelect {
@@ -403,6 +407,16 @@ impl FdSelect {
                     count,
                 })
             }
+            4 => {
+                let count = u32_at(cff, pos + 1).ok_or(MALFORMED)? as usize;
+                let start = pos + 5;
+                // Room for the sentinel too.
+                let room = cff.len().saturating_sub(start).saturating_sub(4) / 6;
+                if count == 0 || count > room {
+                    return Err(MALFORMED);
+                }
+                Ok(Self::WideRanges { start, count })
+            }
             _ => Err(MALFORMED),
         }
     }
@@ -411,25 +425,33 @@ impl FdSelect {
         match *self {
             Self::Array(start) => u8_at(cff, start + usize::from(glyph)).map(usize::from),
             Self::Ranges { start, count } => {
-                // The last range whose first glyph is at or before `glyph`; the sentinel after
-                // the ranges ends the last one.
-                let first = |i: usize| u16_at(cff, start + 3 * i);
-                let (mut lo, mut hi) = (0, usize::from(count));
-                while lo < hi {
-                    let mid = (lo + hi) / 2;
-                    if first(mid)? <= glyph {
-                        lo = mid + 1;
-                    } else {
-                        hi = mid;
-                    }
-                }
-                let range = lo.checked_sub(1)?;
-                (glyph < first(range + 1)?)
-                    .then(|| u8_at(cff, start + 3 * range + 2).map(usize::from))
-                    .flatten()
+                let first = |i| u16_at(cff, start + 3 * i).map(u32::from);
+                let range = find_range(usize::from(count), glyph.into(), first)?;
+                u8_at(cff, start + 3 * range + 2).map(usize::from)
+            }
+            Self::WideRanges { start, count } => {
+                let first = |i| u32_at(cff, start + 6 * i);
+                let range = find_range(count, glyph.into(), first)?;
+                u16_at(cff, start + 6 * range + 4).map(usize::from)
             }
         }
     }
+}
+
+/// The last of `count` ranges whose first glyph is at or before `glyph`; the sentinel after the
+/// ranges ends the last one.
+fn find_range(count: usize, glyph: u32, first: impl Fn(usize) -> Option<u32>) -> Option<usize> {
+    let (mut lo, mut hi) = (0, count);
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        if first(mid)? <= glyph {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    let range = lo.checked_sub(1)?;
+    (glyph < first(range + 1)?).then_some(range)
 }
 
 impl Cff {
@@ -650,10 +672,7 @@ impl Machine<'_, '_> {
     fn run(&mut self, code: &[u8], depth: u8) -> Result<bool, FontError> {
         let mut r = Reader::new(code);
         while r.remaining() > 0 {
-            self.operators += 1;
-            if self.operators > MAX_OPERATORS {
-                return Err(FontError::TooLarge);
-            }
+            self.charge(1)?;
             let b0 = r.u8().ok_or(MALFORMED)?;
             match b0 {
                 // hstem, vstem, hstemhm, vstemhm
@@ -840,19 +859,34 @@ impl Machine<'_, '_> {
         Ok(false)
     }
 
+    /// Counts work as so many operators.
+    fn charge(&mut self, operators: usize) -> Result<(), FontError> {
+        let operators = u32::try_from(operators).unwrap_or(u32::MAX);
+        self.operators = self.operators.saturating_add(operators);
+        if self.operators > MAX_OPERATORS {
+            return Err(FontError::TooLarge);
+        }
+        Ok(())
+    }
+
     /// Adds their deltas to the operands of CFF2's `blend`: n operands, then the deltas of each,
     /// then n.
     fn blend(&mut self) -> Result<(), FontError> {
         let n = to_usize(Some(&self.pop()?))?;
         let scalars = match self.scalars.take() {
             Some(scalars) => scalars,
-            None => self.store.scalars(self.blend).ok_or(MALFORMED)?,
+            None => {
+                let scalars = self.store.scalars(self.blend).ok_or(MALFORMED)?;
+                self.charge(scalars.len())?;
+                scalars
+            }
         };
         let k = scalars.len();
         let base = n
             .checked_mul(k + 1)
             .and_then(|total| self.len.checked_sub(total))
             .ok_or(MALFORMED)?;
+        self.charge(n)?;
         for i in 0..n {
             let deltas = &self.stack[base + n + i * k..][..k];
             let delta: f64 = deltas

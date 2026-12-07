@@ -650,6 +650,44 @@ fn feature_variations_apply_at_the_default_instance() {
 }
 
 #[test]
+fn reading_deltas_takes_steps() {
+    // One region, over and over.
+    const REGIONS: u16 = 1600;
+    let regions = T(vec![W(1), W(1), I(0), I(0x4000), I(0x4000)]);
+    let mut deltas = vec![W(1), W(REGIONS), W(REGIONS)];
+    deltas.extend((0..REGIONS).map(|_| W(0)));
+    deltas.extend((0..REGIONS).map(|_| I(1)));
+    let store = T(vec![W(1), O32(regions), W(1), O32(T(deltas))]);
+    let gdef = T(vec![W(1), W(3), Null, Null, Null, Null, Null, O32(store)]).bytes();
+    let single = T(vec![
+        W(1),
+        O(coverage(&[1])),
+        W(0x0044),
+        I(5),
+        O(T(vec![W(0), W(0), W(0x8000)])),
+    ]);
+    let table = simple_table(&[TEST], vec![lookup(1, 0, vec![single])]);
+    let run = |coords: &[i16]| {
+        let gdef = Gdef::new(&gdef).at(coords);
+        let mut info = buffer(&gdef, &[1]);
+        let tables = Tables {
+            gdef,
+            gpos: Some(&table),
+            ..Tables::default()
+        };
+        let lookups = select(&table, true, &[], None, &all_features(&table)).gsub;
+        let mut pos = vec![Position::with_advance(500)];
+        let mut limits = Limits::new(1);
+        position(&tables, &lookups, &mut info, &mut pos, &mut limits, false);
+        (pos[0].x_advance, limits.left())
+    };
+    let (advance, left) = run(&[]);
+    assert_eq!(advance, 505);
+    let steps = usize::from(REGIONS) / 16;
+    assert_eq!(run(&[0x4000]), (505 + i32::from(REGIONS), left - steps));
+}
+
+#[test]
 fn positions_vary_with_the_instance() {
     // At the end of the only axis, 30 less and 8 more.
     let regions = T(vec![W(1), W(1), I(0), I(0x4000), I(0x4000)]);
