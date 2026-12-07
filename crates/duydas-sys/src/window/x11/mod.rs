@@ -30,6 +30,7 @@ use self::ffi::{Atom, Window, XEvent};
 use self::ime::Ime;
 use self::keys::ModifierKey;
 use self::present::Masks;
+use super::damage::union;
 use super::{
     Cursor, Error, Event, Frame, Handler, ImeEvent, Key, KeyEvent, PointerButton, Rect,
     WindowOptions,
@@ -454,22 +455,6 @@ fn parse_dpi(resources: &str) -> Option<f32> {
 fn scaled(size: (u32, u32), scale: f32) -> (u32, u32) {
     let scale = |v: u32| (v as f32 * scale).round().clamp(1.0, MAX_WINDOW_EXTENT) as u32;
     (scale(size.0), scale(size.1))
-}
-
-fn union(a: Option<Rect>, b: Rect) -> Rect {
-    let Some(a) = a else {
-        return b;
-    };
-    let x0 = a.x.min(b.x);
-    let y0 = a.y.min(b.y);
-    let x1 = (i64::from(a.x) + i64::from(a.width)).max(i64::from(b.x) + i64::from(b.width));
-    let y1 = (i64::from(a.y) + i64::from(a.height)).max(i64::from(b.y) + i64::from(b.height));
-    Rect {
-        x: x0,
-        y: y0,
-        width: u32::try_from(x1 - i64::from(x0)).unwrap_or(u32::MAX),
-        height: u32::try_from(y1 - i64::from(y0)).unwrap_or(u32::MAX),
-    }
 }
 
 fn button(number: c_uint) -> Option<PointerButton> {

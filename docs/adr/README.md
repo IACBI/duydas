@@ -26,7 +26,7 @@ Each ADR records one decision: context, decision, consequences. Copy [`template.
 | [0020](0020-spike-update-trust.md) | Spike: Velopack + update metadata verification | Pending |
 | [0021](0021-in-house-implementation.md) | Write the stack in-house; libraries only for Opus and cryptography | Accepted |
 | [0022](0022-in-house-localization.md) | In-house FTL parser, resolver and locale data | Accepted |
-| [0023](0023-platform-layer.md) | In-house platform layer, starting with Win32 | Accepted; X11 backend added by 0035, Wayland by 0036 |
+| [0023](0023-platform-layer.md) | In-house platform layer, starting with Win32 | Accepted; X11 backend added by 0035, Wayland by 0036, Cocoa by 0037 |
 | [0024](0024-cpu-renderer.md) | In-house CPU renderer with damage tracking and scroll blitting | Accepted |
 | [0025](0025-text-segmentation.md) | In-house Unicode text segmentation | Accepted |
 | [0026](0026-font-parsing-and-rasterization.md) | In-house OpenType parsing and glyph rasterization | Accepted |
@@ -40,3 +40,4 @@ Each ADR records one decision: context, decision, consequences. Copy [`template.
 | [0034](0034-virtual-list.md) | The virtual list | Accepted |
 | [0035](0035-x11-backend.md) | X11 window backend | Accepted |
 | [0036](0036-wayland-backend.md) | Wayland window backend | Accepted |
+| [0037](0037-cocoa-backend.md) | Cocoa window backend | Accepted |

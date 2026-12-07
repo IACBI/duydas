@@ -30,18 +30,18 @@ In the desktop shell:
 
 In-house components, each with its own tests and an example to try:
 
-- `duydas-sys`: a window layer for Windows (Win32) and Linux (Wayland and X11) with keyboard and IME input, clipboard, DPI scaling, and presentation of only the changed areas. On Windows 11 its example shows the first frame 14 ms after `main` (median of 21 runs). The Linux backends' tests run real windows in CI ([ADR 0035](docs/adr/0035-x11-backend.md), [ADR 0036](docs/adr/0036-wayland-backend.md)).
+- `duydas-sys`: a window layer for Windows (Win32), Linux (Wayland and X11) and macOS (Cocoa) with keyboard and IME input, clipboard, DPI scaling, and presentation of only the changed areas. On Windows 11 its example shows the first frame 14 ms after `main` (median of 21 runs). The Linux and macOS backends' tests run real windows in CI ([ADR 0035](docs/adr/0035-x11-backend.md), [ADR 0036](docs/adr/0036-wayland-backend.md), [ADR 0037](docs/adr/0037-cocoa-backend.md)).
 - `duydas-render`: a CPU renderer that repaints only what changed and scrolls by moving pixels. In a headless replay of scrolling through 10,000 messages, p99 frame time is 1.5 ms at 1× and 2.5 ms at 2× (median of five runs; the budget is 16.7 ms). Text is still drawn with placeholder glyphs.
 - `duydas-text`: Unicode 18.0 grapheme clusters, word boundaries and line breaking with Japanese rules. It passes all 853 grapheme, 1,944 word and 19,346 line break cases of Unicode's conformance tests. It also parses TrueType and CFF fonts and rasterizes their glyphs: all 2,051,134 glyphs of the 415 font faces on the development machine load without an error. Text shaping (ligatures, kerning, mark placement) and font fallback come out the same as HarfBuzz's in all 275,310 comparison runs over 437 font faces, for left-to-right scripts such as Latin, Greek, Cyrillic, Japanese and Korean. Bidirectional text (Unicode's algorithm, passing all of its conformance tests) and right-to-left shaping follow: Hebrew and other right-to-left runs match HarfBuzz too in the same comparison, apart from two documented corner cases ([ADR 0028](docs/adr/0028-bidi-and-right-to-left-shaping.md)); Arabic still needs its own shaper. Paragraph layout puts it together: it wraps text to a width, reorders mixed-direction lines, and places the caret and selection ([ADR 0029](docs/adr/0029-paragraph-layout.md)). Rasterized glyphs are kept in a cache with a memory budget: in a benchmark of 50 chat messages (four samples repeated), looking up every glyph takes under 1 ms with an empty cache and about 60 µs from the cache ([ADR 0030](docs/adr/0030-glyph-cache.md)).
 - `duydas-toolkit`: the UI toolkit that puts these together: layout, buttons, scrolling, keyboard focus and input-method routing, with the same update and view structure as the app ([ADR 0031](docs/adr/0031-ui-core.md)). An idle window does no work. With 200 messages in a scrolling history, a frame where nothing changed takes about 0.8 ms and a scroll step about 1 ms. Its `shell` example runs the localized shell in a window; the app itself still runs on Iced.
 
-Next on the platform side ([ADR 0021](docs/adr/0021-in-house-implementation.md)): the Cocoa backend and system fonts on Linux, then moving the app onto the toolkit and removing Iced. Planned product features ([roadmap](docs/architecture.md#roadmap)): communities, channels and roles; message delivery that survives reconnects; voice channels; end-to-end encrypted direct messages; signed releases with verified updates.
+Next on the platform side ([ADR 0021](docs/adr/0021-in-house-implementation.md)): macOS shortcuts and system fonts on Linux and macOS, then moving the app onto the toolkit and removing Iced. Planned product features ([roadmap](docs/architecture.md#roadmap)): communities, channels and roles; message delivery that survives reconnects; voice channels; end-to-end encrypted direct messages; signed releases with verified updates.
 
 ### Requirements
 
 - Stable Rust, selected by `rust-toolchain.toml`. The minimum supported version is 1.98.
 - The desktop app targets Windows 10+, macOS 13+, and Linux desktops with Wayland or X11. Iced draws with the GPU where it can and falls back to software rendering.
-- The in-house examples below run on Windows 10 version 1703 or later, and on Linux with Wayland or X11.
+- The in-house examples below run on Windows 10 version 1703 or later, on Linux with Wayland or X11, and on macOS 11 or later.
 
 ### Installation
 
@@ -59,7 +59,7 @@ cargo build --release
 cargo run --release
 ```
 
-To try the in-house components (on Windows or Linux):
+To try the in-house components:
 
 ```sh
 cargo run --release -p duydas-sys --example window                  # window, keyboard input and IME
@@ -109,18 +109,18 @@ Masaüstü uygulamasında:
 
 Kendi yazdığımız bileşenler (her birinin testleri ve deneyebileceğiniz bir örneği var):
 
-- `duydas-sys`: Windows (Win32) ve Linux (Wayland ve X11) için pencere katmanı. Klavye ve IME girişini, panoyu ve DPI ölçeklendirmesini destekler; ekranda yalnızca değişen bölgeleri günceller. Windows 11'de örnek uygulamanın ilk karesi, `main` başladıktan 14 ms sonra ekrana geliyor (21 çalıştırmanın ortancası). Linux arka uçlarının testleri CI'da gerçek pencerelerle çalışıyor ([ADR 0035](docs/adr/0035-x11-backend.md), [ADR 0036](docs/adr/0036-wayland-backend.md)).
+- `duydas-sys`: Windows (Win32), Linux (Wayland ve X11) ve macOS (Cocoa) için pencere katmanı. Klavye ve IME girişini, panoyu ve DPI ölçeklendirmesini destekler; ekranda yalnızca değişen bölgeleri günceller. Windows 11'de örnek uygulamanın ilk karesi, `main` başladıktan 14 ms sonra ekrana geliyor (21 çalıştırmanın ortancası). Linux ve macOS arka uçlarının testleri CI'da gerçek pencerelerle çalışıyor ([ADR 0035](docs/adr/0035-x11-backend.md), [ADR 0036](docs/adr/0036-wayland-backend.md), [ADR 0037](docs/adr/0037-cocoa-backend.md)).
 - `duydas-render`: yalnızca değişen yerleri yeniden çizen, kaydırırken pikselleri taşıyan CPU çizim motoru. 10.000 mesajlık bir listede kaydırmayı pencere açmadan tekrarlayan ölçümde p99 kare süresi 1× ölçekte 1,5 ms, 2× ölçekte 2,5 ms (beş denemenin ortancası; hedef 16,7 ms). Metin şimdilik temsili gliflerle çiziliyor.
 - `duydas-text`: Unicode 18.0'a göre grafem kümelerini, sözcük sınırlarını ve Japonca satır bölme kurallarına göre satırın nerede bölünebileceğini bulur. Unicode'un uyumluluk testlerindeki 853 grafem, 1.944 sözcük ve 19.346 satır sonu örneğinin tamamını geçiyor. TrueType ve CFF yazı tiplerini okuyup glifleri çiziyor; geliştirme makinesindeki 415 yazı tipindeki 2.051.134 glifin hepsi hatasız yükleniyor. Metni şekillendiriyor (bitişik harfler, harf aralığı, aksan yerleşimi) ve her harf kümesi için yazı tipi listesinden uygun olanı seçiyor. Latin, Yunan, Kiril, Japon ve Kore yazıları gibi soldan sağa yazılan dillerde 437 yazı tipiyle yapılan 275.310 karşılaştırmanın hepsinde HarfBuzz ile aynı sonucu veriyor. Çift yönlü metni de destekliyor: Unicode'un algoritmasını uyguluyor ve uyumluluk testlerinin tamamını geçiyor. İbranice gibi sağdan sola yazılan metinler de aynı karşılaştırmada, belgelenmiş iki uç durum dışında ([ADR 0028](docs/adr/0028-bidi-and-right-to-left-shaping.md)), HarfBuzz ile aynı şekilde şekilleniyor; Arapça için ise ayrı bir şekillendirici gerekiyor. Paragraf düzeni bunları bir araya getiriyor: metni verilen genişliğe göre satırlara bölüyor, karışık yönlü satırları görüntülenecek sıraya diziyor, imleci ve seçimi yerleştiriyor ([ADR 0029](docs/adr/0029-paragraph-layout.md)). Çizilen glifler, bellek sınırı olan bir önbellekte tutuluyor: dört örnek mesajın tekrarlandığı 50 mesajlık bir ölçümde tüm glif maskelerini hazırlamak, önbellek boşken 1 milisaniyeden kısa, önbellekten ise yaklaşık 60 µs sürüyor ([ADR 0030](docs/adr/0030-glyph-cache.md)).
 - `duydas-toolkit`: bunları bir araya getiren arayüz katmanı. Yerleşim, düğmeler, kaydırma, klavye odağı ve IME yönlendirmesi burada; uygulamayla aynı update/view yapısını kullanıyor ([ADR 0031](docs/adr/0031-ui-core.md)). Boşta bekleyen pencere hiç iş yapmıyor. Kaydırılan geçmişte 200 mesaj varken hiçbir şeyin değişmediği bir kare yaklaşık 0,8 ms, bir kaydırma adımı yaklaşık 1 ms sürüyor. `shell` örneği, yerelleştirilmiş kabuğu bir pencerede çalıştırıyor; uygulamanın kendisi şimdilik Iced üzerinde.
 
-Platform tarafında sırada ([ADR 0021](docs/adr/0021-in-house-implementation.md)) Cocoa arka ucu ile Linux'ta sistem yazı tipleri var; ardından uygulamayı bu arayüz katmanına taşıyıp Iced'i kaldıracağız. Planlanan özellikler ([yol haritası](docs/architecture.md#roadmap)): topluluklar, kanallar ve roller; bağlantı kopup geri geldiğinde mesaj kaybetmeyen iletim; sesli kanallar; uçtan uca şifreli özel mesajlar; imzalı sürümler ve doğrulanan güncellemeler.
+Platform tarafında sırada ([ADR 0021](docs/adr/0021-in-house-implementation.md)) macOS kısayolları ile Linux ve macOS'ta sistem yazı tipleri var; ardından uygulamayı bu arayüz katmanına taşıyıp Iced'i kaldıracağız. Planlanan özellikler ([yol haritası](docs/architecture.md#roadmap)): topluluklar, kanallar ve roller; bağlantı kopup geri geldiğinde mesaj kaybetmeyen iletim; sesli kanallar; uçtan uca şifreli özel mesajlar; imzalı sürümler ve doğrulanan güncellemeler.
 
 ### Gereksinimler
 
 - Rust'ın kararlı (stable) kanalı; `rust-toolchain.toml` bunu seçer. Desteklenen en düşük sürüm 1.98.
 - Masaüstü uygulaması Windows 10 ve sonrasını, macOS 13 ve sonrasını, Wayland ya da X11 kullanan Linux masaüstlerini hedefliyor. Iced, mümkünse ekran kartıyla çizer; olmazsa yazılımsal çizime geçer.
-- Aşağıdaki örnekler Windows 10 sürüm 1703 veya sonrasında ve Wayland ya da X11 kullanan Linux'ta çalışır.
+- Aşağıdaki örnekler Windows 10 sürüm 1703 veya sonrasında, Wayland ya da X11 kullanan Linux'ta ve macOS 11 veya sonrasında çalışır.
 
 ### Kurulum
 
@@ -138,7 +138,7 @@ cargo build --release
 cargo run --release
 ```
 
-Kendi yazdığımız bileşenleri denemek için (Windows'ta ya da Linux'ta):
+Kendi yazdığımız bileşenleri denemek için:
 
 ```sh
 cargo run --release -p duydas-sys --example window                  # pencere, klavye girişi ve IME

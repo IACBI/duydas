@@ -9,6 +9,11 @@ authors.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+# AppKit needs the main thread, which Rust's test harness does not give to tests.
+[[test]]
+name = "cocoa"
+harness = false
+
 # Not `workspace = true`: the workspace forbids unsafe, and this crate is where FFI lives. Every
 # unsafe block must carry a SAFETY comment and do exactly one unsafe operation.
 [lints.rust]

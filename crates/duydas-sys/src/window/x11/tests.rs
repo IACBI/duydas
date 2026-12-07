@@ -14,7 +14,7 @@ use super::clipboard::Atoms;
 use super::conn::Conn;
 use super::ffi::{self, Bool, Display, KeySym, Window, XEvent};
 use super::present::{self, Masks};
-use super::{Inner, button, keys, parse_dpi, scaled, union};
+use super::{Inner, button, keys, parse_dpi, scaled};
 use crate::window::{
     self, Context, Error, Event, Frame, Handler, Key, KeyEvent, Modifiers, PointerButton, Rect,
     WindowOptions,
@@ -197,33 +197,6 @@ fn sizes_scale_within_x_limits() {
     assert_eq!(scaled((0, 1), 1.0), (1, 1));
     assert_eq!(scaled((40_000, 3), 1.0), (32_767, 3));
     assert_eq!(scaled((3, 3), 1.25), (4, 4));
-}
-
-#[test]
-fn exposed_rects_merge_into_their_bounds() {
-    let a = Rect {
-        x: -4,
-        y: 2,
-        width: 6,
-        height: 3,
-    };
-    let b = Rect {
-        x: 10,
-        y: 0,
-        width: 2,
-        height: 2,
-    };
-    assert_eq!(union(None, a), a);
-    assert_eq!(
-        union(Some(a), b),
-        Rect {
-            x: -4,
-            y: 0,
-            width: 16,
-            height: 5
-        }
-    );
-    assert_eq!(union(Some(b), a), union(Some(a), b));
 }
 
 /// Feeds events of one key to a keyboard, as `Inner::key` does, and says what each reports.
