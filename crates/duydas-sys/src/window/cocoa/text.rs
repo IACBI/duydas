@@ -195,12 +195,13 @@ impl Inner {
         if !self.text.composing() {
             return;
         }
-        self.unmark_text();
+        // First, while the view still has the text AppKit may ask it about.
         if let Some(context) = self.view.input_context() {
             self.text.discarding.set(true);
             context.discard_marked_text();
             self.text.discarding.set(false);
         }
+        self.unmark_text();
     }
 
     pub(super) fn set_ime_allowed(&self, allowed: bool) {

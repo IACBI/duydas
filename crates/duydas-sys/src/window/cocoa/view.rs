@@ -4,7 +4,7 @@
 //! happens inside AppKit's own work.
 
 use std::ffi::CStr;
-use std::ptr;
+use std::ptr::{self, NonNull};
 
 use super::super::{Event, KeyEvent, PointerButton};
 use super::appkit::*;
@@ -279,7 +279,11 @@ extern "C" fn character_index(_: RawId, _: RawSel, _: NSPoint) -> usize {
     NSRange::NONE.location
 }
 
-extern "C" fn first_rect(_: RawId, _: RawSel, _: NSRange, _: *mut NSRange) -> NSRect {
+extern "C" fn first_rect(_: RawId, _: RawSel, range: NSRange, actual: *mut NSRange) -> NSRect {
+    if let Some(actual) = NonNull::new(actual) {
+        // SAFETY: AppKit passes a pointer to a range of its own, or null.
+        unsafe { actual.write(range) };
+    }
     with(Inner::ime_rect).unwrap_or_default()
 }
 

@@ -12,7 +12,7 @@ There is no Mac to develop on. The code is checked for both Apple targets on Win
 ## Decision
 
 - **Objective-C, in-house.**
-  - The backend calls the Objective-C runtime directly: `objc_msgSend`, cast to the type of each method. Tables of selectors and types, one per class, generate safe Rust methods, so the `unsafe` code stays in one file. The declarations were checked against bindings generated from Apple's headers.
+  - The backend calls the Objective-C runtime directly: `objc_msgSend`, cast to the type of each method. Tables of selectors and types, one per class, generate safe Rust methods, so messages are sent from one file. The declarations were checked against bindings generated from Apple's headers.
   - References are counted: a Rust value holds one, and results AppKit autoreleases are retained. Each pass of the event loop has its own autorelease pool.
   - Two classes are made at run time: the view (`NSTextInputClient`) and a delegate for the window and the app. Their methods only queue events. The handler runs after they return, so nothing it does happens inside AppKit's work.
   - macOS 11 or later, on Apple silicon and Intel.
@@ -47,15 +47,16 @@ There is no Mac to develop on. The code is checked for both Apple targets on Win
 
 ## Measurements
 
-On GitHub's Intel Macs: virtual machines with macOS 15 and 26, a 1920×1080 screen at 30 Hz and no graphics card. Release build of `examples/window.rs`, 1024×720 (scale 1). No real Mac has been measured.
+On GitHub's Macs, which are virtual machines without a graphics card of their own. Release build of `examples/window.rs`, 1024×720 (scale 1; 1024×656 on Apple silicon, whose screen is smaller). No real Mac has been measured.
 
-| | macOS 15 | macOS 26 |
-|---|---|---|
-| `main` → first successful present, p50 of 21 runs (in-process clock) | 201 ms | 341 ms |
-| Present cost, full frame vs one 48×48 damage rectangle | 1.6 ms vs 115 µs | 1.9 ms vs 131 µs |
-| Peak memory footprint | 13.7 MB | 14.9 MB |
-| Events while idle | none after the focus that follows showing the window | the same |
-| Example binary | 0.5 MB | the same |
+| | Apple silicon, macOS 15 | Intel, macOS 15 | Intel, macOS 26 |
+|---|---|---|---|
+| `main` → first successful present, p50 of 21 runs (in-process clock) | 159 ms | 202 ms | 340 ms |
+| Present cost, full frame vs one 48×48 damage rectangle | 0.3 ms vs 3 µs | 1.6 ms vs 115 µs | 1.9 ms vs 131 µs |
+| Peak memory footprint | 19.4 MB | 13.7 MB | 14.9 MB |
+| Example binary | 0.5 MB | 0.5 MB | 0.5 MB |
+
+An idle window gets no events after those that follow showing it.
 
 ## Consequences
 

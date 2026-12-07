@@ -437,6 +437,7 @@ impl Inner {
         self.pump();
         // Made visible, but the frame presented nothing: the window still appears.
         self.show();
+        self.pump();
     }
 
     /// Makes the run loop wake up for the requested frame.

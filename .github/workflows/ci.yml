@@ -45,8 +45,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Objective-C calls differ on Intel Macs.
-        os: [ubuntu-latest, windows-latest, macos-latest, macos-15-intel]
+        os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     env:
       # The runner's clipboard is disposable; locally the clipboard test is skipped.
@@ -133,6 +132,21 @@ jobs:
       - if: runner.os != 'Linux'
         run: cargo nextest run --workspace --locked
       - run: cargo test --workspace --doc --locked
+
+  # Objective-C calls differ on Intel Macs.
+  intel-mac:
+    name: Cocoa (Intel)
+    runs-on: macos-15-intel
+    env:
+      DUYDAS_TEST_CLIPBOARD: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch
+        with:
+          toolchain: stable
+      - run: cargo test -p duydas-sys --lib --test cocoa --locked
 
   deny:
     name: cargo-deny
