@@ -36,7 +36,7 @@ A native Wayland backend fixes all three. It must offer what ADR 0023 lists and 
   - Requests are buffered and flushed before `poll`, and when the buffer fills.
 - **Wakes** are the X11 backend's: a non-blocking pipe, a flag merging a burst into one `Wake`, and the write end closed under the proxy's lock at teardown.
 - **Redraws.**
-  - `request_redraw` asks for a frame callback (`wl_surface.frame`) with the next commit. `RedrawRequested` is delivered when the compositor says the last frame was shown, and at once when no frame is in flight. A window the compositor does not show (minimized, on another workspace) therefore gets no frames, and an animation stops costing CPU.
+  - `request_redraw` asks for a frame callback (`wl_surface.frame`) with the next commit. `RedrawRequested` is delivered when the compositor says the last frame was shown, and at once when no frame is in flight. A window the compositor does not show (minimized, on another workspace) gets no callbacks; its requests are delivered 250 ms after the last frame instead. An animation then costs little CPU, and an app that paces its work by its frames, as the toolkit does with messages, goes on.
   - A hidden window's frames are not throttled, and expose all of it, as on X11.
   - `exposed` is the whole window when there are new buffers to fill: the first frame, a resize, a scale change. The compositor keeps the window's pixels otherwise, so a frame asked for by `request_redraw` exposes nothing.
 - **Presentation.**

@@ -10,6 +10,8 @@ use crate::window::{
     self, Context, Error, Event, Frame, Handler, Key, Modifiers, Rect, WindowOptions,
 };
 
+const SW_MINIMIZE: i32 = 6;
+
 fn lparam_point(x: i16, y: i16) -> isize {
     ((usize::from(y as u16) << 16) | usize::from(x as u16)) as isize
 }
@@ -511,6 +513,45 @@ fn wakes_do_not_hold_frames_back() {
         assert_eq!(waking.frames, 5);
         assert!(waking.wakes <= 20, "{} wakes for 5 frames", waking.wakes);
     }
+}
+
+/// Minimizes itself, then wants frames.
+#[derive(Debug, Default)]
+struct Minimized {
+    frames: u32,
+}
+
+impl Handler for Minimized {
+    fn event(&mut self, cx: &mut Context, event: Event) {
+        match event {
+            Event::Resized { .. } if self.frames == 0 => {
+                cx.set_visible(true);
+                cx.request_redraw();
+            }
+            Event::RedrawRequested { .. } => {
+                self.frames += 1;
+                match self.frames {
+                    1 => {
+                        // SAFETY: the window is live.
+                        unsafe { ffi::ShowWindow(cx.imp.hwnd(), SW_MINIMIZE) };
+                        wake_after(cx, 2000);
+                    }
+                    5 => return cx.exit(),
+                    _ => {}
+                }
+                cx.request_redraw();
+            }
+            Event::Wake => cx.exit(),
+            _ => {}
+        }
+    }
+}
+
+/// An app that paces its work by its frames goes on while minimized.
+#[test]
+fn minimized_windows_get_frames() {
+    let minimized = window::run(WindowOptions::default(), Minimized::default()).expect("run");
+    assert_eq!(minimized.frames, 5);
 }
 
 #[derive(Debug, Default)]

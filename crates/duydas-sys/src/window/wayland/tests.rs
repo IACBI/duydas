@@ -1800,6 +1800,67 @@ fn wayland_any_compositor_wakes_do_not_hold_frames_back() {
     assert!(waking.wakes > 0);
 }
 
+/// Puts the first workspace back however the test ends.
+struct WorkspaceGuard;
+
+impl Drop for WorkspaceGuard {
+    fn drop(&mut self) {
+        swaymsg(&["workspace", "1"]);
+    }
+}
+
+/// Animates on a workspace that is not on screen.
+#[derive(Default)]
+struct Unseen {
+    frames: Vec<Instant>,
+}
+
+impl Handler for Unseen {
+    fn event(&mut self, cx: &mut Context, event: Event) {
+        assert_ne!(
+            event,
+            Event::Wake,
+            "the test hung after {} frames",
+            self.frames.len()
+        );
+        match event {
+            Event::Resized { .. } if self.frames.is_empty() => {
+                watchdog(cx);
+                cx.request_redraw();
+            }
+            Event::RedrawRequested { .. } => {
+                self.frames.push(Instant::now());
+                match self.frames.len() {
+                    1 => cx.set_visible(true),
+                    2 => swaymsg(&["workspace", "2"]),
+                    6 => return cx.exit(),
+                    _ => {}
+                }
+                present_solid(cx, FIRST);
+                cx.request_redraw();
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The compositor calls no frames for a window nobody sees, but an app that paces its work by
+/// its frames must go on.
+#[test]
+fn wayland_windows_out_of_sight_get_slow_frames() {
+    let Some(_compositor) = compositor() else {
+        return;
+    };
+    swaymsg(&["workspace", "1"]);
+    let _workspace = WorkspaceGuard;
+    let unseen = run(WindowOptions::default(), Unseen::default()).expect("run");
+    // The third frame's callback may still have come for the switch itself.
+    for pair in unseen.frames[2..].windows(2) {
+        let gap = pair[1] - pair[0];
+        assert!(gap >= super::UNSEEN_FRAME / 2, "{gap:?}");
+    }
+}
+
 /// Hidden again before the compositor configured it: never appears.
 #[derive(Default)]
 struct HiddenEarly {
