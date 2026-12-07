@@ -22,6 +22,11 @@ use crate::window::{
 
 static SERVER: Mutex<()> = Mutex::new(());
 
+/// Runs a window on this backend, whatever session the tests run in.
+fn run<H: Handler + 'static>(options: WindowOptions, handler: H) -> Result<H, Error> {
+    super::run(&options, handler)
+}
+
 /// Holds the X server for one test, or None to skip the test where there is no server.
 fn x_server() -> Option<MutexGuard<'static, ()>> {
     if std::env::var_os("DISPLAY").is_none_or(|display| display.is_empty()) {
@@ -115,7 +120,10 @@ const WM_NORMAL_HINTS: ffi::Atom = 40;
 const XTST: &CStr = c"libXtst.so.6";
 
 fn inner(cx: &Context) -> Rc<Inner> {
-    Rc::clone(&cx.imp().inner)
+    let crate::window::imp::Context::X11(cx) = cx.imp() else {
+        panic!("the X11 tests run on the X11 backend");
+    };
+    Rc::clone(&cx.inner)
 }
 
 /// One pixel of a window, as the server holds it.
@@ -498,7 +506,7 @@ impl Handler for Startup {
 #[test]
 fn x11_startup_reports_the_scale_then_the_size() {
     let Some(_server) = x_server() else { return };
-    let startup = window::run(WindowOptions::default(), Startup::default()).expect("run");
+    let startup = run(WindowOptions::default(), Startup::default()).expect("run");
     let [(first, _, scale), (second, size, _)] = startup.events.as_slice() else {
         panic!("two events: {:?}", startup.events);
     };
@@ -548,7 +556,7 @@ impl Handler for Waker {
 #[test]
 fn x11_proxies_wake_the_loop_from_other_threads() {
     let Some(_server) = x_server() else { return };
-    let waker = window::run(WindowOptions::default(), Waker::default()).expect("run");
+    let waker = run(WindowOptions::default(), Waker::default()).expect("run");
     assert_eq!(waker.burst, Some(true));
     assert_eq!(waker.wakes, 1);
     let proxy = waker.proxy.expect("proxy");
@@ -576,13 +584,13 @@ impl Handler for ExitAtOnce {
 #[test]
 fn x11_handler_panics_reach_the_caller_and_the_thread_recovers() {
     let Some(_server) = x_server() else { return };
-    let result = panic::catch_unwind(|| window::run(WindowOptions::default(), Panicker));
+    let result = panic::catch_unwind(|| run(WindowOptions::default(), Panicker));
     let payload = result.expect_err("the panic propagates");
     assert_eq!(
         payload.downcast_ref::<&str>(),
         Some(&"handler failed on purpose")
     );
-    assert!(window::run(WindowOptions::default(), ExitAtOnce).is_ok());
+    assert!(run(WindowOptions::default(), ExitAtOnce).is_ok());
 }
 
 #[derive(Default)]
@@ -593,7 +601,7 @@ struct Nested {
 impl Handler for Nested {
     fn event(&mut self, cx: &mut Context, _event: Event) {
         if self.inner.is_none() {
-            self.inner = Some(window::run(WindowOptions::default(), ExitAtOnce).map(|_| ()));
+            self.inner = Some(run(WindowOptions::default(), ExitAtOnce).map(|_| ()));
         }
         cx.exit();
     }
@@ -602,7 +610,7 @@ impl Handler for Nested {
 #[test]
 fn x11_one_window_per_thread() {
     let Some(_server) = x_server() else { return };
-    let nested = window::run(WindowOptions::default(), Nested::default()).expect("run");
+    let nested = run(WindowOptions::default(), Nested::default()).expect("run");
     assert_eq!(nested.inner, Some(Err(Error::AlreadyRunning)));
 }
 
@@ -811,7 +819,7 @@ fn x11_keys_are_named_by_their_layout_or_a_latin_one() {
     if super::ime::server_named() {
         return;
     }
-    let layouts = window::run(WindowOptions::default(), OtherLayouts::default()).expect("run");
+    let layouts = run(WindowOptions::default(), OtherLayouts::default()).expect("run");
     let conn = Conn::open(ffi::xlib().expect("libX11")).expect("display");
     if let Some(keys) = layouts.keys {
         map_keys(&conn, &keys.map(|k| (k, [0; 4])));
@@ -838,7 +846,7 @@ fn x11_server_events_translate_in_order() {
         // An input method server takes every key first: see the test of what it hands back.
         return;
     }
-    let sent = window::run(WindowOptions::default(), SentInput::default()).expect("run");
+    let sent = run(WindowOptions::default(), SentInput::default()).expect("run");
     let scancode = sent
         .events
         .iter()
@@ -1015,7 +1023,7 @@ fn x11_real_input_reports_repeats_modifiers_and_lost_drags() {
         // An input method server takes every key first: see the test of what it hands back.
         return;
     }
-    let input = window::run(WindowOptions::default(), RealInput::default()).expect("run");
+    let input = run(WindowOptions::default(), RealInput::default()).expect("run");
     let mut events = input.events;
     // Hiding the focused window also moves focus away, in an order the server picks.
     let lost_focus = events.iter().position(|e| *e == Event::Focused(false));
@@ -1147,7 +1155,7 @@ fn x11_dead_keys_compose_with_input_methods_disallowed() {
     let conn = Conn::open(x).expect("display");
     let dead = remap_spare_key(&conn, None, 0xfe51);
     let result = panic::catch_unwind(|| {
-        window::run(
+        run(
             WindowOptions::default(),
             DeadKeys {
                 dead,
@@ -1292,7 +1300,7 @@ fn x11_input_method_servers_hand_back_keys_they_do_not_use() {
         timer: None,
         stop: None,
     };
-    let mut back = window::run(WindowOptions::default(), back).expect("run");
+    let mut back = run(WindowOptions::default(), back).expect("run");
     drop(back.stop.take());
     if let Some(timer) = back.timer.take() {
         timer.join().expect("timer");
@@ -1468,7 +1476,7 @@ fn x11_input_method_servers_are_found_when_they_start_later() {
         gave_up: std::sync::Arc::default(),
         child: None,
     };
-    let mut late = window::run(WindowOptions::default(), late).expect("run");
+    let mut late = run(WindowOptions::default(), late).expect("run");
     drop(late.stop.take());
     if let Some(ticker) = late.ticker.take() {
         ticker.join().expect("ticker");
@@ -1581,7 +1589,7 @@ impl Handler for Stream {
 #[test]
 fn x11_a_stream_of_events_does_not_hold_frames_back() {
     let Some(_server) = x_server() else { return };
-    let mut stream = window::run(WindowOptions::default(), Stream::default()).expect("run");
+    let mut stream = run(WindowOptions::default(), Stream::default()).expect("run");
     drop(stream.stop.take());
     if let Some(timer) = stream.timer.take() {
         timer.join().expect("timer");
@@ -1635,7 +1643,7 @@ impl Handler for ShownWithFrame {
 #[test]
 fn x11_showing_a_window_with_its_first_frame_asks_for_no_other() {
     let Some(_server) = x_server() else { return };
-    let mut shown = window::run(WindowOptions::default(), ShownWithFrame::default()).expect("run");
+    let mut shown = run(WindowOptions::default(), ShownWithFrame::default()).expect("run");
     if let Some(timer) = shown.timer.take() {
         timer.join().expect("timer");
     }
@@ -1650,7 +1658,7 @@ fn x11_windows_appear_with_their_first_frame_and_present_only_damage() {
         visible: true,
         ..WindowOptions::default()
     };
-    let frame = window::run(options, FirstFrame::default()).expect("run");
+    let frame = run(options, FirstFrame::default()).expect("run");
     assert_eq!(frame.background, Some(FIRST));
     assert_eq!(frame.after, Some((SECOND, FIRST)));
 }
@@ -1730,7 +1738,7 @@ impl Handler for DpiChange {
 #[test]
 fn x11_scale_follows_xft_dpi_and_keeps_the_logical_size() {
     let Some(_server) = x_server() else { return };
-    let change = window::run(WindowOptions::default(), DpiChange::default()).expect("run");
+    let change = run(WindowOptions::default(), DpiChange::default()).expect("run");
     let ((width, height), scale) = change.start;
     let logical = (
         (width as f32 / scale).round() as u32,
@@ -1791,7 +1799,7 @@ fn x11_animations_let_wakes_through() {
         redraws: 0,
         thread: None,
     };
-    let mut animation = window::run(WindowOptions::default(), animation).expect("run");
+    let mut animation = run(WindowOptions::default(), animation).expect("run");
     animation
         .thread
         .take()
@@ -1830,9 +1838,8 @@ impl Handler for Owner {
             self.own_read = cx.clipboard_text();
             let proxy = cx.proxy();
             self.reader = Some(std::thread::spawn(move || {
-                let reader = panic::catch_unwind(|| {
-                    window::run(WindowOptions::default(), Reader::default())
-                });
+                let reader =
+                    panic::catch_unwind(|| run(WindowOptions::default(), Reader::default()));
                 proxy.wake();
                 match reader {
                     Ok(reader) => reader.expect("reader").read.flatten(),
@@ -1861,7 +1868,7 @@ fn x11_clipboard_round_trips_unicode_incrementally() {
         own_read: None,
         reader: None,
     };
-    let mut owner = window::run(WindowOptions::default(), owner).expect("run");
+    let mut owner = run(WindowOptions::default(), owner).expect("run");
     let read = owner
         .reader
         .take()
@@ -2226,7 +2233,7 @@ fn x11_clipboard_offers_string_only_for_latin1_text() {
     if std::env::var_os("DUYDAS_TEST_CLIPBOARD").is_none() {
         return;
     }
-    let requests = window::run(WindowOptions::default(), Latin1Requests::default()).expect("run");
+    let requests = run(WindowOptions::default(), Latin1Requests::default()).expect("run");
     let [latin1, other] = <[Answers; 2]>::try_from(requests.answers).expect("two rounds");
     let offered = |answers: &Answers| {
         let (type_, _, targets) = answers[0].clone().expect("TARGETS");
@@ -2264,7 +2271,7 @@ fn x11_clipboard_answers_multiple_and_parallel_transfers() {
         counts: Vec::new(),
         sleeper: None,
     };
-    let mut requests = window::run(WindowOptions::default(), requests).expect("run");
+    let mut requests = run(WindowOptions::default(), requests).expect("run");
     let (answer, texts) = requests
         .requester
         .take()
@@ -2404,7 +2411,7 @@ fn x11_frames_convert_to_other_layouts_and_hints_carry_the_minimum_size() {
         checked: Vec::new(),
         min_size: None,
     };
-    let layout = window::run(WindowOptions::default(), layout).expect("run");
+    let layout = run(WindowOptions::default(), layout).expect("run");
     assert_eq!(layout.checked.len(), 6);
     for (got, want) in layout.checked {
         assert_eq!(got, want, "{got:#08x} for {want:#08x}");
@@ -2501,7 +2508,7 @@ fn x11_closing_hands_the_clipboard_to_a_manager() {
     let (ready, started) = std::sync::mpsc::channel();
     let manager = std::thread::spawn(move || run_manager(&ready));
     started.recv().expect("the manager starts");
-    window::run(WindowOptions::default(), Copier).expect("run");
+    run(WindowOptions::default(), Copier).expect("run");
     let saved = manager.join().expect("manager thread");
     assert_eq!(saved.as_deref(), Some("Kopyala: ğİ 日本 😀"));
 }

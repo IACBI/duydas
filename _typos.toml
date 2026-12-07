@@ -10,6 +10,8 @@ extend-exclude = [
     "crates/duydas-text/src/tables.rs",
     "crates/duydas-text/src/shaping_tables.rs",
     "crates/duydas-text/tests/data/",
+    # Generated from the Wayland protocols: message signatures.
+    "crates/duydas-sys/src/window/wayland/protocol.rs",
 ]
 
 [default]
@@ -29,3 +31,5 @@ ba = "ba"
 nd = "nd"
 # OpenType table that indexes glyph data (`loca`).
 loca = "loca"
+# A field of C's msghdr.
+controllen = "controllen"

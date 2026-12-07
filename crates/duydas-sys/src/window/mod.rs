@@ -38,8 +38,14 @@ use std::marker::PhantomData;
 mod imp;
 
 #[cfg(target_os = "linux")]
-#[path = "x11/mod.rs"]
+#[path = "linux.rs"]
 mod imp;
+
+#[cfg(target_os = "linux")]
+mod wayland;
+
+#[cfg(target_os = "linux")]
+mod x11;
 
 #[cfg(not(any(windows, target_os = "linux")))]
 #[path = "unsupported.rs"]

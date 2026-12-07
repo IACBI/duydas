@@ -39,7 +39,7 @@ This is the planned shape: application boundaries and protocols, not current beh
 | `duydas-ui` | Design tokens, theme, custom widgets. | Tokens, Iced theme and the `virtual_list` prototype |
 | `apps/duydas-desktop` | The Iced application. | Phase 0 shell |
 | `apps/duydas-server` | Self-hostable server binary. | Stub that prints a notice; Phase 1 |
-| `xtask` | `i18n-check`, `perf`, benchmarks, later `proto-gen` and release helpers. | i18n-check, perf, vlist, render-bench, unicode-gen |
+| `xtask` | `i18n-check`, `perf`, benchmarks, later `proto-gen` and release helpers. | i18n-check, perf, vlist, render-bench, unicode-gen, wayland-gen |
 | `spikes/virtual-list` | Phase 0 scroll benchmark on Iced (ADR 0018); not shipped. | Measured on Windows; macOS and Linux pending |
 
 ## Key invariants

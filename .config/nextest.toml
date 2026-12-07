@@ -3,10 +3,15 @@
 [profile.default]
 slow-timeout = { period = "30s", terminate-after = 4 }
 
-# The X11 window tests share one X server: its focus, pointer, clipboard and resources.
+# The window tests share one X server or one Wayland compositor: its focus, pointer and clipboard.
 [test-groups]
 x-server = { max-threads = 1 }
+wayland-compositor = { max-threads = 1 }
 
 [[profile.default.overrides]]
 filter = 'test(/::x11_/)'
 test-group = 'x-server'
+
+[[profile.default.overrides]]
+filter = 'test(/::wayland_/)'
+test-group = 'wayland-compositor'

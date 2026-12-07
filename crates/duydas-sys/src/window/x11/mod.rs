@@ -9,7 +9,7 @@ mod clipboard;
 mod conn;
 mod ffi;
 mod ime;
-mod keys;
+pub(super) mod keys;
 mod keysyms;
 mod present;
 #[cfg(test)]
@@ -417,9 +417,9 @@ fn run_erased(
     // The input method finds its state at this address, inside the Rc, from now on.
     inner.ime.open();
     inner.select_window_events();
-    let mut cx = super::Context::new(Context {
+    let mut cx = super::Context::new(super::imp::Context::X11(Context {
         inner: Rc::clone(&inner),
-    });
+    }));
     let panic = inner.run_loop(&mut cx, &mut handler);
     drop(cx);
     inner.teardown();
