@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use duydas_render::{Canvas, Renderer, Scene};
 use duydas_sys::window::{self, Context, Cursor, Frame, Handler, Proxy, WindowOptions};
 
-use crate::text::{Fonts, FontsError};
+use crate::fonts::{Fonts, FontsError};
 use crate::theme::Theme;
 use crate::ui::UserInterface;
 use crate::widget::Element;

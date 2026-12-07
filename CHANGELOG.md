@@ -82,6 +82,7 @@ All notable changes to this project are documented here. The format follows [Kee
   - `text`, `container`, `row`, `column`, `space`, `rule`, `button` and `scrollable`, with dark and light themes.
 
   An idle window does no work, and pointer moves update hover without rebuilding the view. In the headless benchmark (200 messages, 1×), an unchanged frame takes about 0.8 ms and a wheel step about 1 ms. The `shell` example runs the localized shell on it.
+- `duydas-toolkit`: system fonts on Linux, through fontconfig, and macOS (ADR 0039). Font files are mapped into memory instead of read.
 - `duydas-toolkit`: macOS's keys in text editors: Command for the clipboard, undo and lines, Option for words and paragraphs, and Control's Emacs keys.
 - `duydas-toolkit`: text editing (ADR 0032). `text_editor` (multi-line) and `text_input` (single-line) edit a `Content` the app owns. They have:
   - selection with the pointer and the keyboard, by grapheme, word, line and page, in bidirectional text;
