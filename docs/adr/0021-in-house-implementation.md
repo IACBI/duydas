@@ -29,7 +29,7 @@ Hand-written crypto would need an independent audit before anyone could trust it
 | Step | Area | Replaces | State |
 |---|---|---|---|
 | 1 | Localization, permissions, system language | fluent-bundle, fluent-syntax, fluent-langneg, unic-langid, ICU4X, sys-locale, bitflags | **Done** (ADR 0022) |
-| 2 | Platform layer: windows, input, clipboard, IME. Win32 first, then Wayland/X11 and Cocoa | winit (via Iced) | **Win32 done** (ADR 0023), **X11 done** (ADR 0035); Wayland and Cocoa next |
+| 2 | Platform layer: windows, input, clipboard, IME. Win32 first, then Wayland/X11 and Cocoa | winit (via Iced) | **Win32 done** (ADR 0023), **X11 done** (ADR 0035), **Wayland done** (ADR 0036); Cocoa next |
 | 3 | Renderer: CPU rasterizer with damage tracking and scroll blitting; a GPU path only if measurements require it | wgpu, tiny-skia | **Done** (ADR 0024); no GPU path needed |
 | 4 | Text: OpenType parsing, glyph rasterization, font fallback, UAX #14 line breaking (Japanese line-breaking rules included) | cosmic-text | **Done**: segmentation (ADR 0025), font parsing and rasterization (ADR 0026), shaping and font fallback (ADR 0027), bidirectional text and right-to-left shaping (ADR 0028), paragraph layout (ADR 0029) and the glyph cache (ADR 0030). Arabic shaping, color glyphs and variable fonts not yet |
 | 5 | Widgets, layout and the Elm-style update loop; port of the virtual list (ADR 0018) | iced | **In progress**: the core, layout, events, update loop and basic widgets (ADR 0031), text editing (ADR 0032), pop-ups with the pick list (ADR 0033), and the virtual list (ADR 0034). The switch not yet |

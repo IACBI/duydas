@@ -8,6 +8,8 @@
 //!   budget.
 //! - `unicode-gen [--check]`: regenerate duydas-text's Unicode tables and conformance data from
 //!   the Unicode Character Database.
+//! - `wayland-gen [--check]`: regenerate duydas-sys's Wayland protocol tables from the protocols'
+//!   XML.
 
 #![allow(
     clippy::print_stdout,
@@ -19,6 +21,7 @@ mod perf;
 mod render;
 mod unicode;
 mod vlist;
+mod wayland;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -31,10 +34,11 @@ fn main() -> ExitCode {
         Some("vlist") => vlist::run(&workspace_root()),
         Some("render-bench") => render::run(&workspace_root()),
         Some("unicode-gen") => unicode::run(&workspace_root(), &args[1..]),
+        Some("wayland-gen") => wayland::run(&workspace_root(), &args[1..]),
         _ => {
             eprintln!(
                 "usage: cargo xtask <i18n-check [--strict] | perf [--runs N] | vlist | render-bench | \
-                 unicode-gen [--check]>"
+                 unicode-gen [--check] | wayland-gen [--check]>"
             );
             return ExitCode::from(2);
         }

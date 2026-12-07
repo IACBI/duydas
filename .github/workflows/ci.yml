@@ -64,9 +64,9 @@ jobs:
       - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: cargo-nextest
-      - name: Install an X server for the X11 backend's tests
+      - name: Install an X server and Wayland compositors for the window backends' tests
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends xvfb libxtst6 ibus x11-utils
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends xvfb libxtst6 ibus x11-utils sway weston
       # -noreset: Xvfb would otherwise reset, refusing connections, each time a test process
       # (its last client) exits.
       - if: runner.os == 'Linux'
@@ -91,6 +91,44 @@ jobs:
             XMODIFIERS=@im=ibus cargo nextest run -p duydas-sys --locked -E "test(/::x11_/)"'
         env:
           DUYDAS_REQUIRE_X11: "1"
+      # sway has the protocols the tests play the user with; Weston lacks most optional ones.
+      - name: Wayland tests with sway
+        if: runner.os == 'Linux'
+        run: |
+          export XDG_RUNTIME_DIR="$RUNNER_TEMP/sway"
+          mkdir -m 700 "$XDG_RUNTIME_DIR"
+          printf '%s\n' 'output HEADLESS-1 resolution 1280x1024' 'xwayland disable' \
+            'for_window [app_id="duydas"] floating enable' > "$RUNNER_TEMP/sway.conf"
+          WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman \
+            sway -c "$RUNNER_TEMP/sway.conf" > "$RUNNER_TEMP/sway.log" 2>&1 &
+          trap 'kill $(jobs -p)' EXIT
+          for _ in $(seq 100); do
+            swaymsg -s "$(echo "$XDG_RUNTIME_DIR"/sway-ipc.*)" -t get_version > /dev/null 2>&1 && break
+            sleep 0.1
+          done
+          SWAYSOCK="$(echo "$XDG_RUNTIME_DIR"/sway-ipc.*)" \
+            WAYLAND_DISPLAY="$(echo "$XDG_RUNTIME_DIR"/wayland-?)" \
+            cargo nextest run -p duydas-sys --locked -E 'test(/::wayland_/)' \
+            || { cat "$RUNNER_TEMP/sway.log"; exit 1; }
+        env:
+          DUYDAS_REQUIRE_WAYLAND: "1"
+      - name: Wayland tests with Weston
+        if: runner.os == 'Linux'
+        run: |
+          export XDG_RUNTIME_DIR="$RUNNER_TEMP/weston"
+          mkdir -m 700 "$XDG_RUNTIME_DIR"
+          weston --backend=headless --socket=wayland-w --width=1280 --height=1024 \
+            > "$RUNNER_TEMP/weston.log" 2>&1 &
+          trap 'kill $(jobs -p)' EXIT
+          for _ in $(seq 100); do
+            [ -S "$XDG_RUNTIME_DIR/wayland-w" ] && break
+            sleep 0.1
+          done
+          WAYLAND_DISPLAY=wayland-w cargo nextest run -p duydas-sys --locked \
+            -E 'test(/::wayland_(startup_reports|any_compositor)/)' \
+            || { cat "$RUNNER_TEMP/weston.log"; exit 1; }
+        env:
+          DUYDAS_REQUIRE_WAYLAND: "1"
       - if: runner.os != 'Linux'
         run: cargo nextest run --workspace --locked
       - run: cargo test --workspace --doc --locked

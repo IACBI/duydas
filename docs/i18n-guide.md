@@ -74,7 +74,15 @@ Run the same example on an X11 session (ADR 0035), with `XMODIFIERS=@im=ibus` an
 - the window appears with its first frame already drawn, under a compositing window manager too;
 - changing the desktop's scale (`Xft.dpi`) resizes the window and keeps its layout;
 - text copied with Ctrl+C can still be pasted after the window closes, when a clipboard manager runs;
-- the same checks under XWayland on a GNOME or KDE Wayland session.
+- the same checks under XWayland on a GNOME or KDE Wayland session (`DUYDAS_WINDOW_BACKEND=x11`).
+
+Run it natively on GNOME (IBus) and KDE (fcitx5) Wayland sessions too (ADR 0036), and check:
+
+- the preedit, the candidate window's position and the Enter commit, as above;
+- on GNOME, the window's own title bar: drag it to move, double-click it to maximize, use its three buttons, right-click it for the menu, and resize from each edge and corner;
+- at a fractional scale (125% or 150%), sharp text and shapes, also after moving the window to an output with another scale;
+- touchpad scrolling at a sensible speed, in both directions;
+- copying to and pasting from other apps, both native Wayland and XWayland ones.
 
 ## Fonts
 

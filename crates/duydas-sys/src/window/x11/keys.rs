@@ -7,7 +7,7 @@ use super::ffi::{CONTROL_MASK, KeySym, SHIFT_MASK};
 
 /// A modifier key's class, for tracking which are held.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum ModifierKey {
+pub(in crate::window) enum ModifierKey {
     Shift,
     Control,
     Alt,
@@ -17,7 +17,7 @@ pub(super) enum ModifierKey {
 /// The key a keysym names. `base` is the key's keysym without Shift or Num Lock, which names
 /// letter and digit keys; `actual` is the keysym the layout produced, which names the rest, so
 /// keypad keys are navigation keys or digits as Num Lock says.
-pub(super) fn key(base: KeySym, actual: KeySym) -> Key {
+pub(in crate::window) fn key(base: KeySym, actual: KeySym) -> Key {
     if let Some(c) = shortcut_char(base) {
         return Key::Character(c);
     }
@@ -62,7 +62,7 @@ fn shortcut_char(keysym: KeySym) -> Option<char> {
 }
 
 /// The modifier class of a key, if it is a modifier.
-pub(super) fn modifier_key(keysym: KeySym) -> Option<ModifierKey> {
+pub(in crate::window) fn modifier_key(keysym: KeySym) -> Option<ModifierKey> {
     match keysym {
         0xffe1 | 0xffe2 => Some(ModifierKey::Shift),
         0xffe3 | 0xffe4 => Some(ModifierKey::Control),
@@ -86,7 +86,7 @@ pub(super) fn modifiers(state: c_uint, alt_mask: c_uint, logo_mask: c_uint) -> M
 /// The PC (set 1) scan code of an evdev key code (X keycode minus 8), as Windows reports it:
 /// extended keys have `0xE000` set. Keys set 1 has no code for get a code of their own above
 /// `0x8000`, so each physical key still has one.
-pub(super) fn scancode(evdev: u32) -> u16 {
+pub(in crate::window) fn scancode(evdev: u32) -> u16 {
     let extended = match evdev {
         1..=88 => return u16::try_from(evdev).unwrap_or(0),
         // Japanese keyboards' keys.
@@ -138,7 +138,7 @@ pub(super) fn keysym_char(keysym: KeySym) -> Option<char> {
 }
 
 /// Whether a typed character is text, not a control character a key already reports.
-pub(super) fn is_text(c: char) -> bool {
+pub(in crate::window) fn is_text(c: char) -> bool {
     !c.is_control()
 }
 
