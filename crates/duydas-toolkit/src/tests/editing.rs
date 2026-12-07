@@ -1325,6 +1325,8 @@ fn macos_has_the_keys_of_emacs() {
     assert_eq!(content(&ui).text(), "ab\nc\nef");
     chord(&mut ui, letter('k'), CTRL);
     assert_eq!(content(&ui).text(), "ab\ncef", "the line break");
+    chord(&mut ui, letter('k'), with_shift(CTRL));
+    assert_eq!(content(&ui).text(), "ab\ncef", "not with Shift");
     chord(&mut ui, letter('h'), CTRL);
     chord(&mut ui, letter('d'), CTRL);
     assert_eq!(content(&ui).text(), "ab\nf");

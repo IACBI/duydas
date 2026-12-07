@@ -151,7 +151,7 @@ The macOS table has the Edit menu's shortcuts and the system's standard key bind
 - Command with left or right goes to the ends of the line on screen, and with up or down to the ends of the text;
 - Option with Backspace or Delete deletes a word, and Command with them to the ends of the line on screen, or the line break when already there;
 - Home, End, Page Up and Page Down scroll and leave the caret where it is. With Shift, or Option for the page keys, they move it;
-- Control with A, E, B, F, P, N, H, D and K, as in Emacs;
+- Control with A, E, B, F, P, N, V, H, D and K, as in Emacs;
 - Option+Enter starts a new line, as Shift+Enter does.
 
 `Action::DeleteTo` is new: what a line on screen is, only the widget knows, so it tells the content where the deletion ends.
