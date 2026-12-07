@@ -3,6 +3,7 @@
 use super::FontError;
 use super::outline::{OutlineSink, Pen, Transform};
 use super::reader::{Reader, Span, i16_at, u16_at, u32_at};
+use super::variations::Gvar;
 
 /// How deeply composite glyphs may nest.
 const MAX_DEPTH: u8 = 8;
@@ -76,27 +77,25 @@ impl Glyf {
     /// records; a composite whose component has USE_MY_METRICS takes that component's origin.
     /// The outline is moved so that the origin is at 0, as FreeType does. In nearly every font
     /// the bearing equals the box's left edge, and nothing moves.
-    pub(crate) fn outline(
+    pub(super) fn outline(
         &self,
         data: &[u8],
         glyph: u16,
         lsb: &dyn Fn(u16) -> Option<i16>,
+        gvar: Option<Gvar<'_>>,
         sink: &mut dyn OutlineSink,
     ) -> Result<(), FontError> {
-        let mut budget = MAX_POINTS;
         let mut loaded = Loaded::default();
         let mut context = Context {
             data,
             lsb,
-            budget: &mut budget,
+            gvar,
+            budget: MAX_POINTS,
         };
-        let origin = match self.load(&mut context, glyph, 0, &mut loaded)? {
-            Some(origin) => Some(origin),
-            None => self.origin(data, lsb, glyph),
-        };
+        let metrics = self.load(&mut context, glyph, 0, &mut loaded)?;
         let mut pen = Pen {
             transform: Transform {
-                e: origin.map_or(0.0, |x| -x),
+                e: -metrics.origin,
                 ..Transform::IDENTITY
             },
             sink,
@@ -107,6 +106,24 @@ impl Glyf {
             start = end + 1;
         }
         Ok(())
+    }
+
+    /// How much wider than in `hmtx` a glyph is at an instance.
+    pub(super) fn advance_delta(
+        &self,
+        data: &[u8],
+        glyph: u16,
+        lsb: &dyn Fn(u16) -> Option<i16>,
+        gvar: Gvar<'_>,
+    ) -> Result<f32, FontError> {
+        let mut context = Context {
+            data,
+            lsb,
+            gvar: Some(gvar),
+            budget: MAX_POINTS,
+        };
+        self.load(&mut context, glyph, 0, &mut Loaded::default())
+            .map(|metrics| metrics.advance_delta)
     }
 
     /// A glyph's own origin: its header's left edge minus its left side bearing. An empty
@@ -124,32 +141,50 @@ impl Glyf {
     /// points rather than drawn component by component, because a component may be placed by
     /// matching one of its points to a point of the components before it.
     ///
-    /// Returns the origin a USE_MY_METRICS component gives a composite, if any.
+    /// Returns the glyph's metrics, or those a USE_MY_METRICS component gives a composite.
     fn load(
         &self,
         cx: &mut Context<'_>,
         glyph: u16,
         depth: u8,
         out: &mut Loaded,
-    ) -> Result<Option<f32>, FontError> {
+    ) -> Result<Metrics, FontError> {
         let bytes = self.bytes(cx.data, glyph)?;
-        if bytes.is_empty() {
-            return Ok(None);
-        }
-        let mut r = Reader::new(bytes);
-        let contours = r.i16().ok_or(MALFORMED)?;
-        r.skip(8).ok_or(MALFORMED)?;
+        let origin = self.origin(cx.data, cx.lsb, glyph).unwrap_or(0.0);
+        let (mut r, contours) = if bytes.is_empty() {
+            (Reader::new(bytes), 0)
+        } else {
+            let mut r = Reader::new(bytes);
+            let contours = r.i16().ok_or(MALFORMED)?;
+            r.skip(8).ok_or(MALFORMED)?;
+            (r, contours)
+        };
         match usize::try_from(contours) {
             // A glyph may be just a header, without even an instruction length.
-            Ok(0) => Ok(None),
+            Ok(0) => cx.vary(glyph, &mut [], &[], origin),
             Ok(contours) => {
-                let (ends, points) = decode(&mut r, contours, cx.budget)?;
+                let (ends, mut points) = decode(&mut r, contours, &mut cx.budget)?;
+                let metrics = cx.vary(glyph, &mut points, &ends, origin)?;
                 let base = out.points.len();
                 out.ends.extend(ends.iter().map(|&end| base + end));
                 out.points.extend(points);
-                Ok(None)
+                Ok(metrics)
             }
-            Err(_) => self.composite(cx, &mut r, depth, out),
+            Err(_) => {
+                if depth >= MAX_DEPTH {
+                    return Err(FontError::Malformed("glyf: composite nesting"));
+                }
+                // To `gvar`, a component is a point, where its offset puts it.
+                let count = if cx.gvar.is_some() {
+                    component_count(r, &mut cx.budget)?
+                } else {
+                    0
+                };
+                let mut offsets = vec![Point::default(); count];
+                let metrics = cx.vary(glyph, &mut offsets, &[], origin)?;
+                let component = self.composite(cx, &mut r, &offsets, depth, out)?;
+                Ok(component.unwrap_or(metrics))
+            }
         }
     }
 
@@ -157,27 +192,20 @@ impl Glyf {
         &self,
         cx: &mut Context<'_>,
         r: &mut Reader<'_>,
+        moved: &[Point],
         depth: u8,
         out: &mut Loaded,
-    ) -> Result<Option<f32>, FontError> {
-        const WORDS: u16 = 0x0001;
+    ) -> Result<Option<Metrics>, FontError> {
         const XY_VALUES: u16 = 0x0002;
-        const SCALE: u16 = 0x0008;
-        const MORE: u16 = 0x0020;
-        const XY_SCALE: u16 = 0x0040;
-        const TWO_BY_TWO: u16 = 0x0080;
         const USE_MY_METRICS: u16 = 0x0200;
         const SCALED_OFFSET: u16 = 0x0800;
         const UNSCALED_OFFSET: u16 = 0x1000;
 
-        if depth >= MAX_DEPTH {
-            return Err(FontError::Malformed("glyf: composite nesting"));
-        }
         // Point numbers count from this composite's first point.
         let start = out.points.len();
-        let mut origin = None;
-        loop {
-            *cx.budget = cx.budget.checked_sub(1).ok_or(FontError::TooLarge)?;
+        let mut metrics = None;
+        for k in 0.. {
+            cx.budget = cx.budget.checked_sub(1).ok_or(FontError::TooLarge)?;
             let flags = r.u16().ok_or(MALFORMED)?;
             let child = r.u16().ok_or(MALFORMED)?;
             // Offsets are signed; point numbers, used without XY_VALUES, are not.
@@ -221,14 +249,15 @@ impl Glyf {
             };
 
             let base = out.points.len();
-            let child_origin = self.load(cx, child, depth + 1, out)?;
+            let child_metrics = self.load(cx, child, depth + 1, out)?;
             let (parent, component) = out.points.split_at_mut(base);
             let parent = &parent[start..];
             for p in component.iter_mut() {
                 (p.x, p.y) = linear.apply(p.x, p.y);
             }
             let (e, f) = if flags & XY_VALUES != 0 {
-                let (dx, dy) = (arg1 as f32, arg2 as f32);
+                let moved = moved.get(k).copied().unwrap_or_default();
+                let (dx, dy) = (arg1 as f32 + moved.x, arg2 as f32 + moved.y);
                 if flags & SCALED_OFFSET != 0 && flags & UNSCALED_OFFSET == 0 {
                     linear.apply(dx, dy)
                 } else {
@@ -258,21 +287,94 @@ impl Glyf {
             }
             if flags & USE_MY_METRICS != 0 {
                 // FreeType takes the component's metrics as they are, untransformed.
-                origin = child_origin.or_else(|| self.origin(cx.data, cx.lsb, child));
+                metrics = Some(child_metrics);
             }
             if flags & MORE == 0 {
-                return Ok(origin);
+                break;
             }
         }
+        Ok(metrics)
     }
+}
+
+// Flags of a composite's component.
+const WORDS: u16 = 0x0001;
+const SCALE: u16 = 0x0008;
+const MORE: u16 = 0x0020;
+const XY_SCALE: u16 = 0x0040;
+const TWO_BY_TWO: u16 = 0x0080;
+
+/// How many components a composite glyph has, each taking 1 of `budget`.
+fn component_count(mut r: Reader<'_>, budget: &mut u32) -> Result<usize, FontError> {
+    let mut count = 0;
+    loop {
+        *budget = budget.checked_sub(1).ok_or(FontError::TooLarge)?;
+        let flags = r.u16().ok_or(MALFORMED)?;
+        let args = if flags & WORDS != 0 { 4 } else { 2 };
+        let matrix = if flags & SCALE != 0 {
+            2
+        } else if flags & XY_SCALE != 0 {
+            4
+        } else if flags & TWO_BY_TWO != 0 {
+            8
+        } else {
+            0
+        };
+        r.skip(2 + args + matrix).ok_or(MALFORMED)?;
+        count += 1;
+        if flags & MORE == 0 {
+            return Ok(count);
+        }
+    }
+}
+
+/// Where a glyph starts and how much wider than in `hmtx` it is.
+#[derive(Clone, Copy, Debug)]
+struct Metrics {
+    origin: f32,
+    advance_delta: f32,
 }
 
 /// What loading a glyph needs besides the glyph.
 struct Context<'a> {
     data: &'a [u8],
     lsb: &'a dyn Fn(u16) -> Option<i16>,
+    /// For an instance of a variable font other than its default.
+    gvar: Option<Gvar<'a>>,
     /// Points and components the glyph may still expand to.
-    budget: &'a mut u32,
+    budget: u32,
+}
+
+impl Context<'_> {
+    /// Moves a glyph's points to where they are at the instance, and gives its metrics there;
+    /// `origin` is where it starts at the default instance.
+    fn vary(
+        &mut self,
+        glyph: u16,
+        points: &mut [Point],
+        ends: &[usize],
+        origin: f32,
+    ) -> Result<Metrics, FontError> {
+        let Some(gvar) = self.gvar else {
+            return Ok(Metrics {
+                origin,
+                advance_delta: 0.0,
+            });
+        };
+        let mut at: Vec<(f32, f32)> = points.iter().map(|p| p.xy()).collect();
+        // Where the glyph starts and ends, across and down.
+        at.extend([(0.0, 0.0); 4]);
+        let deltas = gvar.deltas(glyph, &at, ends, &mut self.budget)?;
+        for (p, d) in points.iter_mut().zip(&deltas) {
+            p.x += d.0;
+            p.y += d.1;
+        }
+        let (start, end) = (deltas[points.len()].0, deltas[points.len() + 1].0);
+        Ok(Metrics {
+            origin: origin + start,
+            advance_delta: end - start,
+        })
+    }
 }
 
 /// A glyph's points and the index of each contour's last point.
@@ -353,7 +455,7 @@ fn decode(
     Ok((ends, points))
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 struct Point {
     x: f32,
     y: f32,

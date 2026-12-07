@@ -1,6 +1,6 @@
 //! OpenType fonts: parsing, outlines and rasterization (ADR 0026).
 //!
-//! [`Font`] reads TrueType (`glyf`) and CFF outlines from `.ttf`, `.otf` and `.ttc` data, and
+//! [`Font`] reads TrueType (`glyf`), CFF and CFF2 outlines from `.ttf`, `.otf` and `.ttc` data, and
 //! answers what layout asks of a font: which glyph a character maps to, how far a glyph
 //! advances, and the font's line metrics. [`Rasterizer`] turns a glyph into an anti-aliased
 //! coverage mask.
@@ -17,6 +17,7 @@ mod raster;
 mod reader;
 #[cfg(test)]
 pub(crate) mod tests;
+mod variations;
 
 use std::fmt;
 use std::sync::Arc;
@@ -24,6 +25,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 pub use outline::{Bounds, OutlineSink};
 pub use raster::{GlyphImage, MAX_GLYPH_SIZE, Rasterizer};
+pub use variations::Axis;
 
 use cmap::{Cmap, Variation};
 use outline::BoundsSink;
@@ -131,6 +133,12 @@ pub struct Font {
     outlines: Outlines,
     name: Option<Span>,
     variable: bool,
+    axes: Arc<[Axis]>,
+    /// The instance's position on each axis (see `variations`), empty for the default one.
+    coords: Arc<[i16]>,
+    avar: Option<Span>,
+    gvar: Option<Span>,
+    hvar: Option<Span>,
     gdef: Option<Span>,
     gsub: Option<Span>,
     gpos: Option<Span>,
@@ -171,6 +179,9 @@ struct Tables {
     post: Option<Span>,
     name: Option<Span>,
     fvar: Option<Span>,
+    avar: Option<Span>,
+    gvar: Option<Span>,
+    hvar: Option<Span>,
     gdef: Option<Span>,
     gsub: Option<Span>,
     gpos: Option<Span>,
@@ -207,6 +218,9 @@ impl Tables {
                 b"post" => &mut t.post,
                 b"name" => &mut t.name,
                 b"fvar" => &mut t.fvar,
+                b"avar" => &mut t.avar,
+                b"gvar" => &mut t.gvar,
+                b"HVAR" => &mut t.hvar,
                 b"GDEF" => &mut t.gdef,
                 b"GSUB" => &mut t.gsub,
                 b"GPOS" => &mut t.gpos,
@@ -226,6 +240,12 @@ impl Tables {
         }
         Ok(t)
     }
+}
+
+/// An identity for a font (see [`Font::id`]).
+fn next_id() -> u64 {
+    static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+    NEXT_ID.fetch_add(1, Ordering::Relaxed)
 }
 
 /// Reads a table field that a length check has already guaranteed.
@@ -248,8 +268,9 @@ impl Font {
 
     /// Parses face `index` of a font or collection (`0` for a single font).
     ///
-    /// Supports TrueType and CFF outlines. CFF2 and bitmap-only fonts fail with
-    /// [`FontError::Unsupported`]. A variable font gives its default instance.
+    /// Supports TrueType, CFF and CFF2 outlines. Bitmap-only fonts fail with
+    /// [`FontError::Unsupported`]. A variable font gives its default instance; see
+    /// [`Font::with_variations`] for the others.
     pub fn from_data(data: impl Into<Arc<[u8]>>, index: u32) -> Result<Self, FontError> {
         let data: Arc<[u8]> = data.into();
         let offset = match u32_at(&data, 0).ok_or(FontError::UnknownFormat)? {
@@ -304,7 +325,7 @@ impl Font {
 
         // The glyph count is what both maxp and the outline table can supply, so every glyph
         // id the font hands out has an outline to read.
-        let (outlines, num_glyphs) = match (t.glyf, t.loca, t.cff) {
+        let (outlines, num_glyphs) = match (t.glyf, t.loca, t.cff.or(t.cff2)) {
             (Some(glyf), Some(loca), _) => {
                 let entry = if long_loca { 4 } else { 2 };
                 let located = ((loca.end - loca.start) / entry).saturating_sub(1);
@@ -318,12 +339,15 @@ impl Font {
                 (Outlines::Glyf(glyf), num_glyphs)
             }
             (_, _, Some(cff)) => {
-                let cff = cff::Cff::parse(&data, cff, units_per_em)?;
+                let cff = if t.cff.is_some() {
+                    cff::Cff::parse(&data, cff, units_per_em)?
+                } else {
+                    cff::Cff::parse2(&data, cff, units_per_em)?
+                };
                 let num_glyphs =
                     num_glyphs.min(u16::try_from(cff.glyph_count()).unwrap_or(u16::MAX));
                 (Outlines::Cff(Arc::new(cff)), num_glyphs)
             }
-            _ if t.cff2.is_some() => return Err(FontError::Unsupported("CFF2 outlines")),
             _ if t.bitmaps => return Err(FontError::Unsupported("bitmap-only font")),
             _ => return Err(FontError::MissingTable("glyf")),
         };
@@ -351,9 +375,9 @@ impl Font {
             .filter(|post| post.len() >= 16);
         let (metrics, style) = Self::read_metrics(units_per_em, hhea_metrics, mac_style, os2, post);
 
-        static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+        let axes = t.fvar.map(|fvar| variations::axes(fvar.of(&data)));
         Ok(Self {
-            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+            id: next_id(),
             num_glyphs,
             metrics,
             style,
@@ -363,6 +387,11 @@ impl Font {
             outlines,
             name: t.name,
             variable: t.fvar.is_some(),
+            axes: axes.unwrap_or_default().into(),
+            coords: Arc::default(),
+            avar: t.avar,
+            gvar: t.gvar,
+            hvar: t.hvar,
             gdef: t.gdef,
             gsub: t.gsub,
             gpos: t.gpos,
@@ -458,9 +487,49 @@ impl Font {
         self.style
     }
 
-    /// Whether the font has variation axes. Only its default instance is available.
+    /// Whether the font has variation axes.
     pub fn is_variable(&self) -> bool {
         self.variable
+    }
+
+    /// The axes of a variable font.
+    pub fn axes(&self) -> &[Axis] {
+        &self.axes
+    }
+
+    /// The instance of a variable font with these values on its axes, such as
+    /// `(*b"wght", 600.0)`: each within its axis's range, and the other axes at their
+    /// defaults. Axes the font lacks are left out.
+    ///
+    /// Each call that changes the instance gives a font with caches of its own, so keep the
+    /// font rather than make it again.
+    #[must_use]
+    pub fn with_variations(&self, values: &[([u8; 4], f32)]) -> Self {
+        let avar = self.avar.map_or(&[][..], |span| span.of(&self.data));
+        let coords = variations::normalize(&self.axes, avar, values);
+        if *coords == *self.coords {
+            return self.clone();
+        }
+        let mut font = Self {
+            id: next_id(),
+            coords: coords.into(),
+            // Plans differ between instances.
+            layout_cache: Arc::default(),
+            ..self.clone()
+        };
+        if let Some(axis) = self.axes.iter().find(|axis| axis.tag == *b"wght") {
+            font.style.weight = axis.pick(values).clamp(1.0, 1000.0).round() as u16;
+        }
+        font
+    }
+
+    /// What moves the points of TrueType glyphs, at an instance other than the default.
+    fn gvar(&self) -> Option<variations::Gvar<'_>> {
+        let gvar = self.gvar.filter(|_| !self.coords.is_empty())?;
+        Some(variations::Gvar {
+            table: gvar.of(&self.data),
+            coords: &self.coords,
+        })
     }
 
     /// The glyph for a character, or `None` if the font does not cover it.
@@ -491,7 +560,7 @@ impl Font {
         let table = |span: Option<Span>| span.map(|s| s.of(&self.data));
         let known = |t: &&[u8]| u16_at(t, 0) == Some(1);
         layout::Tables {
-            gdef: table(self.gdef).map(layout::Gdef::new).unwrap_or_default(),
+            gdef: layout::Gdef::new(table(self.gdef).unwrap_or(&[])).at(&self.coords),
             gsub: table(self.gsub).filter(known),
             gpos: table(self.gpos).filter(known),
             kern: table(self.kern),
@@ -509,7 +578,23 @@ impl Font {
         }
         // Glyphs past the long metrics share the last advance.
         let i = usize::from(glyph.0.min(self.long_metrics - 1));
-        u16_at(self.hmtx.of(&self.data), 4 * i)
+        let advance = u16_at(self.hmtx.of(&self.data), 4 * i)?;
+        if self.coords.is_empty() {
+            return Some(advance);
+        }
+        let delta = match (self.hvar, &self.outlines, self.gvar()) {
+            (Some(hvar), _, _) => {
+                variations::advance_delta(hvar.of(&self.data), &self.coords, glyph.0)
+            }
+            (None, Outlines::Glyf(glyf), Some(gvar)) => {
+                let lsb = |g| self.left_side_bearing(GlyphId(g));
+                glyf.advance_delta(&self.data, glyph.0, &lsb, gvar)
+                    .unwrap_or(0.0)
+            }
+            _ => 0.0,
+        };
+        // A conversion to u16 that is out of range gives the nearest one.
+        Some((f32::from(advance) + variations::round(delta)) as u16)
     }
 
     /// The left side bearing from `hmtx`, if the table has it.
@@ -523,15 +608,19 @@ impl Font {
         }
     }
 
-    /// A TrueType glyph's extents as HarfBuzz reads them at the default instance: the box its
+    /// A TrueType glyph's extents as HarfBuzz reads them: the box its
     /// header records, placed by its left side bearing, as the left edge, the top, the width
     /// and the height (down, so negative). Single-point contours count, though they draw
-    /// nothing. A glyph without an outline has zero extents. `None` for a CFF glyph, whose
-    /// box comes from its outline.
+    /// nothing. A glyph without an outline has zero extents. `None` for a CFF glyph and at an
+    /// instance of a variable font other than its default, where the box comes from the
+    /// outline.
     pub(crate) fn header_extents(&self, glyph: GlyphId) -> Result<Option<[i32; 4]>, FontError> {
         let Outlines::Glyf(glyf) = &self.outlines else {
             return Ok(None);
         };
+        if self.gvar().is_some() {
+            return Ok(None);
+        }
         let bytes = glyf.bytes(&self.data, glyph.0)?;
         // HarfBuzz reads a glyph too short for its header as empty.
         let Some([x0, y0, x1, y1]) = [2, 4, 6, 8]
@@ -556,9 +645,9 @@ impl Font {
         match &self.outlines {
             Outlines::Glyf(glyf) => {
                 let lsb = |g| self.left_side_bearing(GlyphId(g));
-                glyf.outline(&self.data, glyph.0, &lsb, sink)
+                glyf.outline(&self.data, glyph.0, &lsb, self.gvar(), sink)
             }
-            Outlines::Cff(cff) => cff.outline(&self.data, glyph.0, sink),
+            Outlines::Cff(cff) => cff.outline(&self.data, glyph.0, &self.coords, sink),
         }
     }
 
