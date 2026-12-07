@@ -20,7 +20,7 @@ use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
 use std::ffi::c_int;
-use std::io::Read as _;
+use std::io::{Read as _, Write as _};
 use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
 use std::panic::{self, AssertUnwindSafe};
@@ -37,6 +37,7 @@ use self::present::{Buffers, Written};
 use self::protocol::*;
 use self::wire::{Arg, Connection, DISPLAY};
 use super::damage::union;
+use super::portal::Watcher;
 use super::{Cursor, Error, Event, Frame, Handler, Rect, WindowOptions};
 
 /// Wayland events translated before wakes and frames are looked at again.
@@ -260,6 +261,7 @@ struct Inner {
     csd: Cell<bool>,
     pending_csd: Cell<bool>,
     decor: RefCell<Option<Decor>>,
+    dark_title_bar: Cell<bool>,
     states: Cell<States>,
     capabilities: Cell<Capabilities>,
     /// The window geometry and minimum size last sent.
@@ -268,6 +270,8 @@ struct Inner {
     xkb: xkb::Context,
     wake: Arc<WakeTarget>,
     wake_read: UnixStream,
+    /// The desktop's preference for light or dark.
+    portal: Watcher,
 }
 
 impl Inner {
@@ -288,6 +292,10 @@ impl Inner {
         })?;
         let wake = Arc::new(WakeTarget::default());
         wake.state.lock().unwrap_or_else(PoisonError::into_inner).fd = Some(wake_write);
+        let proxy = Proxy {
+            target: Arc::clone(&wake),
+        };
+        let portal = Watcher::start(move || proxy.nudge());
         let side = |v: u32| v.clamp(1, MAX_SIDE);
         let size = (side(options.size.0), side(options.size.1));
         let inner = Self {
@@ -337,6 +345,7 @@ impl Inner {
             csd: Cell::new(false),
             pending_csd: Cell::new(false),
             decor: RefCell::new(None),
+            dark_title_bar: Cell::new(options.dark_title_bar),
             states: Cell::new(States::default()),
             capabilities: Cell::new(Capabilities::default()),
             geometry: Cell::new(None),
@@ -344,6 +353,7 @@ impl Inner {
             xkb,
             wake,
             wake_read,
+            portal,
         };
         // Globals, then what binding them made the compositor send (seat capabilities,
         // output scales).
@@ -377,6 +387,9 @@ impl Inner {
         inner.push(Event::ScaleFactorChanged { scale });
         let (width, height) = inner.size.get();
         inner.push(Event::Resized { width, height });
+        if let Some(scheme) = inner.portal.first() {
+            inner.push(Event::ColorSchemeChanged(Some(scheme)));
+        }
         Ok(inner)
     }
 
@@ -725,16 +738,24 @@ impl Inner {
     }
 
     /// Empties the wake pipe, then lets the next wake write again, and queues one Wake for
-    /// all of them.
+    /// all of them, or what else it was written for.
     fn drain_wakes(&self) {
         let mut buffer = [0_u8; 64];
         while matches!((&self.wake_read).read(&mut buffer), Ok(n) if n > 0) {}
-        self.wake
-            .state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .pending = false;
-        self.push(Event::Wake);
+        let woken = std::mem::take(
+            &mut self
+                .wake
+                .state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .pending,
+        );
+        if woken {
+            self.push(Event::Wake);
+        }
+        if let Some(scheme) = self.portal.take() {
+            self.push(Event::ColorSchemeChanged(scheme));
+        }
     }
 
     /// Translates one Wayland event into queued events.
@@ -1331,6 +1352,12 @@ impl Context {
         self.inner.set_title(title);
     }
 
+    pub(crate) fn set_dark_title_bar(&mut self, dark: bool) {
+        if self.inner.dark_title_bar.replace(dark) != dark {
+            self.inner.draw_header();
+        }
+    }
+
     pub(crate) fn set_cursor(&mut self, cursor: Cursor) {
         if self.inner.cursor.replace(cursor) != cursor {
             self.inner.apply_cursor();
@@ -1371,8 +1398,20 @@ pub(crate) struct Proxy {
 }
 
 impl Proxy {
+    /// Makes the loop look for news, without a Wake.
+    fn nudge(&self) {
+        let mut state = self
+            .target
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(fd) = state.fd.as_mut() {
+            // A full pipe already wakes the loop.
+            let _ = fd.write(&[1]);
+        }
+    }
+
     pub(crate) fn wake(&self) -> bool {
-        use std::io::Write as _;
         let mut state = self
             .target
             .state

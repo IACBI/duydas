@@ -410,6 +410,11 @@ impl<A: App> UserInterface<A> {
                 self.core.size = (width, height);
                 self.core.redraw = true;
             }
+            window::Event::ColorSchemeChanged(scheme) => {
+                if let Some(message) = self.app.color_scheme_changed(scheme) {
+                    self.update(message);
+                }
+            }
             window::Event::Focused(focused) => {
                 self.core.interaction.window_focused = focused;
                 // Keys released while another window had focus never reach this one.

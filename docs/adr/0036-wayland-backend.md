@@ -57,7 +57,7 @@ A native Wayland backend fixes all three. It must offer what ADR 0023 lists and 
   - The minimum size goes to `xdg_toplevel.set_min_size` in logical pixels.
 - **Decorations.**
   - With `zxdg_decoration_manager_v1`, the window asks for server-side decorations.
-  - When the compositor draws none (GNOME, Weston), the backend draws its own: a title bar subsurface above the window with minimize, maximize and close buttons, and invisible resize borders around it. Dragging the bar moves the window (`xdg_toplevel.move`), a double click maximizes it, a right click opens the compositor's window menu, and the borders resize it. The bar is dark, dimmer without focus. The window geometry covers the bar and the window, not the borders.
+  - When the compositor draws none (GNOME, Weston), the backend draws its own: a title bar subsurface above the window with minimize, maximize and close buttons, and invisible resize borders around it. Dragging the bar moves the window (`xdg_toplevel.move`), a double click maximizes it, a right click opens the compositor's window menu, and the borders resize it. The bar is dark or light, as the app asks (since ADR 0040), and dimmer without focus. The window geometry covers the bar and the window, not the borders.
   - The bar shows no title: `duydas-sys` has no text rendering. A toolkit-drawn title bar can replace it later.
 - **Keyboard.**
   - The keymap comes from `wl_keyboard.keymap` (mapped privately, as version 7 requires). Modifiers and the active layout come from `wl_keyboard.modifiers`.

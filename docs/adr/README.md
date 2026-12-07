@@ -43,3 +43,4 @@ Each ADR records one decision: context, decision, consequences. Copy [`template.
 | [0037](0037-cocoa-backend.md) | Cocoa window backend | Accepted |
 | [0038](0038-variable-fonts.md) | Variable fonts | Accepted |
 | [0039](0039-system-fonts.md) | System fonts | Accepted |
+| [0040](0040-color-scheme.md) | The system's color scheme | Accepted |

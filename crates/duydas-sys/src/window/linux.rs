@@ -90,6 +90,9 @@ impl Context {
     pub(crate) fn set_title(&mut self, title: &str) {
         either!(self, cx => cx.set_title(title));
     }
+    pub(crate) fn set_dark_title_bar(&mut self, dark: bool) {
+        either!(self, cx => cx.set_dark_title_bar(dark));
+    }
     pub(crate) fn set_cursor(&mut self, cursor: Cursor) {
         either!(self, cx => cx.set_cursor(cursor));
     }

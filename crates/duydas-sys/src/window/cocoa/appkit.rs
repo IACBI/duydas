@@ -72,6 +72,7 @@ unsafe extern "C" {
 #[link(name = "AppKit", kind = "framework")]
 unsafe extern "C" {
     static NSPasteboardTypeString: RawId;
+    static NSAppearanceNameAqua: RawId;
     static NSAppearanceNameDarkAqua: RawId;
 }
 
@@ -93,6 +94,7 @@ macro_rules! constants {
 constants! {
     default_run_loop_mode = NSDefaultRunLoopMode;
     pasteboard_type_string = NSPasteboardTypeString;
+    aqua = NSAppearanceNameAqua;
     dark_aqua = NSAppearanceNameDarkAqua;
 }
 
@@ -137,6 +139,11 @@ methods!(NSAttributedString {
 
 class_methods!(NSArray {
     of_event = c"arrayWithObject:"(event: &NSEvent) -> NSArray;
+    of_string = c"arrayWithObject:"(string: &NSString) -> NSArray;
+});
+
+methods!(NSArray {
+    adding = c"arrayByAddingObject:"(string: &NSString) -> NSArray;
 });
 
 // Settings
@@ -194,6 +201,13 @@ methods!(NSApplication {
     order_front_character_palette =
         c"orderFrontCharacterPalette:"(sender: Option<&NSObject>) -> ();
     key_window = c"keyWindow"() -> Option<NSWindow>;
+    effective_appearance = c"effectiveAppearance"() -> NSAppearance;
+    add_observer = c"addObserver:forKeyPath:options:context:"(
+        observer: &super::view::Delegate,
+        key_path: &NSString,
+        options: usize,
+        context: usize
+    ) -> ();
 });
 
 // Windows
@@ -246,6 +260,10 @@ methods!(NSScreen {
 
 class_methods!(NSAppearance {
     named = c"appearanceNamed:"(name: &NSString) -> Option<NSAppearance>;
+});
+
+methods!(NSAppearance {
+    best_match = c"bestMatchFromAppearancesWithNames:"(names: &NSArray) -> Option<NSString>;
 });
 
 /// `NSTrackingArea` options: entering, leaving and moving, in the active app, over the visible

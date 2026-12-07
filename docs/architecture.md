@@ -30,7 +30,7 @@ This is the planned shape: application boundaries and protocols, not current beh
 | `duydas-core` | Pure domain logic: permissions, ids, validation. No I/O. | Permissions (hand-written flags) |
 | `duydas-proto` | Protobuf schema (`proto/`) and generated types. | Protocol version constant and a `Hello` schema stub; generated types planned |
 | `duydas-i18n` | FTL parser and resolver, typed keys, negotiation, number/date/case formatting. No third-party crates (ADR 0022). | **Complete for Phase 0** |
-| `duydas-sys` | Hand-written OS bindings; the only crate allowed `unsafe` (ADR 0021). | System UI languages; window, input, IME, clipboard and presentation on Windows (ADR 0023), Linux (ADR 0035, ADR 0036) and macOS (ADR 0037); finding and mapping fonts (ADR 0039) |
+| `duydas-sys` | Hand-written OS bindings; the only crate allowed `unsafe` (ADR 0021). | System UI languages; window, input, IME, clipboard and presentation on Windows (ADR 0023), Linux (ADR 0035, ADR 0036) and macOS (ADR 0037); finding and mapping fonts (ADR 0039); the system's light or dark setting (ADR 0040) |
 | `duydas-client` | Headless SDK: connection, outbox, cache, sync. | Documentation stub; Phase 1 |
 | `duydas-voice` | Audio pipeline and WebRTC transport. | Documentation stub; audio spike pending (ADR 0019), voice in Phase 4 |
 | `duydas-render` | CPU renderer: canvas, display list, rasterizers, damage tracking and scroll blitting. No runtime dependencies, no `unsafe` (ADR 0024). | Step 3 done, exercised by the `scroll` example (which uses `duydas-sys` as a dev-dependency); the app still draws with Iced |

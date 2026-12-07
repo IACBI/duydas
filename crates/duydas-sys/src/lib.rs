@@ -3,6 +3,8 @@
 //! This is the only crate in the workspace allowed to use `unsafe`. Every block carries a
 //! `SAFETY:` comment, does one unsafe operation, and is wrapped in a safe function.
 
+#[cfg(target_os = "linux")]
+mod dbus;
 pub mod fonts;
 pub mod locale;
 pub mod window;

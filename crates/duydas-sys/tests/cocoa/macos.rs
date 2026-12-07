@@ -9,8 +9,8 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use duydas_sys::window::{
-    self, Context, Error, Event, Frame, Handler, ImeEvent, Key, KeyEvent, Modifiers, PointerButton,
-    Rect, WindowOptions,
+    self, ColorScheme, Context, Error, Event, Frame, Handler, ImeEvent, Key, KeyEvent, Modifiers,
+    PointerButton, Rect, WindowOptions,
 };
 
 use crate::objc::*;
@@ -30,6 +30,7 @@ const TESTS: &[(&str, fn())] = &[
     ("disallowing_input_methods_commits", disallowing),
     ("the_candidate_window_follows_the_cursor", candidate_window),
     ("the_pointer_moves_clicks_and_scrolls", pointing),
+    ("the_color_scheme_is_followed", color_scheme),
     ("closing_asks_first", closing),
     ("the_clipboard_goes_both_ways", clipboard),
     ("panics_reach_the_caller", panicking),
@@ -149,6 +150,7 @@ const NO_RANGE: NSRange = NSRange {
 };
 
 classes! {
+    NSAppearance = c"NSAppearance";
     NSApplication = c"NSApplication";
     NSArray = c"NSArray";
     NSEvent = c"NSEvent";
@@ -165,6 +167,11 @@ class_methods!(NSApplication {
 methods!(NSApplication {
     post_event = c"postEvent:atStart:"(event: &NSEvent, at_start: bool) -> ();
     windows = c"windows"() -> NSArray;
+    set_appearance = c"setAppearance:"(appearance: Option<&NSAppearance>) -> ();
+});
+
+class_methods!(NSAppearance {
+    named = c"appearanceNamed:"(name: &NSString) -> Option<NSAppearance>;
 });
 
 methods!(NSArray {
@@ -175,6 +182,7 @@ methods!(NSArray {
 methods!(NSWindow {
     content_view = c"contentView"() -> Option<NSObject>;
     is_visible = c"isVisible"() -> bool;
+    appearance = c"appearance"() -> Option<NSAppearance>;
     number = c"windowNumber"() -> isize;
     set_content_size = c"setContentSize:"(size: NSSize) -> ();
     perform_close = c"performClose:"(sender: Option<&NSObject>) -> ();
@@ -279,7 +287,11 @@ struct Driver<F> {
 impl<F: FnMut(&mut Context, &Event)> Handler for Driver<F> {
     fn event(&mut self, cx: &mut Context, event: Event) {
         (self.step)(cx, &event);
-        self.events.push(event);
+        // The first depends on the machine.
+        let machine = self.events.len() == 2 && matches!(event, Event::ColorSchemeChanged(_));
+        if !machine {
+            self.events.push(event);
+        }
     }
 }
 
@@ -941,6 +953,49 @@ fn pointing() {
     assert_eq!(wheel.len(), 2, "{wheel:?}");
     assert_eq!(wheel[0], (1.0, 2.0));
     assert!(wheel[1].0 == 0.0 && wheel[1].1 < 0.0, "{wheel:?}");
+}
+
+fn color_scheme() {
+    fn appearance(name: &str) -> Option<NSAppearance> {
+        NSAppearance::named(&string(name))
+    }
+    let dark = appearance("NSAppearanceNameDarkAqua");
+    let light = appearance("NSAppearanceNameAqua");
+    assert!(dark.is_some() && light.is_some());
+    // What the app's own appearance does, the system's does the same way.
+    let set = |appearance: &Option<NSAppearance>| {
+        NSApplication::shared().set_appearance(appearance.as_ref());
+    };
+    // Light first, whatever the machine's is: the two changes after it are known.
+    let mut steps = vec![light.clone(), dark.clone(), light.clone()].into_iter();
+    let events = drive(options(), move |cx, event| match event {
+        Event::Resized { .. } | Event::Wake => {
+            let Some(next) = steps.next() else {
+                cx.exit();
+                return;
+            };
+            set(&next);
+            let title_bar_dark = next == dark;
+            cx.set_dark_title_bar(title_bar_dark);
+            let window = window_and_view().0.appearance().expect("an appearance");
+            let expected = if title_bar_dark { &dark } else { &light };
+            assert_eq!(Some(&window), expected.as_ref());
+            assert!(cx.proxy().wake());
+        }
+        _ => {}
+    });
+    NSApplication::shared().set_appearance(None);
+    let schemes: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            Event::ColorSchemeChanged(scheme) => *scheme,
+            _ => None,
+        })
+        .collect();
+    assert!(
+        schemes.ends_with(&[ColorScheme::Dark, ColorScheme::Light]),
+        "{events:?}"
+    );
 }
 
 fn closing() {

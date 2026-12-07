@@ -7,7 +7,7 @@ use std::ffi::c_void;
 use super::ffi::{self, Handle};
 use super::{exposed_rect, ime, keys, point_from_lparam, present};
 use crate::window::{
-    self, Context, Error, Event, Frame, Handler, Key, Modifiers, Rect, WindowOptions,
+    self, ColorScheme, Context, Error, Event, Frame, Handler, Key, Modifiers, Rect, WindowOptions,
 };
 
 const SW_MINIMIZE: i32 = 6;
@@ -258,7 +258,10 @@ impl Handler for Recorder {
         if event == Event::CloseRequested {
             cx.exit();
         }
-        self.events.push(event);
+        // Whether there is one depends on the machine.
+        if !matches!(event, Event::ColorSchemeChanged(_)) {
+            self.events.push(event);
+        }
     }
 }
 
@@ -299,6 +302,48 @@ fn messages_become_events_in_order_without_reentrancy() {
             "CloseRequested",
         ]
     );
+}
+
+#[derive(Default)]
+struct Schemes {
+    seen: Vec<Option<ColorScheme>>,
+}
+
+impl Handler for Schemes {
+    fn event(&mut self, cx: &mut Context, event: Event) {
+        match event {
+            Event::Resized { .. } => {
+                cx.set_dark_title_bar(true);
+                cx.set_dark_title_bar(false);
+                cx.proxy().wake();
+            }
+            Event::ColorSchemeChanged(scheme) => self.seen.push(scheme),
+            Event::Wake => {
+                let changed = |told| {
+                    super::STATE.with(|s| s.color_scheme.set(told));
+                    cx.imp().send(ffi::WM_SETTINGCHANGE, 0, 0);
+                };
+                // As if the window had been told otherwise, then as it was.
+                changed(match super::color_scheme() {
+                    Some(ColorScheme::Dark) => Some(ColorScheme::Light),
+                    _ => Some(ColorScheme::Dark),
+                });
+                changed(super::color_scheme());
+                cx.request_redraw();
+            }
+            Event::RedrawRequested { .. } => cx.exit(),
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn the_color_scheme_is_told_at_the_start_and_when_it_changes() {
+    let schemes = window::run(WindowOptions::default(), Schemes::default()).expect("run");
+    let now = super::color_scheme();
+    let first = now.is_some().then_some(now);
+    let expected: Vec<_> = first.into_iter().chain([now]).collect();
+    assert_eq!(schemes.seen, expected);
 }
 
 struct Waker {

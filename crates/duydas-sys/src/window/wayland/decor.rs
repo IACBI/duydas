@@ -24,12 +24,35 @@ const BUTTON: u32 = 40;
 const GLYPH: f32 = 10.0;
 const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 
-pub(super) const ACTIVE: u32 = 0x0026_272b;
-const INACTIVE: u32 = 0x0033_3439;
-const ACTIVE_GLYPH: u32 = 0x00e6_e6e6;
-const INACTIVE_GLYPH: u32 = 0x008e_8e93;
-const HOVER: u32 = 0x003d_3e44;
-const PRESSED: u32 = 0x004a_4b52;
+/// The bar's colors.
+#[derive(Debug)]
+pub(super) struct Colors {
+    pub(super) active: u32,
+    inactive: u32,
+    active_glyph: u32,
+    inactive_glyph: u32,
+    hover: u32,
+    pressed: u32,
+}
+
+const DARK: Colors = Colors {
+    active: 0x0026_272b,
+    inactive: 0x0033_3439,
+    active_glyph: 0x00e6_e6e6,
+    inactive_glyph: 0x008e_8e93,
+    hover: 0x003d_3e44,
+    pressed: 0x004a_4b52,
+};
+
+pub(super) const LIGHT: Colors = Colors {
+    active: 0x00e3_e3e6,
+    inactive: 0x00f0_f0f2,
+    active_glyph: 0x0026_272b,
+    inactive_glyph: 0x0076_767c,
+    hover: 0x00d0_d0d5,
+    pressed: 0x00c0_c0c6,
+};
+
 const CLOSE_HOVER: u32 = 0x00c4_2b1c;
 const CLOSE_PRESSED: u32 = 0x009c_2216;
 const CLOSE_GLYPH: u32 = 0x00ff_ffff;
@@ -205,6 +228,7 @@ fn edge_cursor(edges: u32) -> u32 {
 struct Look {
     /// Buffer size, in physical pixels.
     size: (u32, u32),
+    dark: bool,
     states: States,
     capabilities: Capabilities,
     hover: Option<Part>,
@@ -407,7 +431,7 @@ impl Inner {
     }
 
     /// Draws the bar when what it shows changed.
-    fn draw_header(&self) {
+    pub(super) fn draw_header(&self) {
         let states = self.states.get();
         let mut guard = self.decor.borrow_mut();
         let Some(decor) = guard.as_mut() else {
@@ -439,6 +463,7 @@ impl Inner {
         };
         let look = Look {
             size,
+            dark: self.dark_title_bar.get(),
             states,
             capabilities: self.capabilities.get(),
             hover: decor.hover,
@@ -729,7 +754,12 @@ impl Inner {
 fn render(look: Look) -> Vec<u32> {
     let (width, height) = look.size;
     let active = look.states.activated;
-    let background = if active { ACTIVE } else { INACTIVE };
+    let colors = if look.dark { DARK } else { LIGHT };
+    let background = if active {
+        colors.active
+    } else {
+        colors.inactive
+    };
     let mut canvas = Canvas {
         pixels: vec![background; width as usize * height as usize],
         width,
@@ -755,9 +785,9 @@ fn render(look: Look) -> Vec<u32> {
         let close = part == Part::Close;
         let fill = match (look.pressed == Some(part), look.hover == Some(part), close) {
             (true, _, true) => Some(CLOSE_PRESSED),
-            (true, _, false) => Some(PRESSED),
+            (true, _, false) => Some(colors.pressed),
             (false, true, true) => Some(CLOSE_HOVER),
-            (false, true, false) => Some(HOVER),
+            (false, true, false) => Some(colors.hover),
             _ => None,
         };
         let back = fill.unwrap_or(background);
@@ -765,9 +795,9 @@ fn render(look: Look) -> Vec<u32> {
         let color = if close && fill.is_some() {
             CLOSE_GLYPH
         } else if active {
-            ACTIVE_GLYPH
+            colors.active_glyph
         } else {
-            INACTIVE_GLYPH
+            colors.inactive_glyph
         };
         let (cx, cy) = ((x0 + x1) / 2, to_i32(height) / 2);
         let (left, top) = (cx - glyph / 2, cy - glyph / 2);
@@ -901,6 +931,7 @@ mod tests {
     fn the_bar_draws_its_buttons_and_hover() {
         let look = Look {
             size: (400, 32),
+            dark: true,
             states: States {
                 activated: true,
                 ..States::default()
@@ -911,10 +942,15 @@ mod tests {
         };
         let pixels = render(look);
         let at = |x: usize, y: usize| pixels[y * 400 + x];
-        assert_eq!(at(10, 10), ACTIVE, "the title area");
+        assert_eq!(at(10, 10), DARK.active, "the title area");
         assert_eq!(at(362, 2), CLOSE_HOVER, "the hovered close button");
         assert_eq!(at(380, 16), CLOSE_GLYPH, "the cross's middle");
-        assert_eq!(at(322, 2), ACTIVE, "maximize, not hovered");
+        assert_eq!(at(322, 2), DARK.active, "maximize, not hovered");
+        let light = render(Look {
+            dark: false,
+            ..look
+        });
+        assert_eq!(light[10 * 400 + 10], LIGHT.active);
         let hidpi = render(Look {
             size: (800, 64),
             ..look

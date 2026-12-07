@@ -42,6 +42,9 @@ mod imp;
 mod imp;
 
 #[cfg(target_os = "linux")]
+mod portal;
+
+#[cfg(target_os = "linux")]
 mod wayland;
 
 #[cfg(target_os = "linux")]
@@ -71,7 +74,7 @@ pub struct WindowOptions {
     /// first [`Event::RedrawRequested`], call [`Context::set_visible`] and then
     /// [`Context::present`] in the same event: the window appears with that frame.
     pub visible: bool,
-    /// Ask the OS for a dark title bar.
+    /// Ask the OS for a dark title bar; see [`Context::set_dark_title_bar`].
     pub dark_title_bar: bool,
 }
 
@@ -162,6 +165,11 @@ impl Context {
     /// Sets the title bar text.
     pub fn set_title(&mut self, title: &str) {
         self.imp.set_title(title);
+    }
+
+    /// Asks the OS for a dark title bar, or a light one. Not every system follows.
+    pub fn set_dark_title_bar(&mut self, dark: bool) {
+        self.imp.set_dark_title_bar(dark);
     }
 
     /// Sets the mouse cursor shown over the client area.
@@ -377,6 +385,18 @@ pub enum Event {
     Ime(ImeEvent),
     /// [`Proxy::wake`] was called.
     Wake,
+    /// Whether the user wants light or dark apps changed, or `None`: the system has no such
+    /// preference. Also sent once the window starts, after its size, if there is one.
+    ColorSchemeChanged(Option<ColorScheme>),
+}
+
+/// What the user set in the system for apps to look like.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ColorScheme {
+    /// Dark text on a light background.
+    Light,
+    /// Light text on a dark background.
+    Dark,
 }
 
 /// Input method (IME) events, e.g. Japanese kana-kanji conversion.

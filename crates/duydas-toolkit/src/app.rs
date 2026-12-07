@@ -5,7 +5,9 @@ use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use duydas_render::{Canvas, Renderer, Scene};
-use duydas_sys::window::{self, Context, Cursor, Frame, Handler, Proxy, WindowOptions};
+use duydas_sys::window::{
+    self, ColorScheme, Context, Cursor, Frame, Handler, Proxy, WindowOptions,
+};
 
 use crate::fonts::{Fonts, FontsError};
 use crate::theme::Theme;
@@ -27,6 +29,12 @@ pub trait App {
     /// The colors to draw with.
     fn theme(&self) -> Theme {
         Theme::DARK
+    }
+
+    /// The message, if any, for what the user set in the system for apps to look like: when it
+    /// changes, and before the first frame if there is such a preference.
+    fn color_scheme_changed(&self, _scheme: Option<ColorScheme>) -> Option<Self::Message> {
+        None
     }
 }
 
@@ -264,6 +272,7 @@ pub fn run<A: App + 'static>(settings: Settings, app: A) -> Result<A, Error> {
         canvas: None,
         scene: Scene::new(),
         shown: false,
+        dark,
         cursor: Cursor::Default,
         ime_allowed: None,
         ime_area: None,
@@ -290,6 +299,8 @@ struct Runner<A: App> {
     canvas: Option<Canvas>,
     scene: Scene,
     shown: bool,
+    /// The title bar is dark.
+    dark: bool,
     cursor: Cursor,
     /// What the window was last told; none yet, so the first frame tells it either way.
     ime_allowed: Option<bool>,
@@ -405,6 +416,11 @@ impl<A: App> Runner<A> {
         {
             self.ime_area = Some(area);
             cx.set_ime_cursor_area(area);
+        }
+        let dark = self.ui.app().theme().dark;
+        if dark != self.dark {
+            self.dark = dark;
+            cx.set_dark_title_bar(dark);
         }
         if let Some(title) = self.ui.take_title() {
             cx.set_title(&title);

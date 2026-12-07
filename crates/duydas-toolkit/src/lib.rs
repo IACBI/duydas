@@ -27,6 +27,7 @@ mod tests;
 
 pub use app::{App, AppCx, Error, Sender, Settings, run};
 pub use duydas_render::Color;
+pub use duydas_sys::window::ColorScheme;
 pub use duydas_text::layout::{Align, LineHeight};
 pub use event::{Event, ImeEvent, Key, KeyEvent, Modifiers, PointerButton, Status};
 pub use fonts::{Fonts, FontsError};

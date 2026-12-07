@@ -75,5 +75,5 @@ An idle window gets no events after those that follow showing it.
   - No menu bar, and so no shortcuts but those above and the toolkit's (ADR 0032).
   - Timer pacing can miss or double a refresh now and then.
   - Hiding a full-screen window leaves its space empty until the user switches.
-  - No drag and drop, touch, window icon or system theme changes, as on the other platforms.
+  - No drag and drop, touch or window icon, as on the other platforms. (System theme changes: ADR 0040.)
 - **Next:** system fonts on Linux and macOS, then the desktop app leaves Iced.
