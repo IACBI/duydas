@@ -673,7 +673,7 @@ impl Handler for DpiChange {
         }
         if event == Event::Wake {
             cx.exit();
-        } else if self.sent {
+        } else if self.sent && !matches!(event, Event::ColorSchemeChanged(_)) {
             self.seen.push((event, cx.size()));
         }
     }
@@ -714,7 +714,7 @@ impl Handler for CaptureLoss {
         }
         if event == Event::Wake {
             cx.exit();
-        } else if self.started {
+        } else if self.started && !matches!(event, Event::ColorSchemeChanged(_)) {
             self.events.push(event);
         }
     }
