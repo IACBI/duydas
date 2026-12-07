@@ -36,6 +36,7 @@ use self::input::{Keyboard, Pointer};
 use self::present::{Buffers, Written};
 use self::protocol::*;
 use self::wire::{Arg, Connection, DISPLAY};
+use super::damage::union;
 use super::{Cursor, Error, Event, Frame, Handler, Rect, WindowOptions};
 
 /// Wayland events translated before wakes and frames are looked at again.
@@ -1390,20 +1391,4 @@ fn truncate(title: &str) -> String {
         end -= 1;
     }
     title[..end].to_owned()
-}
-
-fn union(a: Option<Rect>, b: Rect) -> Rect {
-    let Some(a) = a else {
-        return b;
-    };
-    let x0 = a.x.min(b.x);
-    let y0 = a.y.min(b.y);
-    let x1 = (i64::from(a.x) + i64::from(a.width)).max(i64::from(b.x) + i64::from(b.width));
-    let y1 = (i64::from(a.y) + i64::from(a.height)).max(i64::from(b.y) + i64::from(b.height));
-    Rect {
-        x: x0,
-        y: y0,
-        width: u32::try_from(x1 - i64::from(x0)).unwrap_or(u32::MAX),
-        height: u32::try_from(y1 - i64::from(y0)).unwrap_or(u32::MAX),
-    }
 }

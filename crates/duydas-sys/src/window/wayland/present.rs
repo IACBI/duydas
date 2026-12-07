@@ -10,6 +10,7 @@ use std::fs::File;
 use std::os::fd::{FromRawFd, OwnedFd};
 use std::os::unix::fs::FileExt;
 
+use super::super::damage::{note, union};
 use super::super::{Frame, Rect};
 use super::protocol::{wl_buffer, wl_shm, wl_shm_pool};
 use super::sys;
@@ -17,8 +18,6 @@ use super::wire::{Arg, Connection};
 
 /// The most buffers one window keeps.
 const MAX_BUFFERS: usize = 4;
-/// Damage rectangles one buffer remembers before it merges them into their bounding box.
-const MAX_MISSED: usize = 16;
 
 #[derive(Debug)]
 struct Buffer {
@@ -88,7 +87,7 @@ impl Buffers {
             }
             None => {
                 for rect in &damage {
-                    self.starved = Some(super::union(self.starved, *rect));
+                    self.starved = Some(union(self.starved, *rect));
                 }
                 for buffer in &mut self.list {
                     note(&mut buffer.missed, &damage);
@@ -188,19 +187,6 @@ impl Buffers {
         }
         self.last = 0;
         self.starved = None;
-    }
-}
-
-/// Adds damage a buffer missed, merging it once there is too much to keep apart.
-fn note(missed: &mut Option<Vec<Rect>>, damage: &[Rect]) {
-    let Some(list) = missed else {
-        return;
-    };
-    list.extend_from_slice(damage);
-    if list.len() > MAX_MISSED {
-        let bounds = list.iter().fold(None, |acc, r| Some(super::union(acc, *r)));
-        list.clear();
-        list.extend(bounds);
     }
 }
 
@@ -383,36 +369,6 @@ fn bytes_of(pixels: &[u32], out: &mut Vec<u8>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn missed_damage_merges_past_its_limit() {
-        let rect = |x| Rect {
-            x,
-            y: 0,
-            width: 1,
-            height: 1,
-        };
-        let mut missed = Some(Vec::new());
-        note(&mut missed, &[rect(0)]);
-        assert_eq!(missed, Some(vec![rect(0)]));
-        let many: Vec<Rect> = (1..=MAX_MISSED as i32).map(rect).collect();
-        note(&mut missed, &many);
-        assert_eq!(
-            missed,
-            Some(vec![Rect {
-                x: 0,
-                y: 0,
-                width: MAX_MISSED as u32 + 1,
-                height: 1
-            }])
-        );
-        let mut nothing = None;
-        note(&mut nothing, &[rect(3)]);
-        assert_eq!(
-            nothing, None,
-            "a buffer that holds nothing needs all of it anyway"
-        );
-    }
 
     #[test]
     fn a_frame_smaller_than_the_window_leaves_the_rest() {

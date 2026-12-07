@@ -47,9 +47,16 @@ mod wayland;
 #[cfg(target_os = "linux")]
 mod x11;
 
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(target_os = "macos")]
+#[path = "cocoa/mod.rs"]
+mod imp;
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 #[path = "unsupported.rs"]
 mod imp;
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod damage;
 
 /// How the window starts.
 #[derive(Debug, Clone, PartialEq)]
@@ -91,8 +98,9 @@ pub trait Handler {
 /// Runs the window until [`Context::exit`] is called, then returns the handler.
 ///
 /// # Errors
-/// [`Error::AlreadyRunning`] if this thread already runs a window, [`Error::Unsupported`] on
-/// platforms without a backend yet, or [`Error::Os`] if the OS refuses to create the window.
+/// [`Error::AlreadyRunning`] if this thread already runs a window, [`Error::NotMainThread`] on
+/// macOS outside the main thread, [`Error::Unsupported`] on platforms without a backend yet, or
+/// [`Error::Os`] if the OS refuses to create the window.
 ///
 /// # Panics
 /// A panic in the handler closes the window and is resumed from this function, so it reaches the
@@ -111,7 +119,7 @@ pub struct Context {
 
 impl Context {
     #[cfg_attr(
-        not(any(windows, target_os = "linux")),
+        not(any(windows, target_os = "linux", target_os = "macos")),
         allow(dead_code, reason = "no backend constructs a Context")
     )]
     pub(crate) fn new(imp: imp::Context) -> Self {
@@ -522,6 +530,8 @@ pub enum Error {
     Unsupported,
     /// This thread already runs a window.
     AlreadyRunning,
+    /// The system only allows windows on the process's main thread (macOS).
+    NotMainThread,
     /// An OS call failed.
     Os {
         /// The failing function.
@@ -536,6 +546,7 @@ impl fmt::Display for Error {
         match self {
             Error::Unsupported => f.write_str("no window backend for this platform yet"),
             Error::AlreadyRunning => f.write_str("this thread already runs a window"),
+            Error::NotMainThread => f.write_str("windows need the process's main thread"),
             Error::Os { call, code } => write!(f, "{call} failed with OS error {code}"),
         }
     }
