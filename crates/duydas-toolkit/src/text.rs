@@ -1,4 +1,4 @@
-//! Fonts, shaped-text caches and glyph drawing.
+//! Shaped-text caches and glyph drawing.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -6,11 +6,12 @@ use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use duydas_render::{Color, Mask, Scene};
-use duydas_text::font::{Font, FontError};
+use duydas_text::font::Font;
 use duydas_text::glyph_cache::GlyphCache;
 use duydas_text::layout::{Align, Layout, LineHeight, ShapedText, TextOptions};
 use duydas_text::shaping::Language;
 
+use crate::fonts::Fonts;
 use crate::geometry::Size;
 
 /// How heavy text is.
@@ -22,111 +23,6 @@ pub enum Weight {
     /// Headings and emphasis.
     Semibold,
 }
-
-/// The fonts text is shaped with: for each weight, a list tried in order for each character
-/// (font fallback).
-#[derive(Clone)]
-pub struct Fonts {
-    regular: Arc<[Font]>,
-    semibold: Arc<[Font]>,
-}
-
-impl Fonts {
-    /// Fonts from two fallback lists. An empty semibold list uses the regular one.
-    pub fn new(regular: Vec<Font>, semibold: Vec<Font>) -> Self {
-        let regular: Arc<[Font]> = regular.into();
-        let semibold = if semibold.is_empty() {
-            Arc::clone(&regular)
-        } else {
-            semibold.into()
-        };
-        Self { regular, semibold }
-    }
-
-    /// The fonts of a weight.
-    pub fn get(&self, weight: Weight) -> &[Font] {
-        match weight {
-            Weight::Regular => &self.regular,
-            Weight::Semibold => &self.semibold,
-        }
-    }
-
-    /// The system's UI fonts: Segoe UI (Semibold for headings), then Yu Gothic for Japanese and
-    /// Segoe UI Symbol, from the Windows font folder. Until the app bundles its fonts, other
-    /// systems have none.
-    ///
-    /// # Errors
-    /// When Segoe UI cannot be read or parsed, or on systems other than Windows.
-    pub fn system() -> Result<Self, FontsError> {
-        let Some(windows) = std::env::var_os("WINDIR") else {
-            return Err(FontsError::Unsupported);
-        };
-        let dir = std::path::Path::new(&windows).join("Fonts");
-        let load = |name: &str, index: u32| -> Result<Font, FontsError> {
-            let path = dir.join(name);
-            let data: Arc<[u8]> = std::fs::read(&path)
-                .map_err(|error| FontsError::Io(path.display().to_string(), error))?
-                .into();
-            Font::from_data(data, index).map_err(|error| FontsError::Parse(name.to_owned(), error))
-        };
-        let regular = load("segoeui.ttf", 0)?;
-        // The fallbacks are optional: a missing one costs coverage, not the app. Both weights
-        // share them, so each is read once (Yu Gothic is about 14 MB).
-        let fallbacks: Vec<Font> = [("YuGothM.ttc", 0), ("seguisym.ttf", 0)]
-            .into_iter()
-            .filter_map(|(name, index)| load(name, index).ok())
-            .collect();
-        let semibold = load("seguisb.ttf", 0).unwrap_or_else(|_| regular.clone());
-        let list = |first: Font| {
-            let mut list = vec![first];
-            list.extend(fallbacks.iter().cloned());
-            list
-        };
-        Ok(Self::new(list(regular), list(semibold)))
-    }
-}
-
-impl fmt::Debug for Fonts {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let names = |fonts: &[Font]| -> Vec<String> {
-            fonts
-                .iter()
-                .map(|font| {
-                    font.full_name()
-                        .unwrap_or_else(|| format!("font {:x}", font.id()))
-                })
-                .collect()
-        };
-        f.debug_struct("Fonts")
-            .field("regular", &names(&self.regular))
-            .field("semibold", &names(&self.semibold))
-            .finish()
-    }
-}
-
-/// Why fonts could not be loaded.
-#[derive(Debug)]
-#[non_exhaustive]
-pub enum FontsError {
-    /// The system has no font backend yet.
-    Unsupported,
-    /// A font file could not be read.
-    Io(String, std::io::Error),
-    /// A font file could not be parsed.
-    Parse(String, FontError),
-}
-
-impl fmt::Display for FontsError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Unsupported => f.write_str("no system fonts on this platform yet"),
-            Self::Io(path, error) => write!(f, "cannot read {path}: {error}"),
-            Self::Parse(name, error) => write!(f, "cannot parse {name}: {error:?}"),
-        }
-    }
-}
-
-impl std::error::Error for FontsError {}
 
 /// How text looks, in logical pixels.
 #[derive(Debug, Clone, Copy, PartialEq)]

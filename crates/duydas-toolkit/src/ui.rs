@@ -9,12 +9,13 @@ use duydas_text::shaping::Language;
 
 use crate::app::{App, AppCx, Sender};
 use crate::event::Event;
+use crate::fonts::Fonts;
 use crate::geometry::{Point, Size, snap, snap_rect};
 use crate::id::Id;
 use crate::keymap::Keymap;
 use crate::layout::{Interest, Limits, Node};
 use crate::store::Store;
-use crate::text::{Fonts, TextStats, TextSystem};
+use crate::text::{TextStats, TextSystem};
 use crate::widget::{
     DrawCx, Element, EventCx, Interaction, LayoutCx, OverlayCx, Requester, add_translation,
 };

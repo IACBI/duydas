@@ -12,6 +12,7 @@ use crate::widgets::{
 use crate::*;
 
 mod editing;
+mod fonts;
 mod list;
 mod popup;
 

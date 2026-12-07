@@ -34,7 +34,7 @@ Each ADR records one decision: context, decision, consequences. Copy [`template.
 | [0028](0028-bidi-and-right-to-left-shaping.md) | In-house bidirectional text and right-to-left shaping | Accepted; font fallback by direction added by 0029 |
 | [0029](0029-paragraph-layout.md) | In-house paragraph layout: line breaking, reordering, caret and selection | Accepted |
 | [0030](0030-glyph-cache.md) | In-house glyph cache | Accepted |
-| [0031](0031-ui-core.md) | In-house UI toolkit core: widgets, layout, events and the update loop | Accepted; text editing added by 0032, pop-ups by 0033, the virtual list by 0034 |
+| [0031](0031-ui-core.md) | In-house UI toolkit core: widgets, layout, events and the update loop | Accepted; text editing added by 0032, pop-ups by 0033, the virtual list by 0034, fonts on Linux and macOS by 0039 |
 | [0032](0032-text-editing.md) | Text editing: app-owned content, editor widgets, input methods and the clipboard | Accepted; macOS keys added 2026-12-08 |
 | [0033](0033-pop-ups-and-pick-list.md) | Pop-ups and the pick list | Accepted |
 | [0034](0034-virtual-list.md) | The virtual list | Accepted |
@@ -42,3 +42,4 @@ Each ADR records one decision: context, decision, consequences. Copy [`template.
 | [0036](0036-wayland-backend.md) | Wayland window backend | Accepted |
 | [0037](0037-cocoa-backend.md) | Cocoa window backend | Accepted |
 | [0038](0038-variable-fonts.md) | Variable fonts | Accepted |
+| [0039](0039-system-fonts.md) | System fonts | Accepted |

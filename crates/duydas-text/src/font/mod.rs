@@ -117,12 +117,58 @@ pub struct FontStyle {
     pub monospace: bool,
 }
 
+/// The bytes of a font file: shared, or there for as long as the program runs, as a mapped file
+/// that is never unmapped.
+#[derive(Clone)]
+pub struct FontData(Bytes);
+
+#[derive(Clone)]
+enum Bytes {
+    Shared(Arc<[u8]>),
+    Static(&'static [u8]),
+}
+
+impl std::ops::Deref for FontData {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        match &self.0 {
+            Bytes::Shared(data) => data,
+            Bytes::Static(data) => data,
+        }
+    }
+}
+
+impl fmt::Debug for FontData {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "FontData({} bytes)", self.len())
+    }
+}
+
+impl From<Arc<[u8]>> for FontData {
+    fn from(data: Arc<[u8]>) -> Self {
+        Self(Bytes::Shared(data))
+    }
+}
+
+impl From<Vec<u8>> for FontData {
+    fn from(data: Vec<u8>) -> Self {
+        Self(Bytes::Shared(data.into()))
+    }
+}
+
+impl From<&'static [u8]> for FontData {
+    fn from(data: &'static [u8]) -> Self {
+        Self(Bytes::Static(data))
+    }
+}
+
 /// An OpenType face, parsed once and cheap to clone.
 ///
 /// Font data is shared; table contents are read on demand.
 #[derive(Clone)]
 pub struct Font {
-    data: Arc<[u8]>,
+    data: FontData,
     id: u64,
     num_glyphs: u16,
     metrics: FontMetrics,
@@ -271,8 +317,8 @@ impl Font {
     /// Supports TrueType, CFF and CFF2 outlines. Bitmap-only fonts fail with
     /// [`FontError::Unsupported`]. A variable font gives its default instance; see
     /// [`Font::with_variations`] for the others.
-    pub fn from_data(data: impl Into<Arc<[u8]>>, index: u32) -> Result<Self, FontError> {
-        let data: Arc<[u8]> = data.into();
+    pub fn from_data(data: impl Into<FontData>, index: u32) -> Result<Self, FontError> {
+        let data: FontData = data.into();
         let offset = match u32_at(&data, 0).ok_or(FontError::UnknownFormat)? {
             TTCF => {
                 let count = u32_at(&data, 8).ok_or(FontError::Malformed("collection header"))?;

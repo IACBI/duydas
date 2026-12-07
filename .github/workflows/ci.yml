@@ -64,14 +64,15 @@ jobs:
       - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: cargo-nextest
-      - name: Install an X server and Wayland compositors for the window backends' tests
+      - name: Install an X server, Wayland compositors and Japanese fonts for the tests
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends xvfb libxtst6 ibus x11-utils sway weston
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends xvfb libxtst6 ibus x11-utils sway weston fonts-noto-cjk
       # -noreset: Xvfb would otherwise reset, refusing connections, each time a test process
       # (its last client) exits.
       - if: runner.os == 'Linux'
         run: xvfb-run -a -s "-screen 0 1280x1024x24 -noreset" cargo nextest run --workspace --locked
         env:
+          DUYDAS_REQUIRE_FONTS: "1"
           DUYDAS_REQUIRE_X11: "1"
       # The X11 tests again with IBus as the input method server (XIM), as on GNOME desktops,
       # once it has registered with the X server.

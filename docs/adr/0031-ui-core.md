@@ -80,7 +80,7 @@ Step 5 lands in several pull requests. This ADR covers the first: the core and t
   - The window opens hidden and is shown after its first frame, so it never flashes an empty background.
   - `UserInterface` runs the same logic without a window: it takes window events and draws into a scene. Tests and benchmarks drive it directly.
 
-- **Fonts.** `Fonts` holds a list per weight (regular, semibold) for shaping and fallback. Until the app bundles its fonts (Phase 1), `Fonts::system()` loads Segoe UI, Segoe UI Semibold, Yu Gothic and Segoe UI Symbol from the Windows font folder, reading the fallbacks once for both weights. Other systems get an error until their window backends land.
+- **Fonts.** `Fonts` holds a list per weight (regular, semibold) for shaping and fallback. Until the app bundles its fonts (Phase 1), `Fonts::system()` loads Segoe UI, Segoe UI Semibold, Yu Gothic and Segoe UI Symbol from the Windows font folder, reading the fallbacks once for both weights. ADR 0039 adds Linux and macOS.
 
 - **Widgets in this step:**
   - `text`;
