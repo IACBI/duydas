@@ -465,6 +465,54 @@ fn hidden_animations_let_other_messages_through() {
     assert!(animation.redraws > 1, "redraws: {}", animation.redraws);
 }
 
+/// Wakes itself over and over, and wants frames.
+#[derive(Debug, Default)]
+struct SelfWaking {
+    show: bool,
+    wakes: u32,
+    frames: u32,
+}
+
+impl Handler for SelfWaking {
+    fn event(&mut self, cx: &mut Context, event: Event) {
+        match event {
+            Event::Resized { .. } if self.wakes == 0 => {
+                if self.show {
+                    cx.set_visible(true);
+                }
+                cx.proxy().wake();
+            }
+            Event::Wake => {
+                self.wakes += 1;
+                assert!(self.wakes < 1000, "wakes hold frames back");
+                cx.request_redraw();
+                cx.proxy().wake();
+            }
+            Event::RedrawRequested { .. } if self.wakes > 0 => {
+                self.frames += 1;
+                if self.frames == 5 {
+                    cx.exit();
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// A stream of wakes does not hold frames back, in a hidden or a visible window.
+#[test]
+fn wakes_do_not_hold_frames_back() {
+    for show in [false, true] {
+        let waking = SelfWaking {
+            show,
+            ..SelfWaking::default()
+        };
+        let waking = window::run(WindowOptions::default(), waking).expect("run");
+        assert_eq!(waking.frames, 5);
+        assert!(waking.wakes <= 20, "{} wakes for 5 frames", waking.wakes);
+    }
+}
+
 #[derive(Debug, Default)]
 struct ForeignQuit {
     quit_sent: bool,

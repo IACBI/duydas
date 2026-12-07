@@ -96,6 +96,9 @@ struct State {
     buttons: Cell<u8>,
     /// A hidden window asked for a redraw; the loop delivers it once nothing else is waiting.
     redraw_deferred: Cell<bool>,
+    /// Wakes since the last frame. Windows puts posted messages before paints: without a limit,
+    /// a stream of wakes would hold frames back for good.
+    wakes: Cell<u32>,
     reveal_pending: Cell<bool>,
     wake: RefCell<Option<Arc<WakeTarget>>>,
 }
@@ -126,6 +129,7 @@ impl State {
             pointer: Cell::new((0, 0)),
             buttons: Cell::new(0),
             redraw_deferred: Cell::new(false),
+            wakes: Cell::new(0),
             reveal_pending: Cell::new(false),
             wake: RefCell::new(None),
         }
@@ -152,6 +156,7 @@ impl State {
         self.pointer.set((0, 0));
         self.buttons.set(0);
         self.redraw_deferred.set(false);
+        self.wakes.set(0);
         self.reveal_pending.set(false);
         *self.wake.borrow_mut() = None;
     }
@@ -383,6 +388,7 @@ fn run_erased(
 
     let mut msg = ffi::Msg::default();
     let outcome = loop {
+        let frame_first = state.wakes.get() > 1;
         if state.redraw_deferred.get() && is_visible(hwnd) {
             // Shown since the request. Hand it to the paint path, as if made now: peeking below
             // would retrieve, and so consume, a pending internal paint.
@@ -393,16 +399,19 @@ fn run_erased(
         if state.redraw_deferred.get() {
             // SAFETY: msg is a live, writable MSG; PM_NOREMOVE only looks.
             let waiting = unsafe { ffi::PeekMessageW(&raw mut msg, 0, 0, 0, ffi::PM_NOREMOVE) };
-            if waiting != 0 && msg.message == ffi::WM_PAINT && msg.hwnd == hwnd {
+            let painting = waiting != 0 && msg.message == ffi::WM_PAINT && msg.hwnd == hwnd;
+            let quitting = waiting != 0 && msg.message == ffi::WM_QUIT;
+            if painting {
                 // A handler run by a message sent during the peek showed the window and asked
                 // for a frame, and the peek consumed that internal paint: ask again.
                 // SAFETY: hwnd is live; null rect and region with this flag invalidate nothing.
                 unsafe { ffi::RedrawWindow(hwnd, ptr::null(), 0, ffi::RDW_INTERNALPAINT) };
             }
-            if waiting == 0 {
+            if waiting == 0 || (frame_first && !painting && !quitting) {
                 // Nothing else is waiting (input, wakes, a quit): an animating hidden window
-                // never starves them.
+                // never starves them. A second wake does not go first.
                 state.redraw_deferred.set(false);
+                state.wakes.set(0);
                 // Nothing of a hidden window is on screen: the whole frame is new to the system.
                 let (width, height) = state.size.get();
                 state.push(Event::RedrawRequested {
@@ -414,6 +423,28 @@ fn run_erased(
                     }),
                 });
                 state.pump();
+                continue;
+            }
+        }
+        if frame_first {
+            state.wakes.set(0);
+            // SAFETY: msg is a live, writable MSG; takes a waiting paint from the queue.
+            let paint = unsafe {
+                ffi::PeekMessageW(
+                    &raw mut msg,
+                    hwnd,
+                    ffi::WM_PAINT,
+                    ffi::WM_PAINT,
+                    ffi::PM_REMOVE,
+                )
+            };
+            if paint != 0 {
+                // A quit comes through every filter.
+                if msg.message == ffi::WM_QUIT {
+                    break Ok(());
+                }
+                // SAFETY: msg was filled in by PeekMessageW; dispatches to our window procedure.
+                unsafe { ffi::DispatchMessageW(&raw const msg) };
                 continue;
             }
         }
@@ -643,6 +674,7 @@ fn handle(state: &State, hwnd: Handle, msg: u32, wparam: usize, lparam: isize) -
             Some(0)
         }
         ffi::WM_PAINT => {
+            state.wakes.set(0);
             let mut paint = ffi::PaintStruct::default();
             // SAFETY: paint is a live, writable PAINTSTRUCT; validating the update region here
             // keeps Windows from sending WM_PAINT again.
@@ -909,6 +941,7 @@ fn handle(state: &State, hwnd: Handle, msg: u32, wparam: usize, lparam: isize) -
             if let Some(wake) = state.wake.borrow().as_ref() {
                 wake.lock().pending = false;
             }
+            state.wakes.set(state.wakes.get().saturating_add(1));
             state.push(Event::Wake);
             Some(0)
         }
