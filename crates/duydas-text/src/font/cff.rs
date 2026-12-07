@@ -1,10 +1,14 @@
-//! CFF outlines (the `CFF ` table): Type 2 charstrings, in plain and CID-keyed fonts.
+//! CFF outlines: Type 2 charstrings, in the plain and CID-keyed fonts of the `CFF ` table and
+//! the variable fonts of `CFF2`.
 
 use super::FontError;
 use super::outline::{OutlineSink, Transform, Transformed};
 use super::reader::{Reader, Span, u8_at, u16_at};
+use super::variations::Store;
 
 const MAX_STACK: usize = 48;
+/// CFF2's stack, with room for the deltas of blended operands.
+const MAX_STACK_2: usize = 513;
 const MAX_SUBR_DEPTH: u8 = 10;
 /// Operators one glyph may execute, so nested subroutines cannot make a lookup arbitrarily
 /// expensive.
@@ -16,6 +20,22 @@ const MAX_FONT_DICTS: u32 = 256;
 const MAX_PRIVATE_BYTES: usize = 1 << 20;
 
 const MALFORMED: FontError = FontError::Malformed("CFF");
+
+/// Which table the font has: `CFF ` or `CFF2`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Version {
+    One,
+    Two,
+}
+
+impl Version {
+    fn max_stack(self) -> usize {
+        match self {
+            Self::One => MAX_STACK,
+            Self::Two => MAX_STACK_2,
+        }
+    }
+}
 
 /// A CFF INDEX: a count, an offset array and the data the offsets point into. Positions are
 /// relative to the start of the CFF table.
@@ -31,12 +51,16 @@ struct Index {
 }
 
 impl Index {
-    fn parse(cff: &[u8], pos: usize) -> Result<Self, FontError> {
+    fn parse(cff: &[u8], pos: usize, version: Version) -> Result<Self, FontError> {
         let mut r = Reader::at(cff, pos).ok_or(MALFORMED)?;
-        let count = u32::from(r.u16().ok_or(MALFORMED)?);
+        let (count, width) = match version {
+            Version::One => (r.u16().map(u32::from), 2),
+            Version::Two => (r.u32(), 4),
+        };
+        let count = count.ok_or(MALFORMED)?;
         if count == 0 {
             return Ok(Self {
-                end: pos + 2,
+                end: pos + width,
                 ..Self::default()
             });
         }
@@ -44,8 +68,11 @@ impl Index {
         if !(1..=4).contains(&off_size) {
             return Err(MALFORMED);
         }
-        let offsets = pos.checked_add(3).ok_or(MALFORMED)?;
-        let array = (count as usize + 1) * usize::from(off_size);
+        let offsets = pos.checked_add(width + 1).ok_or(MALFORMED)?;
+        let array = (count as usize)
+            .checked_add(1)
+            .and_then(|n| n.checked_mul(usize::from(off_size)))
+            .ok_or(MALFORMED)?;
         let base = offsets.checked_add(array - 1).ok_or(MALFORMED)?;
         let mut index = Self {
             count,
@@ -89,11 +116,15 @@ impl Index {
 }
 
 /// Calls `op` with each DICT operator and its operands. Two-byte operators are `1200 + b1`.
+/// CFF2's `blend` is an operator like any other here, so a value made by it goes missing: those
+/// this module needs are never blended.
 fn parse_dict(
     bytes: &[u8],
+    version: Version,
     mut op: impl FnMut(u16, &[f64]) -> Result<(), FontError>,
 ) -> Result<(), FontError> {
-    let mut stack = [0f64; MAX_STACK];
+    let mut stack = [0f64; MAX_STACK_2];
+    let stack = &mut stack[..version.max_stack()];
     let mut len = 0;
     let mut r = Reader::new(bytes);
     while r.remaining() > 0 {
@@ -106,6 +137,11 @@ fn parse_dict(
                 continue;
             }
             0..=21 => {
+                op(u16::from(b0), &stack[..len])?;
+                len = 0;
+                continue;
+            }
+            22..=24 if version == Version::Two => {
                 op(u16::from(b0), &stack[..len])?;
                 len = 0;
                 continue;
@@ -160,49 +196,129 @@ fn to_usize(value: Option<&f64>) -> Result<usize, FontError> {
     }
 }
 
-/// The local subroutines named by a Private DICT, or an empty INDEX. `budget` is the number of
-/// Private DICT bytes the font may still parse.
-fn private_subrs(
+/// What charstrings take from a Private DICT.
+#[derive(Clone, Copy, Debug, Default)]
+struct Private {
+    /// The local subroutines, or an empty INDEX.
+    subrs: Index,
+    /// The variation store's data that CFF2 charstrings blend with unless they say otherwise.
+    blend: u16,
+}
+
+/// Reads a Private DICT. `budget` is the number of Private DICT bytes the font may still parse.
+fn private_dict(
     cff: &[u8],
-    size: usize,
-    offset: usize,
+    (size, offset): (usize, usize),
+    version: Version,
     budget: &mut usize,
-) -> Result<Index, FontError> {
+) -> Result<Private, FontError> {
     *budget = budget.checked_sub(size).ok_or(FontError::TooLarge)?;
     let end = offset.checked_add(size).ok_or(MALFORMED)?;
     let dict = cff.get(offset..end).ok_or(MALFORMED)?;
     let mut subrs = None;
-    parse_dict(dict, |op, args| {
-        if op == 19 {
-            subrs = Some(to_usize(args.first())?);
+    let mut blend = 0;
+    parse_dict(dict, version, |op, args| {
+        match op {
+            19 => subrs = Some(to_usize(args.first())?),
+            22 if version == Version::Two => {
+                blend = u16::try_from(to_usize(args.first())?).map_err(|_| MALFORMED)?;
+            }
+            _ => {}
         }
         Ok(())
     })?;
-    match subrs {
-        Some(relative) => Index::parse(cff, offset.checked_add(relative).ok_or(MALFORMED)?),
-        None => Ok(Index::default()),
-    }
+    let subrs = match subrs {
+        Some(relative) => {
+            let at = offset.checked_add(relative).ok_or(MALFORMED)?;
+            Index::parse(cff, at, version)?
+        }
+        None => Index::default(),
+    };
+    Ok(Private { subrs, blend })
 }
 
 #[derive(Clone, Debug)]
 pub(crate) struct Cff {
     table: Span,
+    version: Version,
     charstrings: Index,
     global_subrs: Index,
-    kind: Kind,
+    /// Which of `fonts` each glyph is in, if there may be several.
+    select: Option<FdSelect>,
+    /// The font DICTs, or one entry for a plain font.
+    fonts: Vec<FontDict>,
+    /// Where CFF2's variation store is, if there is one.
+    store: Option<usize>,
 }
 
-#[derive(Clone, Debug)]
-enum Kind {
-    Plain {
-        subrs: Index,
-        matrix: Option<Transform>,
-    },
-    Cid {
-        select: FdSelect,
-        /// Each font DICT's local subroutines and transform to font units.
-        fonts: Vec<(Index, Option<Transform>)>,
-    },
+#[derive(Clone, Copy, Debug)]
+struct FontDict {
+    private: Private,
+    /// From charstring units to font units; none for the identity.
+    matrix: Option<Transform>,
+}
+
+/// The font DICTs at `pos`. The top DICT's matrix applies around theirs; see [`to_font_units`]
+/// for `top_units`.
+fn font_dicts(
+    cff: &[u8],
+    pos: usize,
+    version: Version,
+    top_matrix: Option<[f64; 6]>,
+    top_units: f64,
+) -> Result<Vec<FontDict>, FontError> {
+    let fonts = Index::parse(cff, pos, version)?;
+    if fonts.count == 0 || fonts.count > MAX_FONT_DICTS {
+        return Err(MALFORMED);
+    }
+    let mut budget = MAX_PRIVATE_BYTES;
+    // Font DICTs often share a Private DICT; parse each one once.
+    let mut parsed: Vec<((usize, usize), Private)> = Vec::new();
+    let mut list = Vec::new();
+    for i in 0..fonts.count {
+        let mut private = None;
+        let mut matrix = None;
+        parse_dict(fonts.get(cff, i).ok_or(MALFORMED)?, version, |op, args| {
+            match op {
+                18 => private = Some((to_usize(args.first())?, to_usize(args.get(1))?)),
+                1207 => matrix = Some(font_matrix(args)?),
+                _ => {}
+            }
+            Ok(())
+        })?;
+        let private = match private {
+            Some(key) => match parsed.iter().find(|(k, _)| *k == key) {
+                Some(&(_, private)) => private,
+                None => {
+                    let private = private_dict(cff, key, version, &mut budget)?;
+                    parsed.push((key, private));
+                    private
+                }
+            },
+            None => Private::default(),
+        };
+        // A font DICT's matrix applies within the top DICT's, which defaults to the
+        // identity here; without its own, the font DICT uses the top DICT's.
+        let matrix = match (matrix, top_matrix) {
+            (Some(m), Some(top)) => to_font_units(concat(top, m), top_units),
+            (Some(m), None) => to_font_units(m, top_units),
+            (None, Some(top)) => to_font_units(top, top_units),
+            (None, None) => None,
+        };
+        list.push(FontDict { private, matrix });
+    }
+    Ok(list)
+}
+
+/// The top DICT's matrix and the units per em it gives charstrings.
+fn top_units(
+    matrix: Option<[f64; 6]>,
+    units_per_em: u16,
+) -> Result<(Option<[f64; 6]>, f64), FontError> {
+    match matrix {
+        Some(m) => Ok((Some(m), 1.0 / vertical_scale(&m).ok_or(MALFORMED)?)),
+        None => Ok((None, f64::from(units_per_em))),
+    }
 }
 
 /// A DICT's FontMatrix, which maps charstring units to ems.
@@ -324,10 +440,11 @@ impl Cff {
             return Err(FontError::Unsupported("CFF version"));
         }
         let header = usize::from(u8_at(cff, 2).ok_or(MALFORMED)?);
-        let names = Index::parse(cff, header)?;
-        let top = Index::parse(cff, names.end)?;
-        let strings = Index::parse(cff, top.end)?;
-        let global_subrs = Index::parse(cff, strings.end)?;
+        let version = Version::One;
+        let names = Index::parse(cff, header, version)?;
+        let top = Index::parse(cff, names.end, version)?;
+        let strings = Index::parse(cff, top.end, version)?;
+        let global_subrs = Index::parse(cff, strings.end, version)?;
 
         let mut charstrings = None;
         let mut private = None;
@@ -335,7 +452,7 @@ impl Cff {
         let mut fd_array = None;
         let mut fd_select = None;
         let mut top_matrix = None;
-        parse_dict(top.get(cff, 0).ok_or(MALFORMED)?, |op, args| {
+        parse_dict(top.get(cff, 0).ok_or(MALFORMED)?, version, |op, args| {
             match op {
                 1207 => top_matrix = Some(font_matrix(args)?),
                 17 => charstrings = Some(to_usize(args.first())?),
@@ -350,79 +467,83 @@ impl Cff {
             }
             Ok(())
         })?;
-        let top_matrix = match top_matrix {
-            Some(m) => Some((m, vertical_scale(&m).ok_or(MALFORMED)?)),
-            None => None,
-        };
-        let top_units = top_matrix.map_or(f64::from(units_per_em), |(_, s)| 1.0 / s);
-        let top_matrix = top_matrix.map(|(m, _)| m);
-        let charstrings = Index::parse(cff, charstrings.ok_or(MALFORMED)?)?;
+        let (top_matrix, top_units) = top_units(top_matrix, units_per_em)?;
+        let charstrings = Index::parse(cff, charstrings.ok_or(MALFORMED)?, version)?;
         if charstrings.count == 0 {
             return Err(MALFORMED);
         }
-        let kind = if cid {
-            let fonts = Index::parse(cff, fd_array.ok_or(MALFORMED)?)?;
-            if fonts.count == 0 || fonts.count > MAX_FONT_DICTS {
-                return Err(MALFORMED);
-            }
-            let mut budget = MAX_PRIVATE_BYTES;
-            // Font DICTs often share a Private DICT; parse each one once.
-            let mut parsed: Vec<((usize, usize), Index)> = Vec::new();
-            let mut list = Vec::new();
-            for i in 0..fonts.count {
-                let mut private = None;
-                let mut matrix = None;
-                parse_dict(fonts.get(cff, i).ok_or(MALFORMED)?, |op, args| {
-                    match op {
-                        18 => private = Some((to_usize(args.first())?, to_usize(args.get(1))?)),
-                        1207 => matrix = Some(font_matrix(args)?),
-                        _ => {}
-                    }
-                    Ok(())
-                })?;
-                let subrs = match private {
-                    Some(key) => match parsed.iter().find(|(k, _)| *k == key) {
-                        Some(&(_, subrs)) => subrs,
-                        None => {
-                            let subrs = private_subrs(cff, key.0, key.1, &mut budget)?;
-                            parsed.push((key, subrs));
-                            subrs
-                        }
-                    },
-                    None => Index::default(),
-                };
-                // A font DICT's matrix applies within the top DICT's, which defaults to the
-                // identity here; without its own, the font DICT uses the top DICT's.
-                let transform = match (matrix, top_matrix) {
-                    (Some(m), Some(top)) => to_font_units(concat(top, m), top_units),
-                    (Some(m), None) => to_font_units(m, top_units),
-                    (None, Some(top)) => to_font_units(top, top_units),
-                    (None, None) => None,
-                };
-                list.push((subrs, transform));
-            }
+        let (select, fonts) = if cid {
+            let at = fd_array.ok_or(MALFORMED)?;
+            let fonts = font_dicts(cff, at, version, top_matrix, top_units)?;
             let select = FdSelect::parse(cff, fd_select.ok_or(MALFORMED)?, charstrings.count)?;
-            Kind::Cid {
-                select,
-                fonts: list,
-            }
+            (Some(select), fonts)
         } else {
-            let subrs = match private {
-                Some((size, offset)) => {
-                    private_subrs(cff, size, offset, &mut MAX_PRIVATE_BYTES.clone())?
-                }
-                None => Index::default(),
+            let private = match private {
+                Some(key) => private_dict(cff, key, version, &mut MAX_PRIVATE_BYTES.clone())?,
+                None => Private::default(),
             };
-            Kind::Plain {
-                subrs,
-                matrix: top_matrix.and_then(|m| to_font_units(m, top_units)),
-            }
+            let matrix = top_matrix.and_then(|m| to_font_units(m, top_units));
+            (None, vec![FontDict { private, matrix }])
         };
         Ok(Self {
             table,
+            version,
             charstrings,
             global_subrs,
-            kind,
+            select,
+            fonts,
+            store: None,
+        })
+    }
+
+    /// Parses a `CFF2` table.
+    pub(crate) fn parse2(data: &[u8], table: Span, units_per_em: u16) -> Result<Self, FontError> {
+        let cff = table.of(data);
+        if u8_at(cff, 0).ok_or(MALFORMED)? != 2 {
+            return Err(FontError::Unsupported("CFF version"));
+        }
+        let version = Version::Two;
+        let header = usize::from(u8_at(cff, 2).ok_or(MALFORMED)?);
+        let end = header + usize::from(u16_at(cff, 3).ok_or(MALFORMED)?);
+        let top = cff.get(header..end).ok_or(MALFORMED)?;
+        let global_subrs = Index::parse(cff, end, version)?;
+
+        let mut charstrings = None;
+        let mut fd_array = None;
+        let mut fd_select = None;
+        let mut store = None;
+        let mut top_matrix = None;
+        parse_dict(top, version, |op, args| {
+            match op {
+                1207 => top_matrix = Some(font_matrix(args)?),
+                17 => charstrings = Some(to_usize(args.first())?),
+                // After the store's length.
+                24 => store = to_usize(args.first())?.checked_add(2),
+                1236 => fd_array = Some(to_usize(args.first())?),
+                1237 => fd_select = Some(to_usize(args.first())?),
+                _ => {}
+            }
+            Ok(())
+        })?;
+        let (top_matrix, top_units) = top_units(top_matrix, units_per_em)?;
+        let charstrings = Index::parse(cff, charstrings.ok_or(MALFORMED)?, version)?;
+        if charstrings.count == 0 {
+            return Err(MALFORMED);
+        }
+        let at = fd_array.ok_or(MALFORMED)?;
+        let fonts = font_dicts(cff, at, version, top_matrix, top_units)?;
+        let select = match fd_select {
+            Some(at) => Some(FdSelect::parse(cff, at, charstrings.count)?),
+            None => None,
+        };
+        Ok(Self {
+            table,
+            version,
+            charstrings,
+            global_subrs,
+            select,
+            fonts,
+            store,
         })
     }
 
@@ -435,6 +556,7 @@ impl Cff {
         &self,
         data: &[u8],
         glyph: u16,
+        coords: &[i16],
         sink: &mut dyn OutlineSink,
     ) -> Result<(), FontError> {
         let cff = self.table.of(data);
@@ -445,13 +567,11 @@ impl Cff {
             .charstrings
             .get(cff, u32::from(glyph))
             .ok_or(MALFORMED)?;
-        let (local, matrix) = match &self.kind {
-            Kind::Plain { subrs, matrix } => (*subrs, *matrix),
-            Kind::Cid { select, fonts } => {
-                let fd = select.get(cff, glyph).ok_or(MALFORMED)?;
-                *fonts.get(fd).ok_or(MALFORMED)?
-            }
+        let fd = match &self.select {
+            Some(select) => select.get(cff, glyph).ok_or(MALFORMED)?,
+            None => 0,
         };
+        let FontDict { private, matrix } = *self.fonts.get(fd).ok_or(MALFORMED)?;
         let mut transformed;
         let sink: &mut dyn OutlineSink = match matrix {
             Some(transform) => {
@@ -463,14 +583,22 @@ impl Cff {
         let mut machine = Machine {
             cff,
             global: self.global_subrs,
-            local,
-            stack: [0.0; MAX_STACK],
+            local: private.subrs,
+            version: self.version,
+            store: Store {
+                table: self.store.and_then(|at| cff.get(at..)).unwrap_or(&[]),
+                coords,
+            },
+            blend: private.blend,
+            scalars: None,
+            stack: [0.0; MAX_STACK_2],
             len: 0,
             x: 0.0,
             y: 0.0,
             open: false,
             stems: 0,
-            width_parsed: false,
+            // CFF2's charstrings have no widths.
+            width_parsed: self.version == Version::Two,
             operators: 0,
             sink,
         };
@@ -498,9 +626,15 @@ struct Machine<'a, 's> {
     cff: &'a [u8],
     global: Index,
     local: Index,
+    version: Version,
+    store: Store<'a>,
+    /// The store's data that `blend` uses, and how much of each of its deltas applies, once
+    /// needed.
+    blend: u16,
+    scalars: Option<Vec<f32>>,
     /// Operands and the current point are `f64`: charstring numbers are 16.16 fixed point,
     /// which `f32` cannot hold exactly, and sums of small steps must not stall.
-    stack: [f64; MAX_STACK],
+    stack: [f64; MAX_STACK_2],
     len: usize,
     x: f64,
     y: f64,
@@ -668,6 +802,8 @@ impl Machine<'_, '_> {
                         return Ok(true);
                     }
                 }
+                // CFF2 has neither return nor endchar.
+                11 | 14 if self.version == Version::Two => return Err(MALFORMED),
                 // FreeType rejects a return outside a subroutine.
                 11 if depth == 0 => return Err(MALFORMED),
                 11 => return Ok(false),
@@ -675,6 +811,13 @@ impl Machine<'_, '_> {
                     self.end_char()?;
                     return Ok(true);
                 }
+                // vsindex
+                15 if self.version == Version::Two => {
+                    let index = self.pop()?;
+                    self.blend = u16::try_from(to_usize(Some(&index))?).map_err(|_| MALFORMED)?;
+                    self.scalars = None;
+                }
+                16 if self.version == Version::Two => self.blend()?,
                 12 => {
                     let b1 = r.u8().ok_or(MALFORMED)?;
                     self.flex(b1)?;
@@ -695,6 +838,33 @@ impl Machine<'_, '_> {
             }
         }
         Ok(false)
+    }
+
+    /// Adds their deltas to the operands of CFF2's `blend`: n operands, then the deltas of each,
+    /// then n.
+    fn blend(&mut self) -> Result<(), FontError> {
+        let n = to_usize(Some(&self.pop()?))?;
+        let scalars = match self.scalars.take() {
+            Some(scalars) => scalars,
+            None => self.store.scalars(self.blend).ok_or(MALFORMED)?,
+        };
+        let k = scalars.len();
+        let base = n
+            .checked_mul(k + 1)
+            .and_then(|total| self.len.checked_sub(total))
+            .ok_or(MALFORMED)?;
+        for i in 0..n {
+            let deltas = &self.stack[base + n + i * k..][..k];
+            let delta: f64 = deltas
+                .iter()
+                .zip(&scalars)
+                .map(|(d, &s)| d * f64::from(s))
+                .sum();
+            self.stack[base + i] += delta;
+        }
+        self.len = base + n;
+        self.scalars = Some(scalars);
+        Ok(())
     }
 
     /// The four flex operators. Hints and the flex depth are ignored: they only matter to a
@@ -737,7 +907,7 @@ impl Machine<'_, '_> {
     /// Ends the glyph, for `endchar` or the end of the top-level charstring.
     fn end_char(&mut self) -> Result<(), FontError> {
         self.width(self.len == 1 || self.len == 5);
-        if self.len >= 4 {
+        if self.len >= 4 && self.version == Version::One {
             // endchar with an accent (seac), deprecated since CFF2.
             return Err(FontError::Unsupported("CFF accented endchar"));
         }
@@ -778,7 +948,10 @@ impl Machine<'_, '_> {
     }
 
     fn push(&mut self, value: f64) -> Result<(), FontError> {
-        *self.stack.get_mut(self.len).ok_or(MALFORMED)? = value;
+        if self.len >= self.version.max_stack() {
+            return Err(MALFORMED);
+        }
+        self.stack[self.len] = value;
         self.len += 1;
         Ok(())
     }
@@ -819,8 +992,8 @@ impl Machine<'_, '_> {
     }
 
     fn curve_at(&mut self, i: usize) {
-        let s = self.stack;
-        self.curve_by(s[i], s[i + 1], s[i + 2], s[i + 3], s[i + 4], s[i + 5]);
+        let [dx1, dy1, dx2, dy2, dx3, dy3] = [0, 1, 2, 3, 4, 5].map(|k| self.stack[i + k]);
+        self.curve_by(dx1, dy1, dx2, dy2, dx3, dy3);
     }
 
     fn curve_by(&mut self, dx1: f64, dy1: f64, dx2: f64, dy2: f64, dx3: f64, dy3: f64) {

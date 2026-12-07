@@ -1,6 +1,8 @@
 //! Font tests: hand-built fonts with known outlines, malformed data, and every font installed
 //! on the machine running the tests.
 
+mod variable;
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -2081,12 +2083,24 @@ fn exercise(data: &[u8], rasterizer: &mut Rasterizer) {
         for c in ['A', 'B', '葛', '😀'] {
             let _ = (font.glyph_index(c), font.glyph_variant(c, '\u{E0100}'));
         }
-        for glyph in 0..font.glyph_count().min(16) {
-            let _ = font.advance(GlyphId(glyph));
-            let _ = font.bounds(GlyphId(glyph));
-            let _ = rasterizer.rasterize(&font, GlyphId(glyph), 24.0, 0.3, 0.0);
+        for font in [font.with_variations(&[(*b"wght", 777.0)]), font] {
+            for glyph in 0..font.glyph_count().min(16) {
+                let _ = font.advance(GlyphId(glyph));
+                let _ = font.bounds(GlyphId(glyph));
+                let _ = rasterizer.rasterize(&font, GlyphId(glyph), 24.0, 0.3, 0.0);
+            }
         }
     }
+}
+
+fn fixtures() -> [Vec<u8>; 5] {
+    [
+        glyf_font(),
+        cff_font(),
+        cid_font(),
+        variable::font(),
+        variable::cff2_font(),
+    ]
 }
 
 struct Rng(u64);
@@ -2107,7 +2121,7 @@ impl Rng {
 #[test]
 fn truncated_fonts_fail_cleanly() {
     let mut rasterizer = Rasterizer::new();
-    for data in [glyf_font(), cff_font(), cid_font()] {
+    for data in fixtures() {
         for len in 0..data.len() {
             exercise(&data[..len], &mut rasterizer);
         }
@@ -2118,7 +2132,7 @@ fn truncated_fonts_fail_cleanly() {
 fn corrupted_fonts_fail_cleanly() {
     let mut rasterizer = Rasterizer::new();
     let mut rng = Rng(0x2545_F491_4F6C_DD1D);
-    for data in [glyf_font(), cff_font(), cid_font()] {
+    for data in fixtures() {
         for _ in 0..3000 {
             let mut copy = data.clone();
             for _ in 0..1 + rng.below(8) {
@@ -2275,6 +2289,23 @@ fn installed_fonts_parse_and_rasterize() {
                 }
             }
             tool_boxes += usize::from(inexact_face);
+            // Variable fonts at both ends of all their axes.
+            for end in [|a: &Axis| a.min, |a: &Axis| a.max] {
+                let values: Vec<_> = font.axes().iter().map(|a| (a.tag, end(a))).collect();
+                let instance = font.with_variations(&values);
+                if instance.id() == font.id() {
+                    continue;
+                }
+                for g in (0..n).step_by(step) {
+                    match instance.bounds(GlyphId(g)) {
+                        Ok(_) | Err(FontError::Unsupported(_)) => {}
+                        Err(e) => failures.push(format!(
+                            "{}:{index} glyph {g} at {values:?}: {e}",
+                            path.display()
+                        )),
+                    }
+                }
+            }
         }
     }
     eprintln!(

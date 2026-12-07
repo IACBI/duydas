@@ -21,6 +21,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use super::reader::{i16_at, u16_at, u32_at};
+use super::variations::{Store, round};
 
 use buffer::Buffer;
 
@@ -424,6 +425,7 @@ pub(crate) fn plan(
     let plan = Arc::new(build_plan(
         tables.gsub,
         tables.gpos,
+        tables.gdef.coords,
         scripts,
         language,
         requests,
@@ -606,6 +608,7 @@ impl LangSys {
 fn build_plan(
     gsub: Option<&[u8]>,
     gpos: Option<&[u8]>,
+    coords: &[i16],
     scripts: &[[u8; 4]],
     language: Languages,
     requests: &[Request],
@@ -702,7 +705,7 @@ fn build_plan(
         let Some(t) = tables[k] else {
             return Lookups::default();
         };
-        let substitutions = feature_substitutions(t, &spend);
+        let substitutions = feature_substitutions(t, coords, &spend);
         let mut chosen: Vec<Selected> = Vec::new();
         for stage in 0..stages {
             let start = chosen.len();
@@ -785,7 +788,7 @@ impl Selected {
 }
 
 /// Appends the lookups of feature `feature` (or of the table `substitutions` give it at the
-/// font's default instance) with the settings of `selected`.
+/// font's instance) with the settings of `selected`.
 fn add_lookups(
     t: &[u8],
     feature: u16,
@@ -839,7 +842,7 @@ pub(crate) fn select(
     } else {
         (None, Some(table))
     };
-    build_plan(s, p, scripts, [language, None], &requests, false)
+    build_plan(s, p, &[], scripts, [language, None], &requests, false)
 }
 
 /// OpenType language system tags to try in order, as HarfBuzz gives some languages a
@@ -889,9 +892,9 @@ fn tagged(t: &[u8], list: usize, base: usize, tag: [u8; 4]) -> Option<usize> {
     })
 }
 
-/// The feature substitutions a version 1.1 table makes at the font's default instance: the
-/// first FeatureVariations record whose conditions hold with every axis at its default.
-fn feature_substitutions(t: &[u8], spend: &dyn Fn() -> bool) -> Option<usize> {
+/// The feature substitutions a version 1.1 table makes at the font's instance: the first
+/// FeatureVariations record whose conditions hold there.
+fn feature_substitutions(t: &[u8], coords: &[i16], spend: &dyn Fn() -> bool) -> Option<usize> {
     if u16_at(t, 2)? < 1 {
         return None;
     }
@@ -909,9 +912,11 @@ fn feature_substitutions(t: &[u8], spend: &dyn Fn() -> bool) -> Option<usize> {
                     // Format 1 is an axis range; at the default instance every axis is at 0.
                     spend()
                         && condition.is_some_and(|c| {
+                            let axis = u16_at(t, c + 2).map_or(usize::MAX, usize::from);
+                            let coord = coords.get(axis).copied().unwrap_or(0);
                             u16_at(t, c) == Some(1)
-                                && i16_at(t, c + 4).is_some_and(|min| min <= 0)
-                                && i16_at(t, c + 6).is_some_and(|max| max >= 0)
+                                && i16_at(t, c + 4).is_some_and(|min| min <= coord)
+                                && i16_at(t, c + 6).is_some_and(|max| max >= coord)
                         })
                 })
             }
@@ -958,6 +963,10 @@ pub(crate) struct Gdef<'a> {
     classes: usize,
     mark_classes: usize,
     mark_sets: usize,
+    /// The item variation store, or 0.
+    store: usize,
+    /// The font's instance: its position on each axis, or nothing for the default one.
+    coords: &'a [i16],
 }
 
 impl<'a> Gdef<'a> {
@@ -975,6 +984,33 @@ impl<'a> Gdef<'a> {
             } else {
                 0
             },
+            store: match u16_at(table, 2) {
+                Some(3..) => u32_at(table, 14)
+                    .and_then(|o| within(table, 0, o))
+                    .unwrap_or(0),
+                _ => 0,
+            },
+            coords: &[],
+        }
+    }
+
+    /// The same for the instance at `coords`.
+    pub(crate) fn at(self, coords: &'a [i16]) -> Self {
+        Self { coords, ..self }
+    }
+
+    /// What the VariationIndex table at `at` of `t` adds to a value at the font's instance.
+    fn delta(&self, t: &[u8], at: usize) -> i32 {
+        if self.store == 0 || self.coords.is_empty() || u16_at(t, at + 4) != Some(0x8000) {
+            return 0;
+        }
+        let store = Store {
+            table: self.table.get(self.store..).unwrap_or(&[]),
+            coords: self.coords,
+        };
+        match (u16_at(t, at), u16_at(t, at + 2)) {
+            (Some(outer), Some(inner)) => round(store.delta(outer, inner)) as i32,
+            _ => 0,
         }
     }
 

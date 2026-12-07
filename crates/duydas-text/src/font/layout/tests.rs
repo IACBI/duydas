@@ -634,6 +634,94 @@ fn feature_variations_apply_at_the_default_instance() {
     assert_eq!(glyphs(&gsub(&both, &[], &[1])), [7]);
     let moved = table(vec![record(0x2000, 0x4000, 1)]);
     assert_eq!(glyphs(&gsub(&moved, &[], &[1])), [5]);
+    // At another instance, the records for where its axes are apply.
+    for (coord, expected) in [(0x3000, 6), (-0x1000, 7), (0x1000, 5)] {
+        let request = [Request::global(TEST, 1)];
+        let lookups = build_plan(Some(&both), None, &[coord], &[], [None; 2], &request, false).gsub;
+        let mut info = buffer(&Gdef::default(), &[1]);
+        let tables = Tables {
+            gsub: Some(&both),
+            ..Tables::default()
+        };
+        let mut limits = Limits::new(1);
+        substitute(&tables, &lookups, &mut info, &mut limits);
+        assert_eq!(glyphs(&info), [expected], "{coord}");
+    }
+}
+
+#[test]
+fn positions_vary_with_the_instance() {
+    // At the end of the only axis, 30 less and 8 more.
+    let regions = T(vec![W(1), W(1), I(0), I(0x4000), I(0x4000)]);
+    let deltas = T(vec![W(2), W(1), W(1), W(0), I(-30), I(8)]);
+    let store = T(vec![W(1), O32(regions), W(1), O32(deltas)]);
+    let gdef = T(vec![W(1), W(3), Null, Null, Null, Null, Null, O32(store)]).bytes();
+    let device = |inner| O(T(vec![W(0), W(inner), W(0x8000)]));
+    // Kerning by glyph pairs and by classes, and a mark's anchor.
+    let by_glyph = T(vec![
+        W(1),
+        O(coverage(&[1])),
+        W(0x0044),
+        W(0),
+        W(1),
+        O(T(vec![W(1), W(2), I(-50), device(0)])),
+    ]);
+    let by_class = T(vec![
+        W(2),
+        O(coverage(&[3])),
+        W(0x0044),
+        W(0),
+        O(class_def(&[])),
+        O(class_def(&[(2, 1)])),
+        W(1),
+        W(2),
+        W(0),
+        Null,
+        I(-60),
+        device(0),
+    ]);
+    let mark = T(vec![
+        W(1),
+        O(coverage(&[9])),
+        O(coverage(&[4])),
+        W(1),
+        O(T(vec![W(1), W(0), O(anchor(10, 0))])),
+        O(T(vec![
+            W(1),
+            O(T(vec![W(3), I(100), I(200), device(1), device(0)])),
+        ])),
+    ]);
+    let table = simple_table(
+        &[TEST, TEST],
+        vec![
+            lookup(2, 0, vec![by_glyph, by_class]),
+            lookup(4, 0, vec![mark]),
+        ],
+    );
+    let run = |coords: &[i16]| {
+        let gdef = Gdef::new(&gdef).at(coords);
+        let mut info = buffer(&gdef, &[1, 2, 3, 2, 4, 9]);
+        info[5].class = MARK;
+        let tables = Tables {
+            gdef,
+            gpos: Some(&table),
+            ..Tables::default()
+        };
+        let lookups = select(&table, true, &[], None, &all_features(&table)).gsub;
+        let mut pos = vec![Position::with_advance(500); 6];
+        pos[5] = Position::default();
+        let mut limits = Limits::new(6);
+        position(&tables, &lookups, &mut info, &mut pos, &mut limits, false);
+        (
+            pos[0].x_advance,
+            pos[2].x_advance,
+            (pos[5].x_offset, pos[5].y_offset),
+        )
+    };
+    assert_eq!(run(&[]), (450, 440, (90, 200)));
+    assert_eq!(run(&[0x4000]), (420, 410, (98, 170)));
+    assert_eq!(run(&[0x2000]), (435, 425, (94, 185)));
+    assert_eq!(run(&[-0x4000]), (450, 440, (90, 200)));
 }
 
 #[test]

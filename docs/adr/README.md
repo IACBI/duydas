@@ -29,8 +29,8 @@ Each ADR records one decision: context, decision, consequences. Copy [`template.
 | [0023](0023-platform-layer.md) | In-house platform layer, starting with Win32 | Accepted; X11 backend added by 0035, Wayland by 0036, Cocoa by 0037 |
 | [0024](0024-cpu-renderer.md) | In-house CPU renderer with damage tracking and scroll blitting | Accepted |
 | [0025](0025-text-segmentation.md) | In-house Unicode text segmentation | Accepted |
-| [0026](0026-font-parsing-and-rasterization.md) | In-house OpenType parsing and glyph rasterization | Accepted |
-| [0027](0027-text-shaping-and-font-fallback.md) | In-house text shaping and font fallback | Accepted; right-to-left text added by 0028 |
+| [0026](0026-font-parsing-and-rasterization.md) | In-house OpenType parsing and glyph rasterization | Accepted; variable fonts and CFF2 added by 0038 |
+| [0027](0027-text-shaping-and-font-fallback.md) | In-house text shaping and font fallback | Accepted; right-to-left text added by 0028, variable fonts by 0038 |
 | [0028](0028-bidi-and-right-to-left-shaping.md) | In-house bidirectional text and right-to-left shaping | Accepted; font fallback by direction added by 0029 |
 | [0029](0029-paragraph-layout.md) | In-house paragraph layout: line breaking, reordering, caret and selection | Accepted |
 | [0030](0030-glyph-cache.md) | In-house glyph cache | Accepted |
@@ -41,3 +41,4 @@ Each ADR records one decision: context, decision, consequences. Copy [`template.
 | [0035](0035-x11-backend.md) | X11 window backend | Accepted |
 | [0036](0036-wayland-backend.md) | Wayland window backend | Accepted |
 | [0037](0037-cocoa-backend.md) | Cocoa window backend | Accepted |
+| [0038](0038-variable-fonts.md) | Variable fonts | Accepted |
