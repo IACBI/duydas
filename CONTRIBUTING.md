@@ -5,8 +5,7 @@ Thanks for helping. This guide covers setup, the checks your change must pass, a
 ## Setup
 
 1. Install Rust with [rustup](https://rustup.rs). `rust-toolchain.toml` selects the stable channel; the minimum supported version is 1.98.
-2. Linux only: install the development packages for your desktop (Wayland/X11, xkbcommon) if the build asks for them.
-3. Build and run:
+2. Build and run. No development packages are needed, on Linux either: the app loads the system's X11, xkbcommon and fontconfig libraries when it starts.
 
    ```sh
    cargo run
