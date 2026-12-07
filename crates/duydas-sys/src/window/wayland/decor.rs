@@ -421,6 +421,10 @@ impl Inner {
                     [Arg::Object(0), Arg::Int(0), Arg::Int(0)],
                 );
                 self.request(decor.header, wl_surface::COMMIT, []);
+                // A bar that comes back must find a free buffer: the window's next frame is
+                // measured with it.
+                decor.buffers.destroy(&mut self.conn.borrow_mut());
+                decor.starved = false;
             }
             return;
         }

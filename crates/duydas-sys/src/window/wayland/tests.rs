@@ -1767,6 +1767,39 @@ fn wayland_any_compositor_ending_the_connection_is_an_error() {
     run(WindowOptions::default(), Startup::default()).expect("run");
 }
 
+/// Wakes itself over and over, and wants a frame.
+#[derive(Default)]
+struct Waking {
+    wakes: u32,
+}
+
+impl Handler for Waking {
+    fn event(&mut self, cx: &mut Context, event: Event) {
+        match event {
+            Event::Resized { .. } => {
+                cx.proxy().wake();
+            }
+            Event::Wake => {
+                self.wakes += 1;
+                assert!(self.wakes < 1000, "wakes hold the frame back");
+                cx.request_redraw();
+                cx.proxy().wake();
+            }
+            Event::RedrawRequested { .. } if self.wakes > 0 => cx.exit(),
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn wayland_any_compositor_wakes_do_not_hold_frames_back() {
+    let Some(_compositor) = compositor() else {
+        return;
+    };
+    let waking = run(WindowOptions::default(), Waking::default()).expect("run");
+    assert!(waking.wakes > 0);
+}
+
 /// Hidden again before the compositor configured it: never appears.
 #[derive(Default)]
 struct HiddenEarly {

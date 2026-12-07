@@ -205,6 +205,12 @@ impl Inner {
             wl_data_device::SET_SELECTION,
             [Arg::Object(source), Arg::Uint(serial)],
         );
+        let mut conn = self.conn.borrow_mut();
+        conn.flush();
+        if let Some(failure) = conn.broken() {
+            return Err(os(failure.call, failure.code));
+        }
+        drop(conn);
         let mut clipboard = self.clipboard.borrow_mut();
         if let Some(old) = clipboard.source.replace((source, Arc::from(text))) {
             clipboard.replaced.push(old);
@@ -215,12 +221,7 @@ impl Inner {
         if let Some((oldest, _)) = oldest {
             self.request(oldest, wl_data_source::DESTROY, []);
         }
-        let mut conn = self.conn.borrow_mut();
-        conn.flush();
-        match conn.broken() {
-            Some(failure) => Err(os(failure.call, failure.code)),
-            None => Ok(()),
-        }
+        Ok(())
     }
 
     pub(super) fn clipboard_text(&self) -> Option<String> {

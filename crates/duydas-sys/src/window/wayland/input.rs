@@ -285,16 +285,19 @@ impl Inner {
                 let format = event.uint(0);
                 let size = event.uint(2);
                 let fd = event.take_fd(1);
+                // The last keymap no longer applies, even if this one cannot be used.
+                let mut keyboard = self.keyboard.borrow_mut();
+                keyboard.state = None;
+                keyboard.keymap = None;
+                keyboard.repeat = None;
+                if let Some(compose) = &keyboard.compose {
+                    compose.reset();
+                }
+                drop(keyboard);
                 if format == wl_keyboard::KEYMAP_FORMAT_XKB_V1
                     && let Some(fd) = fd
                 {
                     self.load_keymap(File::from(fd), size);
-                } else {
-                    // Keys without a keymap: the last one's names do not apply.
-                    let mut keyboard = self.keyboard.borrow_mut();
-                    keyboard.state = None;
-                    keyboard.keymap = None;
-                    keyboard.repeat = None;
                 }
             }
             wl_keyboard::event::ENTER => {

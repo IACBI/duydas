@@ -562,6 +562,8 @@ impl Inner {
         cx: &mut super::Context,
         handler: &mut Box<dyn ErasedHandler>,
     ) -> Option<Box<dyn Any + Send>> {
+        // Whether a due frame already waited once for what arrived meanwhile.
+        let mut waited = false;
         loop {
             let mut budget = MAX_BATCH;
             while budget > 0 {
@@ -588,10 +590,13 @@ impl Inner {
                 return None;
             }
             if self.redraw_due() {
-                if !full && self.poll(Some(Duration::ZERO), true) {
-                    // What arrived meanwhile may change the frame: handled first.
+                if !full && !waited && self.poll(Some(Duration::ZERO), true) {
+                    // What arrived meanwhile may change the frame: handled first, but once, or
+                    // a stream of wakes would hold the frame back for good.
+                    waited = true;
                     continue;
                 }
+                waited = false;
                 self.redraw.set(false);
                 let (w, h) = self.size.get();
                 let whole = Rect {

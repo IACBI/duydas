@@ -494,7 +494,10 @@ impl Connection {
                     io::ErrorKind::WouldBlock => return false,
                     _ => {
                         // The compositor may have said why before it closed the socket.
-                        while self.read() {}
+                        let mut budget = 64;
+                        while budget > 0 && self.read() {
+                            budget -= 1;
+                        }
                         self.close("sendmsg", os_code(&error));
                         return false;
                     }

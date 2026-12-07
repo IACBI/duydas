@@ -104,21 +104,26 @@ impl Buffers {
         };
         let short = frame.width() < size.0 || frame.height() < size.1;
         let last = self.list.iter().position(|b| b.id == self.last);
-        let complete = !short
-            || last.is_some_and(|i| self.list[i].size == size && self.list[i].missed.is_some());
+        let last = last.filter(|&i| self.list[i].size == size && self.list[i].missed.is_some());
         let mut copy = match self.list[index].missed.take() {
             Some(missed) => missed,
             None => vec![whole],
         };
         if short {
-            // The frame cannot say what is past its edges: the buffer on screen does.
-            let last = last.map(|i| &self.list[i]).filter(|b| b.size == size);
+            let to = &self.list[index].file;
             if let Some(last) = last {
-                for rect in &copy {
-                    if let Some(rect) = rect.clip(size.0, size.1) {
-                        copy_rect(&last.file, &self.list[index].file, size.0, rect)
-                            .map_err(|e| ("pwrite", e))?;
-                    }
+                // The frame cannot say what is past its edges: the buffer on screen does, and
+                // it has what this one missed.
+                for rect in copy.drain(..).filter_map(|r| r.clip(size.0, size.1)) {
+                    copy_rect(&self.list[last].file, to, size.0, rect)
+                        .map_err(|e| ("pwrite", e))?;
+                }
+            } else {
+                // Nothing on screen: black, not what an earlier frame left here.
+                let row = vec![0_u8; size.0 as usize * 4];
+                for y in 0..size.1 {
+                    to.write_all_at(&row, u64::from(y) * row.len() as u64)
+                        .map_err(|e| ("pwrite", os_code(&e)))?;
                 }
             }
         }
@@ -129,8 +134,8 @@ impl Buffers {
                 write_rect(&buffer.file, frame, size.0, rect).map_err(|e| ("pwrite", e))?;
             }
         }
-        // Without those pixels, the next frame writes all of it.
-        buffer.missed = complete.then(Vec::new);
+        // Where only black went, the next frame that reaches it writes all of it.
+        buffer.missed = (!short || last.is_some()).then(Vec::new);
         buffer.busy = true;
         self.last = buffer.id;
         let written = Written {
@@ -181,6 +186,8 @@ impl Buffers {
         for buffer in self.list.drain(..) {
             conn.request(buffer.id, wl_buffer::DESTROY, []);
         }
+        self.last = 0;
+        self.starved = None;
     }
 }
 
@@ -454,9 +461,17 @@ mod tests {
         buffers.released(first);
         let (_, shown) = present(&mut buffers, &[4], (1, 1), rect(0, 0, 1, 1));
         assert_eq!(shown, [4, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]);
+        // Only the damage, even into a buffer that is new.
+        let (_, shown) = present(&mut buffers, &[8, 5], (2, 1), rect(1, 0, 1, 1));
+        assert_eq!(shown, [4, 5, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]);
         // A whole frame needs only its damage.
         let (_, shown) = present(&mut buffers, &[9; 12], (4, 3), rect(3, 2, 1, 1));
         assert_eq!(shown[11], 9);
+        // Shown again after hiding: nothing of the old frames comes back.
+        buffers.released(first);
+        buffers.forget_contents();
+        let (_, shown) = present(&mut buffers, &[7], (1, 1), rect(0, 0, 1, 1));
+        assert_eq!(shown, [7, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
     }
 
     #[test]
