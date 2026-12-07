@@ -1,12 +1,16 @@
 # A hung test (for example a window event loop that never exits) fails after 2 minutes
 # instead of blocking CI until the job timeout.
 [profile.default]
+# CI has the only Mac: one run should show every failure.
+fail-fast = false
 slow-timeout = { period = "30s", terminate-after = 4 }
 
-# The window tests share one X server or one Wayland compositor: its focus, pointer and clipboard.
+# The window tests share one X server, one Wayland compositor or one macOS login session: its
+# focus, pointer and clipboard.
 [test-groups]
 x-server = { max-threads = 1 }
 wayland-compositor = { max-threads = 1 }
+macos-session = { max-threads = 1 }
 
 [[profile.default.overrides]]
 filter = 'test(/::x11_/)'
@@ -15,3 +19,7 @@ test-group = 'x-server'
 [[profile.default.overrides]]
 filter = 'test(/::wayland_/)'
 test-group = 'wayland-compositor'
+
+[[profile.default.overrides]]
+filter = 'binary(cocoa)'
+test-group = 'macos-session'
