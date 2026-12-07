@@ -563,6 +563,45 @@ fn x11_proxies_wake_the_loop_from_other_threads() {
     assert!(!proxy.wake(), "a closed window must not accept wakes");
 }
 
+/// Wakes itself over and over, and wants frames.
+#[derive(Default)]
+struct SelfWaking {
+    wakes: u32,
+    frames: u32,
+}
+
+impl Handler for SelfWaking {
+    fn event(&mut self, cx: &mut Context, event: Event) {
+        match event {
+            Event::Resized { .. } if self.wakes == 0 => {
+                cx.proxy().wake();
+            }
+            Event::Wake => {
+                self.wakes += 1;
+                assert!(self.wakes < 1000, "wakes hold frames back");
+                cx.request_redraw();
+                cx.proxy().wake();
+            }
+            Event::RedrawRequested { .. } if self.wakes > 0 => {
+                self.frames += 1;
+                if self.frames == 5 {
+                    cx.exit();
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// A stream of wakes does not hold frames back.
+#[test]
+fn x11_wakes_do_not_hold_frames_back() {
+    let Some(_server) = x_server() else { return };
+    let waking = run(WindowOptions::default(), SelfWaking::default()).expect("run");
+    assert_eq!(waking.frames, 5);
+    assert!(waking.wakes <= 20, "{} wakes for 5 frames", waking.wakes);
+}
+
 #[derive(Debug)]
 struct Panicker;
 

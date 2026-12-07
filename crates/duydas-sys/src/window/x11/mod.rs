@@ -706,6 +706,8 @@ impl Inner {
     ) -> Option<Box<dyn Any + Send>> {
         // A composition's End has waited through a full batch already.
         let mut end_waited = false;
+        // So has a due frame, for what arrived after it was asked for.
+        let mut frame_waited = false;
         loop {
             // One X event at a time, delivered before the next is translated: what the handler
             // does about a click (focusing another editor, say) applies to the key after it.
@@ -746,16 +748,20 @@ impl Inner {
             }
             let redraw =
                 self.redraw.get() || self.exposed.get().is_some() || self.map_pending.get();
-            if self.conn.pending() && !(full && redraw) {
+            // An animation requests a frame from every frame: wakes, and X events that change
+            // what the frame shows (a resize, an expose), go first. They do so once, and not
+            // after a full batch, so a stream of X events or wakes cannot hold the frame back.
+            let frame_first = redraw && (full || frame_waited);
+            if !frame_first && self.conn.pending() {
+                frame_waited = redraw;
                 continue;
             }
             if redraw {
-                // An animation requests a frame from every frame: wakes, and X events that
-                // change what the frame shows (a resize, an expose), go first. After a full
-                // batch the frame goes first, so a stream of X events cannot hold it back.
-                if !full && self.wait(Some(Duration::ZERO)) {
+                if !frame_first && self.wait(Some(Duration::ZERO)) {
+                    frame_waited = true;
                     continue;
                 }
+                frame_waited = false;
                 // Every event so far was delivered: requests made meanwhile merge into one frame.
                 self.redraw.set(false);
                 let (w, h) = self.size.get();

@@ -29,7 +29,7 @@ The backend needs what ADR 0023 lists: one window, keyboard and text input, inpu
   - After 64 X events (merged motion counts), the loop checks the wake pipe, and a requested frame goes before more X events. A stream of X traffic holds back neither wakes nor frames.
   - Events reach the handler from a queue, never re-entrantly, as on Windows. Input-method callbacks run inside Xlib calls, so they only record what happened.
 - **Wakes.** `Proxy::wake` writes one byte to a non-blocking pipe. A flag merges a burst into one `Wake`. The write end is closed under the proxy's lock at teardown, after which `wake` returns false.
-- **Redraws.** Requests and Expose rectangles merge into one `RedrawRequested`. It is delivered once nothing else is waiting, so an animation cannot starve input or wakes. `exposed` is the bounding box of what the server exposed. A hidden window's frames expose all of it, as on Windows.
+- **Redraws.** Requests and Expose rectangles merge into one `RedrawRequested`. It is delivered once nothing else is waiting, so an animation cannot starve input or wakes. What arrives while a frame is due goes first only once, so a stream of wakes or events cannot starve the frame either. `exposed` is the bounding box of what the server exposed. A hidden window's frames expose all of it, as on Windows.
 - **The first frame.**
   - `set_visible(true)` maps the window after the next frame.
   - That frame is also written into a pixmap, set as the window's background before `XMapWindow`. The server paints the frame the moment the window maps, so an unpainted window is never on screen. This plays the role of cloaking on Windows. The pixmap is kept only after a round trip confirms the server made it.
