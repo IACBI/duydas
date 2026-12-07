@@ -2,7 +2,7 @@
 //!
 //! - No arguments: a window with a square that follows the pointer (only the damaged rectangles
 //!   are presented). Typed text, IME preedit (in brackets) and commits appear in the title bar;
-//!   Ctrl+V pastes, Ctrl+C copies the typed text, Escape clears it.
+//!   Ctrl+V pastes, Ctrl+C copies the typed text (with Command on macOS), Escape clears it.
 //! - --first-frame: prints the time from `main` to the first successful present, then exits.
 //! - --idle SECS: after the first frame, counts events for SECS seconds of no input, then exits.
 //! - --present-bench: times full-window presents against small damaged rectangles, then exits.
@@ -12,10 +12,18 @@
 use std::time::{Duration, Instant};
 
 use duydas_sys::window::{
-    self, Context, Cursor, Event, Frame, Handler, ImeEvent, Key, Rect, WindowOptions,
+    self, Context, Cursor, Event, Frame, Handler, ImeEvent, Key, Modifiers, Rect, WindowOptions,
 };
 
 const SQUARE: u32 = 48;
+
+fn shortcut(held: Modifiers) -> bool {
+    if cfg!(target_os = "macos") {
+        held.logo
+    } else {
+        held.control
+    }
+}
 
 enum Mode {
     Interactive,
@@ -215,13 +223,13 @@ impl Handler for Demo {
                     self.typed.pop();
                     self.update_title(cx);
                 }
-                Key::Character('v') if key.modifiers.control => {
+                Key::Character('v') if shortcut(key.modifiers) => {
                     if let Some(text) = cx.clipboard_text() {
                         self.typed.push_str(&text);
                         self.update_title(cx);
                     }
                 }
-                Key::Character('c') if key.modifiers.control => {
+                Key::Character('c') if shortcut(key.modifiers) => {
                     if let Err(error) = cx.set_clipboard_text(&self.typed) {
                         println!("copy failed: {error}");
                     }

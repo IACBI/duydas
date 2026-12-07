@@ -83,6 +83,10 @@ pub enum Action {
         /// How much to delete when nothing is selected.
         unit: Unit,
     },
+    /// Deletes the selection or, when it is empty, the text between the caret and this byte
+    /// offset, which is moved back to the start of its grapheme cluster and kept within the
+    /// text.
+    DeleteTo(usize),
     /// Takes back the last edit.
     Undo,
     /// Makes the last edit undone again.
@@ -164,22 +168,18 @@ impl Content {
                 self.replace(range, &text, kind);
             }
             Action::Delete { forward, unit } => {
-                let selected = self.selection.range();
-                let (range, kind) = if selected.is_empty() {
-                    let at = selected.start;
-                    let range = match (forward, unit) {
-                        (false, Unit::Grapheme) => prev_grapheme_boundary(&self.text, at)..at,
-                        (true, Unit::Grapheme) => at..next_grapheme_boundary(&self.text, at),
-                        (false, Unit::Word) => word_before(&self.text, at)..at,
-                        (true, Unit::Word) => at..word_after(&self.text, at),
-                    };
-                    (range, Kind::Deleting)
-                } else {
-                    (selected, Kind::Other)
-                };
-                if !range.is_empty() {
-                    self.replace(range, "", kind);
-                }
+                let at = self.selection.focus.index;
+                self.delete(match (forward, unit) {
+                    (false, Unit::Grapheme) => prev_grapheme_boundary(&self.text, at)..at,
+                    (true, Unit::Grapheme) => at..next_grapheme_boundary(&self.text, at),
+                    (false, Unit::Word) => word_before(&self.text, at)..at,
+                    (true, Unit::Word) => at..word_after(&self.text, at),
+                });
+            }
+            Action::DeleteTo(index) => {
+                let at = self.selection.focus.index;
+                let to = floor_grapheme(&self.text, index);
+                self.delete(at.min(to)..at.max(to));
             }
             Action::Undo => {
                 if let Some(step) = self.history.undo.pop() {
@@ -199,6 +199,19 @@ impl Content {
                 }
                 self.history.open = false;
             }
+        }
+    }
+
+    /// Deletes the selection or, when it is empty, `range`.
+    fn delete(&mut self, range: Range<usize>) {
+        let selected = self.selection.range();
+        let (range, kind) = if selected.is_empty() {
+            (range, Kind::Deleting)
+        } else {
+            (selected, Kind::Other)
+        };
+        if !range.is_empty() {
+            self.replace(range, "", kind);
         }
     }
 
@@ -390,6 +403,36 @@ pub(crate) fn word_after(text: &str, index: usize) -> usize {
     ceil_grapheme(text, at)
 }
 
+/// Where Option+Left goes from `index` on macOS: the start of the word before it, past whatever
+/// between is no word.
+pub(crate) fn word_start_before(text: &str, index: usize) -> usize {
+    let mut at = floor_grapheme(text, index);
+    while at > 0 {
+        let start = prev_word_boundary(text, at);
+        let word = is_word(&text[start..at]);
+        at = start;
+        if word {
+            break;
+        }
+    }
+    floor_grapheme(text, at)
+}
+
+/// Where Option+Right goes from `index` on macOS: the end of the word after it, past whatever
+/// between is no word.
+pub(crate) fn word_end_after(text: &str, index: usize) -> usize {
+    let mut at = floor_grapheme(text, index);
+    while at < text.len() {
+        let end = next_word_boundary(text, at);
+        let word = is_word(&text[at..end]);
+        at = end;
+        if word {
+            break;
+        }
+    }
+    ceil_grapheme(text, at)
+}
+
 /// The word segment at `index`, for a double click: the segment after it, unless that is not
 /// a word and the one before it is, so a click past a word's last letter selects the word.
 pub(crate) fn word_at(text: &str, index: usize) -> Range<usize> {
@@ -565,6 +608,45 @@ mod tests {
             unit: Unit::Word,
         });
         assert_eq!(c.text(), "kişi?  ");
+    }
+
+    #[test]
+    fn words_on_macos_end_at_their_last_letter() {
+        let text = "Kaç kişi?  geldi!";
+        let end = text.len();
+        assert_eq!(word_end_after(text, 0), 4);
+        assert_eq!(word_end_after(text, 2), 4, "from inside it");
+        assert_eq!(word_end_after(text, 4), 10);
+        assert_eq!(word_end_after(text, 10), end - 1, "past the question mark");
+        assert_eq!(word_end_after(text, end - 1), end, "no word after it");
+        assert_eq!(word_end_after(text, end), end);
+        assert_eq!(word_start_before(text, end), 13);
+        assert_eq!(word_start_before(text, 13), 5, "past the question mark");
+        assert_eq!(word_start_before(text, 7), 5, "from inside it");
+        assert_eq!(word_start_before(text, 5), 0);
+        assert_eq!(word_start_before(text, 0), 0);
+        assert_eq!(word_start_before("...", 3), 0, "no word before it");
+    }
+
+    #[test]
+    fn deleting_to_an_offset_goes_either_way() {
+        let mut c = content("one two three", 7, 7);
+        c.perform(Action::DeleteTo(4));
+        assert_eq!(c.text(), "one  three");
+        c.perform(Action::DeleteTo(usize::MAX));
+        assert_eq!(c.text(), "one ");
+        c.perform(Action::DeleteTo(4));
+        assert_eq!(c.text(), "one ", "nothing between");
+        c.perform(Action::Undo);
+        assert_eq!(c.text(), "one two three", "one step");
+        assert_eq!(c.selection(), Selection::caret(Position::new(7)));
+        // A selection goes instead, and offsets inside a grapheme move to its start.
+        let mut c = content("abc", 0, 1);
+        c.perform(Action::DeleteTo(3));
+        assert_eq!(c.text(), "bc");
+        let mut c = content("xe\u{301}y", 4, 4);
+        c.perform(Action::DeleteTo(2));
+        assert_eq!(c.text(), "xy");
     }
 
     #[test]

@@ -191,6 +191,8 @@ methods!(NSApplication {
     post_event = c"postEvent:atStart:"(event: &NSEvent, at_start: bool) -> ();
     activate = c"activateIgnoringOtherApps:"(ignoring: bool) -> ();
     hide = c"hide:"(sender: Option<&NSObject>) -> ();
+    order_front_character_palette =
+        c"orderFrontCharacterPalette:"(sender: Option<&NSObject>) -> ();
     key_window = c"keyWindow"() -> Option<NSWindow>;
 });
 
@@ -228,6 +230,7 @@ methods!(NSWindow {
     make_key_and_order_front = c"makeKeyAndOrderFront:"(sender: Option<&NSObject>) -> ();
     order_out = c"orderOut:"(sender: Option<&NSObject>) -> ();
     miniaturize = c"miniaturize:"(sender: Option<&NSObject>) -> ();
+    toggle_full_screen = c"toggleFullScreen:"(sender: Option<&NSObject>) -> ();
     close = c"close"() -> ();
     send_event = c"sendEvent:"(event: &NSEvent) -> ();
     scale = c"backingScaleFactor"() -> f64;

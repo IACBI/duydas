@@ -93,7 +93,7 @@ And on macOS 11 or later (ADR 0037), with the Japanese, Korean (2-Set) and Pinyi
 - sharp drawing on a Retina screen, also after moving the window to a screen with another scale;
 - resizing by the border and going full screen and back, without stretched or blank frames;
 - touchpad scrolling at a sensible speed, in both directions;
-- Command+Q, Command+W, Command+H and Command+M, and Quit from the Dock.
+- Command+Q, Command+W, Command+H and Command+M, Control+Command+F for full screen, and Quit from the Dock.
 
 ## Fonts
 

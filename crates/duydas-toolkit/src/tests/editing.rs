@@ -32,6 +32,7 @@ fn editor_ui(
     };
     let mut ui = UserInterface::new(app, fonts(), (400, 300), 1.0);
     ui.set_clock(Instant::now());
+    ui.set_keymap(Keymap::Pc);
     ui.layout_tree();
     ui
 }
@@ -1143,4 +1144,235 @@ fn a_single_line_input_pastes_every_kind_of_line_break_as_a_space() {
     chord(&mut ui, Key::Character('v'), CTRL);
     ui.paste_with(|| Some("a\u{85}b\u{b}c\u{c}d\r\ne\rf".into()));
     assert_eq!(content(&ui).text(), "a b c d e f");
+}
+
+/// An editor with macOS's keys, its caret at `at`.
+fn mac_ui(
+    text: &str,
+    at: usize,
+    view: for<'a> fn(&'a Fields) -> Element<'a, Msg>,
+) -> UserInterface<Harness<Fields>> {
+    let mut ui = editor_ui(text, view);
+    ui.set_keymap(Keymap::Mac);
+    click(&mut ui, 50, 20);
+    ui.update(Msg::Edit(0, Action::Select(caret(at))));
+    ui
+}
+
+const COMMAND: Modifiers = Modifiers {
+    shift: false,
+    control: false,
+    alt: false,
+    logo: true,
+};
+
+const OPTION: Modifiers = Modifiers {
+    shift: false,
+    control: false,
+    alt: true,
+    logo: false,
+};
+
+/// Each press, and where it leaves the selection.
+fn moves(ui: &mut UserInterface<Harness<Fields>>, steps: &[(Key, Modifiers, Selection)]) {
+    for (i, &(key, modifiers, expected)) in steps.iter().enumerate() {
+        chord(ui, key, modifiers);
+        assert_eq!(content(ui).selection(), expected, "step {i}: {key:?}");
+    }
+}
+
+fn with_shift(modifiers: Modifiers) -> Modifiers {
+    Modifiers {
+        shift: true,
+        ..modifiers
+    }
+}
+
+#[test]
+fn macos_edits_with_command() {
+    let mut ui = mac_ui("abc", 3, composer);
+    for (letter, shift) in [('a', false), ('c', false), ('x', false), ('v', true)] {
+        // Control is for other things, and Windows' older shortcuts are not there.
+        let m = if shift { with_shift(CTRL) } else { CTRL };
+        chord(&mut ui, Key::Character(letter), m);
+    }
+    chord(&mut ui, Key::Insert, SHIFT);
+    assert_eq!(clipboard(&mut ui, true), None);
+    ui.paste_with(|| panic!("nothing asked for the clipboard"));
+
+    chord(&mut ui, Key::Character('a'), COMMAND);
+    assert_eq!(content(&ui).selected_text(), "abc");
+    chord(&mut ui, Key::Character('c'), COMMAND);
+    assert_eq!(clipboard(&mut ui, true).as_deref(), Some("abc"));
+    chord(&mut ui, Key::Character('x'), COMMAND);
+    assert_eq!(clipboard(&mut ui, true).as_deref(), Some("abc"));
+    assert_eq!(content(&ui).text(), "");
+    chord(&mut ui, Key::Character('v'), COMMAND);
+    ui.paste_with(|| Some("de".into()));
+    let match_style = Modifiers {
+        alt: true,
+        ..with_shift(COMMAND)
+    };
+    chord(&mut ui, Key::Character('v'), match_style);
+    ui.paste_with(|| Some("f".into()));
+    assert_eq!(content(&ui).text(), "def");
+    chord(&mut ui, Key::Character('z'), COMMAND);
+    assert_eq!(content(&ui).text(), "de");
+    chord(&mut ui, Key::Character('z'), with_shift(COMMAND));
+    assert_eq!(content(&ui).text(), "def");
+}
+
+#[test]
+fn macos_moves_by_word_with_option() {
+    let mut ui = mac_ui("one two, three", 0, composer);
+    moves(
+        &mut ui,
+        &[
+            (Key::ArrowRight, OPTION, caret(3)),
+            (Key::ArrowRight, OPTION, caret(7)),
+            (Key::ArrowRight, with_shift(OPTION), range(7, 14)),
+            (Key::ArrowLeft, with_shift(OPTION), range(7, 9)),
+            (Key::ArrowLeft, OPTION, caret(4)),
+        ],
+    );
+    chord(&mut ui, Key::Delete, OPTION);
+    assert_eq!(content(&ui).text(), "one , three");
+    chord(&mut ui, Key::Backspace, OPTION);
+    assert_eq!(content(&ui).text(), ", three");
+    chord(&mut ui, Key::Backspace, OPTION);
+    assert_eq!(content(&ui).text(), ", three", "nothing before the caret");
+}
+
+#[test]
+fn macos_moves_by_line_with_command() {
+    let mut ui = mac_ui("abc\ndef", 5, composer);
+    moves(
+        &mut ui,
+        &[
+            (Key::ArrowRight, COMMAND, caret(7)),
+            (Key::ArrowLeft, with_shift(COMMAND), range(7, 4)),
+            (Key::ArrowUp, COMMAND, caret(0)),
+            (Key::ArrowDown, with_shift(COMMAND), range(0, 7)),
+        ],
+    );
+    ui.update(Msg::Edit(0, Action::Select(caret(6))));
+    chord(&mut ui, Key::Backspace, COMMAND);
+    assert_eq!(content(&ui).text(), "abc\nf");
+    chord(&mut ui, Key::Backspace, COMMAND);
+    assert_eq!(content(&ui).text(), "abcf", "the line break");
+    chord(&mut ui, Key::Delete, COMMAND);
+    assert_eq!(content(&ui).text(), "abc");
+    // Left and right are on screen: the end of right-to-left text is on the left.
+    let mut ui = mac_ui("\u{5d0}\u{5d1}\u{5d2}", 2, composer);
+    moves(
+        &mut ui,
+        &[
+            (Key::ArrowLeft, COMMAND, caret(6)),
+            (Key::ArrowRight, COMMAND, caret(0)),
+        ],
+    );
+}
+
+#[test]
+fn macos_lines_are_the_ones_on_screen() {
+    // Ten characters wide: "one two " and "three".
+    let mut ui = mac_ui("one two three\nx", 9, |f| {
+        text_editor(&f[0])
+            .on_action(|a| Msg::Edit(0, a))
+            .width(98.0)
+            .size(16.0)
+            .into()
+    });
+    chord(&mut ui, Key::ArrowLeft, COMMAND);
+    assert_eq!(content(&ui).selection(), caret(8));
+    moves(
+        &mut ui,
+        &[
+            (Key::Character('a'), CTRL, caret(0)),
+            (Key::Character('e'), CTRL, caret(13)),
+        ],
+    );
+    chord(&mut ui, Key::Backspace, COMMAND);
+    assert_eq!(content(&ui).text(), "one two \nx");
+}
+
+#[test]
+fn macos_has_the_keys_of_emacs() {
+    let mut ui = mac_ui("ab\ncd\nef", 4, composer);
+    let letter = |c| Key::Character(c);
+    moves(
+        &mut ui,
+        &[
+            (letter('a'), CTRL, caret(3)),
+            (letter('a'), CTRL, caret(3)),
+            (letter('e'), CTRL, caret(5)),
+            (letter('b'), CTRL, caret(4)),
+            (letter('f'), CTRL, caret(5)),
+            (letter('p'), CTRL, caret(2)),
+            (letter('n'), CTRL, caret(5)),
+            (letter('b'), with_shift(CTRL), range(5, 4)),
+            (letter('b'), CTRL, caret(4)),
+            // Paragraphs, on from the end of one to the next.
+            (Key::ArrowUp, OPTION, caret(3)),
+            (Key::ArrowUp, OPTION, caret(0)),
+            (Key::ArrowDown, OPTION, caret(2)),
+            (Key::ArrowDown, with_shift(OPTION), range(2, 5)),
+            (letter('f'), CTRL, caret(5)),
+            (letter('b'), CTRL, caret(4)),
+        ],
+    );
+    chord(&mut ui, letter('k'), CTRL);
+    assert_eq!(content(&ui).text(), "ab\nc\nef");
+    chord(&mut ui, letter('k'), CTRL);
+    assert_eq!(content(&ui).text(), "ab\ncef", "the line break");
+    chord(&mut ui, letter('k'), with_shift(CTRL));
+    assert_eq!(content(&ui).text(), "ab\ncef", "not with Shift");
+    chord(&mut ui, letter('h'), CTRL);
+    chord(&mut ui, letter('d'), CTRL);
+    assert_eq!(content(&ui).text(), "ab\nf");
+}
+
+#[test]
+fn macos_scrolls_with_home_end_and_the_page_keys() {
+    let mut ui = mac_ui("1\n2\n3\n4\n5\n6", 11, |f| {
+        text_editor(&f[0])
+            .on_action(|a| Msg::Edit(0, a))
+            .size(16.0)
+            .max_height(88.0)
+            .into()
+    });
+    let none = Modifiers::default();
+    for (key, scroll) in [
+        (Key::Home, 0),
+        (Key::End, 72),
+        (Key::PageUp, 0),
+        (Key::PageDown, 72),
+    ] {
+        chord(&mut ui, key, none);
+        assert_eq!(ui.layout_tree().scroll, scroll, "{key:?}");
+        assert_eq!(content(&ui).selection(), caret(11), "{key:?}");
+    }
+    chord(&mut ui, Key::Home, SHIFT);
+    assert_eq!(content(&ui).selection(), range(11, 0));
+    assert_eq!(ui.layout_tree().scroll, 0);
+}
+
+#[test]
+fn macos_enters_and_single_lines() {
+    let mut ui = mac_ui("a", 1, composer);
+    chord(&mut ui, Key::Enter, OPTION);
+    assert_eq!(content(&ui).text(), "a\n");
+    chord(&mut ui, Key::Enter, COMMAND);
+    assert!(!log(&ui).contains(&Msg::Send));
+    chord(&mut ui, Key::Enter, Modifiers::default());
+    assert!(log(&ui).contains(&Msg::Send));
+    assert_eq!(content(&ui).text(), "a\n");
+    let mut ui = mac_ui("abc", 1, single_line);
+    moves(
+        &mut ui,
+        &[
+            (Key::ArrowDown, Modifiers::default(), caret(3)),
+            (Key::ArrowUp, SHIFT, range(3, 0)),
+        ],
+    );
 }
