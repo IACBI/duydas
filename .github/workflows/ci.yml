@@ -66,7 +66,7 @@ jobs:
           tool: cargo-nextest
       - name: Install an X server, Wayland compositors and Japanese fonts for the tests
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends xvfb libxtst6 ibus x11-utils sway weston fonts-noto-cjk
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends xvfb libxtst6 ibus x11-utils sway weston fonts-ipaexfont-gothic
       # -noreset: Xvfb would otherwise reset, refusing connections, each time a test process
       # (its last client) exits.
       - if: runner.os == 'Linux'

@@ -32,7 +32,7 @@ It needs Turkish and English in one font, Japanese with Japanese kanji shapes, a
 
 ## Testing
 
-- On each system, CI draws English and Turkish from `Fonts::system`, checks that the UI font has all the Turkish letters, and that headings are heavier. On Linux, where CI installs Noto Sans CJK, and on macOS it draws Japanese too; Windows may come without its Japanese fonts. Outside CI, a Linux system without fonts skips the tests.
+- On each system, CI draws English and Turkish from `Fonts::system`, checks that the UI font has all the Turkish letters, and that headings are heavier. On Linux, where CI installs IPAex Gothic, and on macOS it draws Japanese too; Windows may come without its Japanese fonts. Outside CI, a Linux system without fonts skips the tests.
 - fontconfig's answers are tested for coverage and duplicates, and for a query no font fits.
 - By hand in Docker (Debian 13): DejaVu alone, no fonts at all, 331 faces, and Inter Variable as `system-ui`.
 
