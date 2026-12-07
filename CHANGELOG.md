@@ -39,7 +39,7 @@ All notable changes to this project are documented here. The format follows [Kee
   - input methods through text-input-v3, and dead keys and Compose through libxkbcommon;
   - server-side decorations, or its own title bar on compositors without them, such as GNOME's;
   - the clipboard, pointer, wheel and cursor themes;
-  - frames paced by the compositor, so a window it does not show costs nothing.
+  - frames paced by the compositor, and a few a second for a window it does not show.
 
   Its tests drive real windows under headless sway and Weston, in CI too. Under sway, the example's first frame comes 6.7 ms (p50) / 7.3 ms (p95) after `main` over 21 runs, with 7.1 MB PSS and no CPU while idle.
 - `duydas-sys::window`: a Cocoa backend for macOS 11 and later (ADR 0037), with hand-written Objective-C bindings. It has:

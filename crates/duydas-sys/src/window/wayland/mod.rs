@@ -43,6 +43,8 @@ use super::{Cursor, Error, Event, Frame, Handler, Rect, WindowOptions};
 const MAX_BATCH: u32 = 64;
 /// Reads from the socket before what they brought is translated.
 const MAX_READS: u32 = 16;
+/// How long a requested frame waits for a compositor that does not show the window.
+const UNSEEN_FRAME: Duration = Duration::from_millis(250);
 /// How long startup waits for the compositor to answer.
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(5);
 /// The app id, as X11's `WM_CLASS` names the window.
@@ -234,6 +236,8 @@ struct Inner {
     /// Shown, waiting for its first frame.
     map_pending: Cell<bool>,
     redraw: Cell<bool>,
+    /// When the handler got its last frame, or the compositor was last asked for a callback.
+    paced_from: Cell<Option<Instant>>,
     exposed: Cell<Option<Rect>>,
     /// The frame callback of the last commit, until the compositor says it was shown.
     frame_pending: Cell<Option<u32>>,
@@ -316,6 +320,7 @@ impl Inner {
             mapped: Cell::new(false),
             map_pending: Cell::new(options.visible),
             redraw: Cell::new(options.visible),
+            paced_from: Cell::new(None),
             exposed: Cell::new(None),
             frame_pending: Cell::new(None),
             buffers: RefCell::new(Buffers::default()),
@@ -599,6 +604,7 @@ impl Inner {
                 }
                 waited = false;
                 self.redraw.set(false);
+                self.paced_from.set(Some(Instant::now()));
                 let (w, h) = self.size.get();
                 let whole = Rect {
                     x: 0,
@@ -625,10 +631,11 @@ impl Inner {
                 continue;
             }
             self.conn.borrow_mut().flush();
-            let timeout = self
-                .keyboard
-                .borrow()
-                .repeat_deadline()
+            let repeat = self.keyboard.borrow().repeat_deadline();
+            let timeout = [repeat, self.unseen_deadline()]
+                .into_iter()
+                .flatten()
+                .min()
                 .map(|d| d.saturating_duration_since(Instant::now()));
             self.poll(timeout, true);
         }
@@ -636,13 +643,27 @@ impl Inner {
 
     /// Whether a frame is due: the first one of a shown window, exposed areas, or a request
     /// the compositor is ready for. A visible window's requests wait for the last frame's
-    /// callback, so one the compositor does not show gets no frames.
+    /// callback, or for [`UNSEEN_FRAME`].
     fn redraw_due(&self) -> bool {
         let unpainted = self.map_pending.get() && self.pending_commit.get().is_none();
         if unpainted || self.exposed.get().is_some() {
             return true;
         }
-        self.redraw.get() && (!self.mapped.get() || self.frame_pending.get().is_none())
+        if !self.redraw.get() {
+            return false;
+        }
+        !self.mapped.get()
+            || self.frame_pending.get().is_none()
+            || self.unseen_deadline().is_some_and(|d| d <= Instant::now())
+    }
+
+    /// When a requested frame stops waiting for the compositor, which calls none for a window
+    /// it does not show. The handler may pace its work by its frames, so it still gets some.
+    fn unseen_deadline(&self) -> Option<Instant> {
+        if !self.redraw.get() {
+            return None;
+        }
+        self.paced_from.get().map(|from| from + UNSEEN_FRAME)
     }
 
     /// Waits until the socket or the wake pipe has something, or `timeout` passes, and reads
@@ -1146,6 +1167,7 @@ impl Inner {
         if self.frame_pending.get().is_none() {
             let callback = conn.request(surface, wl_surface::FRAME, [Arg::New]);
             self.frame_pending.set(Some(callback));
+            self.paced_from.set(Some(Instant::now()));
         }
         conn.request(surface, wl_surface::COMMIT, []);
         drop(conn);
