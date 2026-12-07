@@ -15,7 +15,6 @@ duydas-sys.workspace = true
 duydas-text.workspace = true
 
 [dev-dependencies]
-duydas-i18n.workspace = true
 duydas-text = { workspace = true, features = ["testing"] }
 
 [lints]

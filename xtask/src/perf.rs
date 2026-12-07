@@ -1,6 +1,6 @@
 //! Startup and memory measurement for the desktop client (see `docs/performance.md`).
 //!
-//! Measures wall time from spawn to the app's `first_redraw` marker, then samples memory after the
+//! Measures wall time from spawn to the app's `first_present` marker, then samples memory after the
 //! app has idled. Memory metrics differ per OS and are reported under their native names.
 
 use std::io::{BufRead, BufReader, Read};
@@ -12,11 +12,11 @@ use std::time::{Duration, Instant};
 
 const IDLE_BEFORE_SAMPLE: Duration = Duration::from_millis(2500);
 const MARKER_TIMEOUT: Duration = Duration::from_secs(30);
-const MARKER: &str = "duydas-perf first_redraw_ms=";
+const MARKER: &str = "duydas-perf first_present_ms=";
 const STDERR_TAIL: usize = 8 * 1024;
 
 /// Kills the child on every exit path, including early returns and panics.
-pub(crate) struct Guard(pub(crate) Child);
+struct Guard(Child);
 
 impl Drop for Guard {
     fn drop(&mut self) {
@@ -36,23 +36,23 @@ pub(crate) fn run(root: &Path, args: &[String]) -> Result<(), String> {
     };
 
     let exe = build_release(root, "duydas-desktop")?;
-    let mut redraws = Vec::with_capacity(runs);
+    let mut times = Vec::with_capacity(runs);
     for run in 1..=runs {
-        let (first_redraw, mem) = measure_once(&exe)?;
-        println!("run {run}: spawn→first_redraw {first_redraw:.1} ms, {mem}");
-        redraws.push(first_redraw);
+        let (first_present, mem) = measure_once(&exe)?;
+        println!("run {run}: spawn→first_present {first_present:.1} ms, {mem}");
+        times.push(first_present);
     }
-    redraws.sort_by(f64::total_cmp);
-    let p50 = redraws[redraws.len() / 2];
-    let max = redraws[redraws.len() - 1];
-    println!("spawn→first_redraw: p50 {p50:.1} ms, max {max:.1} ms over {runs} runs");
+    times.sort_by(f64::total_cmp);
+    let p50 = times[times.len() / 2];
+    let max = times[times.len() - 1];
+    println!("spawn→first_present: p50 {p50:.1} ms, max {max:.1} ms over {runs} runs");
     println!("binary size: {:.1} MB", file_mb(&exe));
     Ok(())
 }
 
 /// Builds `package` in release mode and returns the executable path Cargo reports, which honors
 /// `CARGO_TARGET_DIR`, `build.target-dir` and target-triple configuration.
-pub(crate) fn build_release(root: &Path, package: &str) -> Result<PathBuf, String> {
+fn build_release(root: &Path, package: &str) -> Result<PathBuf, String> {
     build_release_target(root, &["-p", package], package)
 }
 
@@ -153,7 +153,7 @@ fn measure_once(exe: &Path) -> Result<(f64, String), String> {
     let Ok(elapsed) = rx.recv_timeout(MARKER_TIMEOUT) else {
         let _ = guard.0.kill();
         return Err(format!(
-            "no first_redraw marker within {MARKER_TIMEOUT:?}; app stderr:\n{}",
+            "no first_present marker within {MARKER_TIMEOUT:?}; app stderr:\n{}",
             join_tail(stderr)
         ));
     };
@@ -164,7 +164,7 @@ fn measure_once(exe: &Path) -> Result<(f64, String), String> {
 
 /// Reads the child's stderr on a thread, so a chatty child can't block on a full pipe before it
 /// prints its marker. Keeps the last few KB for error messages.
-pub(crate) fn drain_stderr(child: &mut Child) -> Option<JoinHandle<String>> {
+fn drain_stderr(child: &mut Child) -> Option<JoinHandle<String>> {
     let mut pipe = child.stderr.take()?;
     Some(std::thread::spawn(move || {
         let mut tail = Vec::new();
@@ -183,7 +183,7 @@ pub(crate) fn drain_stderr(child: &mut Child) -> Option<JoinHandle<String>> {
 }
 
 /// The collected stderr tail; call after the child has exited or been killed.
-pub(crate) fn join_tail(handle: Option<JoinHandle<String>>) -> String {
+fn join_tail(handle: Option<JoinHandle<String>>) -> String {
     handle.and_then(|h| h.join().ok()).unwrap_or_default()
 }
 

@@ -1,14 +1,17 @@
+//! The app: its state, what changes it, and what it looks like.
+
 use std::fmt;
-use std::time::Instant;
 
 use duydas_i18n::{Key, Localizer, UiLocale, args};
-use duydas_ui::tokens::{radius, space, text as type_scale};
-use iced::advanced::input_method;
-use iced::keyboard::{Key as KbKey, key::Named};
-use iced::widget::{
-    button, column, container, pick_list, row, rule, scrollable, text, text_editor,
+use duydas_toolkit::editor::{Action, Content};
+use duydas_toolkit::widgets::{
+    ContainerStyle, Text, button, column, container, horizontal_rule, pick_list, row, text,
+    text_editor, vertical_rule, virtual_list,
 };
-use iced::{Element, Length, Subscription, Task, Theme, event, system, theme, window};
+use duydas_toolkit::{
+    self as toolkit, Alignment, AppCx, ColorScheme, Element, Length, Settings, Theme, Weight,
+};
+use duydas_ui::tokens::{radius, space, text as type_scale};
 
 use crate::perf::Probe;
 
@@ -16,213 +19,229 @@ use crate::perf::Probe;
 /// copy, so this is not a localization concern.
 const DEMO_CHANNEL: &str = "general";
 
-/// The Phase 0 echo history is not virtualized, so keep it bounded (the real list is ADR 0018).
-const MAX_ECHO_MESSAGES: usize = 200;
-
 /// Upper bound for the composer before it scrolls internally, so a large paste cannot squeeze
 /// the history pane away.
 const COMPOSER_MAX_HEIGHT: f32 = 240.0;
 
+const SIDEBAR_WIDTH: f32 = 280.0;
+
 pub(crate) struct App {
     l10n: Localizer,
     theme: Theme,
-    locale_options: Vec<LocaleOption>,
-    composer: text_editor::Content,
-    /// True while an IME composition is in progress. Enter must commit the composition, never send.
-    composing: bool,
-    sent: Vec<String>,
-    perf: Option<Probe>,
+    languages: Vec<Language>,
+    composer: Content,
+    sent: Vec<Sent>,
+    /// The id of the next message sent, which also counts the changes to `sent`.
+    next_id: u64,
+    probe: Option<Probe>,
+}
+
+struct Sent {
+    id: u64,
+    body: String,
 }
 
 #[derive(Debug, Clone)]
 pub(crate) enum Message {
-    LocaleSelected(LocaleOption),
-    ThemeChanged(theme::Mode),
-    Edit(text_editor::Action),
+    Language(UiLocale),
+    ColorScheme(Option<ColorScheme>),
+    Edit(Action),
     Send,
-    Ime(input_method::Event),
-    Frame(Instant),
 }
 
-/// Wrapper so the picker shows each language by its own name.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct LocaleOption(UiLocale);
+/// A language as the pick list shows it: by its own name.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Language(UiLocale);
 
-impl fmt::Display for LocaleOption {
+impl fmt::Display for Language {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.0.autonym())
     }
 }
 
 impl App {
-    pub(crate) fn new(perf: Option<Probe>) -> (Self, Task<Message>) {
-        let app = Self {
-            l10n: Localizer::system(),
-            theme: duydas_ui::theme(true),
-            locale_options: UiLocale::selectable()
-                .into_iter()
-                .map(LocaleOption)
-                .collect(),
-            composer: text_editor::Content::new(),
-            composing: false,
+    pub(crate) fn new(l10n: Localizer, probe: Option<Probe>) -> Self {
+        Self {
+            l10n,
+            theme: duydas_ui::theme(None),
+            languages: UiLocale::selectable().into_iter().map(Language).collect(),
+            composer: Content::new(),
             sent: Vec::new(),
-            perf,
-        };
-        (app, system::theme().map(Message::ThemeChanged))
-    }
-
-    pub(crate) fn title(&self) -> String {
-        self.l10n.tr(Key::AppName)
-    }
-
-    pub(crate) fn theme(&self) -> Theme {
-        self.theme.clone()
-    }
-
-    pub(crate) fn subscription(&self) -> Subscription<Message> {
-        let ime = event::listen_with(|event, _status, _window| match event {
-            iced::Event::InputMethod(ime) => Some(Message::Ime(ime)),
-            _ => None,
-        });
-        let theme = system::theme_changes().map(Message::ThemeChanged);
-        let frames = match self.perf {
-            Some(probe) if probe.pending() => window::frames().map(Message::Frame),
-            _ => Subscription::none(),
-        };
-        Subscription::batch([ime, theme, frames])
-    }
-
-    pub(crate) fn update(&mut self, message: Message) -> Task<Message> {
-        match message {
-            Message::LocaleSelected(LocaleOption(locale)) => {
-                // Rebuilding the localizer is the whole language switch: every view reads from it.
-                self.l10n = Localizer::new(locale);
-            }
-            Message::ThemeChanged(mode) => {
-                self.theme = duydas_ui::theme(!matches!(mode, theme::Mode::Light));
-            }
-            Message::Edit(action) => self.composer.perform(action),
-            Message::Send => {
-                let body = self.composer.text().trim_end().to_owned();
-                if !body.trim().is_empty() {
-                    if self.sent.len() == MAX_ECHO_MESSAGES {
-                        let _ = self.sent.remove(0);
-                    }
-                    self.sent.push(body);
-                    self.composer = text_editor::Content::new();
-                }
-            }
-            Message::Ime(event) => {
-                self.composing = match event {
-                    input_method::Event::Preedit(content, _) => !content.is_empty(),
-                    input_method::Event::Opened
-                    | input_method::Event::Commit(_)
-                    | input_method::Event::Closed => false,
-                };
-            }
-            Message::Frame(at) => {
-                if let Some(probe) = &mut self.perf {
-                    probe.first_redraw(at);
-                }
-            }
+            next_id: 0,
+            probe,
         }
-        Task::none()
     }
 
-    pub(crate) fn view(&self) -> Element<'_, Message> {
+    pub(crate) fn settings(&self) -> Settings {
+        Settings {
+            title: self.l10n.tr(Key::AppName),
+            language: Some(self.l10n.ui_locale().tag().to_owned()),
+            ..Settings::default()
+        }
+    }
+
+    fn send(&mut self) {
+        let body = self.composer.text().trim_end();
+        if body.trim_start().is_empty() {
+            return;
+        }
+        self.sent.push(Sent {
+            id: self.next_id,
+            body: body.to_owned(),
+        });
+        self.next_id += 1;
+        self.composer = Content::new();
+    }
+
+    fn caption(&self, key: Key) -> Text<'static> {
+        text(self.l10n.tr(key))
+            .size(type_scale::CAPTION)
+            .color(self.theme.text_muted)
+    }
+
+    fn sidebar(&self) -> Element<'_, Message> {
         let l = &self.l10n;
-        let sidebar = self.settings_panel();
-
-        let header = column![
-            text(l.tr(Key::WelcomeHeading)).size(type_scale::DISPLAY),
-            text(l.tr(Key::AppTagline)).size(type_scale::TITLE),
-            text(l.tr(Key::WelcomeBody)).size(type_scale::BODY),
-        ]
-        .spacing(space::SM);
-
-        let count = i64::try_from(self.sent.len()).unwrap_or(i64::MAX);
-        let count_args = args!(count = count, countText = l.format_integer(count));
-        let history = scrollable(
-            column(self.sent.iter().map(|m| {
-                container(text(m.as_str()).size(type_scale::BODY))
-                    .padding(space::SM)
-                    .into()
-            }))
-            .spacing(space::XS),
-        )
-        .height(Length::Fill);
-
-        let composing = self.composing;
-        let composer = text_editor(&self.composer)
-            .placeholder(l.tr_args(Key::ComposerPlaceholder, &args!(channel = DEMO_CHANNEL)))
-            .on_action(Message::Edit)
-            .height(Length::Shrink)
-            .max_height(COMPOSER_MAX_HEIGHT)
-            .padding(space::MD)
-            .key_binding(move |press| {
-                let focused = matches!(press.status, text_editor::Status::Focused { .. });
-                let is_enter = matches!(press.key, KbKey::Named(Named::Enter));
-                if !focused || !is_enter || press.modifiers.shift() {
-                    return text_editor::Binding::from_key_press(press);
-                }
-                // The composing flag comes from a subscription and may trail the widget by one
-                // event. Swallowing Enter while it is set means a stale flag costs one extra key
-                // press, never an accidental send or a stray newline (ADR 0015).
-                (!composing).then_some(text_editor::Binding::Custom(Message::Send))
-            })
-            .style(|theme: &Theme, status| {
-                let mut style = text_editor::default(theme, status);
-                style.border.radius = radius::SM.into();
-                style
-            });
-
-        let conversation = column![
-            header,
-            rule::horizontal(1),
-            text(l.tr_args(Key::MessageCount, &count_args)).size(type_scale::CAPTION),
-            history,
-            row![
-                composer,
-                button(text(l.tr(Key::ComposerSend)))
-                    .on_press(Message::Send)
-                    .padding(space::MD),
-            ]
-            .spacing(space::SM),
-            text(l.tr(Key::ComposerHint)).size(type_scale::CAPTION),
-        ]
-        .spacing(space::MD)
-        .padding(space::XL)
+        let picker = pick_list(&self.languages, Some(Language(l.ui_locale())), |language| {
+            Message::Language(language.0)
+        })
         .width(Length::Fill);
-
-        row![sidebar, rule::vertical(1), conversation].into()
-    }
-
-    fn settings_panel(&self) -> Element<'_, Message> {
-        let l = &self.l10n;
-        let picker = pick_list(
-            self.locale_options.as_slice(),
-            Some(LocaleOption(l.ui_locale())),
-            Message::LocaleSelected,
-        );
-        let sample_word = l.uppercase("istanbul");
-        let date = l.format_date(2026, 11, 21).unwrap_or_default();
-
-        column![
-            text(l.tr(Key::SettingsTitle)).size(type_scale::TITLE),
-            text(l.tr(Key::SettingsLanguage)).size(type_scale::CAPTION),
-            picker,
-            rule::horizontal(1),
-            text(l.tr(Key::SettingsPreviewHeading)).size(type_scale::CAPTION),
-            text(l.tr_args(
-                Key::SettingsPreviewNumber,
-                &args!(value = l.format_integer(1_234_567))
-            )),
-            text(l.tr_args(Key::SettingsPreviewDate, &args!(date = date))),
-            text(l.tr_args(Key::SettingsPreviewUppercase, &args!(text = sample_word))),
-        ]
+        let number = args!(value = l.format_integer(1_234_567));
+        let date = args!(date = l.format_date(2026, 11, 21).unwrap_or_default());
+        let uppercase = args!(text = l.uppercase("istanbul"));
+        column([
+            text(l.tr(Key::SettingsTitle))
+                .size(type_scale::TITLE)
+                .weight(Weight::Semibold)
+                .into(),
+            self.caption(Key::SettingsLanguage).into(),
+            picker.into(),
+            horizontal_rule().into(),
+            self.caption(Key::SettingsPreviewHeading).into(),
+            text(l.tr_args(Key::SettingsPreviewNumber, &number)).into(),
+            text(l.tr_args(Key::SettingsPreviewDate, &date)).into(),
+            text(l.tr_args(Key::SettingsPreviewUppercase, &uppercase)).into(),
+        ])
         .spacing(space::SM)
         .padding(space::XL)
-        .width(280)
+        .width(SIDEBAR_WIDTH)
+        .height(Length::Fill)
+        .into()
+    }
+
+    fn history(&self) -> Element<'_, Message> {
+        let style = ContainerStyle {
+            background: Some(self.theme.surface),
+            radius: radius::SM,
+            ..ContainerStyle::default()
+        };
+        let list = virtual_list(
+            &self.sent,
+            |sent| sent.id,
+            move |sent| {
+                container(text(sent.body.as_str()).size(type_scale::BODY))
+                    .padding(space::SM)
+                    .width(Length::Fill)
+                    .style(style)
+                    .into()
+            },
+        )
+        .spacing(space::XS)
+        .estimate(type_scale::BODY * 1.5 + 2.0 * space::SM)
+        .revision(self.next_id)
+        .follow_end(true);
+        // The list keeps its scroll position whatever else the conversation shows.
+        Element::from(list).key("history")
+    }
+
+    fn composer(&self) -> Element<'_, Message> {
+        let l = &self.l10n;
+        let editor = text_editor(&self.composer)
+            .placeholder(l.tr_args(Key::ComposerPlaceholder, &args!(channel = DEMO_CHANNEL)))
+            .on_action(Message::Edit)
+            .on_submit(Message::Send)
+            .size(type_scale::BODY)
+            .padding(space::MD)
+            .max_height(COMPOSER_MAX_HEIGHT);
+        let send = button(text(l.tr(Key::ComposerSend)))
+            .on_press(Message::Send)
+            .padding(space::MD);
+        row([editor.into(), send.into()])
+            .spacing(space::SM)
+            .align_items(Alignment::End)
+            .width(Length::Fill)
+            .into()
+    }
+
+    fn conversation(&self) -> Element<'_, Message> {
+        let l = &self.l10n;
+        let header = column([
+            text(l.tr(Key::WelcomeHeading))
+                .size(type_scale::DISPLAY)
+                .weight(Weight::Semibold)
+                .into(),
+            text(l.tr(Key::AppTagline)).size(type_scale::TITLE).into(),
+            text(l.tr(Key::WelcomeBody)).into(),
+        ])
+        .spacing(space::SM);
+        let count = i64::try_from(self.sent.len()).unwrap_or(i64::MAX);
+        let count = args!(count = count, countText = l.format_integer(count));
+        column([
+            header.into(),
+            horizontal_rule().into(),
+            text(l.tr_args(Key::MessageCount, &count))
+                .size(type_scale::CAPTION)
+                .color(self.theme.text_muted)
+                .into(),
+            self.history(),
+            self.composer(),
+            self.caption(Key::ComposerHint).into(),
+        ])
+        .spacing(space::MD)
+        .padding(space::XL)
+        .width(Length::Fill)
+        .height(Length::Fill)
         .into()
     }
 }
+
+impl toolkit::App for App {
+    type Message = Message;
+
+    fn update(&mut self, message: Message, cx: &mut AppCx<'_, Message>) {
+        match message {
+            Message::Language(locale) => {
+                // Rebuilding the localizer is the whole language switch: every view reads from
+                // it. Text shaping and the title bar are the toolkit's.
+                self.l10n = Localizer::new(locale);
+                cx.set_language(locale.tag());
+                cx.set_title(self.l10n.tr(Key::AppName));
+            }
+            Message::ColorScheme(scheme) => self.theme = duydas_ui::theme(scheme),
+            Message::Edit(action) => self.composer.perform(action),
+            Message::Send => self.send(),
+        }
+    }
+
+    fn view(&self) -> Element<'_, Message> {
+        row([self.sidebar(), vertical_rule().into(), self.conversation()])
+            .height(Length::Fill)
+            .into()
+    }
+
+    fn theme(&self) -> Theme {
+        self.theme
+    }
+
+    fn color_scheme_changed(&self, scheme: Option<ColorScheme>) -> Option<Message> {
+        Some(Message::ColorScheme(scheme))
+    }
+
+    fn first_frame_shown(&self) {
+        if let Some(probe) = self.probe {
+            probe.first_present();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

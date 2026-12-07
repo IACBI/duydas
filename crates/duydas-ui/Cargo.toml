@@ -1,6 +1,6 @@
 [package]
 name = "duydas-ui"
-description = "Duydaş design system: tokens, theme and custom widgets"
+description = "Duydaş design system: tokens and theme"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,7 +10,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-iced.workspace = true
+duydas-toolkit.workspace = true
 
 [lints]
 workspace = true

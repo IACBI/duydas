@@ -60,7 +60,7 @@ The composer must handle input methods correctly. **Enter while a composition is
 
 Also check:
 
-- switching keyboard layouts with Win+Space while the window is focused (Iced issue #3189);
+- switching keyboard layouts with Win+Space while the window is focused;
 - moving the window between monitors with different scaling, also while composing;
 - switching UI language during a composition;
 - closing the window while dragging its border.
@@ -97,7 +97,7 @@ And on macOS 11 or later (ADR 0037), with the Japanese, Korean (2-Set) and Pinyi
 
 ## Fonts
 
-Japanese text needs Japanese glyph forms. cosmic-text picks its Han fallback font from the system locale, so on an English system kanji can render with Chinese shapes. [ADR 0015](adr/0015-spike-text-and-ime.md) records the issue. The in-house text stack (ADR 0021 step 4) will handle font fallback, with Japanese glyph forms preferred.
+Japanese text needs Japanese glyph forms: many kanji share a code point with Chinese characters that look different. The app therefore asks the system for a Japanese font by language, whatever language the system is in ([ADR 0039](adr/0039-system-fonts.md)).
 
 ## Supported syntax
 

@@ -36,6 +36,9 @@ pub trait App {
     fn color_scheme_changed(&self, _scheme: Option<ColorScheme>) -> Option<Self::Message> {
         None
     }
+
+    /// Called once, when the window shows its first frame.
+    fn first_frame_shown(&self) {}
 }
 
 /// What an update can ask of the toolkit.
@@ -272,6 +275,7 @@ pub fn run<A: App + 'static>(settings: Settings, app: A) -> Result<A, Error> {
         canvas: None,
         scene: Scene::new(),
         shown: false,
+        presented: false,
         dark,
         cursor: Cursor::Default,
         ime_allowed: None,
@@ -299,6 +303,8 @@ struct Runner<A: App> {
     canvas: Option<Canvas>,
     scene: Scene,
     shown: bool,
+    /// A frame reached the window.
+    presented: bool,
     /// The title bar is dark.
     dark: bool,
     cursor: Cursor,
@@ -352,6 +358,8 @@ impl<A: App> Runner<A> {
         if !presented {
             // The screen missed this frame: the next one goes up in full.
             self.renderer.invalidate();
+        } else if !std::mem::replace(&mut self.presented, true) {
+            self.ui.app().first_frame_shown();
         }
         self.wake_if_more(cx);
     }

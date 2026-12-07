@@ -1,6 +1,6 @@
 # 0017. Spike: renderer, startup and memory baseline
 
-- Status: Revised after ADR 0018: measured on Windows; macOS/Linux pending
+- Status: Superseded by [0024](0024-cpu-renderer.md) and [0041](0041-app-on-the-toolkit.md)
 - Date: 2026-11-21 (revised 2026-11-22)
 
 ## Context

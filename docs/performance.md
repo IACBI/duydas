@@ -4,16 +4,16 @@ Budgets are **provisional** until every Phase 0 baseline is in. After that they 
 
 ## Measurement markers
 
-- `launch`: `cargo xtask perf` starts its clock just before spawning the app, and stops it when it reads the first-redraw marker on the app's stdout.
-- `first_redraw`: when `DUYDAS_PERF` is set (the runner sets it to `1`), the app prints `duydas-perf first_redraw_ms=…` when it receives the first `RedrawRequested`, whose timestamp Iced takes at the start of the redraw. It marks the first frame attempt; confirming the actual present needs renderer instrumentation (planned with the Phase 1 perf gate).
+- `launch`: `cargo xtask perf` starts its clock just before spawning the app, and stops it when it reads the first-frame marker on the app's stdout.
+- `first_present`: when `DUYDAS_PERF` is set (the runner sets it to `1`), the app prints `duydas-perf first_present_ms=…` once its first frame has been handed to the system for display.
 - `interactive`: cached channel visible and composer focusable (Phase 1, once there is real content).
-- Memory: the runner reports Windows private bytes and working set, Linux PSS, and macOS RSS. Measure macOS `phys_footprint` separately with `footprint`. GPU driver allocations count toward Windows private bytes, so renderer choice dominates that number (see baseline below).
+- Memory: the runner reports Windows private bytes and working set, Linux PSS, and macOS RSS. Measure macOS `phys_footprint` separately with `footprint`.
 
 ## Budgets
 
 | Metric | Target |
 |---|---|
-| Warm launch → first_redraw | ≤ 300 ms p50 / 600 ms p95 |
+| Warm launch → first_present | ≤ 300 ms p50 / 600 ms p95 |
 | Warm launch → interactive | ≤ 500 ms p50 |
 | Idle memory (1 community, 1 channel) | ≤ 90 MB |
 | Heavy (20 communities, 50k cached messages, in voice) | ≤ 200 MB |
@@ -28,7 +28,23 @@ Budgets are **provisional** until every Phase 0 baseline is in. After that they 
 | Idle network (both directions, heartbeat included) | ≤ 1 KB/min |
 | Server, 2 vCPU / 4 GB | 10k idle sockets; 1k-member channel at 5 msg/s with p99 commit→receipt < 50 ms |
 
-## Baseline: Phase 0 shell (2026-11-21)
+## Baseline: the app (2026-12-08)
+
+The Phase 0 shell on the in-house toolkit, 1100×720 window, release build (thin LTO, `panic = "abort"`). `cargo xtask perf --runs 11` measures it; this table started it in turns with the last build on Iced, 11 times each, on the machine below.
+
+| | Iced 0.14 (wgpu, its default) | In-house | Budget |
+|---|---|---|---|
+| Spawn → first frame, p50 (range) | 1,412 ms (1,343–3,980) | **26 ms** (22–79) | 300 ms |
+| Private bytes | 246 MB | **6.5 MB** | 90 MB |
+| Working set | 219 MB | **14 MB** | |
+| CPU used over 1.5 s of idling | 0–16 ms | **0 ms** | |
+| Executable | 8.0 MB | **1.0 MB** | |
+
+Iced's time is to the start of its first frame, the in-house one to the end of it. Details: [ADR 0041](adr/0041-app-on-the-toolkit.md).
+
+## Iced baseline: Phase 0 shell (2026-11-21)
+
+Iced is gone since ADR 0041. This section and the next stay for comparison.
 
 Machine: Windows 11 Pro, Intel Core i5-11400H, 32 GB RAM, NVIDIA RTX 3050 Ti Laptop + Intel UHD. Release build (thin LTO, `panic = "abort"`), shell with sidebar, text and composer, 1100×720 window. Warm runs; the first cold run is excluded from p50.
 
@@ -43,28 +59,11 @@ Binary size: 9.0 MB (both renderers compiled in).
 Findings, recorded in [ADR 0017](adr/0017-spike-renderer-baseline.md):
 
 1. The wgpu path misses the startup and memory budgets on this machine, and Iced 0.14 asks for the **high-performance** GPU by default, which wakes the discrete GPU on laptops. A chat app should never do that.
-2. The CPU renderer is about 10× faster to first frame and an order of magnitude smaller, **but it fails the scrolling budget** (next section). ADR 0017 therefore recommends wgpu on the low-power adapter, with DX12 on Windows (83 MB private in a same-session comparison, against 126 MB for wgpu's default backend). The app does not select this itself: it uses Iced's defaults unless the environment overrides them. Startup remains open; see ADR 0017. The in-house CPU renderer (ADR 0024, below) is measured separately.
+2. The CPU renderer is about 10× faster to first frame and an order of magnitude smaller, **but it fails the scrolling budget** (next section). ADR 0017 therefore recommends wgpu on the low-power adapter, with DX12 on Windows (83 MB private in a same-session comparison, against 126 MB for wgpu's default backend). The app never selected this itself. The in-house CPU renderer (ADR 0024, below) replaced both.
 
-Reproduce in a POSIX shell:
+## Iced baseline: scrolling 10k messages (2026-11-22)
 
-```sh
-cargo xtask perf --runs 5
-ICED_BACKEND=tiny-skia cargo xtask perf --runs 5
-WGPU_POWER_PREF=low cargo xtask perf --runs 5
-WGPU_POWER_PREF=low WGPU_BACKEND=dx12 cargo xtask perf --runs 5
-```
-
-In PowerShell, set the variables first and remove them between variants:
-
-```powershell
-$env:WGPU_POWER_PREF = 'low'; $env:WGPU_BACKEND = 'dx12'
-cargo xtask perf --runs 5
-Remove-Item Env:WGPU_POWER_PREF, Env:WGPU_BACKEND
-```
-
-## Baseline: scrolling 10k messages (2026-11-22)
-
-`cargo xtask vlist` runs `spikes/virtual-list` (a scripted scroll through 10,000 messages, with history prepends, jumps and two resizes) on each renderer at 1× and 2× scale. Interval statistics come from redraw timestamps. With vsync on they show cadence (144 Hz here), so the runner also runs wgpu with `ICED_PRESENT_MODE=no_vsync` to show cost.
+A spike, since removed, scrolled by script through 10,000 messages, with history prepends, jumps and two resizes, on each renderer at 1× and 2× scale. Interval statistics come from redraw timestamps. With vsync on they show cadence (144 Hz here), so wgpu also ran with `ICED_PRESENT_MODE=no_vsync` to show cost.
 
 | Renderer | Scale | p99 | Max | Stalls > 50 ms |
 |---|---|---|---|---|

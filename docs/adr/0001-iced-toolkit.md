@@ -1,6 +1,6 @@
 # 0001. Use Iced 0.14 from crates.io
 
-- Status: Accepted
+- Status: Superseded by [0021](0021-in-house-implementation.md) and [0041](0041-app-on-the-toolkit.md)
 - Date: 2026-11-21
 
 ## Context

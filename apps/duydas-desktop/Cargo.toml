@@ -12,8 +12,13 @@ default-run = "duydas-desktop"
 
 [dependencies]
 duydas-i18n.workspace = true
+duydas-toolkit.workspace = true
 duydas-ui.workspace = true
-iced.workspace = true
+
+[dev-dependencies]
+duydas-render.workspace = true
+duydas-sys.workspace = true
+duydas-text = { workspace = true, features = ["testing"] }
 
 [lints]
 workspace = true

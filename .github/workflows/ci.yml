@@ -48,8 +48,10 @@ jobs:
         os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     env:
-      # The runner's clipboard is disposable; locally the clipboard test is skipped.
+      # The runner's clipboard is disposable, and a window bothers nobody; locally these tests
+      # are skipped.
       DUYDAS_TEST_CLIPBOARD: "1"
+      DUYDAS_TEST_START: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -109,10 +111,12 @@ jobs:
             swaymsg -s "$(echo "$XDG_RUNTIME_DIR"/sway-ipc.*)" -t get_version > /dev/null 2>&1 && break
             sleep 0.1
           done
-          SWAYSOCK="$(echo "$XDG_RUNTIME_DIR"/sway-ipc.*)" \
-            WAYLAND_DISPLAY="$(echo "$XDG_RUNTIME_DIR"/wayland-?)" \
-            cargo nextest run -p duydas-sys --locked -E 'test(/::wayland_/)' \
-            || { cat "$RUNNER_TEMP/sway.log"; exit 1; }
+          export SWAYSOCK="$(echo "$XDG_RUNTIME_DIR"/sway-ipc.*)"
+          export WAYLAND_DISPLAY="$(echo "$XDG_RUNTIME_DIR"/wayland-?)"
+          {
+            cargo nextest run -p duydas-sys --locked -E 'test(/::wayland_/)' &&
+            cargo nextest run -p duydas-desktop --locked -E 'binary(start)'
+          } || { cat "$RUNNER_TEMP/sway.log"; exit 1; }
         env:
           DUYDAS_REQUIRE_DBUS: "1"
           DUYDAS_REQUIRE_WAYLAND: "1"
