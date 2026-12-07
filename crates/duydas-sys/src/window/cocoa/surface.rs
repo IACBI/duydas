@@ -11,8 +11,8 @@ use super::super::{Frame, Rect};
 use super::appkit::{NSMutableDictionary, NSNumber, NSString};
 use super::objc::*;
 
-/// The most surfaces one window keeps: one on screen, one on its way there, one to write.
-const MAX_SURFACES: usize = 3;
+/// The most surfaces one window keeps: one on screen, two on their way there, one to write.
+const MAX_SURFACES: usize = 4;
 /// `BGRA`, as `kCVPixelFormatType_32BGRA`.
 const PIXEL_FORMAT: usize = u32::from_be_bytes(*b"BGRA") as usize;
 const BYTES_PER_PIXEL: usize = 4;
@@ -173,9 +173,8 @@ struct Buffer {
 #[derive(Debug, Default)]
 pub(super) struct Surfaces {
     size: (u32, u32),
+    /// The one written last, which holds what the window shows, at the end.
     list: Vec<Buffer>,
-    /// The surface written last, which holds what the window shows.
-    last: Option<usize>,
 }
 
 impl Surfaces {
@@ -198,23 +197,18 @@ impl Surfaces {
             .iter()
             .filter_map(|rect| rect.clip(reach.0, reach.1))
             .collect();
-        if self.last.is_none() {
-            // A first write that failed left a surface that was never shown.
-            self.list.clear();
-        }
-        let index = self.pick()?;
-        let mut to = self.list[index].surface.lock(size, READ_WRITE)?;
-        match self.last {
-            Some(last) if last != index => {
-                let from = self.list[last].surface.lock(size, READ_ONLY)?;
+        let mut buffer = self.pick()?;
+        let mut to = buffer.surface.lock(size, READ_WRITE)?;
+        match self.list.last() {
+            Some(last) => {
+                let from = last.surface.lock(size, READ_ONLY)?;
                 let whole = [whole(size)];
-                let missed = self.list[index].missed.as_deref().unwrap_or(&whole);
+                let missed = buffer.missed.as_deref().unwrap_or(&whole);
                 for (x, y, count) in missed.iter().flat_map(|rect| rows(*rect)) {
                     to.row_mut(x, y, count)
                         .copy_from_slice(from.row(x, y, count));
                 }
             }
-            Some(_) => {}
             None => {
                 // Nothing on screen yet: the whole frame, and black past its edges.
                 for (x, y, count) in rows(whole(size)) {
@@ -231,37 +225,29 @@ impl Surfaces {
             }
         }
         drop(to);
-        for (other, buffer) in self.list.iter_mut().enumerate() {
-            if other == index {
-                buffer.missed = Some(Vec::new());
-            } else {
-                damage::note(&mut buffer.missed, &damage);
-            }
+        for other in &mut self.list {
+            damage::note(&mut other.missed, &damage);
         }
-        self.last = Some(index);
-        Ok(self.list[index].surface.clone())
+        buffer.missed = Some(Vec::new());
+        let surface = buffer.surface.clone();
+        self.list.push(buffer);
+        Ok(surface)
     }
 
-    /// A surface to write: one the window server is done with, a new one, or the one shown
-    /// longest ago. Never the last one: the window server may be about to show it.
-    fn pick(&mut self) -> Result<usize, (&'static str, u32)> {
-        let count = self.list.len();
-        let mut others = (1..count).filter_map(|step| Some((self.last? + step) % count));
-        let oldest = others.clone().next();
-        if let Some(free) = others.find(|&i| !self.list[i].surface.in_use()) {
-            return Ok(free);
+    /// Takes a surface to write: the one shown longest ago that the window server is done with,
+    /// a new one, or the one shown longest ago. Never the last one: the window server may be
+    /// about to show it.
+    fn pick(&mut self) -> Result<Buffer, (&'static str, u32)> {
+        let others = self.list.len().saturating_sub(1);
+        let free = (0..others).find(|&i| !self.list[i].surface.in_use());
+        let full = (self.list.len() >= MAX_SURFACES).then_some(0);
+        if let Some(index) = free.or(full) {
+            return Ok(self.list.remove(index));
         }
-        if count >= MAX_SURFACES
-            && let Some(oldest) = oldest
-        {
-            return Ok(oldest);
-        }
-        let surface = Surface::new(self.size).ok_or(("IOSurfaceCreate", 0))?;
-        self.list.push(Buffer {
-            surface,
+        Ok(Buffer {
+            surface: Surface::new(self.size).ok_or(("IOSurfaceCreate", 0))?,
             missed: None,
-        });
-        Ok(count)
+        })
     }
 }
 

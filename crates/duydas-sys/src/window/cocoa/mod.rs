@@ -63,8 +63,8 @@ impl<H: Handler + 'static> ErasedHandler for H {
 thread_local! {
     /// A `run` is active on this thread.
     static ACTIVE: Cell<bool> = const { Cell::new(false) };
-    /// The app was set up.
-    static LAUNCHED: Cell<bool> = const { Cell::new(false) };
+    /// The delegate of the app and its windows, once the app was set up.
+    static DELEGATE: RefCell<Option<Delegate>> = const { RefCell::new(None) };
     /// The window, for the methods AppKit calls.
     static CURRENT: RefCell<Option<Rc<Inner>>> = const { RefCell::new(None) };
 }
@@ -96,8 +96,8 @@ pub(crate) fn run<H: Handler + 'static>(options: &WindowOptions, handler: H) -> 
     }
     let _running = Running;
     let _pool = Pool::new();
-    launch()?;
-    let inner = Rc::new(Inner::create(options, Box::new(handler))?);
+    let delegate = launch()?;
+    let inner = Rc::new(Inner::create(options, delegate, Box::new(handler))?);
     let handler = run_erased(&inner);
     let handler = handler
         .into_any()
@@ -106,8 +106,8 @@ pub(crate) fn run<H: Handler + 'static>(options: &WindowOptions, handler: H) -> 
     Ok(*handler)
 }
 
-/// Sets the app up, the first time.
-fn launch() -> Result<(), Error> {
+/// Sets the app up, the first time, and returns its delegate.
+fn launch() -> Result<Delegate, Error> {
     // Without a login session, as over SSH, AppKit ends the process instead of failing.
     // SAFETY: no preconditions.
     let session = unsafe { CGSessionCopyCurrentDictionary() };
@@ -115,11 +115,14 @@ fn launch() -> Result<(), Error> {
     if unsafe { objc::Id::owned(session) }.is_none() {
         return Err(os("CGSessionCopyCurrentDictionary", 0));
     }
-    if LAUNCHED.with(|launched| launched.replace(true)) {
-        return Ok(());
+    if let Some(delegate) = DELEGATE.with(|delegate| delegate.borrow().clone()) {
+        return Ok(delegate);
     }
     view::register_classes();
     let app = NSApplication::shared();
+    let delegate = Delegate::new();
+    DELEGATE.with(|slot| *slot.borrow_mut() = Some(delegate.clone()));
+    app.set_delegate(Some(&delegate));
     app.set_activation_policy(ACTIVATION_POLICY_REGULAR);
     // A held key repeats instead of offering accents, which need the text around the cursor.
     let defaults = NSMutableDictionary::new();
@@ -129,12 +132,11 @@ fn launch() -> Result<(), Error> {
     );
     NSUserDefaults::standard().register(&defaults);
     app.finish_launching();
-    Ok(())
+    Ok(delegate)
 }
 
 fn run_erased(inner: &Rc<Inner>) -> Box<dyn ErasedHandler> {
     CURRENT.with(|current| *current.borrow_mut() = Some(Rc::clone(inner)));
-    inner.app.set_delegate(Some(&inner.delegate));
     inner.window.set_delegate(Some(&inner.delegate));
     inner.push(Event::ScaleFactorChanged {
         scale: inner.scale.get() as f32,
@@ -222,7 +224,11 @@ impl fmt::Debug for Inner {
 }
 
 impl Inner {
-    fn create(options: &WindowOptions, handler: Box<dyn ErasedHandler>) -> Result<Self, Error> {
+    fn create(
+        options: &WindowOptions,
+        delegate: Delegate,
+        handler: Box<dyn ErasedHandler>,
+    ) -> Result<Self, Error> {
         let run_loop = RunLoop::new(woken, waiting, fired).ok_or(os("CFRunLoopSourceCreate", 0))?;
         let side = |v: u32| f64::from(v.clamp(1, MAX_SIDE));
         let frame = NSRect {
@@ -266,7 +272,7 @@ impl Inner {
             window,
             view,
             layer,
-            delegate: Delegate::new(),
+            delegate,
             run_loop,
             handler: RefCell::new(Some(handler)),
             queue: RefCell::new(VecDeque::new()),
@@ -277,7 +283,7 @@ impl Inner {
             scale: Cell::new(0.0),
             visible: Cell::new(options.visible),
             shown: Cell::new(false),
-            redraw: Cell::new(options.visible),
+            redraw: Cell::new(false),
             exposed: Cell::new(false),
             last_frame: Cell::new(None),
             frame_waited: Cell::new(false),
@@ -365,6 +371,9 @@ impl Inner {
         while !self.exiting.get() {
             let _pool = Pool::new();
             if let Some(event) = self.app.next_event(ANY_EVENT, &forever, &mode, true) {
+                if self.exiting.get() {
+                    break;
+                }
                 // AppKit keeps the release of a key pressed with Command to itself.
                 if event.kind() == KEY_UP
                     && event.flags() & COMMAND != 0
@@ -394,22 +403,21 @@ impl Inner {
         Duration::from_secs(1) / rate
     }
 
-    /// When the requested frame may be drawn, if one is requested.
+    /// When the next frame may be drawn, if one is due and nothing is in its way.
     fn frame_at(&self) -> Option<Instant> {
-        if !self.redraw.get() && !self.exposed.get() {
+        if self.exiting.get() || self.dispatching.get() || self.text.holding() {
             return None;
         }
-        Some(match self.last_frame.get() {
-            Some(last) => last + self.frame_time(),
-            None => Instant::now(),
-        })
+        // A resized window must not stretch its last frame, nor a new one wait to appear.
+        let urgent = self.exposed.get() || (self.visible.get() && !self.shown.get());
+        match self.last_frame.get() {
+            Some(last) if !urgent => self.redraw.get().then(|| last + self.frame_time()),
+            _ => (urgent || self.redraw.get()).then(Instant::now),
+        }
     }
 
     fn frame_due(&self) -> bool {
-        !self.dispatching.get()
-            && !self.text.holding()
-            && !self.exiting.get()
-            && self.frame_at().is_some_and(|at| at <= Instant::now())
+        self.frame_at().is_some_and(|at| at <= Instant::now())
     }
 
     fn frame(&self) {
@@ -446,6 +454,8 @@ impl Inner {
         if !self.visible.get() || self.exiting.get() || self.shown.replace(true) {
             return;
         }
+        // The frame reaches the window server before the window does.
+        CATransaction::flush();
         self.window.make_key_and_order_front(None);
         self.app.activate(true);
     }
@@ -455,16 +465,13 @@ impl Inner {
             return;
         }
         if visible {
-            // Appears with its first frame.
-            self.redraw.set(true);
+            // It appears with its next frame.
             return;
         }
         if self.shown.replace(false) {
             self.window.order_out(None);
         }
-        if self.buttons.replace(0) != 0 {
-            self.push(Event::PointerCaptureLost);
-        }
+        self.release_buttons();
         self.pointer_left();
     }
 
@@ -476,7 +483,7 @@ impl Inner {
         let size = (side(bounds.width), side(bounds.height));
         let rescaled = self.scale.replace(scale) != scale;
         if rescaled {
-            self.layer.set_contents_scale(scale);
+            without_animation(|| self.layer.set_contents_scale(scale));
         }
         (self.size.replace(size) != size, rescaled)
     }
@@ -512,11 +519,7 @@ impl Inner {
             .borrow_mut()
             .write(frame, damage, size)
             .map_err(|(call, code)| os(call, code))?;
-        CATransaction::begin();
-        // Or the old frame would fade into the new one.
-        CATransaction::set_disable_actions(true);
-        self.layer.set_contents(&surface);
-        CATransaction::commit();
+        without_animation(|| self.layer.set_contents(&surface));
         self.show();
         Ok(())
     }
@@ -542,10 +545,18 @@ impl Inner {
     fn teardown(&self) {
         CURRENT.with(|current| current.take());
         self.window.set_delegate(None);
-        self.app.set_delegate(None);
-        self.window.order_out(None);
         self.window.close();
+        // AppKit may keep the window for a while, but not for input.
+        self.window.set_content_view(None);
     }
+}
+
+/// Changes a layer at once. Otherwise the old frame would fade into the new one.
+fn without_animation(change: impl FnOnce()) {
+    CATransaction::begin();
+    CATransaction::set_disable_actions(true);
+    change();
+    CATransaction::commit();
 }
 
 fn system_cursor(cursor: Cursor) -> NSCursor {

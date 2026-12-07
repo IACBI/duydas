@@ -346,6 +346,7 @@ methods!(CALayer {
 });
 
 class_methods!(CATransaction {
+    flush = c"flush"() -> ();
     begin = c"begin"() -> ();
     commit = c"commit"() -> ();
     set_disable_actions = c"setDisableActions:"(disabled: bool) -> ();

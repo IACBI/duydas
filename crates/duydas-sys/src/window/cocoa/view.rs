@@ -276,7 +276,7 @@ extern "C" fn substring(_: RawId, _: RawSel, _: NSRange, _: *mut NSRange) -> Raw
 }
 
 extern "C" fn character_index(_: RawId, _: RawSel, _: NSPoint) -> usize {
-    0
+    NSRange::NONE.location
 }
 
 extern "C" fn first_rect(_: RawId, _: RawSel, _: NSRange, _: *mut NSRange) -> NSRect {
@@ -305,11 +305,18 @@ impl Inner {
     fn button(&self, event: &NSEvent, button: PointerButton, pressed: bool) {
         let bit = 1 << button as u8;
         let buttons = self.buttons.get();
-        // A click that only activated the app may still report its release.
-        if pressed == (buttons & bit != 0) {
+        if pressed {
+            // Native text fields do the same.
+            self.finish_composition();
+            if buttons & bit != 0 {
+                // The release was lost, as when the screen locks.
+                self.release_buttons();
+            }
+        } else if buttons & bit == 0 {
+            // A click that only activated the app may still report its release.
             return;
         }
-        self.buttons.set(buttons ^ bit);
+        self.buttons.set(self.buttons.get() ^ bit);
         let (x, y) = self.position(event);
         self.push(Event::PointerButton {
             button,
@@ -325,6 +332,14 @@ impl Inner {
         }
     }
 
+    /// The buttons held now will not be reported as released.
+    pub(super) fn release_buttons(&self) {
+        self.control_click.set(false);
+        if self.buttons.replace(0) != 0 {
+            self.push(Event::PointerCaptureLost);
+        }
+    }
+
     pub(super) fn pointer_left(&self) {
         if self.pointer_inside.replace(false) {
             self.push(Event::PointerLeft);
@@ -336,13 +351,13 @@ extern "C" fn mouse_down(_: RawId, _: RawSel, event: RawId) {
     with_event(event, |inner, event| {
         // Control and the only button are the secondary button.
         let secondary = event.flags() & CONTROL != 0;
-        inner.control_click.set(secondary);
         let button = if secondary {
             PointerButton::Right
         } else {
             PointerButton::Left
         };
         inner.button(event, button, true);
+        inner.control_click.set(secondary);
     });
 }
 

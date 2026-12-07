@@ -20,8 +20,8 @@ pub(super) struct Text {
     marked: RefCell<String>,
     /// The selected part of it, in UTF-16 units.
     selected: Cell<NSRange>,
-    /// The handler was told of the composition.
-    reported: Cell<bool>,
+    /// The input method is being told to forget the composition: what it answers is old.
+    discarding: Cell<bool>,
     /// What the key being handled typed so far.
     held: RefCell<Option<Vec<Event>>>,
     /// The input method left the key being handled to the app.
@@ -35,7 +35,7 @@ impl Default for Text {
             area: Cell::new(None),
             marked: RefCell::new(String::new()),
             selected: Cell::new(NSRange::NONE),
-            reported: Cell::new(false),
+            discarding: Cell::new(false),
             held: RefCell::new(None),
             passed_on: Cell::new(false),
         }
@@ -69,9 +69,12 @@ impl Text {
 
     pub(super) fn selected_range(&self) -> NSRange {
         if self.composing() {
-            self.selected.get()
-        } else {
-            NSRange::NONE
+            return self.selected.get();
+        }
+        // The text cursor. Where it is in the text only matters to input methods that read it.
+        NSRange {
+            location: 0,
+            length: 0,
         }
     }
 }
@@ -79,10 +82,10 @@ impl Text {
 impl Inner {
     pub(super) fn key_down(&self, event: &NSEvent) {
         let key = keys::key_event(event, true);
-        let composing = self.text.composing();
-        if !composing && self.system_shortcut(key) {
+        if self.system_shortcut(key) {
             return;
         }
+        let composing = self.text.composing();
         if !self.text.allowed.get() {
             self.push(Event::Key(key));
             if !key.modifiers.control && !key.modifiers.logo {
@@ -123,7 +126,11 @@ impl Inner {
             return false;
         }
         match key.key {
-            Key::Character('q' | 'w') if !key.repeat => self.push(Event::CloseRequested),
+            Key::Character('q' | 'w') => {
+                if !key.repeat {
+                    self.push(Event::CloseRequested);
+                }
+            }
             Key::Character('h') => self.app.hide(None),
             Key::Character('m') => self.window.miniaturize(None),
             _ => return false,
@@ -143,32 +150,33 @@ impl Inner {
 
     /// The input method typed text, which ends a composition.
     pub(super) fn insert_text(&self, text: &str) {
-        self.text.marked.borrow_mut().clear();
-        if self.text.reported.replace(false) {
-            if !text.is_empty() {
-                self.push_text(Event::Ime(ImeEvent::Commit(text.to_owned())));
-            }
-            self.push_text(Event::Ime(ImeEvent::End));
+        if self.text.discarding.get() {
             return;
         }
-        for c in keys::typed(text) {
-            self.push_text(Event::Char(c));
+        if self.text.marked.take().is_empty() {
+            for c in keys::typed(text) {
+                self.push_text(Event::Char(c));
+            }
+            return;
         }
+        if !text.is_empty() {
+            self.push_text(Event::Ime(ImeEvent::Commit(text.to_owned())));
+        }
+        self.push_text(Event::Ime(ImeEvent::End));
     }
 
     /// The composition changed.
     pub(super) fn set_marked_text(&self, text: String, selected: NSRange) {
+        if self.text.discarding.get() || !self.text.allowed.get() {
+            return;
+        }
         if text.is_empty() {
             self.insert_text("");
             return;
         }
         let cursor = byte_offset(&text, selected.location);
-        self.text.marked.borrow_mut().clone_from(&text);
         self.text.selected.set(selected);
-        if !self.text.allowed.get() {
-            return;
-        }
-        if !self.text.reported.replace(true) {
+        if self.text.marked.replace(text.clone()).is_empty() {
             self.push_text(Event::Ime(ImeEvent::Start));
         }
         self.push_text(Event::Ime(ImeEvent::Preedit { text, cursor }));
@@ -176,21 +184,30 @@ impl Inner {
 
     /// The composition ends, with its text as it is.
     pub(super) fn unmark_text(&self) {
-        let text = self.text.marked.take();
+        let text = self.text.marked.borrow().clone();
         if !text.is_empty() {
             self.insert_text(&text);
         }
     }
 
-    pub(super) fn set_ime_allowed(&self, allowed: bool) {
-        if self.text.allowed.replace(allowed) == allowed || !self.text.composing() {
+    /// Ends a composition from this side, keeping its text.
+    pub(super) fn finish_composition(&self) {
+        if !self.text.composing() {
             return;
         }
-        let text = self.text.marked.take();
+        self.unmark_text();
         if let Some(context) = self.view.input_context() {
+            self.text.discarding.set(true);
             context.discard_marked_text();
+            self.text.discarding.set(false);
         }
-        self.insert_text(&text);
+    }
+
+    pub(super) fn set_ime_allowed(&self, allowed: bool) {
+        self.text.allowed.set(allowed);
+        if !allowed {
+            self.finish_composition();
+        }
     }
 
     pub(super) fn set_ime_cursor_area(&self, area: Rect) {

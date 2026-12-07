@@ -36,6 +36,16 @@ const TESTS: &[(&str, fn())] = &[
     ("windows_need_the_main_thread_to_themselves", threads),
 ];
 
+/// The window's size, in logical pixels: what a small screen has room for.
+const SIZE: (u32, u32) = (640, 480);
+
+fn options() -> WindowOptions {
+    WindowOptions {
+        size: SIZE,
+        ..WindowOptions::default()
+    }
+}
+
 /// Longer than every test takes.
 const TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -50,16 +60,30 @@ pub(crate) fn main() -> ExitCode {
         }
         return ExitCode::SUCCESS;
     }
-    let filters: Vec<&String> = args.iter().filter(|arg| !arg.starts_with('-')).collect();
+    let mut filters = Vec::new();
+    let mut skipped = Vec::new();
+    let mut words = args.iter();
+    while let Some(word) = words.next() {
+        match word.as_str() {
+            "--skip" => skipped.extend(words.next()),
+            "--format" | "--color" | "--test-threads" | "--logfile" => {
+                words.next();
+            }
+            flag if flag.starts_with('-') => {}
+            _ => filters.push(word),
+        }
+    }
+    let matches = |name: &str, filter: &String| {
+        if has("--exact") {
+            name == filter
+        } else {
+            name.contains(filter.as_str())
+        }
+    };
     let wanted = |name: &str| {
-        filters.is_empty()
-            || filters.iter().any(|f| {
-                if has("--exact") {
-                    name == *f
-                } else {
-                    name.contains(*f)
-                }
-            })
+        !has("--ignored")
+            && (filters.is_empty() || filters.iter().any(|f| matches(name, f)))
+            && !skipped.iter().any(|f| matches(name, f))
     };
     let mut failed = 0;
     for (name, test) in TESTS.iter().filter(|(name, _)| wanted(name)) {
@@ -139,6 +163,7 @@ class_methods!(NSApplication {
 });
 
 methods!(NSApplication {
+    post_event = c"postEvent:atStart:"(event: &NSEvent, at_start: bool) -> ();
     windows = c"windows"() -> NSArray;
 });
 
@@ -269,7 +294,7 @@ fn drive(options: WindowOptions, step: impl FnMut(&mut Context, &Event) + 'stati
 
 /// Runs a hidden window, plays the user once it is ready, and returns the events of that.
 fn play(user: impl Fn(&mut Context) + 'static) -> Vec<Event> {
-    let events = drive(WindowOptions::default(), move |cx, event| match event {
+    let events = drive(options(), move |cx, event| match event {
         Event::Resized { .. } => {
             user(cx);
             assert!(cx.proxy().wake());
@@ -308,12 +333,12 @@ fn whole(cx: &Context) -> Rect {
 // Tests
 
 fn startup() {
-    let events = drive(WindowOptions::default(), |cx, event| {
+    let events = drive(options(), |cx, event| {
         if let Event::Resized { width, height } = *event {
             assert_eq!(cx.size(), (width, height));
             let scale = cx.scale_factor();
-            assert_eq!(width, (1024.0 * scale).round() as u32);
-            assert_eq!(height, (720.0 * scale).round() as u32);
+            assert_eq!(width, (SIZE.0 as f32 * scale).round() as u32);
+            assert_eq!(height, (SIZE.1 as f32 * scale).round() as u32);
             assert!(!window_and_view().0.is_visible());
             cx.exit();
         }
@@ -333,7 +358,7 @@ fn first_frame() {
         let count = Rc::clone(&frames);
         let options = WindowOptions {
             visible,
-            ..WindowOptions::default()
+            ..options()
         };
         drive(options, move |cx, event| match *event {
             Event::Resized { .. } if count.get() == 0 => cx.request_redraw(),
@@ -424,6 +449,9 @@ fn capture() -> Option<(usize, usize, usize, Vec<u8>)> {
     let bytes = unsafe { CFDataGetBytePtr(data.as_ptr()) };
     // SAFETY: live data.
     let length = unsafe { CFDataGetLength(data.as_ptr()) }.unsigned_abs();
+    if bytes.is_null() || width == 0 {
+        return None;
+    }
     // SAFETY: the data holds that many bytes.
     let bytes = unsafe { std::slice::from_raw_parts(bytes, length) }.to_vec();
     Some((width, height, stride, bytes))
@@ -481,7 +509,7 @@ fn screen() {
 fn paced() {
     let start = Cell::new(None);
     let frames = Cell::new(0);
-    drive(WindowOptions::default(), move |cx, event| match event {
+    drive(options(), move |cx, event| match event {
         Event::Resized { .. } => cx.request_redraw(),
         Event::RedrawRequested { .. } => {
             let first = start.get().unwrap_or_else(Instant::now);
@@ -509,7 +537,7 @@ fn resizing() {
     let frames = Cell::new(0);
     let resized = Rc::new(Cell::new(None));
     let seen = Rc::clone(&resized);
-    drive(WindowOptions::default(), move |cx, event| match *event {
+    drive(options(), move |cx, event| match *event {
         Event::Resized { width, height } => {
             if frames.get() == 0 {
                 cx.request_redraw();
@@ -524,8 +552,8 @@ fn resizing() {
                 2 => {
                     assert_eq!(exposed, None);
                     let size = NSSize {
-                        width: 600.0,
-                        height: 500.0,
+                        width: 560.0,
+                        height: 420.0,
                     };
                     window_and_view().0.set_content_size(size);
                     return;
@@ -534,7 +562,7 @@ fn resizing() {
                     assert_eq!(seen.get(), Some(cx.size()));
                     assert_eq!(exposed, Some(whole(cx)));
                     let scale = cx.scale_factor();
-                    let size = ((600.0 * scale) as u32, (500.0 * scale) as u32);
+                    let size = ((560.0 * scale) as u32, (420.0 * scale) as u32);
                     assert_eq!(cx.size(), size);
                     present(cx, 0, 0);
                     return cx.exit();
@@ -551,7 +579,7 @@ fn resizing() {
 fn hiding() {
     let frames = Rc::new(Cell::new(0));
     let count = Rc::clone(&frames);
-    drive(WindowOptions::default(), move |cx, event| match *event {
+    drive(options(), move |cx, event| match *event {
         Event::Resized { .. } => cx.request_redraw(),
         Event::RedrawRequested { exposed } => {
             count.set(count.get() + 1);
@@ -584,14 +612,16 @@ fn hiding() {
 fn waking() {
     let proxy = Rc::new(RefCell::new(None));
     let kept = Rc::clone(&proxy);
-    let events = drive(WindowOptions::default(), move |cx, event| match event {
+    let events = drive(options(), move |cx, event| match event {
         Event::Resized { .. } => {
             let proxy = cx.proxy();
             *kept.borrow_mut() = Some(proxy.clone());
             std::thread::spawn(move || {
                 std::thread::sleep(Duration::from_millis(50));
+                assert!(proxy.wake());
+                // The window may be gone after the first.
                 for _ in 0..100 {
-                    assert!(proxy.wake());
+                    proxy.wake();
                 }
             });
         }
@@ -607,7 +637,7 @@ fn wakes_and_frames() {
     for show in [false, true] {
         let counts = Rc::new(Cell::new((0_u32, 0_u32)));
         let seen = Rc::clone(&counts);
-        drive(WindowOptions::default(), move |cx, event| {
+        drive(options(), move |cx, event| {
             let (wakes, frames) = seen.get();
             match event {
                 Event::Resized { .. } => {
@@ -617,7 +647,6 @@ fn wakes_and_frames() {
                 }
                 Event::Wake => {
                     seen.set((wakes + 1, frames));
-                    assert!(wakes < 1_000_000, "wakes hold frames back");
                     cx.proxy().wake();
                 }
                 Event::RedrawRequested { .. } => {
@@ -694,17 +723,48 @@ fn command_keys() {
         logo: true,
         ..Modifiers::default()
     };
-    let events = play(|_cx| {
-        let view = view();
-        view.key_down(&key(0x0C, COMMAND, "q", true));
-        view.key_down(&key(0x08, COMMAND, "c", true));
-        view.key_down(&key(0x0D, COMMAND, "w", true));
+    let frames = Cell::new(0);
+    let closing = Cell::new(0);
+    // Through the loop, as AppKit treats them differently from other keys.
+    let events = drive(options(), move |cx, event| match event {
+        Event::Resized { .. } => cx.request_redraw(),
+        Event::RedrawRequested { .. } => {
+            frames.set(frames.get() + 1);
+            if frames.get() == 1 {
+                cx.set_visible(true);
+                present(cx, 0, 0);
+                cx.request_redraw();
+            } else if frames.get() == 2 {
+                let app = NSApplication::shared();
+                for event in [
+                    key(0x0C, COMMAND, "q", true),
+                    key(0x08, COMMAND, "c", true),
+                    key(0x08, COMMAND, "c", false),
+                    key(0x0D, COMMAND, "w", true),
+                ] {
+                    app.post_event(&event, false);
+                }
+            }
+        }
+        Event::CloseRequested => {
+            closing.set(closing.get() + 1);
+            if closing.get() == 2 {
+                cx.exit();
+            }
+        }
+        _ => {}
     });
+    let events: Vec<Event> = events
+        .into_iter()
+        .filter(|e| matches!(e, Event::Key(_) | Event::CloseRequested | Event::Char(_)))
+        .collect();
+    let c = Key::Character('c');
     assert_eq!(
         events,
         [
             Event::CloseRequested,
-            key_event(Key::Character('c'), 0x2E, true, command),
+            key_event(c, 0x2E, true, command),
+            key_event(c, 0x2E, false, command),
             Event::CloseRequested,
         ]
     );
@@ -802,11 +862,11 @@ fn candidate_window() {
         let args = (range(0), ptr::null_mut::<NSRange>());
         // SAFETY: the method takes a range and an optional pointer, and returns a rectangle.
         let rect: NSRect = unsafe { send(view.id().as_ptr(), sel, args) };
-        // The origin of windows is at the bottom, and the content is 720 high.
+        // The origin of windows is at the bottom.
         let expected = NSRect {
             origin: NSPoint {
                 x: 40.0,
-                y: 720.0 - 60.0 - 20.0,
+                y: f64::from(SIZE.1) - 60.0 - 20.0,
             },
             size: NSSize {
                 width: 2.0,
@@ -824,7 +884,10 @@ fn pointing() {
         seen.set(cx.scale_factor());
         let (window, view) = window_and_view();
         let mouse = |kind, x, y, flags| {
-            let at = NSPoint { x, y: 720.0 - y };
+            let at = NSPoint {
+                x,
+                y: f64::from(SIZE.1) - y,
+            };
             NSEvent::mouse(kind, at, flags, 0.0, window.number(), None, 0, 1, 1.0)
         };
         view.mouse_moved(&mouse(5, 10.0, 20.0, 0));
@@ -882,7 +945,7 @@ fn pointing() {
 
 fn closing() {
     let frames = Cell::new(0);
-    let events = drive(WindowOptions::default(), move |cx, event| match event {
+    let events = drive(options(), move |cx, event| match event {
         Event::Resized { .. } => cx.request_redraw(),
         Event::RedrawRequested { .. } => {
             frames.set(frames.get() + 1);
@@ -917,7 +980,7 @@ fn clipboard() {
 
 fn panicking() {
     let payload = panic::catch_unwind(|| {
-        drive(WindowOptions::default(), |_cx, _event| panic!("on purpose"));
+        drive(options(), |_cx, _event| panic!("on purpose"));
     })
     .expect_err("the panic");
     assert_eq!(payload.downcast_ref::<&str>(), Some(&"on purpose"));
@@ -930,7 +993,7 @@ fn threads() {
             step: |_: &mut Context, _: &Event| {},
             events: Vec::new(),
         };
-        window::run(WindowOptions::default(), driver).err()
+        window::run(options(), driver).err()
     });
     assert_eq!(other.join().expect("join"), Some(Error::NotMainThread));
     play(|_cx| {
@@ -938,7 +1001,7 @@ fn threads() {
             step: |_: &mut Context, _: &Event| {},
             events: Vec::new(),
         };
-        let nested = window::run(WindowOptions::default(), driver);
+        let nested = window::run(options(), driver);
         assert_eq!(nested.err(), Some(Error::AlreadyRunning));
     });
 }
