@@ -61,6 +61,8 @@ Iced's `text_editor` covered all of this with a `Content` the app owns and actio
     - Ctrl+C, Ctrl+X and Ctrl+V, and the older Ctrl+Insert, Shift+Delete and Shift+Insert;
     - Ctrl+Z, Ctrl+Y and Ctrl+Shift+Z.
 
+    These are the keys of Windows and Linux; macOS has its own (amendment below).
+
     AltGr arrives as Ctrl+Alt, so it types and is never read as a shortcut, the Shift ones included. Tab is left alone and moves focus. Shift comes from the window layer's report of both Shift keys, so releasing one of two keeps it held.
   - **Enter:**
     - it publishes the `on_submit` message when there is one, once for each press, however long Enter is held;
@@ -133,7 +135,25 @@ The budget is two frames, 33 ms at 60 Hz. Each keystroke shapes the whole draft 
   - drag and drop;
   - scrolling while a drag rests outside the field, which needs deadlines;
   - reconversion, and the composition's clause attributes, since the window layer reports only the composition's text and caret;
-  - macOS and Linux shortcuts, which come with their window backends.
+  - shortcuts of Linux toolkits that differ from Windows'.
 - **Japanese words.** Double clicks and Ctrl+arrows split Japanese into single characters, because UAX #29 without a dictionary does. ADR 0025 records the same limit.
 - **A line break next to a character that joins a space in a single-line input:** a combining mark or a zero-width joiner after it, or a prepended character before it. Shown as a space, the break joins its neighbour's cluster, so the caret cannot stop between them. Only an app that puts line breaks into a single-line input's content can get there; typing and pasting cannot.
 - **Testing.** Synthetic events drive the tests through the headless interface; each fix from the review has a test that fails without it. In a real window on Windows 11, typing, Turkish and Japanese text, and Enter to send were checked by posting messages to the window. Composition with a real input method has not been tried yet.
+
+## Amendment, 2026-12-08: macOS keys
+
+A key press now becomes a command first, in one table per system (`keymap.rs`), and the editor carries the command out. `Keymap` picks the table: this system's, unless `UserInterface::set_keymap` says otherwise, so the tests of both run everywhere.
+
+The macOS table has the Edit menu's shortcuts and the system's standard key bindings:
+
+- Command with A, C, X, V and Z, Shift+Command+Z to redo, and Paste and Match Style, which is a plain paste here as all are;
+- Option with left or right moves by word, and Option with up or down by paragraph. Words end at their last letter on the way forward, and punctuation between words is passed over, as on macOS;
+- Command with left or right goes to the ends of the line on screen, and with up or down to the ends of the text;
+- Option with Backspace or Delete deletes a word, and Command with them to the ends of the line on screen, or the line break when already there;
+- Home, End, Page Up and Page Down scroll and leave the caret where it is. With Shift, or Option for the page keys, they move it;
+- Control with A, E, B, F, P, N, H, D and K, as in Emacs;
+- Option+Enter starts a new line, as Shift+Enter does.
+
+`Action::DeleteTo` is new: what a line on screen is, only the widget knows, so it tells the content where the deletion ends.
+
+Not covered: the kill buffer (Control+Y), transposing (Control+T), and bindings the user changed in `DefaultKeyBinding.dict`.

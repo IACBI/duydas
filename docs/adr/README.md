@@ -35,7 +35,7 @@ Each ADR records one decision: context, decision, consequences. Copy [`template.
 | [0029](0029-paragraph-layout.md) | In-house paragraph layout: line breaking, reordering, caret and selection | Accepted |
 | [0030](0030-glyph-cache.md) | In-house glyph cache | Accepted |
 | [0031](0031-ui-core.md) | In-house UI toolkit core: widgets, layout, events and the update loop | Accepted; text editing added by 0032, pop-ups by 0033, the virtual list by 0034 |
-| [0032](0032-text-editing.md) | Text editing: app-owned content, editor widgets, input methods and the clipboard | Accepted |
+| [0032](0032-text-editing.md) | Text editing: app-owned content, editor widgets, input methods and the clipboard | Accepted; macOS keys added 2026-12-08 |
 | [0033](0033-pop-ups-and-pick-list.md) | Pop-ups and the pick list | Accepted |
 | [0034](0034-virtual-list.md) | The virtual list | Accepted |
 | [0035](0035-x11-backend.md) | X11 window backend | Accepted |

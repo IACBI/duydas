@@ -6,7 +6,7 @@
 
 use std::cell::{Cell, RefCell};
 
-use super::super::{Event, ImeEvent, Key, KeyEvent, Modifiers, Rect};
+use super::super::{Event, ImeEvent, Key, KeyEvent, Rect};
 use super::Inner;
 use super::appkit::{NSArray, NSEvent, NSPoint, NSRange, NSRect, NSSize};
 use super::keys;
@@ -118,22 +118,20 @@ impl Inner {
 
     /// Shortcuts every app has, which its menu would handle.
     fn system_shortcut(&self, key: KeyEvent) -> bool {
-        let command = Modifiers {
-            logo: true,
-            ..Modifiers::default()
-        };
-        if key.modifiers != command {
+        let m = key.modifiers;
+        if !m.logo || m.shift || m.alt {
             return false;
         }
-        match key.key {
-            Key::Character('q' | 'w') => {
-                if !key.repeat {
-                    self.push(Event::CloseRequested);
-                }
-            }
-            Key::Character('h') => self.app.hide(None),
-            Key::Character('m') => self.window.miniaturize(None),
+        let action: &dyn Fn() = match (m.control, key.key) {
+            (false, Key::Character('q' | 'w')) => &|| self.push(Event::CloseRequested),
+            (false, Key::Character('h')) => &|| self.app.hide(None),
+            (false, Key::Character('m')) => &|| self.window.miniaturize(None),
+            (true, Key::Character('f')) => &|| self.window.toggle_full_screen(None),
+            (true, Key::Space) => &|| self.app.order_front_character_palette(None),
             _ => return false,
+        };
+        if !key.repeat {
+            action();
         }
         true
     }

@@ -11,14 +11,16 @@ use duydas_render::Color;
 use duydas_sys::window::Cursor;
 use duydas_text::bidi::Direction;
 use duydas_text::layout::Layout;
+use duydas_text::{next_grapheme_boundary, prev_grapheme_boundary};
 
 use crate::Element;
 use crate::editor::{
     self, Action, Content, Position, Selection, Unit, paragraph_at, segment_at, word_after,
-    word_at, word_before,
+    word_at, word_before, word_end_after, word_start_before,
 };
 use crate::event::{Event, ImeEvent, Key, KeyEvent, PointerButton, Status};
 use crate::geometry::{Padding, Point, Rect, Size};
+use crate::keymap::{Command, Extent, Keymap, Motion, Scroll};
 use crate::layout::{Interest, Length, Limits, Node, Sizing};
 use crate::text::{Paragraph, TextStyle};
 use crate::theme::mix;
@@ -35,9 +37,9 @@ const DOUBLE_CLICK_SLOP: f32 = 4.0;
 ///
 /// It publishes [`Action`]s for the app to apply with [`Content::perform`], so the text stays
 /// the app's. It handles typing, selection with the pointer and the keyboard, word and line
-/// movement, the clipboard (Ctrl+C, X and V, and Ctrl and Shift with Insert and Delete), undo
-/// (Ctrl+Z, Ctrl+Y and Ctrl+Shift+Z), and input-method composition, which it draws inline,
-/// underlined, until the input method commits it.
+/// movement, the clipboard, undo, and input-method composition, which it draws inline, underlined,
+/// until the input method commits it. Keys follow the system's conventions, such as Ctrl+C on
+/// Windows and Linux and Command+C on macOS.
 ///
 /// Enter publishes the [`on_submit`](Self::on_submit) message when there is one; otherwise, and
 /// always with Shift, a multi-line editor starts a new line. While the input method composes,
@@ -840,39 +842,19 @@ impl<M: Clone> TextEditor<'_, M> {
                 Status::Captured
             };
         }
-        let m = key.modifiers;
-        // AltGr reports Control and Alt together: it types, it is not a shortcut.
-        let ctrl = m.control && !m.alt;
-        if m.logo || (m.alt && !m.control) {
+        let Some(command) = cx.keymap().command(key) else {
             return Status::Ignored;
-        }
-        let text = self.content.text();
-        let current = self.content.selection();
-        let extend = |position: Position| {
-            if m.shift {
-                Selection::new(current.anchor, position)
-            } else {
-                Selection::caret(position)
-            }
         };
-        let delete = |forward: bool| Action::Delete {
-            forward,
-            unit: if ctrl { Unit::Word } else { Unit::Grapheme },
-        };
-        match key.key {
-            Key::Character('a') if ctrl => self.act(cx, node, Action::SelectAll),
-            Key::Character('c') if ctrl => self.copy(cx),
-            Key::Insert if ctrl && !m.shift => self.copy(cx),
-            Key::Character('x') if ctrl => self.cut(cx, node),
-            Key::Delete if m.shift && !m.control && !m.alt => self.cut(cx, node),
-            Key::Character('v') if ctrl => cx.request_paste(node),
-            Key::Insert if m.shift && !m.control && !m.alt => cx.request_paste(node),
-            Key::Character('z') if ctrl && m.shift => self.act(cx, node, Action::Redo),
-            Key::Character('z') if ctrl => self.act(cx, node, Action::Undo),
-            Key::Character('y') if ctrl => self.act(cx, node, Action::Redo),
-            Key::Enter if !ctrl => match &self.on_submit {
+        match command {
+            Command::SelectAll => self.act(cx, node, Action::SelectAll),
+            Command::Copy => self.copy(cx),
+            Command::Cut => self.cut(cx, node),
+            Command::Paste => cx.request_paste(node),
+            Command::Undo => self.act(cx, node, Action::Undo),
+            Command::Redo => self.act(cx, node, Action::Redo),
+            Command::Enter { newline } => match &self.on_submit {
                 // A held Enter sends once.
-                Some(message) if !m.shift => {
+                Some(message) if !newline => {
                     if !key.repeat {
                         cx.publish(message.clone());
                     }
@@ -880,37 +862,122 @@ impl<M: Clone> TextEditor<'_, M> {
                 _ if self.multiline => self.act(cx, node, Action::Insert("\n".into())),
                 _ => return Status::Ignored,
             },
-            Key::Backspace => self.act(cx, node, delete(false)),
-            Key::Delete => self.act(cx, node, delete(true)),
-            Key::ArrowLeft | Key::ArrowRight => {
-                let right = key.key == Key::ArrowRight;
-                let position = if ctrl {
-                    let line = layout.line_of(current.focus);
-                    let ltr = layout.lines()[line].direction == Direction::LeftToRight;
-                    let index = if right == ltr {
-                        word_after(text, current.focus.index)
-                    } else {
-                        word_before(text, current.focus.index)
-                    };
-                    Position::new(index)
-                } else if !m.shift && !current.is_empty() {
+            Command::Delete { forward, extent } => {
+                let action = self.deletion(layout, cx.keymap(), forward, extent);
+                self.act(cx, node, action);
+            }
+            Command::Move { motion, extend } => {
+                let Some(position) = self.destination(cx, node, layout, motion, extend) else {
+                    return Status::Ignored;
+                };
+                let selection = if extend {
+                    Selection::new(self.content.selection().anchor, position)
+                } else {
+                    Selection::caret(position)
+                };
+                self.select(cx, node, selection, motion.is_vertical());
+            }
+            Command::Scroll(to) => return self.scroll(cx, node, to),
+        }
+        Status::Captured
+    }
+
+    /// The deletion a key asks for, with lines as they are laid out.
+    fn deletion(&self, layout: &Layout, keymap: Keymap, forward: bool, extent: Extent) -> Action {
+        let unit = |unit| Action::Delete { forward, unit };
+        let text = self.content.text();
+        let current = self.content.selection();
+        if !current.is_empty() {
+            return unit(Unit::Grapheme);
+        }
+        let at = current.focus;
+        let to = match extent {
+            Extent::Grapheme => at.index,
+            Extent::Word if keymap == Keymap::Pc => return unit(Unit::Word),
+            Extent::Word if forward => word_end_after(text, at.index),
+            Extent::Word => word_start_before(text, at.index),
+            Extent::Line if forward => layout.line_end(layout.line_of(at)).index,
+            Extent::Line => layout.line_start(layout.line_of(at)).index,
+            Extent::Paragraph if forward => paragraph_at(text, at.index).end,
+            Extent::Paragraph => paragraph_at(text, at.index).start,
+        };
+        if to == at.index {
+            // Already at the end of it: the line break goes, as on macOS.
+            return unit(Unit::Grapheme);
+        }
+        Action::DeleteTo(to)
+    }
+
+    /// Where a motion takes the caret; none if an editor of this kind has no use for it.
+    fn destination(
+        &self,
+        cx: &mut EventCx<'_, M>,
+        node: &Node,
+        layout: &Layout,
+        motion: Motion,
+        extend: bool,
+    ) -> Option<Position> {
+        let text = self.content.text();
+        let current = self.content.selection();
+        let focus = current.focus;
+        let mac = cx.keymap() == Keymap::Mac;
+        let collapse = !extend && !current.is_empty();
+        let line = layout.line_of(focus);
+        let ltr = layout.lines()[line].direction == Direction::LeftToRight;
+        let paragraph = paragraph_at(text, focus.index);
+        Some(match motion {
+            Motion::Left | Motion::Right => {
+                let right = motion == Motion::Right;
+                if collapse {
                     // A selection collapses to its end on that side.
-                    let (a, f) = (layout.caret(current.anchor), layout.caret(current.focus));
+                    let (a, f) = (layout.caret(current.anchor), layout.caret(focus));
                     let anchor_first = (a.line, a.x) < (f.line, f.x);
                     if anchor_first != right {
                         current.anchor
                     } else {
-                        current.focus
+                        focus
                     }
                 } else if right {
-                    layout.move_right(current.focus)
+                    layout.move_right(focus)
                 } else {
-                    layout.move_left(current.focus)
-                };
-                self.select(cx, node, extend(position), false);
+                    layout.move_left(focus)
+                }
             }
-            Key::ArrowUp | Key::ArrowDown | Key::PageUp | Key::PageDown if self.multiline => {
-                let at = layout.caret(current.focus);
+            Motion::Backward if collapse => Position::new(current.range().start),
+            Motion::Forward if collapse => Position::new(current.range().end),
+            Motion::Backward => Position::new(prev_grapheme_boundary(text, focus.index)),
+            Motion::Forward => Position::new(next_grapheme_boundary(text, focus.index)),
+            Motion::WordLeft | Motion::WordRight => {
+                let forward = (motion == Motion::WordRight) == ltr;
+                Position::new(match (mac, forward) {
+                    (false, false) => word_before(text, focus.index),
+                    (false, true) => word_after(text, focus.index),
+                    (true, false) => word_start_before(text, focus.index),
+                    (true, true) => word_end_after(text, focus.index),
+                })
+            }
+            Motion::LineLeft if ltr => layout.line_start(line),
+            Motion::LineRight if !ltr => layout.line_start(line),
+            Motion::LineLeft | Motion::LineRight => layout.line_end(line),
+            Motion::LineStart => layout.line_start(line),
+            Motion::LineEnd => layout.line_end(line),
+            Motion::ParagraphBackward if focus.index == paragraph.start => {
+                let before = prev_grapheme_boundary(text, focus.index);
+                Position::new(paragraph_at(text, before).start)
+            }
+            Motion::ParagraphForward if focus.index == paragraph.end => {
+                let after = next_grapheme_boundary(text, focus.index);
+                Position::new(paragraph_at(text, after).end)
+            }
+            Motion::ParagraphStart | Motion::ParagraphBackward => Position::new(paragraph.start),
+            Motion::ParagraphEnd | Motion::ParagraphForward => Position::new(paragraph.end),
+            Motion::TextStart => Position::new(0),
+            Motion::TextEnd => Position::new(text.len()),
+            // On macOS, up and down go to the ends of a single line too.
+            Motion::Up | Motion::Down if !self.multiline && !mac => return None,
+            Motion::PageUp | Motion::PageDown if !self.multiline => return None,
+            Motion::Up | Motion::Down | Motion::PageUp | Motion::PageDown => {
+                let at = layout.caret(focus);
                 let scale = cx.scale();
                 let state = cx.state::<State>(node);
                 // Kept in logical pixels, so a change of scale between two presses keeps it.
@@ -919,12 +986,12 @@ impl<M: Clone> TextEditor<'_, M> {
                 let goal = goal * scale;
                 let page = state.viewport * scale;
                 let last = layout.lines().len() - 1;
-                let position = match key.key {
-                    Key::ArrowUp if at.line == 0 => Position::new(0),
-                    Key::ArrowUp => layout.hit_line(at.line - 1, goal),
-                    Key::ArrowDown if at.line == last => Position::new(text.len()),
-                    Key::ArrowDown => layout.hit_line(at.line + 1, goal),
-                    Key::PageUp => {
+                match motion {
+                    Motion::Up if at.line == 0 => Position::new(0),
+                    Motion::Up => layout.hit_line(at.line - 1, goal),
+                    Motion::Down if at.line == last => Position::new(text.len()),
+                    Motion::Down => layout.hit_line(at.line + 1, goal),
+                    Motion::PageUp => {
                         let y = at.top + at.height / 2.0 - page;
                         if y < 0.0 {
                             layout.hit_line(0, goal)
@@ -933,25 +1000,27 @@ impl<M: Clone> TextEditor<'_, M> {
                         }
                     }
                     _ => layout.hit(goal, at.top + at.height / 2.0 + page),
-                };
-                self.select(cx, node, extend(position), true);
+                }
             }
-            Key::Home | Key::End => {
-                let end = key.key == Key::End;
-                let position = if ctrl {
-                    Position::new(if end { text.len() } else { 0 })
-                } else {
-                    let line = layout.line_of(current.focus);
-                    if end {
-                        layout.line_end(line)
-                    } else {
-                        layout.line_start(line)
-                    }
-                };
-                self.select(cx, node, extend(position), false);
-            }
-            _ => return Status::Ignored,
+        })
+    }
+
+    /// Scrolls the text, if there is more of it than shows.
+    fn scroll(&self, cx: &mut EventCx<'_, M>, node: &Node, to: Scroll) -> Status {
+        let state = cx.state::<State>(node);
+        let max = (state.content - state.viewport).max(0.0);
+        if !self.multiline || max == 0.0 {
+            return Status::Ignored;
         }
+        let offset = match to {
+            Scroll::Start => 0.0,
+            Scroll::End => max,
+            Scroll::PageUp => state.offset - state.viewport,
+            Scroll::PageDown => state.offset + state.viewport,
+        };
+        state.offset = offset.clamp(0.0, max);
+        state.follow = false;
+        cx.request_redraw();
         Status::Captured
     }
 

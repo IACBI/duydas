@@ -11,6 +11,7 @@ use crate::app::{App, AppCx, Sender};
 use crate::event::Event;
 use crate::geometry::{Point, Size, snap, snap_rect};
 use crate::id::Id;
+use crate::keymap::Keymap;
 use crate::layout::{Interest, Limits, Node};
 use crate::store::Store;
 use crate::text::{Fonts, TextStats, TextSystem};
@@ -179,6 +180,12 @@ impl<A: App> UserInterface<A> {
     pub fn set_language(&mut self, tag: &str) {
         self.core.text.set_language(Language::from_bcp47(tag));
         self.core.redraw = true;
+    }
+
+    /// Sets whose conventions the keys of text editors follow, instead of this system's: for
+    /// tests that run on several systems.
+    pub fn set_keymap(&mut self, keymap: Keymap) {
+        self.core.interaction.keymap = keymap;
     }
 
     /// A handle that posts messages to the app from any thread.

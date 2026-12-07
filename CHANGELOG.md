@@ -47,7 +47,7 @@ All notable changes to this project are documented here. The format follows [Kee
   - frames and wakes while the user resizes the window;
   - input methods, dead keys and the emoji picker through AppKit's text input;
   - the clipboard, pointer, wheel and cursors;
-  - Command+Q, W, H and M.
+  - Command+Q, W, H and M, full screen and the emoji picker.
 
   Its tests drive real windows on CI's Macs, Apple silicon and Intel.
 - `duydas-render`: in-house CPU renderer (ADR 0024), with no runtime dependencies and no `unsafe` (its windowed example uses `duydas-sys`). It has:
@@ -81,6 +81,7 @@ All notable changes to this project are documented here. The format follows [Kee
   - `text`, `container`, `row`, `column`, `space`, `rule`, `button` and `scrollable`, with dark and light themes.
 
   An idle window does no work, and pointer moves update hover without rebuilding the view. In the headless benchmark (200 messages, 1×), an unchanged frame takes about 0.8 ms and a wheel step about 1 ms. The `shell` example runs the localized shell on it.
+- `duydas-toolkit`: macOS's keys in text editors: Command for the clipboard, undo and lines, Option for words and paragraphs, and Control's Emacs keys.
 - `duydas-toolkit`: text editing (ADR 0032). `text_editor` (multi-line) and `text_input` (single-line) edit a `Content` the app owns. They have:
   - selection with the pointer and the keyboard, by grapheme, word, line and page, in bidirectional text;
   - the clipboard, read only when the user pastes;

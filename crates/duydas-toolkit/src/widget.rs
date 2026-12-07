@@ -146,6 +146,8 @@ pub(crate) struct Interaction {
     pub(crate) window_focused: bool,
     /// The modifier keys held, as of the last key event.
     pub(crate) modifiers: crate::event::Modifiers,
+    /// Whose conventions the keys of text editors follow.
+    pub(crate) keymap: crate::Keymap,
     /// The widget whose pop-up is open, and its type: a widget of another type in its slot
     /// does not inherit it.
     pub(crate) popup: Option<(Id, &'static str)>,
@@ -488,6 +490,11 @@ impl<M> EventCx<'_, M> {
     /// selection.
     pub fn modifiers(&self) -> crate::event::Modifiers {
         self.interaction.modifiers
+    }
+
+    /// Whose conventions the keys of text editors follow.
+    pub fn keymap(&self) -> crate::Keymap {
+        self.interaction.keymap
     }
 
     /// When the event is handled, to tell a double click from two clicks.
