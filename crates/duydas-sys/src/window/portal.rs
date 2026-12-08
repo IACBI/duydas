@@ -84,7 +84,12 @@ impl Watcher {
         if let Some(address) = tests::SESSION.take() {
             return Self::with(move || dbus::connect(&address), nudge);
         }
-        Self::with(dbus::session, nudge)
+        // Tests do not depend on the desktop they run on.
+        let session = || match cfg!(test) {
+            true => Err(io::ErrorKind::NotFound.into()),
+            false => dbus::session(),
+        };
+        Self::with(session, nudge)
     }
 
     fn with(
@@ -164,10 +169,12 @@ fn watch(shared: &Shared, connect: impl FnOnce() -> io::Result<UnixStream>) -> i
     let question = Body::default().str(NAMESPACE).str(KEY);
     let asked = bus.call(SETTINGS, "ReadOne", &question)?;
     let mut asked_old = None;
+    let mut changed_since = false;
     loop {
         let message = bus.receive()?;
         if message.is_signal(SETTINGS.interface, "SettingChanged") {
             if let Some(value) = changed(&message) {
+                changed_since = true;
                 shared.heard(scheme(value));
             }
             continue;
@@ -176,7 +183,8 @@ fn watch(shared: &Shared, connect: impl FnOnce() -> io::Result<UnixStream>) -> i
             continue;
         };
         let old = asked_old == Some(reply_to);
-        if reply_to != asked && !old {
+        // An answer may be from before a change.
+        if (reply_to != asked && !old) || changed_since {
             continue;
         }
         if message.kind == dbus::METHOD_RETURN {
@@ -323,6 +331,22 @@ pub(super) mod tests {
         becomes(&watcher, &news, None);
         change(&mut portal, NAMESPACE, KEY, 2);
         becomes(&watcher, &news, Some(ColorScheme::Light));
+    }
+
+    #[test]
+    fn changes_are_newer_than_answers() {
+        let Some(bus) = Bus::start() else {
+            return;
+        };
+        let mut portal = bus.connect();
+        portal.own(SETTINGS.name);
+        let (watcher, news) = watcher(&bus);
+        let call = portal.serve();
+        change(&mut portal, NAMESPACE, KEY, 2);
+        portal.answer(&call, Ok(&Body::default().variant(1, 1)));
+        becomes(&watcher, &news, Some(ColorScheme::Light));
+        change(&mut portal, NAMESPACE, KEY, 0);
+        becomes(&watcher, &news, None);
     }
 
     #[test]

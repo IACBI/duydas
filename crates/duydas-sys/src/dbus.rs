@@ -56,7 +56,9 @@ pub(crate) fn session() -> io::Result<UnixStream> {
     match std::env::var("DBUS_SESSION_BUS_ADDRESS") {
         Ok(address) if !address.is_empty() => connect(&address),
         _ => {
-            let dir = std::env::var_os("XDG_RUNTIME_DIR").ok_or(io::ErrorKind::NotFound)?;
+            let dir = std::env::var_os("XDG_RUNTIME_DIR")
+                .filter(|dir| Path::new(dir).is_absolute())
+                .ok_or(io::ErrorKind::NotFound)?;
             UnixStream::connect(Path::new(&dir).join("bus"))
         }
     }

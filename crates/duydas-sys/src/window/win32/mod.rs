@@ -376,6 +376,7 @@ fn run_erased(
     // Start with exactly one scale and one size event, whatever creation produced.
     state.queue.borrow_mut().clear();
     state.reported_size.set(None);
+    state.color_scheme.set(None);
     state.push(Event::ScaleFactorChanged {
         scale: state.scale(),
     });
