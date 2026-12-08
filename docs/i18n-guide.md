@@ -97,7 +97,7 @@ And on macOS 11 or later (ADR 0037), with the Japanese, Korean (2-Set) and Pinyi
 
 ## Fonts
 
-Japanese text needs Japanese glyph forms: many kanji share a code point with Chinese characters that look different. The app therefore asks the system for a Japanese font by language, whatever language the system is in ([ADR 0039](adr/0039-system-fonts.md)).
+Japanese text needs Japanese glyph forms: many kanji share a code point with Chinese characters that look different. The app therefore draws them with the system's Japanese font, whatever language the system is in; on Linux, unless the desktop's own UI font has them ([ADR 0039](adr/0039-system-fonts.md)).
 
 ## Supported syntax
 

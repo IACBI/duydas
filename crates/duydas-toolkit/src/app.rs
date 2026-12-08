@@ -37,7 +37,7 @@ pub trait App {
         None
     }
 
-    /// Called once, when the window shows its first frame.
+    /// Called once, after the window has shown its first frame.
     fn first_frame_shown(&self) {}
 }
 
@@ -276,6 +276,7 @@ pub fn run<A: App + 'static>(settings: Settings, app: A) -> Result<A, Error> {
         scene: Scene::new(),
         shown: false,
         presented: false,
+        announced: false,
         dark,
         cursor: Cursor::Default,
         ime_allowed: None,
@@ -305,6 +306,8 @@ struct Runner<A: App> {
     shown: bool,
     /// A frame reached the window.
     presented: bool,
+    /// The app knows about it.
+    announced: bool,
     /// The title bar is dark.
     dark: bool,
     cursor: Cursor,
@@ -358,10 +361,17 @@ impl<A: App> Runner<A> {
         if !presented {
             // The screen missed this frame: the next one goes up in full.
             self.renderer.invalidate();
-        } else if !std::mem::replace(&mut self.presented, true) {
-            self.ui.app().first_frame_shown();
+        } else if !std::mem::replace(&mut self.presented, true) && !cx.proxy().wake() {
+            // The window appears once this event is handled: the app hears on the next wake.
+            self.announce();
         }
         self.wake_if_more(cx);
+    }
+
+    fn announce(&mut self) {
+        if self.presented && !std::mem::replace(&mut self.announced, true) {
+            self.ui.app().first_frame_shown();
+        }
     }
 
     /// After a batch's frame: wake for the next batch if messages wait. When the wake cannot
@@ -456,7 +466,10 @@ impl<A: App> Handler for Runner<A> {
                 let background = self.ui.background();
                 self.canvas = Canvas::new(width, height, background);
             }
-            window::Event::Wake => self.run_batch(),
+            window::Event::Wake => {
+                self.announce();
+                self.run_batch();
+            }
             other => self.ui.event(other),
         }
         // A clipboard another program keeps locked loses a copy, and a cut keeps its text.

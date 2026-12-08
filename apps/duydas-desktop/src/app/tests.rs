@@ -58,7 +58,7 @@ fn press(ui: &mut Ui, key: KeyName, shift: bool) {
     for pressed in [true, false] {
         ui.event(Event::Key(KeyEvent {
             key,
-            scancode: 0,
+            scancode: 28,
             pressed,
             repeat: false,
             modifiers: Modifiers {

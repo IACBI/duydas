@@ -5,7 +5,7 @@ use std::fmt;
 use duydas_i18n::{Key, Localizer, UiLocale, args};
 use duydas_toolkit::editor::{Action, Content};
 use duydas_toolkit::widgets::{
-    ContainerStyle, Text, button, column, container, horizontal_rule, pick_list, row, text,
+    ContainerStyle, Jump, Text, button, column, container, horizontal_rule, pick_list, row, text,
     text_editor, vertical_rule, virtual_list,
 };
 use duydas_toolkit::{
@@ -148,7 +148,10 @@ impl App {
         .spacing(space::XS)
         .estimate(type_scale::BODY * 1.5 + 2.0 * space::SM)
         .revision(self.next_id)
-        .follow_end(true);
+        .follow_end(true)
+        // Sending shows the message, wherever the user had scrolled to.
+        .jump(self.next_id, Jump::end())
+        .focusable(true);
         // The list keeps its scroll position whatever else the conversation shows.
         Element::from(list).key("history")
     }

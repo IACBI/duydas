@@ -104,8 +104,8 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Changed
 
-- The desktop app runs on the in-house toolkit (ADR 0041) instead of Iced. On Windows 11 its first frame comes 26 ms after it starts (1.4 s before), it uses 6.5 MB of private memory (246 MB), and its executable is 1 MB (8 MB). The message history is no longer cut off at 200 messages.
-- No third-party crates are left (ADR 0021), and CI refuses new ones. Localization (own FTL parser and resolver, hand-written CLDR data for en, tr and ja), permission flags, system language detection, windows, rendering, text and widgets are all written in-house; `duydas-sys` is the only crate allowed `unsafe`.
+- The desktop app runs on the in-house toolkit (ADR 0041) instead of Iced. On Windows 11 its first frame comes 28 ms after it starts (1.4 s or more before), it uses 6.5 MB of private memory (246 MB), and its executable is 1 MB (8 MB). The message history is no longer cut off at 200 messages.
+- No third-party crates are left (ADR 0021), and CI refuses any from a registry. Localization (own FTL parser and resolver, hand-written CLDR data for en, tr and ja), permission flags, system language detection, windows, rendering, text and widgets are all written in-house; `duydas-sys` is the only crate allowed `unsafe`.
 - The build now fails on invalid FTL in any locale: syntax errors, duplicate ids, references to missing messages, terms or attributes, and reference cycles.
 - `duydas-sys::window`: `Event::RedrawRequested` now says which area the system exposed, so frames the app requested can present only their damage. `Event::Wheel` carries the pointer position, and its deltas are now `dx` and `dy`.
 

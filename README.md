@@ -23,7 +23,7 @@ The project is in **Phase 0 (foundations)**. You can't chat with anyone yet. Tod
 
 In the desktop shell:
 
-- A fast start and little memory: on Windows 11, the first frame comes 26 ms after launch (median of 11 runs), the app uses 6.5 MB of private memory, and its executable is 1 MB ([measurements](docs/performance.md)).
+- A fast start and little memory: on Windows 11, the first frame comes 28 ms after launch (median of 11 runs), the app uses 6.5 MB of private memory, and its executable is 1 MB ([measurements](docs/performance.md)).
 - Light and dark colors that follow the system's setting, also while the app runs.
 - English, Turkish and Japanese UI. The app starts in the first supported language from your system settings, falling back to English. The picker on the left switches the language at once, for the current session.
 - Locale-aware numbers, dates and Turkish casing (`istanbul` → `İSTANBUL`), from our own Fluent-syntax parser and hand-written CLDR rules.
@@ -102,7 +102,7 @@ Proje şu an **0. aşamada (temeller)**. Henüz kimseyle sohbet edemiyorsunuz. B
 
 Masaüstü uygulamasında:
 
-- Hızlı açılış, az bellek: Windows 11'de ilk kare, uygulama başlatıldıktan 26 ms sonra ekrana geliyor (11 çalıştırmanın ortancası). Uygulama 6,5 MB özel bellek kullanıyor, çalıştırılabilir dosyası 1 MB ([ölçümler](docs/performance.md)).
+- Hızlı açılış, az bellek: Windows 11'de ilk kare, uygulama başlatıldıktan 28 ms sonra ekrana geliyor (11 çalıştırmanın ortancası). Uygulama 6,5 MB özel bellek kullanıyor, çalıştırılabilir dosyası 1 MB ([ölçümler](docs/performance.md)).
 - Sistem ayarını izleyen açık ve koyu renkler; ayarı uygulama açıkken değiştirseniz de uyum sağlıyor.
 - İngilizce, Türkçe ve Japonca arayüz. Uygulama, sistem ayarlarınızdaki dillerden desteklenen ilkiyle açılır; eşleşme yoksa İngilizce açılır. Soldaki seçiciden dili değiştirdiğinizde arayüz o oturum için hemen güncellenir.
 - Kendi Fluent sözdizimi ayrıştırıcımız ve elle yazılmış CLDR kurallarıyla dile uygun sayılar, tarihler ve Türkçe büyük harf dönüşümü (`istanbul` → `İSTANBUL`).

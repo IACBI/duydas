@@ -24,13 +24,7 @@ test-group = 'wayland-compositor'
 filter = 'binary(cocoa)'
 test-group = 'macos-session'
 
-# The app's own window is one more.
+# The app's own window runs alone.
 [[profile.default.overrides]]
-platform = 'cfg(target_os = "linux")'
 filter = 'package(duydas-desktop) & binary(start)'
-test-group = 'x-server'
-
-[[profile.default.overrides]]
-platform = 'cfg(target_os = "macos")'
-filter = 'package(duydas-desktop) & binary(start)'
-test-group = 'macos-session'
+threads-required = 'num-test-threads'

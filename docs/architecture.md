@@ -6,9 +6,9 @@ This document is the map. Decisions and their reasoning live in [`adr/`](adr/REA
 
 ```
 ┌──────────────────────────────── duydas-desktop ────────────────────────────────┐
-│  view(state) ← update(state, message)        duydas-ui (tokens, widgets)       │
+│  view(state) ← update(state, message)        duydas-toolkit, duydas-ui         │
 │        ▲                     │               duydas-i18n (own FTL + CLDR data) │
-│        │ Subscription        │ Task                                            │
+│        │ messages            │ commands                                        │
 │  ┌─────┴─────────────────────▼──────┐   ┌───────────────────────────────────┐  │
 │  │ duydas-client (headless)         │   │ duydas-voice (audio threads,      │  │
 │  │ gateway state machine, outbox,   │   │ Opus, NS/AEC, WebRTC transport)   │  │
@@ -45,7 +45,7 @@ This is the planned shape: application boundaries and protocols, not current beh
 
 These are design requirements. The current shell already keeps the UI a function of state; client I/O, durable delivery, authorization and real-time audio arrive with the phases below.
 
-- **The UI is a function of state.** All I/O happens in `duydas-client` and `duydas-voice`; the UI receives events through bounded channels and sends commands as `Task`s.
+- **The UI is a function of state.** All I/O happens in `duydas-client` and `duydas-voice`; the UI receives events through bounded channels and sends commands back.
 - **Message delivery is durable.** The server writes each message and its event-log entry in one transaction and assigns a per-channel sequence number. In-process broadcast only wakes up connections; clients resume from their last sequence, and a connection that falls behind gets an explicit resync. Clients deduplicate with client-generated send ids.
 - **Authorization has one entry point.** Every REST and gateway handler calls `authorize(resource, action)`; permission-sensitive writes re-check inside the transaction, and revocation closes affected live subscriptions and voice sessions.
 - **No hardcoded UI strings.** The build generates `Key` from the English FTL files, and `cargo xtask i18n-check` checks locale coverage and flags literals passed to UI calls.

@@ -32,9 +32,9 @@ Both release builds were started 11 times in turns on the machine of `docs/perfo
 
 | | Iced 0.14 (wgpu, its default) | In-house |
 |---|---|---|
-| Spawn to first frame, p50 (range) | 1,412 ms (1,343–3,980) | 26 ms (22–79) |
+| Spawn to first frame, p50 (range) | 2,236 ms (1,367–3,388) | 28 ms (26–69) |
 | Private bytes | 246 MB | 6.5 MB |
 | Working set | 219 MB | 14 MB |
 | Executable | 8.0 MB | 1.0 MB |
 
-Iced's number is the start of its first frame, the in-house one the end. Its wgpu startup was slower here than in ADR 0017 (790 ms); its CPU renderer took 82 ms and 10 MB there, and failed the scrolling budget.
+Iced's time is to the start of its first frame, the in-house one until the window shows it. Iced's varies: an earlier set of 11 had a p50 of 1,412 ms, and ADR 0017 measured 790 ms; there, its CPU renderer took 82 ms and 10 MB and failed the scrolling budget.

@@ -115,7 +115,7 @@ jobs:
           export WAYLAND_DISPLAY="$(echo "$XDG_RUNTIME_DIR"/wayland-?)"
           {
             cargo nextest run -p duydas-sys --locked -E 'test(/::wayland_/)' &&
-            cargo nextest run -p duydas-desktop --locked -E 'binary(start)'
+            DUYDAS_WINDOW_BACKEND=wayland cargo nextest run -p duydas-desktop --locked -E 'binary(start)'
           } || { cat "$RUNNER_TEMP/sway.log"; exit 1; }
         env:
           DUYDAS_REQUIRE_DBUS: "1"

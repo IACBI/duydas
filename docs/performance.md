@@ -5,7 +5,7 @@ Budgets are **provisional** until every Phase 0 baseline is in. After that they 
 ## Measurement markers
 
 - `launch`: `cargo xtask perf` starts its clock just before spawning the app, and stops it when it reads the first-frame marker on the app's stdout.
-- `first_present`: when `DUYDAS_PERF` is set (the runner sets it to `1`), the app prints `duydas-perf first_present_ms=…` once its first frame has been handed to the system for display.
+- `first_present`: when `DUYDAS_PERF` is set (the runner sets it to `1`), the app prints `duydas-perf first_present_ms=…` once its window shows the first frame.
 - `interactive`: cached channel visible and composer focusable (Phase 1, once there is real content).
 - Memory: the runner reports Windows private bytes and working set, Linux PSS, and macOS RSS. Measure macOS `phys_footprint` separately with `footprint`.
 
@@ -30,17 +30,17 @@ Budgets are **provisional** until every Phase 0 baseline is in. After that they 
 
 ## Baseline: the app (2026-12-08)
 
-The Phase 0 shell on the in-house toolkit, 1100×720 window, release build (thin LTO, `panic = "abort"`). `cargo xtask perf --runs 11` measures it; this table started it in turns with the last build on Iced, 11 times each, on the machine below.
+The Phase 0 shell on the in-house toolkit, 1100×720 window, release build (thin LTO, `panic = "abort"`). Started 11 times, in turns with the last build on Iced, on the machine below. `cargo xtask perf --runs 11` measures all but the idle CPU.
 
 | | Iced 0.14 (wgpu, its default) | In-house | Budget |
 |---|---|---|---|
-| Spawn → first frame, p50 (range) | 1,412 ms (1,343–3,980) | **26 ms** (22–79) | 300 ms |
+| Spawn → first frame, p50 (range) | 2,236 ms (1,367–3,388) | **28 ms** (26–69) | 300 ms |
 | Private bytes | 246 MB | **6.5 MB** | 90 MB |
 | Working set | 219 MB | **14 MB** | |
-| CPU used over 1.5 s of idling | 0–16 ms | **0 ms** | |
+| CPU used over 1.5 s of idling | 0–31 ms | **0 ms** | |
 | Executable | 8.0 MB | **1.0 MB** | |
 
-Iced's time is to the start of its first frame, the in-house one to the end of it. Details: [ADR 0041](adr/0041-app-on-the-toolkit.md).
+Iced's time is to the start of its first frame, the in-house one until the window shows it. Iced's varies: an earlier set of 11 had a p50 of 1,412 ms. Details: [ADR 0041](adr/0041-app-on-the-toolkit.md).
 
 ## Iced baseline: Phase 0 shell (2026-11-21)
 
