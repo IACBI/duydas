@@ -132,7 +132,8 @@ fn launch() -> Result<Delegate, Error> {
     );
     NSUserDefaults::standard().register(&defaults);
     app.finish_launching();
-    // The app keeps its delegate for good.
+    // The app does not keep its observers, and this one stays for good.
+    std::mem::forget(delegate.clone());
     app.add_observer(&delegate, &NSString::new("effectiveAppearance"), 0, 0);
     Ok(delegate)
 }
