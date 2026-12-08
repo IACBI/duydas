@@ -28,7 +28,7 @@ use self::run_loop::{RunLoop, WakeTarget};
 use self::surface::Surfaces;
 use self::text::Text;
 use self::view::{Delegate, View};
-use super::{Cursor, Error, Event, Frame, Handler, Rect, WindowOptions};
+use super::{ColorScheme, Cursor, Error, Event, Frame, Handler, Rect, WindowOptions};
 
 /// The largest window side, in logical pixels.
 const MAX_SIDE: u32 = 16_384;
@@ -132,6 +132,9 @@ fn launch() -> Result<Delegate, Error> {
     );
     NSUserDefaults::standard().register(&defaults);
     app.finish_launching();
+    // The app does not keep its observers, and this one stays for good.
+    std::mem::forget(delegate.clone());
+    app.add_observer(&delegate, &NSString::new("effectiveAppearance"), 0, 0);
     Ok(delegate)
 }
 
@@ -143,6 +146,7 @@ fn run_erased(inner: &Rc<Inner>) -> Box<dyn ErasedHandler> {
     });
     let (width, height) = inner.size.get();
     inner.push(Event::Resized { width, height });
+    inner.update_color_scheme();
     inner.run_loop();
     inner.teardown();
     if let Some(payload) = inner.panic.take() {
@@ -213,6 +217,8 @@ struct Inner {
     buttons: Cell<u8>,
     /// The left button was pressed with Control: it counts as the right one.
     control_click: Cell<bool>,
+    /// The preference the handler was last told.
+    color_scheme: Cell<Option<ColorScheme>>,
 }
 
 impl fmt::Debug for Inner {
@@ -249,9 +255,7 @@ impl Inner {
                 height: side(height),
             });
         }
-        if options.dark_title_bar {
-            window.set_appearance(NSAppearance::named(&dark_aqua()).as_ref());
-        }
+        set_dark_title_bar(&window, options.dark_title_bar);
         let view = View::with_frame(frame);
         let layer = CALayer::new();
         layer.set_opaque(true);
@@ -294,6 +298,7 @@ impl Inner {
             pointer_inside: Cell::new(false),
             buttons: Cell::new(0),
             control_click: Cell::new(false),
+            color_scheme: Cell::new(None),
         };
         inner.measure();
         Ok(inner)
@@ -309,6 +314,23 @@ impl Inner {
             queue.pop_back();
         }
         queue.push_back(event);
+    }
+
+    /// The app's appearance is the system's: only the window has one of its own.
+    fn update_color_scheme(&self) {
+        let dark = dark_aqua();
+        let names = NSArray::of_string(&aqua()).adding(&dark);
+        let best = self.app.effective_appearance().best_match(&names);
+        let scheme = best.map(|name| {
+            if name.text() == dark.text() {
+                ColorScheme::Dark
+            } else {
+                ColorScheme::Light
+            }
+        });
+        if self.color_scheme.replace(scheme) != scheme {
+            self.push(Event::ColorSchemeChanged(scheme));
+        }
     }
 
     fn extend(&self, events: Vec<Event>) {
@@ -560,6 +582,11 @@ fn without_animation(change: impl FnOnce()) {
     CATransaction::commit();
 }
 
+fn set_dark_title_bar(window: &NSWindow, dark: bool) {
+    let name = if dark { dark_aqua() } else { aqua() };
+    window.set_appearance(NSAppearance::named(&name).as_ref());
+}
+
 fn system_cursor(cursor: Cursor) -> NSCursor {
     match cursor {
         // The system shows its own busy cursor when an app does not answer.
@@ -601,6 +628,10 @@ impl Context {
 
     pub(crate) fn set_title(&mut self, title: &str) {
         self.inner.window.set_title(&NSString::new(title));
+    }
+
+    pub(crate) fn set_dark_title_bar(&mut self, dark: bool) {
+        set_dark_title_bar(&self.inner.window, dark);
     }
 
     pub(crate) fn set_cursor(&mut self, cursor: Cursor) {

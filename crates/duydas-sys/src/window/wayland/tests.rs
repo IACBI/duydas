@@ -410,9 +410,10 @@ use std::time::{Duration, Instant};
 
 use super::sys;
 use super::wire::{self, Interface};
+use crate::window::portal::tests::Desktop;
 use crate::window::{
-    Context, Error, Event, Frame, Handler, ImeEvent, Key, KeyEvent, PointerButton, Rect,
-    WindowOptions,
+    ColorScheme, Context, Error, Event, Frame, Handler, ImeEvent, Key, KeyEvent, PointerButton,
+    Rect, WindowOptions,
 };
 
 static COMPOSITOR: Mutex<()> = Mutex::new(());
@@ -1570,7 +1571,7 @@ fn wayland_the_window_draws_its_own_title_bar() {
     let above = first - 10 * *w as usize;
     assert_eq!(
         pixels[above],
-        super::decor::ACTIVE,
+        super::decor::LIGHT.active,
         "the bar above the window"
     );
     let mut expected = vec![Event::Resized {
@@ -1932,6 +1933,53 @@ fn wayland_startup_on_a_scaled_output_reports_once() {
                 width: 800,
                 height: 600
             }
+        ]
+    );
+}
+
+/// Takes the desktop from dark to light to no preference.
+struct Schemes {
+    desktop: std::sync::mpsc::Sender<u32>,
+    events: Vec<Event>,
+}
+
+impl Handler for Schemes {
+    fn event(&mut self, cx: &mut Context, event: Event) {
+        match event {
+            Event::ColorSchemeChanged(Some(ColorScheme::Dark)) => {
+                cx.set_dark_title_bar(true);
+                self.desktop.send(2).expect("a desktop");
+            }
+            Event::ColorSchemeChanged(Some(ColorScheme::Light)) => {
+                cx.set_dark_title_bar(false);
+                self.desktop.send(0).expect("a desktop");
+            }
+            Event::ColorSchemeChanged(None) => cx.exit(),
+            _ => {}
+        }
+        self.events.push(event);
+    }
+}
+
+#[test]
+fn wayland_the_desktop_s_color_scheme_is_followed() {
+    let Some(_compositor) = compositor() else {
+        return;
+    };
+    let Some(desktop) = Desktop::start() else {
+        return;
+    };
+    let schemes = Schemes {
+        desktop: desktop.values(),
+        events: Vec::new(),
+    };
+    let schemes = run(WindowOptions::default(), schemes).expect("run");
+    assert_eq!(
+        schemes.events[2..],
+        [
+            Event::ColorSchemeChanged(Some(ColorScheme::Dark)),
+            Event::ColorSchemeChanged(Some(ColorScheme::Light)),
+            Event::ColorSchemeChanged(None),
         ]
     );
 }

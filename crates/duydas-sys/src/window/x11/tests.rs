@@ -15,9 +15,10 @@ use super::conn::Conn;
 use super::ffi::{self, Bool, Display, KeySym, Window, XEvent};
 use super::present::{self, Masks};
 use super::{Inner, button, keys, parse_dpi, scaled};
+use crate::window::portal::tests::Desktop;
 use crate::window::{
-    self, Context, Error, Event, Frame, Handler, Key, KeyEvent, Modifiers, PointerButton, Rect,
-    WindowOptions,
+    self, ColorScheme, Context, Error, Event, Frame, Handler, Key, KeyEvent, Modifiers,
+    PointerButton, Rect, WindowOptions,
 };
 
 static SERVER: Mutex<()> = Mutex::new(());
@@ -2523,4 +2524,51 @@ fn x11_closing_hands_the_clipboard_to_a_manager() {
     run(WindowOptions::default(), Copier).expect("run");
     let saved = manager.join().expect("manager thread");
     assert_eq!(saved.as_deref(), Some("Kopyala: ğİ 日本 😀"));
+}
+
+/// Takes the desktop from dark to light to no preference.
+struct Schemes {
+    desktop: std::sync::mpsc::Sender<u32>,
+    events: Vec<Event>,
+}
+
+impl Handler for Schemes {
+    fn event(&mut self, cx: &mut Context, event: Event) {
+        match event {
+            Event::ColorSchemeChanged(Some(ColorScheme::Dark)) => {
+                cx.set_dark_title_bar(true);
+                self.desktop.send(2).expect("a desktop");
+            }
+            Event::ColorSchemeChanged(Some(ColorScheme::Light)) => {
+                cx.set_dark_title_bar(false);
+                self.desktop.send(0).expect("a desktop");
+            }
+            Event::ColorSchemeChanged(None) => cx.exit(),
+            _ => {}
+        }
+        self.events.push(event);
+    }
+}
+
+#[test]
+fn x11_the_desktop_s_color_scheme_is_followed() {
+    let Some(_server) = x_server() else {
+        return;
+    };
+    let Some(desktop) = Desktop::start() else {
+        return;
+    };
+    let schemes = Schemes {
+        desktop: desktop.values(),
+        events: Vec::new(),
+    };
+    let schemes = run(WindowOptions::default(), schemes).expect("run");
+    assert_eq!(
+        schemes.events[2..],
+        [
+            Event::ColorSchemeChanged(Some(ColorScheme::Dark)),
+            Event::ColorSchemeChanged(Some(ColorScheme::Light)),
+            Event::ColorSchemeChanged(None),
+        ]
+    );
 }

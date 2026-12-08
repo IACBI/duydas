@@ -21,7 +21,8 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use self::ffi::Handle;
 use super::{
-    Cursor, Error, Event, Frame, Handler, ImeEvent, KeyEvent, PointerButton, Rect, WindowOptions,
+    ColorScheme, Cursor, Error, Event, Frame, Handler, ImeEvent, KeyEvent, PointerButton, Rect,
+    WindowOptions,
 };
 
 const WM_APP_WAKE: u32 = ffi::WM_APP;
@@ -100,6 +101,8 @@ struct State {
     /// a stream of wakes would hold frames back for good.
     wakes: Cell<u32>,
     reveal_pending: Cell<bool>,
+    /// The preference the handler was last told.
+    color_scheme: Cell<Option<ColorScheme>>,
     wake: RefCell<Option<Arc<WakeTarget>>>,
 }
 
@@ -131,6 +134,7 @@ impl State {
             redraw_deferred: Cell::new(false),
             wakes: Cell::new(0),
             reveal_pending: Cell::new(false),
+            color_scheme: Cell::new(None),
             wake: RefCell::new(None),
         }
     }
@@ -158,6 +162,7 @@ impl State {
         self.redraw_deferred.set(false);
         self.wakes.set(0);
         self.reveal_pending.set(false);
+        self.color_scheme.set(None);
         *self.wake.borrow_mut() = None;
     }
 
@@ -190,6 +195,13 @@ impl State {
                 width: size.0,
                 height: size.1,
             });
+        }
+    }
+
+    fn push_color_scheme(&self) {
+        let scheme = color_scheme();
+        if self.color_scheme.replace(scheme) != scheme {
+            self.push(Event::ColorSchemeChanged(scheme));
         }
     }
 
@@ -353,17 +365,7 @@ fn run_erased(
         return finish(state, previous_dpi_context, Err(error));
     }
     if options.dark_title_bar {
-        let enabled: i32 = 1;
-        // SAFETY: the value points to a live i32 whose size we pass; older Windows versions
-        // reject the attribute, which is harmless.
-        unsafe {
-            ffi::DwmSetWindowAttribute(
-                hwnd,
-                ffi::DWMWA_USE_IMMERSIVE_DARK_MODE,
-                (&raw const enabled).cast(),
-                4,
-            )
-        };
+        set_dark_title_bar(hwnd, true);
     }
     state.size.set(client_size(hwnd));
     if state.exiting.get() {
@@ -374,10 +376,12 @@ fn run_erased(
     // Start with exactly one scale and one size event, whatever creation produced.
     state.queue.borrow_mut().clear();
     state.reported_size.set(None);
+    state.color_scheme.set(None);
     state.push(Event::ScaleFactorChanged {
         scale: state.scale(),
     });
     state.push_resize();
+    state.push_color_scheme();
     state.ready.set(true);
     state.looping.set(true);
     if options.visible {
@@ -700,6 +704,12 @@ fn handle(state: &State, hwnd: Handle, msg: u32, wparam: usize, lparam: isize) -
             }
             Some(0)
         }
+        ffi::WM_SETTINGCHANGE => {
+            // Sent for any of the user's settings, and rarely: looking is simpler than
+            // telling them apart.
+            state.push_color_scheme();
+            None
+        }
         ffi::WM_SETFOCUS => {
             state.push(Event::Focused(true));
             Some(0)
@@ -1020,6 +1030,46 @@ fn set_os_cursor(cursor: Cursor) {
     unsafe { ffi::SetCursor(handle) };
 }
 
+fn set_dark_title_bar(hwnd: Handle, dark: bool) {
+    let dark = i32::from(dark);
+    // SAFETY: hwnd is live and the value points to a live i32 whose size we pass; older Windows
+    // versions reject the attribute, which is harmless.
+    unsafe {
+        ffi::DwmSetWindowAttribute(
+            hwnd,
+            ffi::DWMWA_USE_IMMERSIVE_DARK_MODE,
+            (&raw const dark).cast(),
+            4,
+        )
+    };
+}
+
+/// Whether the user wants light or dark apps. Windows before 10 does not ask them.
+fn color_scheme() -> Option<ColorScheme> {
+    let key = wide(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
+    let name = wide("AppsUseLightTheme");
+    let mut light = 0_u32;
+    let mut size = 4_u32;
+    // SAFETY: the names are NUL-terminated; the data is a live u32, which is as long as the
+    // size says and the only type the flag lets in.
+    let error = unsafe {
+        ffi::RegGetValueW(
+            ffi::HKEY_CURRENT_USER,
+            key.as_ptr(),
+            name.as_ptr(),
+            ffi::RRF_RT_REG_DWORD,
+            ptr::null_mut(),
+            (&raw mut light).cast(),
+            &raw mut size,
+        )
+    };
+    (error == 0).then_some(if light == 0 {
+        ColorScheme::Dark
+    } else {
+        ColorScheme::Light
+    })
+}
+
 /// The backend half of [`super::Context`]: the window handle, valid while the loop runs.
 #[derive(Debug)]
 pub(crate) struct Context {
@@ -1098,6 +1148,12 @@ impl Context {
             let title = wide(title);
             // SAFETY: title is NUL-terminated and outlives the call.
             unsafe { ffi::SetWindowTextW(self.hwnd, title.as_ptr()) };
+        }
+    }
+
+    pub(crate) fn set_dark_title_bar(&mut self, dark: bool) {
+        if self.alive() {
+            set_dark_title_bar(self.hwnd, dark);
         }
     }
 

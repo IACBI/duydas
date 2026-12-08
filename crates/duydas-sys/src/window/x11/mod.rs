@@ -31,6 +31,7 @@ use self::ime::Ime;
 use self::keys::ModifierKey;
 use self::present::Masks;
 use super::damage::union;
+use super::portal::Watcher;
 use super::{
     Cursor, Error, Event, Frame, Handler, ImeEvent, Key, KeyEvent, PointerButton, Rect,
     WindowOptions,
@@ -370,6 +371,8 @@ struct Inner {
     first_root: Window,
     wake: Arc<WakeTarget>,
     wake_read: c_int,
+    /// The desktop's preference for light or dark.
+    portal: Watcher,
 }
 
 /// The write end of the wake pipe, closed under the lock when the window goes.
@@ -482,6 +485,12 @@ const BASE_EVENT_MASK: c_long = ffi::KEY_PRESS_MASK
 
 impl Inner {
     fn create(conn: Conn, options: &WindowOptions) -> Result<Self, (Conn, Error)> {
+        // Asked first: the answer has the time the window takes to make.
+        let wake = Arc::new(WakeTarget::default());
+        let proxy = Proxy {
+            target: Arc::clone(&wake),
+        };
+        let portal = Watcher::start(move || proxy.nudge());
         let Some(visual) = conn.true_color_visual() else {
             return Err((conn, os("XMatchVisualInfo", 0)));
         };
@@ -533,10 +542,6 @@ impl Inner {
                 false,
             );
         }
-        if options.dark_title_bar {
-            let utf8 = atoms.utf8_string;
-            conn.set_bytes(window, wm.gtk_theme_variant, utf8, b"dark", false);
-        }
         if let Some(min) = options.min_size {
             conn.set_min_size(window, scaled(min, scale));
         }
@@ -556,7 +561,6 @@ impl Inner {
             conn.free_colormap(colormap);
             return Err((conn, os("pipe2", u32::try_from(ffi::errno()).unwrap_or(0))));
         }
-        let wake = Arc::new(WakeTarget::default());
         wake.state.lock().unwrap_or_else(PoisonError::into_inner).fd = Some(fds[1]);
         let ime = Ime::new(&conn, window);
         let inner = Self {
@@ -597,16 +601,34 @@ impl Inner {
             first_root,
             wake,
             wake_read: fds[0],
+            portal,
             window,
             conn,
         };
         inner.set_title(&options.title);
+        if options.dark_title_bar {
+            inner.set_dark_title_bar(true);
+        }
         inner.push(Event::ScaleFactorChanged { scale });
         inner.push(Event::Resized {
             width: size.0,
             height: size.1,
         });
+        if let Some(scheme) = inner.portal.first() {
+            inner.push(Event::ColorSchemeChanged(Some(scheme)));
+        }
         Ok(inner)
+    }
+
+    fn set_dark_title_bar(&self, dark: bool) {
+        let property = self.wm.gtk_theme_variant;
+        if dark {
+            let utf8 = self.atoms.utf8_string;
+            self.conn
+                .set_bytes(self.window, property, utf8, b"dark", false);
+        } else {
+            self.conn.delete_property(self.window, property);
+        }
     }
 
     /// The window's event mask: ours, plus what the input context asks for.
@@ -855,7 +877,7 @@ impl Inner {
     }
 
     /// Empties the wake pipe, then lets the next wake write again, and queues one Wake for
-    /// all of them.
+    /// all of them, or what else it was written for.
     fn drain_wakes(&self) {
         let mut buffer = [0_u8; 64];
         loop {
@@ -867,12 +889,20 @@ impl Inner {
                 break;
             }
         }
-        self.wake
-            .state
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .pending = false;
-        self.push(Event::Wake);
+        let woken = std::mem::take(
+            &mut self
+                .wake
+                .state
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .pending,
+        );
+        if woken {
+            self.push(Event::Wake);
+        }
+        if let Some(scheme) = self.portal.take() {
+            self.push(Event::ColorSchemeChanged(scheme));
+        }
     }
 
     /// Translates one X event into queued events. Returns how many X events it took: more
@@ -1775,6 +1805,10 @@ impl Context {
         self.inner.set_title(title);
     }
 
+    pub(crate) fn set_dark_title_bar(&mut self, dark: bool) {
+        self.inner.set_dark_title_bar(dark);
+    }
+
     pub(crate) fn set_cursor(&mut self, cursor: Cursor) {
         if self.inner.cursor.replace(cursor) != cursor {
             let c = self.inner.cursor_for(cursor);
@@ -1836,6 +1870,18 @@ pub(crate) struct Proxy {
 }
 
 impl Proxy {
+    /// Makes the loop look for news, without a Wake.
+    fn nudge(&self) {
+        let state = self
+            .target
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(fd) = state.fd {
+            write_wake(fd);
+        }
+    }
+
     pub(crate) fn wake(&self) -> bool {
         let mut state = self
             .target
@@ -1847,11 +1893,16 @@ impl Proxy {
         };
         if !state.pending {
             state.pending = true;
-            let byte = 1_u8;
-            // SAFETY: the write end is open while the lock is held; a full pipe already has a
-            // wake in it, so a failed write loses nothing.
-            unsafe { ffi::write(fd, (&raw const byte).cast(), 1) };
+            write_wake(fd);
         }
         true
     }
+}
+
+/// Writes to the wake pipe, whose state the caller has locked.
+fn write_wake(fd: c_int) {
+    let byte = 1_u8;
+    // SAFETY: the write end is open while the lock is held; a full pipe already wakes the loop,
+    // so a failed write loses nothing.
+    unsafe { ffi::write(fd, (&raw const byte).cast(), 1) };
 }

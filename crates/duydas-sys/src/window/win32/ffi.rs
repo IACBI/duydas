@@ -162,6 +162,7 @@ pub(super) const WM_SIZE: u32 = 0x0005;
 pub(super) const WM_SETFOCUS: u32 = 0x0007;
 pub(super) const WM_KILLFOCUS: u32 = 0x0008;
 pub(super) const WM_PAINT: u32 = 0x000F;
+pub(super) const WM_SETTINGCHANGE: u32 = 0x001A;
 pub(super) const WM_QUIT: u32 = 0x0012;
 pub(super) const WM_CLOSE: u32 = 0x0010;
 pub(super) const WM_ERASEBKGND: u32 = 0x0014;
@@ -393,6 +394,24 @@ unsafe extern "system" {
     pub(super) fn ImmSetCandidateWindow(himc: Handle, form: *mut CandidateForm) -> i32;
     pub(super) fn ImmNotifyIME(himc: Handle, action: u32, index: u32, value: u32) -> i32;
     pub(super) fn ImmAssociateContextEx(hwnd: Handle, himc: Handle, flags: u32) -> i32;
+}
+
+/// `HKEY_CURRENT_USER`: a handle the system predefines.
+pub(super) const HKEY_CURRENT_USER: Handle = 0x8000_0001_u32 as i32 as Handle;
+/// `RRF_RT_REG_DWORD`: take the value only if it is a 32-bit number.
+pub(super) const RRF_RT_REG_DWORD: u32 = 0x10;
+
+#[link(name = "advapi32")]
+unsafe extern "system" {
+    pub(super) fn RegGetValueW(
+        key: Handle,
+        subkey: *const u16,
+        value: *const u16,
+        flags: u32,
+        kind: *mut u32,
+        data: *mut c_void,
+        size: *mut u32,
+    ) -> u32;
 }
 
 #[link(name = "dwmapi")]

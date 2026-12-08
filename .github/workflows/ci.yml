@@ -73,6 +73,7 @@ jobs:
         run: xvfb-run -a -s "-screen 0 1280x1024x24 -noreset" cargo nextest run --workspace --locked
         env:
           DUYDAS_REQUIRE_FONTS: "1"
+          DUYDAS_REQUIRE_DBUS: "1"
           DUYDAS_REQUIRE_X11: "1"
       # The X11 tests again with IBus as the input method server (XIM), as on GNOME desktops,
       # once it has registered with the X server.
@@ -91,6 +92,7 @@ jobs:
             xprop -root XIM_SERVERS | grep -q ibus
             XMODIFIERS=@im=ibus cargo nextest run -p duydas-sys --locked -E "test(/::x11_/)"'
         env:
+          DUYDAS_REQUIRE_DBUS: "1"
           DUYDAS_REQUIRE_X11: "1"
       # sway has the protocols the tests play the user with; Weston lacks most optional ones.
       - name: Wayland tests with sway
@@ -112,6 +114,7 @@ jobs:
             cargo nextest run -p duydas-sys --locked -E 'test(/::wayland_/)' \
             || { cat "$RUNNER_TEMP/sway.log"; exit 1; }
         env:
+          DUYDAS_REQUIRE_DBUS: "1"
           DUYDAS_REQUIRE_WAYLAND: "1"
       - name: Wayland tests with Weston
         if: runner.os == 'Linux'

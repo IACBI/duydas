@@ -33,6 +33,9 @@ impl Context {
     pub(crate) fn set_title(&mut self, _title: &str) {
         match *self {}
     }
+    pub(crate) fn set_dark_title_bar(&mut self, _dark: bool) {
+        match *self {}
+    }
     pub(crate) fn set_cursor(&mut self, _cursor: super::Cursor) {
         match *self {}
     }

@@ -1655,3 +1655,65 @@ fn revealing_upward_through_nested_scrollables_moves_the_outer_one_too() {
     // scroll back to show it.
     assert_eq!(offsets(&mut ui), (320, 0));
 }
+
+/// Looks like the system asks.
+struct Follower {
+    dark: bool,
+}
+
+impl App for Follower {
+    type Message = bool;
+
+    fn update(&mut self, dark: bool, _: &mut AppCx<'_, bool>) {
+        self.dark = dark;
+    }
+
+    fn view(&self) -> Element<'_, bool> {
+        text("theme").into()
+    }
+
+    fn theme(&self) -> Theme {
+        if self.dark { Theme::DARK } else { Theme::LIGHT }
+    }
+
+    fn color_scheme_changed(&self, scheme: Option<ColorScheme>) -> Option<bool> {
+        Some(scheme != Some(ColorScheme::Light))
+    }
+}
+
+#[test]
+fn the_system_s_color_scheme_reaches_the_app_and_every_pixel() {
+    let mut ui = UserInterface::new(Follower { dark: true }, fonts(), (200, 100), 1.0);
+    let mut renderer = Renderer::new();
+    let mut canvas = Canvas::new(200, 100, ui.background()).expect("canvas");
+    let mut scene = Scene::new();
+    let mut frame = |ui: &mut UserInterface<Follower>| {
+        ui.draw(&mut scene);
+        renderer.render(&mut scene, &mut canvas, ui.background());
+        canvas.pixels().to_vec()
+    };
+    let dark = frame(&mut ui);
+    ui.take_redraw();
+    for (scheme, is_dark) in [
+        (Some(ColorScheme::Light), false),
+        (None, true),
+        (Some(ColorScheme::Light), false),
+        (Some(ColorScheme::Dark), true),
+    ] {
+        ui.event(window::Event::ColorSchemeChanged(scheme));
+        assert!(ui.take_redraw(), "{scheme:?}");
+        assert_eq!(ui.app().dark, is_dark);
+        let pixels = frame(&mut ui);
+        let same = pixels.iter().zip(&dark).filter(|(a, b)| a == b).count();
+        assert_eq!(same, if is_dark { dark.len() } else { 0 }, "{scheme:?}");
+    }
+}
+
+#[test]
+fn apps_that_do_not_ask_keep_their_colors() {
+    let mut ui = ui((), |()| label("theme"));
+    ui.draw(&mut Scene::new());
+    ui.take_redraw();
+    ui.event(window::Event::ColorSchemeChanged(Some(ColorScheme::Light)));
+    assert!(!ui.take_redraw());
+}

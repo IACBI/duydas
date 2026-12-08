@@ -3,7 +3,7 @@
 //! Their methods only queue events. The handler runs after they return, so nothing it does
 //! happens inside AppKit's own work.
 
-use std::ffi::CStr;
+use std::ffi::{CStr, c_void};
 use std::ptr::{self, NonNull};
 
 use super::super::{Event, KeyEvent, PointerButton};
@@ -73,7 +73,7 @@ macro_rules! implement {
     ($class:ident: $($sel:literal = $imp:ident as $ty:ty, $types:expr;)*) => {$(
         // SAFETY: the function takes and returns what the SDK declares for the method, and the
         // encoding says the same.
-        unsafe { $class.method($sel, $imp as $ty as *const std::ffi::c_void, $types) };
+        unsafe { $class.method($sel, $imp as $ty as *const c_void, $types) };
     )*};
 }
 
@@ -145,6 +145,9 @@ pub(super) fn register_classes() {
             c"windowDidResignKey:" = resigned_key as Action, c"v@:@";
             c"windowDidResize:" = geometry_changed as Action, c"v@:@";
             c"windowDidChangeBackingProperties:" = geometry_changed as Action, c"v@:@";
+            c"observeValueForKeyPath:ofObject:change:context:" =
+                observe as extern "C" fn(RawId, RawSel, RawId, RawId, RawId, *mut c_void),
+                c"v@:@@@^v";
             c"applicationShouldTerminate:" =
                 should_terminate as extern "C" fn(RawId, RawSel, RawId) -> usize,
                 c"Q@:@";
@@ -463,6 +466,11 @@ extern "C" fn resigned_key(_: RawId, _: RawSel, _: RawId) {
 
 extern "C" fn geometry_changed(_: RawId, _: RawSel, _: RawId) {
     with(Inner::update_geometry);
+}
+
+/// The app's appearance is the only value observed.
+extern "C" fn observe(_: RawId, _: RawSel, _: RawId, _: RawId, _: RawId, _: *mut c_void) {
+    with(Inner::update_color_scheme);
 }
 
 /// Quitting from the Dock, or logging out: the handler decides.
