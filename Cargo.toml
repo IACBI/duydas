@@ -14,7 +14,6 @@ members = [
     "apps/duydas-desktop",
     "apps/duydas-server",
     "xtask",
-    "spikes/virtual-list",
 ]
 default-members = ["apps/duydas-desktop"]
 
@@ -34,20 +33,7 @@ duydas-ui = { path = "crates/duydas-ui" }
 duydas-sys = { path = "crates/duydas-sys" }
 duydas-render = { path = "crates/duydas-render" }
 duydas-text = { path = "crates/duydas-text" }
-
-# Iced stays until the in-house toolkit replaces it (ADR 0021).
-# Defaults minus `web-colors` (intentionally wrong sRGB blending) and `crisp` (can jitter), plus
-# advanced text shaping for Turkish/Japanese and the tokio executor the client SDK runs on.
-iced = { version = "0.14", default-features = false, features = [
-    "wgpu",
-    "tiny-skia",
-    "x11",
-    "wayland",
-    "linux-theme-detection",
-    "advanced-shaping",
-    "tokio",
-    "advanced",
-] }
+duydas-toolkit = { path = "crates/duydas-toolkit" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
@@ -67,6 +53,3 @@ lto = "thin"
 codegen-units = 1
 strip = "symbols"
 panic = "abort"
-
-[profile.dev.package."*"]
-opt-level = 2

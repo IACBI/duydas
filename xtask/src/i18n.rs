@@ -19,6 +19,7 @@ const TEXT_SINKS: &[&str] = &[
     "text_input",
     "placeholder",
     "title",
+    "set_title",
 ];
 
 pub(crate) fn check(root: &Path, strict: bool) -> Result<(), String> {
@@ -332,7 +333,7 @@ mod tests {
     fn detects_literals_passed_to_text_sinks() {
         assert!(hit(r#"text("Hello")"#));
         assert!(hit(r#"    .placeholder( "Type here")"#));
-        assert!(hit(r#"iced::widget::text::<Theme, Renderer>("Hi")"#));
+        assert!(hit(r#"widgets::text::<Theme, Renderer>("Hi")"#));
         assert!(hit(r#"button("Send").on_press(m)"#));
         assert!(hit("text(\n    \"multi-line\"\n)"));
         assert!(hit(r##"text(r#"raw"#)"##));

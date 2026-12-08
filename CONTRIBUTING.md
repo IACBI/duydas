@@ -5,8 +5,7 @@ Thanks for helping. This guide covers setup, the checks your change must pass, a
 ## Setup
 
 1. Install Rust with [rustup](https://rustup.rs). `rust-toolchain.toml` selects the stable channel; the minimum supported version is 1.98.
-2. Linux only: install the development packages for your desktop (Wayland/X11, xkbcommon) if the build asks for them.
-3. Build and run:
+2. Build and run. No development packages are needed, on Linux either: the app loads the system's X11, xkbcommon and fontconfig libraries when it starts.
 
    ```sh
    cargo run
@@ -32,7 +31,7 @@ If you change the Unicode version or the table generator, run `cargo xtask unico
 ## Ground rules
 
 - **No hardcoded UI text.** Every string the app shows goes into `locales/en-US/*.ftl` with a comment explaining its context, and is used through `Key::…`. See [docs/i18n-guide.md](docs/i18n-guide.md).
-- **No new dependencies.** Duydaş writes its stack in-house ([ADR 0021](docs/adr/0021-in-house-implementation.md)). The only libraries allowed are the Opus codec and audited cryptography (TLS, DTLS-SRTP and the primitives they need). Each needs an entry in `deny.toml` and a line in ADR 0021 before it is added. The remaining third-party crates (Iced and its dependencies) are being replaced step by step. Development tools such as cargo-deny and typos never ship and are not dependencies.
+- **No new dependencies.** Duydaş writes its stack in-house ([ADR 0021](docs/adr/0021-in-house-implementation.md)). The only libraries allowed are the Opus codec and audited cryptography (TLS, DTLS-SRTP and the primitives they need). Each needs an entry in `deny.toml` and a line in ADR 0021 before it is added. There are none so far, and `deny.toml` refuses any crate from a registry. Development tools such as cargo-deny and typos never ship and are not dependencies.
 - **`unsafe` only in `duydas-sys`.** OS access goes through it. Every block carries a `SAFETY:` comment, does one unsafe operation, and sits behind a safe function. Every other crate inherits `unsafe_code = "forbid"`.
 - **Comments explain why, not what.** Public items get doc comments.
 - **Architecture changes need an ADR** in `docs/adr/` (copy the template).

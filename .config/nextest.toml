@@ -23,3 +23,8 @@ test-group = 'wayland-compositor'
 [[profile.default.overrides]]
 filter = 'binary(cocoa)'
 test-group = 'macos-session'
+
+# The app's own window runs alone.
+[[profile.default.overrides]]
+filter = 'package(duydas-desktop) & binary(start)'
+threads-required = 'num-test-threads'

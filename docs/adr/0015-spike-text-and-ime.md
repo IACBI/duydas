@@ -14,3 +14,5 @@ The desktop shell tracks composition state from `InputMethod` events. Enter send
 ## Consequences
 
 Results go here. Until then IME correctness is **unverified**.
+
+Since ADR 0041 the composer is the in-house toolkit's, which handles Enter during a composition itself (ADR 0032). The matrix still has to be run.

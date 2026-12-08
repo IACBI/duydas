@@ -1,6 +1,6 @@
 # 0018. Spike: virtualized message list
 
-- Status: Measured on Windows: passes on wgpu, fails on tiny-skia; macOS/Linux pending
+- Status: Superseded by [0034](0034-virtual-list.md). Measured on Windows: passes on wgpu, fails on tiny-skia
 - Date: 2026-11-22
 
 ## Context

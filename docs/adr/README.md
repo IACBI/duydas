@@ -4,7 +4,7 @@ Each ADR records one decision: context, decision, consequences. Copy [`template.
 
 | ADR | Title | Status |
 |---|---|---|
-| [0001](0001-iced-toolkit.md) | Use Iced 0.14 from crates.io | Accepted; being replaced by in-house code (0021) |
+| [0001](0001-iced-toolkit.md) | Use Iced 0.14 from crates.io | Superseded by 0021 and 0041 |
 | [0002](0002-workspace.md) | One Cargo workspace for client, server and shared crates | Accepted; dependency and `unsafe` rules revised by 0021 |
 | [0003](0003-elm-ui-headless-sdk.md) | Elm-architecture UI over a headless client SDK | Accepted |
 | [0004](0004-protobuf-wire.md) | Protobuf over WSS + HTTPS | Accepted |
@@ -20,8 +20,8 @@ Each ADR records one decision: context, decision, consequences. Copy [`template.
 | [0014](0014-license.md) | Apache-2.0 | Accepted |
 | [0015](0015-spike-text-and-ime.md) | Spike: Turkish/Japanese text and IME | Pending: needs manual runs |
 | [0016](0016-spike-accessibility.md) | Spike: screen-reader support | Pending |
-| [0017](0017-spike-renderer-baseline.md) | Spike: renderer, startup and memory baseline | Windows measured: low-power wgpu with DX12 recommended for Iced; startup open; macOS and Linux pending |
-| [0018](0018-spike-virtual-list.md) | Spike: virtualized message list | Windows measured: pass on wgpu, fail on tiny-skia; macOS and Linux pending; ported to the in-house toolkit by 0034 |
+| [0017](0017-spike-renderer-baseline.md) | Spike: renderer, startup and memory baseline | Measured on Windows; superseded by 0024 and 0041 |
+| [0018](0018-spike-virtual-list.md) | Spike: virtualized message list | Measured on Windows; superseded by 0034 |
 | [0019](0019-spike-audio-pipeline.md) | Spike: audio pipeline | Pending |
 | [0020](0020-spike-update-trust.md) | Spike: Velopack + update metadata verification | Pending |
 | [0021](0021-in-house-implementation.md) | Write the stack in-house; libraries only for Opus and cryptography | Accepted |
@@ -44,3 +44,4 @@ Each ADR records one decision: context, decision, consequences. Copy [`template.
 | [0038](0038-variable-fonts.md) | Variable fonts | Accepted |
 | [0039](0039-system-fonts.md) | System fonts | Accepted |
 | [0040](0040-color-scheme.md) | The system's color scheme | Accepted |
+| [0041](0041-app-on-the-toolkit.md) | The app on the in-house toolkit | Accepted |

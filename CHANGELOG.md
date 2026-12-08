@@ -14,8 +14,6 @@ All notable changes to this project are documented here. The format follows [Kee
 - CI: formatting, i18n check, typos, cargo-deny, rustdoc and MSRV, plus clippy, nextest and doctests on Windows, macOS and Linux. CodeQL and Dependabot.
 - Architecture docs, ADRs, threat model draft, performance budgets and contributor guides.
 - Send button in the composer.
-- `duydas-ui::virtual_list`: windowing for variable-height, bottom-anchored lists (Fenwick-tree height index, measured rows, prepend-safe positioning).
-- `spikes/virtual-list` and `cargo xtask vlist`: scripted 10k-message scroll benchmark across renderers and scale factors.
 - `duydas-sys::window`: in-house window layer with a Win32 backend (ADR 0023). It has:
   - a blocking event loop;
   - keyboard and text input, and IME composition with candidate placement;
@@ -81,7 +79,7 @@ All notable changes to this project are documented here. The format follows [Kee
   - caches for shaped text and line layouts, so an unchanged frame reshapes nothing;
   - `text`, `container`, `row`, `column`, `space`, `rule`, `button` and `scrollable`, with dark and light themes.
 
-  An idle window does no work, and pointer moves update hover without rebuilding the view. In the headless benchmark (200 messages, 1×), an unchanged frame takes about 0.8 ms and a wheel step about 1 ms. The `shell` example runs the localized shell on it.
+  An idle window does no work, and pointer moves update hover without rebuilding the view. In the headless benchmark (200 messages, 1×), an unchanged frame takes about 0.8 ms and a wheel step about 1 ms.
 - `duydas-sys::window` and `duydas-toolkit`: apps can follow the system's light or dark setting (ADR 0040), on Linux through the desktop's settings portal and a D-Bus client of our own.
 - `duydas-toolkit`: system fonts on Linux, through fontconfig, and macOS (ADR 0039). Font files are mapped into memory instead of read.
 - `duydas-toolkit`: macOS's keys in text editors: Command for the clipboard, undo and lines, Option for words and paragraphs, and Control's Emacs keys.
@@ -94,26 +92,27 @@ All notable changes to this project are documented here. The format follows [Kee
 
   `duydas-text`'s layout gains `grapheme_at`, the grapheme under a point.
 
-  A keystroke in a 300-character draft, frame included, takes about 1.2 ms in the headless benchmark. The `shell` example's composer now uses it.
+  A keystroke in a 300-character draft, frame included, takes about 1.2 ms in the headless benchmark.
 - `duydas-toolkit`: pop-ups and the pick list (ADR 0033). A widget opens one pop-up at a time above the window's content, anchored to where it shows, below it or above it where there is more room. While it is open:
   - a click or the wheel outside it only closes it;
   - nothing under it is hovered;
   - keys go to it first.
 
-  `pick_list` shows the selected option and opens a menu of the options. The menu works with the pointer and the keyboard, scrolls past eight options, and picks on release after a press on the pick list. A pointer move over an open menu, frame included, takes about 1 ms in the headless benchmark. The `shell` example's language switch now uses it.
-- `duydas-toolkit`: the virtual list (ADR 0034), the port of ADR 0018's prototype. `virtual_list` lays out only the rows near the view, measures them as they come, and keeps the first row in view where it is while rows are added, removed or measured elsewhere. It can follow its end like a chat, jump to a row, and ask for more history as either end comes near. Adding older history moves no pixel on screen. On ADR 0018's script, 10,000 messages scroll at a p99 of 0.66–0.86 ms a frame at 1× and 1.4–1.9 ms at 2× on the CPU renderer, with no stalls. The `shell` example's history now uses it, with no cap on its length.
+  `pick_list` shows the selected option and opens a menu of the options. The menu works with the pointer and the keyboard, scrolls past eight options, and picks on release after a press on the pick list. A pointer move over an open menu, frame included, takes about 1 ms in the headless benchmark.
+- `duydas-toolkit`: the virtual list (ADR 0034), the port of ADR 0018's prototype. `virtual_list` lays out only the rows near the view, measures them as they come, and keeps the first row in view where it is while rows are added, removed or measured elsewhere. It can follow its end like a chat, jump to a row, and ask for more history as either end comes near. Adding older history moves no pixel on screen. On ADR 0018's script, 10,000 messages scroll at a p99 of 0.66–0.86 ms a frame at 1× and 1.4–1.9 ms at 2× on the CPU renderer, with no stalls.
 - `duydas-text`: a `testing` feature with a small font of box glyphs, for other crates' layout tests.
 
 ### Changed
 
-- Third-party crates are being replaced with in-house code (ADR 0021). Done so far: localization (own FTL parser and resolver, hand-written CLDR data for en, tr and ja), permissions flags and system language detection (`duydas-sys`, the only crate allowed `unsafe`). Our crates no longer depend on ICU4X, Fluent, sys-locale, unic-langid or bitflags directly. sys-locale and bitflags remain in `Cargo.lock` through Iced until the in-house UI replaces it.
+- The desktop app runs on the in-house toolkit (ADR 0041) instead of Iced. On Windows 11 its first frame comes 28 ms after it starts (1.4 s or more before), it uses 6.5 MB of private memory (246 MB), and its executable is 1 MB (8 MB). The message history is no longer cut off at 200 messages.
+- No third-party crates are left (ADR 0021), and CI refuses any from a registry. Localization (own FTL parser and resolver, hand-written CLDR data for en, tr and ja), permission flags, system language detection, windows, rendering, text and widgets are all written in-house; `duydas-sys` is the only crate allowed `unsafe`.
 - The build now fails on invalid FTL in any locale: syntax errors, duplicate ids, references to missing messages, terms or attributes, and reference cycles.
 - `duydas-sys::window`: `Event::RedrawRequested` now says which area the system exposed, so frames the app requested can present only their damage. `Event::Wheel` carries the pointer position, and its deltas are now `dx` and `dy`.
 
 ### Fixed
 
 - `duydas-toolkit`: a key's release reaches the widget that got its press even when the input method consumed a quick second tap of the key first, and that second tap's repeats stay the input method's.
-- Plain Enter sends only while the composer is focused and no IME composition is tracked; Shift+Enter is left to Iced. Testing with real input methods is still pending.
+- Plain Enter sends only while the composer is focused and no IME composition is under way. Testing with real input methods is still pending.
 - Messages missing a value or failing to resolve now fall back to English instead of showing partial text.
 - Message counts use locale grouping (`1.234 mesaj`).
 - Pseudo-locale no longer mangles interpolated user data.

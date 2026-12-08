@@ -3,7 +3,6 @@
 //! - `i18n-check [--strict]`: validate every locale against en-US and lint UI code for hardcoded
 //!   strings. `--strict` also fails on unused keys and missing variables.
 //! - `perf [--runs N]`: launch the release desktop build and report startup and memory markers.
-//! - `vlist`: run the virtual-list spike (ADR 0018) on each renderer and scale factor.
 //! - `render-bench`: run the CPU renderer's scroll benchmark (ADR 0024) against the ADR 0018
 //!   budget.
 //! - `unicode-gen [--check]`: regenerate duydas-text's Unicode tables and conformance data from
@@ -20,7 +19,6 @@ mod i18n;
 mod perf;
 mod render;
 mod unicode;
-mod vlist;
 mod wayland;
 
 use std::path::PathBuf;
@@ -31,13 +29,12 @@ fn main() -> ExitCode {
     let result = match args.first().map(String::as_str) {
         Some("i18n-check") => i18n::check(&workspace_root(), args.iter().any(|a| a == "--strict")),
         Some("perf") => perf::run(&workspace_root(), &args[1..]),
-        Some("vlist") => vlist::run(&workspace_root()),
         Some("render-bench") => render::run(&workspace_root()),
         Some("unicode-gen") => unicode::run(&workspace_root(), &args[1..]),
         Some("wayland-gen") => wayland::run(&workspace_root(), &args[1..]),
         _ => {
             eprintln!(
-                "usage: cargo xtask <i18n-check [--strict] | perf [--runs N] | vlist | render-bench | \
+                "usage: cargo xtask <i18n-check [--strict] | perf [--runs N] | render-bench | \
                  unicode-gen [--check] | wayland-gen [--check]>"
             );
             return ExitCode::from(2);

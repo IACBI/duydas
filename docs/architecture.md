@@ -6,9 +6,9 @@ This document is the map. Decisions and their reasoning live in [`adr/`](adr/REA
 
 ```
 ┌──────────────────────────────── duydas-desktop ────────────────────────────────┐
-│  view(state) ← update(state, message)        duydas-ui (tokens, widgets)       │
+│  view(state) ← update(state, message)        duydas-toolkit, duydas-ui         │
 │        ▲                     │               duydas-i18n (own FTL + CLDR data) │
-│        │ Subscription        │ Task                                            │
+│        │ messages            │ commands                                        │
 │  ┌─────┴─────────────────────▼──────┐   ┌───────────────────────────────────┐  │
 │  │ duydas-client (headless)         │   │ duydas-voice (audio threads,      │  │
 │  │ gateway state machine, outbox,   │   │ Opus, NS/AEC, WebRTC transport)   │  │
@@ -21,7 +21,7 @@ This document is the map. Decisions and their reasoning live in [`adr/`](adr/REA
 └────────────────────────────────────────────────────────────────────────────────┘
 ```
 
-This is the planned shape: application boundaries and protocols, not current behaviour. Today the desktop shell runs on Iced. ADR 0021 sets the order in which existing dependencies are replaced and earlier library choices revised, keeping only Opus and audited cryptography from outside. The crate table records what exists today.
+This is the planned shape: application boundaries and protocols, not current behaviour. Today the desktop app is a shell on the in-house toolkit, without any third-party crate (ADR 0041). ADR 0021 sets the order in which dependencies are replaced and earlier library choices revised, keeping only Opus and audited cryptography from outside. The crate table records what exists today.
 
 ## Crates
 
@@ -33,20 +33,19 @@ This is the planned shape: application boundaries and protocols, not current beh
 | `duydas-sys` | Hand-written OS bindings; the only crate allowed `unsafe` (ADR 0021). | System UI languages; window, input, IME, clipboard and presentation on Windows (ADR 0023), Linux (ADR 0035, ADR 0036) and macOS (ADR 0037); finding and mapping fonts (ADR 0039); the system's light or dark setting (ADR 0040) |
 | `duydas-client` | Headless SDK: connection, outbox, cache, sync. | Documentation stub; Phase 1 |
 | `duydas-voice` | Audio pipeline and WebRTC transport. | Documentation stub; audio spike pending (ADR 0019), voice in Phase 4 |
-| `duydas-render` | CPU renderer: canvas, display list, rasterizers, damage tracking and scroll blitting. No runtime dependencies, no `unsafe` (ADR 0024). | Step 3 done, exercised by the `scroll` example (which uses `duydas-sys` as a dev-dependency); the app still draws with Iced |
-| `duydas-text` | Text stack: Unicode segmentation (grapheme clusters, words, line breaking with Japanese rules), OpenType parsing and glyph rasterization, shaping (GSUB, GPOS, legacy `kern`) and font fallback, bidirectional text (UAX #9), paragraph layout with the caret, hit testing and selection, and a glyph cache. No dependencies, no `unsafe` (ADR 0025 to 0030 and 0038). | Segmentation and bidirectional levels (Unicode 18.0), fonts (TrueType and CFF outlines, variable fonts, coverage masks), shaping that matches HarfBuzz in both directions for scripts without a script-specific shaper, Hebrew included, apart from documented exceptions (ADR 0028), paragraph layout and the glyph cache, standalone; app integration in step 5 |
-| `duydas-toolkit` | In-house UI toolkit: Elm-style apps, layout, widgets, event routing and focus, and the update loop on `duydas-sys`, `duydas-render` and `duydas-text`. No `unsafe` (ADR 0031 to 0034). | Core and basic widgets (text, container, row, column, space, rule, button, scrollable), text editing, pop-ups and the virtual list, headless and in a window on Windows, Linux and macOS, with the system's fonts (ADR 0039); app still on Iced |
-| `duydas-ui` | Design tokens, theme, custom widgets. | Tokens, Iced theme and the `virtual_list` prototype |
-| `apps/duydas-desktop` | The Iced application. | Phase 0 shell |
+| `duydas-render` | CPU renderer: canvas, display list, rasterizers, damage tracking and scroll blitting. No runtime dependencies, no `unsafe` (ADR 0024). | Step 3 done, exercised by the `scroll` example (which uses `duydas-sys` as a dev-dependency) |
+| `duydas-text` | Text stack: Unicode segmentation (grapheme clusters, words, line breaking with Japanese rules), OpenType parsing and glyph rasterization, shaping (GSUB, GPOS, legacy `kern`) and font fallback, bidirectional text (UAX #9), paragraph layout with the caret, hit testing and selection, and a glyph cache. No dependencies, no `unsafe` (ADR 0025 to 0030 and 0038). | Segmentation and bidirectional levels (Unicode 18.0), fonts (TrueType and CFF outlines, variable fonts, coverage masks), shaping that matches HarfBuzz in both directions for scripts without a script-specific shaper, Hebrew included, apart from documented exceptions (ADR 0028), paragraph layout and the glyph cache |
+| `duydas-toolkit` | In-house UI toolkit: Elm-style apps, layout, widgets, event routing and focus, and the update loop on `duydas-sys`, `duydas-render` and `duydas-text`. No `unsafe` (ADR 0031 to 0034). | Core and basic widgets (text, container, row, column, space, rule, button, scrollable), text editing, pop-ups and the virtual list, headless and in a window on Windows, Linux and macOS, with the system's fonts (ADR 0039) and color scheme (ADR 0040) |
+| `duydas-ui` | Design system: what the app's screens share on top of the toolkit. | Spacing, type and radius tokens; the choice of theme |
+| `apps/duydas-desktop` | The desktop application (ADR 0041). | Phase 0 shell |
 | `apps/duydas-server` | Self-hostable server binary. | Stub that prints a notice; Phase 1 |
-| `xtask` | `i18n-check`, `perf`, benchmarks, later `proto-gen` and release helpers. | i18n-check, perf, vlist, render-bench, unicode-gen, wayland-gen |
-| `spikes/virtual-list` | Phase 0 scroll benchmark on Iced (ADR 0018); not shipped. | Measured on Windows; macOS and Linux pending |
+| `xtask` | `i18n-check`, `perf`, benchmarks, later `proto-gen` and release helpers. | i18n-check, perf, render-bench, unicode-gen, wayland-gen |
 
 ## Key invariants
 
 These are design requirements. The current shell already keeps the UI a function of state; client I/O, durable delivery, authorization and real-time audio arrive with the phases below.
 
-- **The UI is a function of state.** All I/O happens in `duydas-client` and `duydas-voice`; the UI receives events through bounded channels and sends commands as `Task`s.
+- **The UI is a function of state.** All I/O happens in `duydas-client` and `duydas-voice`; the UI receives events through bounded channels and sends commands back.
 - **Message delivery is durable.** The server writes each message and its event-log entry in one transaction and assigns a per-channel sequence number. In-process broadcast only wakes up connections; clients resume from their last sequence, and a connection that falls behind gets an explicit resync. Clients deduplicate with client-generated send ids.
 - **Authorization has one entry point.** Every REST and gateway handler calls `authorize(resource, action)`; permission-sensitive writes re-check inside the transaction, and revocation closes affected live subscriptions and voice sessions.
 - **No hardcoded UI strings.** The build generates `Key` from the English FTL files, and `cargo xtask i18n-check` checks locale coverage and flags literals passed to UI calls.

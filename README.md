@@ -17,31 +17,32 @@ Open-source community chat and voice for the desktop, written in Rust. Early dev
 
 Duydaş is a desktop app for community chat and voice. The goals are a fast start, a small memory footprint, the same behaviour on Windows, macOS and Linux, and privacy as a requirement rather than a setting. A self-hostable server is planned in this repository.
 
-The project is in **Phase 0 (foundations)**. You can't chat with anyone yet. Today's desktop shell shows the localization system and a message composer whose messages stay on your screen. Most of the work goes into the layers underneath. Under [ADR 0021](docs/adr/0021-in-house-implementation.md), Duydaş builds its own platform, rendering, text and UI layers. In the long run, only the Opus codec and audited cryptography come from outside. Until the in-house toolkit is ready, the shell runs on [Iced](https://iced.rs). Messaging, communities and voice come in later phases; see [the architecture overview](docs/architecture.md).
+The project is in **Phase 0 (foundations)**. You can't chat with anyone yet. Today's desktop shell shows the localization system and a message composer whose messages stay on your screen. Most of the work goes into the layers underneath. Under [ADR 0021](docs/adr/0021-in-house-implementation.md), Duydaş builds its own platform, rendering, text and UI layers. The shell already runs on them, without any third-party crates; later, only the Opus codec and audited cryptography will come from outside. Messaging, communities and voice come in later phases; see [the architecture overview](docs/architecture.md).
 
 ### Features
 
 In the desktop shell:
 
+- A fast start and little memory: on Windows 11, the first frame comes 28 ms after launch (median of 11 runs), the app uses 6.5 MB of private memory, and its executable is 1 MB ([measurements](docs/performance.md)).
+- Light and dark colors that follow the system's setting, also while the app runs.
 - English, Turkish and Japanese UI. The app starts in the first supported language from your system settings, falling back to English. The picker on the left switches the language at once, for the current session.
 - Locale-aware numbers, dates and Turkish casing (`istanbul` → `İSTANBUL`), from our own Fluent-syntax parser and hand-written CLDR rules.
 - A composer that does not send on Enter while an IME composition is in progress, so Enter can confirm Japanese input. Testing with real input methods is still pending ([ADR 0015](docs/adr/0015-spike-text-and-ime.md)).
 - UI code refers to messages through keys generated from the English source, so a typo doesn't compile. CI checks that every locale has every message and flags string literals passed straight to UI functions.
 
-In-house components, each with its own tests and an example to try:
+The in-house components underneath, each with its own tests:
 
 - `duydas-sys`: a window layer for Windows (Win32), Linux (Wayland and X11) and macOS (Cocoa) with keyboard and IME input, clipboard, DPI scaling, and presentation of only the changed areas. On Windows 11 its example shows the first frame 14 ms after `main` (median of 21 runs). The Linux and macOS backends' tests run real windows in CI ([ADR 0035](docs/adr/0035-x11-backend.md), [ADR 0036](docs/adr/0036-wayland-backend.md), [ADR 0037](docs/adr/0037-cocoa-backend.md)).
-- `duydas-render`: a CPU renderer that repaints only what changed and scrolls by moving pixels. In a headless replay of scrolling through 10,000 messages, p99 frame time is 1.5 ms at 1× and 2.5 ms at 2× (median of five runs; the budget is 16.7 ms). Text is still drawn with placeholder glyphs.
+- `duydas-render`: a CPU renderer that repaints only what changed and scrolls by moving pixels. In a headless replay of scrolling through 10,000 messages, p99 frame time is 1.5 ms at 1× and 2.5 ms at 2× (median of five runs; the budget is 16.7 ms). The replay draws text with placeholder glyphs.
 - `duydas-text`: Unicode 18.0 grapheme clusters, word boundaries and line breaking with Japanese rules. It passes all 853 grapheme, 1,944 word and 19,346 line break cases of Unicode's conformance tests. It also parses TrueType and CFF fonts and rasterizes their glyphs: all 2,051,134 glyphs of the 415 font faces on the development machine load without an error. Text shaping (ligatures, kerning, mark placement) and font fallback come out the same as HarfBuzz's in all 275,310 comparison runs over 437 font faces, for left-to-right scripts such as Latin, Greek, Cyrillic, Japanese and Korean. Bidirectional text (Unicode's algorithm, passing all of its conformance tests) and right-to-left shaping follow: Hebrew and other right-to-left runs match HarfBuzz too in the same comparison, apart from two documented corner cases ([ADR 0028](docs/adr/0028-bidi-and-right-to-left-shaping.md)); Arabic still needs its own shaper. Paragraph layout puts it together: it wraps text to a width, reorders mixed-direction lines, and places the caret and selection ([ADR 0029](docs/adr/0029-paragraph-layout.md)). Rasterized glyphs are kept in a cache with a memory budget: in a benchmark of 50 chat messages (four samples repeated), looking up every glyph takes under 1 ms with an empty cache and about 60 µs from the cache ([ADR 0030](docs/adr/0030-glyph-cache.md)).
-- `duydas-toolkit`: the UI toolkit that puts these together: layout, buttons, scrolling, keyboard focus and input-method routing, with the same update and view structure as the app ([ADR 0031](docs/adr/0031-ui-core.md)). An idle window does no work. With 200 messages in a scrolling history, a frame where nothing changed takes about 0.8 ms and a scroll step about 1 ms. Its `shell` example runs the localized shell in a window; the app itself still runs on Iced.
+- `duydas-toolkit`: the UI toolkit that puts these together: layout, buttons, scrolling, keyboard focus and input-method routing, with the same update and view structure as the app ([ADR 0031](docs/adr/0031-ui-core.md)). An idle window does no work. With 200 messages in a scrolling history, a frame where nothing changed takes about 0.8 ms and a scroll step about 1 ms.
 
-Next on the platform side ([ADR 0021](docs/adr/0021-in-house-implementation.md)): moving the app onto the toolkit and removing Iced. Planned product features ([roadmap](docs/architecture.md#roadmap)): communities, channels and roles; message delivery that survives reconnects; voice channels; end-to-end encrypted direct messages; signed releases with verified updates.
+Next on the platform side ([ADR 0021](docs/adr/0021-in-house-implementation.md)): screen reader support. Planned product features ([roadmap](docs/architecture.md#roadmap)): communities, channels and roles; message delivery that survives reconnects; voice channels; end-to-end encrypted direct messages; signed releases with verified updates.
 
 ### Requirements
 
 - Stable Rust, selected by `rust-toolchain.toml`. The minimum supported version is 1.98.
-- The desktop app targets Windows 10+, macOS 13+, and Linux desktops with Wayland or X11. Iced draws with the GPU where it can and falls back to software rendering.
-- The in-house examples below run on Windows 10 version 1703 or later, on Linux with Wayland or X11, and on macOS 11 or later.
+- Windows 10 version 1703 or later, macOS 11 or later, or a Linux desktop with Wayland or X11. The app draws on the CPU, so it needs no graphics driver.
 
 ### Installation
 
@@ -72,7 +73,6 @@ Developer tasks:
 cargo xtask i18n-check     # check translations and look for hardcoded UI text
 cargo xtask perf           # measure startup time and memory of a release build
 cargo xtask render-bench   # check the renderer against the scrolling budget
-cargo xtask vlist          # run the virtual list spike (ADR 0018)
 cargo xtask unicode-gen    # regenerate the Unicode tables and conformance data
 ```
 
@@ -96,31 +96,32 @@ Licensed under the [Apache License 2.0](LICENSE). Unicode data in `crates/duydas
 
 Duydaş, topluluklar için yazılı ve sesli sohbet sunan bir masaüstü uygulaması. Hedefimiz hızlı açılan, az bellek kullanan, Windows, macOS ve Linux'ta aynı şekilde çalışan bir uygulama. Gizlilik bizim için bir ayar değil, tasarımın temel gereksinimlerinden biri. Kendi altyapınızda barındırabileceğiniz sunucu uygulamasını da bu depoda geliştirmeyi planlıyoruz.
 
-Proje şu an **0. aşamada (temeller)**. Henüz kimseyle sohbet edemiyorsunuz. Bugünkü masaüstü uygulamasında yerelleştirme sistemini ve mesaj yazma alanını deneyebilirsiniz; yazdığınız mesajlar yalnızca kendi ekranınızda görünür. Çalışmaların büyük bölümü uygulamanın temel katmanlarına gidiyor: [ADR 0021](docs/adr/0021-in-house-implementation.md) doğrultusunda platform, çizim, metin ve arayüz katmanlarını kendimiz yazıyoruz. Uzun vadede dışarıdan yalnızca Opus ses kodeği ve denetlenmiş kriptografi kütüphaneleri alınacak. Kendi arayüz katmanımız hazır olana kadar uygulama [Iced](https://iced.rs) üzerinde çalışıyor. Mesajlaşma, topluluklar ve sesli sohbet sonraki aşamalarda geliyor; ayrıntılar [mimari belgesinde](docs/architecture.md).
+Proje şu an **0. aşamada (temeller)**. Henüz kimseyle sohbet edemiyorsunuz. Bugünkü masaüstü uygulamasında yerelleştirme sistemini ve mesaj yazma alanını deneyebilirsiniz; yazdığınız mesajlar yalnızca kendi ekranınızda görünür. Çalışmaların büyük bölümü uygulamanın temel katmanlarına gidiyor: [ADR 0021](docs/adr/0021-in-house-implementation.md) doğrultusunda platform, çizim, metin ve arayüz katmanlarını kendimiz yazıyoruz. Uygulama artık bu katmanların üzerinde, üçüncü taraf hiçbir crate kullanmadan çalışıyor; ileride dışarıdan yalnızca Opus ses kodeği ile denetlenmiş kriptografi kütüphaneleri alınacak. Mesajlaşma, topluluklar ve sesli sohbet sonraki aşamalarda geliyor; ayrıntılar [mimari belgesinde](docs/architecture.md).
 
 ### Özellikler
 
 Masaüstü uygulamasında:
 
+- Hızlı açılış, az bellek: Windows 11'de ilk kare, uygulama başlatıldıktan 28 ms sonra ekrana geliyor (11 çalıştırmanın ortancası). Uygulama 6,5 MB özel bellek kullanıyor, çalıştırılabilir dosyası 1 MB ([ölçümler](docs/performance.md)).
+- Sistem ayarını izleyen açık ve koyu renkler; ayarı uygulama açıkken değiştirseniz de uyum sağlıyor.
 - İngilizce, Türkçe ve Japonca arayüz. Uygulama, sistem ayarlarınızdaki dillerden desteklenen ilkiyle açılır; eşleşme yoksa İngilizce açılır. Soldaki seçiciden dili değiştirdiğinizde arayüz o oturum için hemen güncellenir.
 - Kendi Fluent sözdizimi ayrıştırıcımız ve elle yazılmış CLDR kurallarıyla dile uygun sayılar, tarihler ve Türkçe büyük harf dönüşümü (`istanbul` → `İSTANBUL`).
 - IME ile yazı girilirken Enter'a basıldığında mesajı göndermeyen, böylece Japonca girişin Enter ile onaylanmasına izin veren mesaj alanı. Gerçek giriş yöntemleriyle testi henüz yapılmadı ([ADR 0015](docs/adr/0015-spike-text-and-ime.md)).
 - Arayüz kodu metinlere İngilizce kaynaktan üretilen anahtarlarla erişir; yanlış yazılmış bir anahtar derlenmez. CI her dilde her metnin bulunduğunu denetler ve arayüz işlevlerine doğrudan yazılan metinleri işaretler.
 
-Kendi yazdığımız bileşenler (her birinin testleri ve deneyebileceğiniz bir örneği var):
+Altta çalışan, kendi yazdığımız bileşenler (her birinin kendi testleri var):
 
 - `duydas-sys`: Windows (Win32), Linux (Wayland ve X11) ve macOS (Cocoa) için pencere katmanı. Klavye ve IME girişini, panoyu ve DPI ölçeklendirmesini destekler; ekranda yalnızca değişen bölgeleri günceller. Windows 11'de örnek uygulamanın ilk karesi, `main` başladıktan 14 ms sonra ekrana geliyor (21 çalıştırmanın ortancası). Linux ve macOS arka uçlarının testleri CI'da gerçek pencerelerle çalışıyor ([ADR 0035](docs/adr/0035-x11-backend.md), [ADR 0036](docs/adr/0036-wayland-backend.md), [ADR 0037](docs/adr/0037-cocoa-backend.md)).
-- `duydas-render`: yalnızca değişen yerleri yeniden çizen, kaydırırken pikselleri taşıyan CPU çizim motoru. 10.000 mesajlık bir listede kaydırmayı pencere açmadan tekrarlayan ölçümde p99 kare süresi 1× ölçekte 1,5 ms, 2× ölçekte 2,5 ms (beş denemenin ortancası; hedef 16,7 ms). Metin şimdilik temsili gliflerle çiziliyor.
+- `duydas-render`: yalnızca değişen yerleri yeniden çizen, kaydırırken pikselleri taşıyan CPU çizim motoru. 10.000 mesajlık bir listede kaydırmayı pencere açmadan tekrarlayan ölçümde p99 kare süresi 1× ölçekte 1,5 ms, 2× ölçekte 2,5 ms (beş denemenin ortancası; hedef 16,7 ms). Bu ölçümde metin temsili gliflerle çiziliyor.
 - `duydas-text`: Unicode 18.0'a göre grafem kümelerini, sözcük sınırlarını ve Japonca satır bölme kurallarına göre satırın nerede bölünebileceğini bulur. Unicode'un uyumluluk testlerindeki 853 grafem, 1.944 sözcük ve 19.346 satır sonu örneğinin tamamını geçiyor. TrueType ve CFF yazı tiplerini okuyup glifleri çiziyor; geliştirme makinesindeki 415 yazı tipindeki 2.051.134 glifin hepsi hatasız yükleniyor. Metni şekillendiriyor (bitişik harfler, harf aralığı, aksan yerleşimi) ve her harf kümesi için yazı tipi listesinden uygun olanı seçiyor. Latin, Yunan, Kiril, Japon ve Kore yazıları gibi soldan sağa yazılan dillerde 437 yazı tipiyle yapılan 275.310 karşılaştırmanın hepsinde HarfBuzz ile aynı sonucu veriyor. Çift yönlü metni de destekliyor: Unicode'un algoritmasını uyguluyor ve uyumluluk testlerinin tamamını geçiyor. İbranice gibi sağdan sola yazılan metinler de aynı karşılaştırmada, belgelenmiş iki uç durum dışında ([ADR 0028](docs/adr/0028-bidi-and-right-to-left-shaping.md)), HarfBuzz ile aynı şekilde şekilleniyor; Arapça için ise ayrı bir şekillendirici gerekiyor. Paragraf düzeni bunları bir araya getiriyor: metni verilen genişliğe göre satırlara bölüyor, karışık yönlü satırları görüntülenecek sıraya diziyor, imleci ve seçimi yerleştiriyor ([ADR 0029](docs/adr/0029-paragraph-layout.md)). Çizilen glifler, bellek sınırı olan bir önbellekte tutuluyor: dört örnek mesajın tekrarlandığı 50 mesajlık bir ölçümde tüm glif maskelerini hazırlamak, önbellek boşken 1 milisaniyeden kısa, önbellekten ise yaklaşık 60 µs sürüyor ([ADR 0030](docs/adr/0030-glyph-cache.md)).
-- `duydas-toolkit`: bunları bir araya getiren arayüz katmanı. Yerleşim, düğmeler, kaydırma, klavye odağı ve IME yönlendirmesi burada; uygulamayla aynı update/view yapısını kullanıyor ([ADR 0031](docs/adr/0031-ui-core.md)). Boşta bekleyen pencere hiç iş yapmıyor. Kaydırılan geçmişte 200 mesaj varken hiçbir şeyin değişmediği bir kare yaklaşık 0,8 ms, bir kaydırma adımı yaklaşık 1 ms sürüyor. `shell` örneği, yerelleştirilmiş kabuğu bir pencerede çalıştırıyor; uygulamanın kendisi şimdilik Iced üzerinde.
+- `duydas-toolkit`: bunları bir araya getiren arayüz katmanı. Yerleşim, düğmeler, kaydırma, klavye odağı ve IME yönlendirmesi burada; uygulamayla aynı update/view yapısını kullanıyor ([ADR 0031](docs/adr/0031-ui-core.md)). Boşta bekleyen pencere hiç iş yapmıyor. Kaydırılan geçmişte 200 mesaj varken hiçbir şeyin değişmediği bir kare yaklaşık 0,8 ms, bir kaydırma adımı yaklaşık 1 ms sürüyor.
 
-Platform tarafında sırada ([ADR 0021](docs/adr/0021-in-house-implementation.md)) uygulamayı bu arayüz katmanına taşıyıp Iced'i kaldırmak var. Planlanan özellikler ([yol haritası](docs/architecture.md#roadmap)): topluluklar, kanallar ve roller; bağlantı kopup geri geldiğinde mesaj kaybetmeyen iletim; sesli kanallar; uçtan uca şifreli özel mesajlar; imzalı sürümler ve doğrulanan güncellemeler.
+Platform tarafında sırada ([ADR 0021](docs/adr/0021-in-house-implementation.md)) ekran okuyucu desteği var. Planlanan özellikler ([yol haritası](docs/architecture.md#roadmap)): topluluklar, kanallar ve roller; bağlantı kopup geri geldiğinde mesaj kaybetmeyen iletim; sesli kanallar; uçtan uca şifreli özel mesajlar; imzalı sürümler ve doğrulanan güncellemeler.
 
 ### Gereksinimler
 
 - Rust'ın kararlı (stable) kanalı; `rust-toolchain.toml` bunu seçer. Desteklenen en düşük sürüm 1.98.
-- Masaüstü uygulaması Windows 10 ve sonrasını, macOS 13 ve sonrasını, Wayland ya da X11 kullanan Linux masaüstlerini hedefliyor. Iced, mümkünse ekran kartıyla çizer; olmazsa yazılımsal çizime geçer.
-- Aşağıdaki örnekler Windows 10 sürüm 1703 veya sonrasında, Wayland ya da X11 kullanan Linux'ta ve macOS 11 veya sonrasında çalışır.
+- Windows 10 sürüm 1703 veya sonrası, macOS 11 veya sonrası ya da Wayland veya X11 kullanan bir Linux masaüstü. Uygulama işlemciyle çizdiği için ekran kartı sürücüsü gerekmez.
 
 ### Kurulum
 
@@ -151,7 +152,6 @@ Geliştirici komutları:
 cargo xtask i18n-check     # çevirileri denetle, koda gömülü arayüz metinlerini ara
 cargo xtask perf           # sürüm derlemesinin açılış süresini ve bellek kullanımını ölç
 cargo xtask render-bench   # çizim motorunu kaydırma hedefine karşı sına
-cargo xtask vlist          # sanal liste denemesini çalıştır (ADR 0018)
 cargo xtask unicode-gen    # Unicode tablolarını ve uyumluluk verisini yeniden üret
 ```
 
