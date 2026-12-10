@@ -445,6 +445,10 @@ pub(crate) fn visible(layout: &dyn TextLayout, bounds: Rect) -> Range<usize> {
     if last > start && layout.starts(TextUnit::Line, last) && layout.rects(last..end).is_empty() {
         end = last;
     }
+    // A field scrolled out of view, or clipped away, shows none of its text.
+    if start < end && layout.rects(start..end).is_empty() {
+        return start..start;
+    }
     start..end
 }
 
@@ -633,6 +637,8 @@ pub(crate) mod tests {
         assert_eq!(visible(&plain, rect(0, 20, 200, 20)), 8..12);
         // The right edge of the first line hits where the second starts, which is hidden.
         assert_eq!(visible(&Wrapped("abcdef"), rect(0, 0, 40, 20)), 0..3);
+        // None of the second line is in view: nothing is.
+        assert_eq!(visible(&Wrapped("abcdef"), rect(0, 20, 40, 20)), 3..3);
     }
 
     fn rect(x: i32, y: i32, width: u32, height: u32) -> Rect {

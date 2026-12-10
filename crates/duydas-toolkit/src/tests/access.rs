@@ -7,7 +7,9 @@ use duydas_sys::window::{self, ImeEvent, Key};
 
 use super::{Harness, Msg, fonts, key, label, log};
 use crate::editor::{Action, Content, Position, Selection};
-use crate::widgets::{button, column, pick_list, row, text, text_editor, virtual_list};
+use crate::widgets::{
+    button, column, container, pick_list, row, scrollable, text, text_editor, virtual_list,
+};
 use crate::*;
 
 const WORDS: [&str; 3] = ["one", "two", "three"];
@@ -429,6 +431,67 @@ fn a_row_keeps_what_it_is_inside_its_item() {
     assert_eq!(self::tree(&mut ui).focus(), Some(items[0]));
     key(&mut ui, Key::ArrowDown, false);
     assert_eq!(self::tree(&mut ui).focus(), Some(items[1]));
+}
+
+fn far_list(rows: &[u32; 2]) -> Element<'_, Msg> {
+    let list = virtual_list(rows, |&id| id, |_| text("row").size(16.0).into())
+        .height(100.0)
+        .estimate(24.0)
+        .browsable(true)
+        .label("Far");
+    let gap = container(text("gap").size(16.0)).height(400.0);
+    scrollable(column([gap.into(), list.into()])).into()
+}
+
+#[test]
+fn an_item_focused_out_of_view_comes_into_it() {
+    let app = Harness {
+        state: [1, 2],
+        view: far_list,
+        update: |_, _| {},
+        log: Vec::new(),
+    };
+    let mut ui = UserInterface::new(app, fonts(), (400, 300), 1.0);
+    ui.event(window::Event::Access(AccessEvent::Activated));
+    let tree = tree(&mut ui);
+    let items = tree.children(find(&tree, Role::List, "Far")).to_vec();
+    assert!(tree.get(items[1]).expect("an item").offscreen);
+    // What scrolls around the list brings the row into view, as the list itself would.
+    ask(&mut ui, items[1], AccessAction::Focus);
+    let tree = self::tree(&mut ui);
+    assert_eq!(tree.focus(), Some(items[1]));
+    let item = tree.get(items[1]).expect("the item");
+    assert!(!item.offscreen, "{item:?}");
+}
+
+fn reaching(rows: &[u32]) -> Element<'_, Msg> {
+    virtual_list(rows, |&id| id, |_| text("row").size(16.0).into())
+        .height(100.0)
+        .estimate(24.0)
+        .browsable(true)
+        .label("Pages")
+        .on_reach_start(Msg::Toggle("start"))
+        .on_reach_end(Msg::Toggle("end"))
+        .into()
+}
+
+#[test]
+fn the_keys_reaching_an_end_tell_the_app() {
+    let app = Harness {
+        state: (0..30).collect::<Vec<u32>>(),
+        view: |rows| reaching(rows),
+        update: |_, _| {},
+        log: Vec::new(),
+    };
+    let mut ui = UserInterface::new(app, fonts(), (400, 300), 1.0);
+    ui.event(window::Event::Access(AccessEvent::Activated));
+    let tree = tree(&mut ui);
+    let first = tree.children(find(&tree, Role::List, "Pages"))[0];
+    ask(&mut ui, first, AccessAction::Focus);
+    key(&mut ui, Key::End, false);
+    assert_eq!(log(&ui), [Msg::Toggle("end")]);
+    key(&mut ui, Key::Home, false);
+    assert_eq!(log(&ui), [Msg::Toggle("end"), Msg::Toggle("start")]);
 }
 
 #[test]

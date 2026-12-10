@@ -1226,10 +1226,20 @@ impl<T, M: Clone> VirtualList<'_, T, M> {
             }
             _ => return false,
         };
-        let key = state.keys[to.min(last)];
+        let to = to.min(last);
+        let key = state.keys[to];
         (state.current, state.reveal) = (Some(key), Some(key));
-        // The app hears of reaching an end, as when scrolling there.
-        self.scroll(cx, node, base, base.offset, Some(toward));
+        // Where the view goes to show the row, from which the app hears of reaching an end, as
+        // when scrolling there. The next layout puts the row exactly in view.
+        let (top, height) = (state.row_top(to), state.row_height(to));
+        let offset = if top < start {
+            top
+        } else if top + height > end {
+            (top + height - base.viewport).min(top)
+        } else {
+            base.offset
+        };
+        self.scroll(cx, node, base, offset, Some(toward));
         cx.request_redraw();
         true
     }

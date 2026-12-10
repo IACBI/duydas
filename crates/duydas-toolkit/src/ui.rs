@@ -652,6 +652,11 @@ impl<A: App> UserInterface<A> {
         drop(root);
         self.update_all(messages);
         let core = &mut self.core;
+        // Focus on an item: its list shows its row, and what scrolls around the list shows it too.
+        if around.is_some() && status.is_captured() && event == Event::Access(Action::Focus) {
+            core.reveal = Some(id);
+            core.redraw = true;
+        }
         if status.is_captured() || !core.orders.contains_key(&id) {
             return;
         }
