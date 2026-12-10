@@ -23,6 +23,10 @@ fn or_skip<T>(what: &str, result: Result<T, Error>) -> Option<T> {
             eprintln!("skipped: no {what} on this machine");
             None
         }
+        Err(Error::Denied) if !required() => {
+            eprintln!("skipped: the privacy settings keep tests from the {what}");
+            None
+        }
         Err(error) => panic!("{what}: {error}"),
     }
 }

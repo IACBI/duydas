@@ -20,6 +20,7 @@ pub(crate) const S_FALSE: Hresult = 1;
 pub(crate) const E_NOINTERFACE: Hresult = 0x8000_4002_u32 as i32;
 pub(crate) const E_POINTER: Hresult = 0x8000_4003_u32 as i32;
 pub(crate) const E_INVALIDARG: Hresult = 0x8007_0057_u32 as i32;
+pub(crate) const E_ACCESSDENIED: Hresult = 0x8007_0005_u32 as i32;
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

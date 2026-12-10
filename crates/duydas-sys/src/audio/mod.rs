@@ -77,6 +77,9 @@ pub enum Error {
     Busy,
     /// The device went: unplugged, or turned off.
     Lost,
+    /// The system's privacy settings keep this program from the device, as they can the
+    /// microphone.
+    Denied,
     /// The callback panicked, and the stream stopped. Where panics abort, as in Duydaş's release
     /// builds, the process ends instead.
     Panicked,
@@ -96,6 +99,9 @@ impl fmt::Display for Error {
             Self::NoDevice => f.write_str("no audio device"),
             Self::Busy => f.write_str("another program holds the audio device"),
             Self::Lost => f.write_str("the audio device went"),
+            Self::Denied => {
+                f.write_str("the system's privacy settings do not allow this audio device")
+            }
             Self::Panicked => f.write_str("the audio callback panicked"),
             Self::Os { call, code } => write!(f, "{call} failed: 0x{code:08x}"),
         }

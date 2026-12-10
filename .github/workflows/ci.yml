@@ -216,6 +216,15 @@ jobs:
               throw 'VB-CABLE did not come up'
             }
           }
+          # Desktop programs may not record until the privacy settings let them, which on the
+          # runner they do not.
+          foreach ($root in 'HKLM:', 'HKCU:') {
+            $store = "$root\SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone"
+            foreach ($key in $store, "$store\NonPackaged") {
+              if (-not (Test-Path $key)) { New-Item -Path $key -Force | Out-Null }
+              Set-ItemProperty -Path $key -Name Value -Value Allow
+            }
+          }
           'DUYDAS_REQUIRE_AUDIO=1' >> $env:GITHUB_ENV
           exit 0
       - if: runner.os != 'Linux'

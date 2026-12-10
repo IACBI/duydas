@@ -42,7 +42,7 @@ The callback runs on the stream's own thread, where being late is heard. It shou
 - **Playback** fills the room the engine has each time it wakes. The engine's buffer is zeroed before the callback sees it. If the engine has nothing queued, before the callback or after it, it ran dry, and that counts as a gap.
 - **The default device for calls** is `eCommunications`, the one Windows' Sound settings call "Default Communication Device". An `IMMNotificationClient` of ours, implemented as a COM object by hand like the UI Automation providers (ADR 0042), signals the stream's thread when that default changes for the stream's direction. `AUDCLNT_E_DEVICE_INVALIDATED` also sends a stream that follows the default to the new one. A change that leaves the stream where it was, such as A to B and back to A before the thread looks, reopens nothing, and only a stream that ends up on another device counts a move.
 - **`devices()` runs on a short-lived thread of its own,** so it does not matter what the caller's thread did with COM.
-- **Errors:** `AUDCLNT_E_DEVICE_INVALIDATED` is `Lost`, `AUDCLNT_E_DEVICE_IN_USE` is `Busy`, and `E_NOTFOUND` or `AUDCLNT_E_SERVICE_NOT_RUNNING` is `NoDevice`. Anything else is `Os`, with the call and its code.
+- **Errors:** `AUDCLNT_E_DEVICE_INVALIDATED` is `Lost`, `AUDCLNT_E_DEVICE_IN_USE` is `Busy`, and `E_NOTFOUND` or `AUDCLNT_E_SERVICE_NOT_RUNNING` is `NoDevice`. `E_ACCESSDENIED` is `Denied`: Windows' privacy settings can keep desktop programs from the microphone, and the app will have to tell the user where to change that. Anything else is `Os`, with the call and its code.
 - **Libraries:** ole32.dll and avrt.dll are loaded from System32 at run time, as for UI Automation. The COM plumbing the two share (interface pointers that release themselves, GUIDs, the loader) moved to `duydas-sys`'s `com` module. The interface tables are written by hand from the Windows SDK's headers, and their layouts are checked at compile time where the headers pack them.
 
 ### Tests
@@ -65,7 +65,7 @@ The Windows tests use real devices:
 
   Removing the bound on a capture pass, or the check that keeps a callback from joining its own thread, makes the tests fail.
 
-Without a device the tests say so and pass, unless `DUYDAS_REQUIRE_AUDIO` is set. GitHub's Windows runners have no sound card, so CI installs VB-CABLE, a virtual one. Its driver package must match a pinned SHA-256, and `devcon` from LABSN/sound-ci-helpers, pinned to a commit, creates the device. The step then sets `DUYDAS_REQUIRE_AUDIO`.
+Without a device the tests say so and pass, unless `DUYDAS_REQUIRE_AUDIO` is set. GitHub's Windows runners have no sound card, so CI installs VB-CABLE, a virtual one. Its driver package must match a pinned SHA-256, and `devcon` from LABSN/sound-ci-helpers, pinned to a commit, creates the device. On the runner the cable's playback endpoint is called "Speakers", and the privacy settings keep desktop programs from recording, so the step allows that in the registry. It then sets `DUYDAS_REQUIRE_AUDIO`. Locally, a test that finds no device or no permission says so and passes.
 
 On the development machine (Windows 11, Realtek), loopback measures 47,960 samples a second, and the tests saw no gaps.
 

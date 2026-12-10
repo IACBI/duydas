@@ -31,8 +31,8 @@ use self::ffi::{
 };
 use super::{Config, Device, Direction, Error, OnInput, OnOutput, RATE, Status};
 use crate::com::{
-    Com, E_NOINTERFACE, E_POINTER, Guid, Handle, Hresult, IID_UNKNOWN, Interface, S_FALSE, S_OK,
-    This, Unknown,
+    Com, E_ACCESSDENIED, E_NOINTERFACE, E_POINTER, Guid, Handle, Hresult, IID_UNKNOWN, Interface,
+    S_FALSE, S_OK, This, Unknown,
 };
 
 /// How much audio the engine holds for a stream, in 100-nanosecond units: two of its usual
@@ -47,6 +47,7 @@ const IDLE_MS: u32 = 1_000;
 fn error(call: &'static str, code: Hresult) -> Error {
     match code {
         E_DEVICE_INVALIDATED => Error::Lost,
+        E_ACCESSDENIED => Error::Denied,
         E_DEVICE_IN_USE => Error::Busy,
         E_NOTFOUND | E_SERVICE_NOT_RUNNING => Error::NoDevice,
         _ => Error::Os { call, code },
@@ -840,25 +841,32 @@ impl Pieces {
             }
             self.started = true;
             let samples = frames as usize * self.channels;
-            if flags & BUFFERFLAGS_SILENT != 0 || data.is_null() {
-                self.scratch.clear();
-                self.scratch.resize(samples, 0.0);
-                on_input(&self.scratch);
-            } else if data.cast::<f32>().is_aligned() {
-                // SAFETY: the engine lends `frames` frames of floats until ReleaseBuffer.
-                on_input(unsafe { slice::from_raw_parts(data.cast::<f32>(), samples) });
-            } else {
-                // SAFETY: as above, read as bytes.
-                let bytes = unsafe { slice::from_raw_parts(data, samples * 4) };
-                self.scratch.clear();
-                self.scratch.extend(
-                    bytes
-                        .as_chunks::<4>()
-                        .0
-                        .iter()
-                        .map(|b| f32::from_ne_bytes(*b)),
-                );
-                on_input(&self.scratch);
+            match NonNull::new(data) {
+                Some(data) if flags & BUFFERFLAGS_SILENT == 0 => {
+                    if data.cast::<f32>().is_aligned() {
+                        let samples = NonNull::slice_from_raw_parts(data.cast::<f32>(), samples);
+                        // SAFETY: the engine lends `frames` frames of floats until ReleaseBuffer.
+                        on_input(unsafe { samples.as_ref() });
+                    } else {
+                        let bytes = NonNull::slice_from_raw_parts(data, samples * 4);
+                        // SAFETY: as above, read as bytes.
+                        let bytes = unsafe { bytes.as_ref() };
+                        self.scratch.clear();
+                        self.scratch.extend(
+                            bytes
+                                .as_chunks::<4>()
+                                .0
+                                .iter()
+                                .map(|b| f32::from_ne_bytes(*b)),
+                        );
+                        on_input(&self.scratch);
+                    }
+                }
+                _ => {
+                    self.scratch.clear();
+                    self.scratch.resize(samples, 0.0);
+                    on_input(&self.scratch);
+                }
             }
             status.add_frames(u64::from(frames));
             taken += frames;
@@ -897,21 +905,25 @@ impl Pieces {
         }));
         let samples = frames as usize * self.channels;
         let mut flags = 0;
-        if data.is_null() {
-            flags = BUFFERFLAGS_SILENT;
-        } else if data.cast::<f32>().is_aligned() {
-            // SAFETY: the engine lends `samples * 4` writable bytes until ReleaseBuffer.
-            unsafe { ptr::write_bytes(data, 0, samples * 4) };
-            // SAFETY: as above, and zeroed just now: floats of 0.
-            on_output(unsafe { slice::from_raw_parts_mut(data.cast::<f32>(), samples) });
-        } else {
-            self.scratch.clear();
-            self.scratch.resize(samples, 0.0);
-            on_output(&mut self.scratch);
-            // SAFETY: as above, written as bytes; the scratch holds as many.
-            unsafe {
-                ptr::copy_nonoverlapping(self.scratch.as_ptr().cast::<u8>(), data, samples * 4)
-            };
+        match NonNull::new(data) {
+            None => flags = BUFFERFLAGS_SILENT,
+            Some(data) if data.cast::<f32>().is_aligned() => {
+                // SAFETY: the engine lends `samples * 4` writable bytes until ReleaseBuffer.
+                unsafe { data.write_bytes(0, samples * 4) };
+                let mut out = NonNull::slice_from_raw_parts(data.cast::<f32>(), samples);
+                // SAFETY: as above, and zeroed just now: floats of 0.
+                on_output(unsafe { out.as_mut() });
+            }
+            Some(data) => {
+                self.scratch.clear();
+                self.scratch.resize(samples, 0.0);
+                on_output(&mut self.scratch);
+                // SAFETY: as above, written as bytes; the scratch holds as many.
+                unsafe {
+                    data.as_ptr()
+                        .copy_from_nonoverlapping(self.scratch.as_ptr().cast::<u8>(), samples * 4)
+                };
+            }
         }
         // Or while the callback ran, which the next wake would not see.
         if self.started {
