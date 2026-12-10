@@ -132,11 +132,20 @@ pub trait TextLayout: fmt::Debug + Send + Sync {
 
     /// Where a caret at `at` shows, as a bar a pixel wide; none out of view. By default, the
     /// leading edge of the character after it, or the trailing edge of the one before it at
-    /// the end, both as if the text ran left to right.
+    /// the end of the text or a line break, both as if the text ran left to right.
     fn caret(&self, at: usize) -> Option<Rect> {
         let after = self.next(TextUnit::Character, at);
         if let Some(&rect) = self.rects(at..after).first() {
             return Some(Rect { width: 1, ..rect });
+        }
+        // Not the line before: the character after may be on a line out of view.
+        let breaks = |c| matches!(c, '\n' | '\r' | '\u{2029}');
+        if !self
+            .text()
+            .get(at..after)
+            .is_some_and(|next| next.chars().all(breaks))
+        {
+            return None;
         }
         let before = self.previous(TextUnit::Character, at);
         self.rects(before..at).last().map(|&rect| Rect {
@@ -587,7 +596,10 @@ pub(crate) fn character(layout: &dyn TextLayout, at: usize) -> Range<usize> {
 /// The unit at the start of `range`: what a range becomes when asked to enclose one.
 #[cfg_attr(
     not(windows),
-    allow(dead_code, reason = "only Windows has a bridge to a screen reader yet")
+    allow(
+        dead_code,
+        reason = "only the UI Automation bridge moves text ranges by unit"
+    )
 )]
 pub(crate) fn enclosing(
     text: &dyn TextLayout,
@@ -605,7 +617,10 @@ pub(crate) fn enclosing(
 /// Where `at` goes by `count` units, or backward when negative, and by how many it went.
 #[cfg_attr(
     not(windows),
-    allow(dead_code, reason = "only Windows has a bridge to a screen reader yet")
+    allow(
+        dead_code,
+        reason = "only the UI Automation bridge moves text ranges by unit"
+    )
 )]
 pub(crate) fn step(text: &dyn TextLayout, unit: TextUnit, at: usize, count: i32) -> (usize, i32) {
     let (mut at, mut moved) = (at, 0);
@@ -628,7 +643,10 @@ pub(crate) fn step(text: &dyn TextLayout, unit: TextUnit, at: usize, count: i32)
 /// becomes the unit it lands on. A range with nowhere to go, or asked to go nowhere, stays.
 #[cfg_attr(
     not(windows),
-    allow(dead_code, reason = "only Windows has a bridge to a screen reader yet")
+    allow(
+        dead_code,
+        reason = "only the UI Automation bridge moves text ranges by unit"
+    )
 )]
 pub(crate) fn step_range(
     text: &dyn TextLayout,

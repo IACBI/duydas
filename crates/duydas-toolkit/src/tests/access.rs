@@ -213,6 +213,8 @@ fn a_field_shows_where_its_caret_and_characters_are() {
     assert_eq!(layout.character_at(right, a.y + 2), Some(0..1));
     assert_eq!(layout.offset_at(right, a.y + 2), 1);
     assert_eq!(layout.character_at(c.x + 100, c.y + 2), None);
+    let below = field.bounds.y + field.bounds.height.cast_signed() + 5;
+    assert_eq!(layout.character_at(a.x + 2, below), None, "not on any line");
 
     let id = find(&tree, Role::TextInput, "Message");
     ask(&mut ui, id, AccessAction::SetText(String::new()));

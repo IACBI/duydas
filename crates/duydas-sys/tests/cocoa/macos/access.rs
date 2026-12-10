@@ -88,7 +88,7 @@ impl TextLayout for Plain {
         for (i, line) in self.0.split_inclusive('\n').enumerate() {
             if i == row {
                 let shown = line.strip_suffix('\n').unwrap_or(line).len();
-                return start + (x.max(0) as usize / 10).min(shown);
+                return start + (x.max(0) as usize).div_ceil(10).min(shown);
             }
             start += line.len();
         }
@@ -275,6 +275,11 @@ fn ask_later() {
 }
 
 pub(super) fn screen_readers() {
+    assert_eq!(
+        Plain("ab").offset_at(6, 5),
+        1,
+        "the nearest edge, past the middle of a"
+    );
     let asked = Rc::new(Cell::new(false));
     let kept: Rc<RefCell<Vec<Id>>> = Rc::default();
     let actions = Rc::new(Cell::new(0));
@@ -290,10 +295,12 @@ pub(super) fn screen_readers() {
         }
         Event::Access(AccessEvent::Action(..)) => {
             actions.set(actions.get() + 1);
+            // Anything asked by mistake is queued before the wake comes.
             if actions.get() == 6 {
-                cx.exit();
+                assert!(cx.proxy().wake());
             }
         }
+        Event::Wake => cx.exit(),
         _ => {}
     });
     let asked: Vec<(NodeId, Action)> = events
@@ -467,14 +474,10 @@ fn check(scale: f32, kept: &RefCell<Vec<Id>>) {
     assert!(yes(language, sel!(c"accessibilityPerformShowMenu")));
 
     // What a client cannot mean asks nothing: no string, no range, a range past the end.
-    // SAFETY: a live field, whose method takes an object, here null.
-    unsafe {
-        send::<()>(
-            field,
-            sel!(c"setAccessibilityValue:"),
-            (ptr::null_mut::<c_void>(),),
-        )
-    };
+    for value in [ptr::null_mut(), view] {
+        // SAFETY: a live field, whose method takes an object, or null.
+        unsafe { send::<()>(field, sel!(c"setAccessibilityValue:"), (value,)) };
+    }
     let select = sel!(c"setAccessibilitySelectedTextRange:");
     for_range::<()>(field, select, range(isize::MAX as usize, 0));
     for_range::<()>(field, select, range(6, 5));

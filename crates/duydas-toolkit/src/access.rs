@@ -320,15 +320,25 @@ impl TextLayout for ShownText {
 
     fn caret(&self, at: usize) -> Option<window::Rect> {
         let caret = self.paragraph.layout().caret(Position::new(at));
-        let (x, y) = ((self.x + caret.x).floor() as i32, self.y + caret.top);
+        // As the editor draws it: spaces hanging past a wrapped line's end leave the caret at
+        // the view's edge.
+        let x = ((self.x + caret.x).floor() as i32).clamp(self.clip.x0, self.clip.x1 - 1);
+        let y = self.y + caret.top;
         let bar = IRect::new(x, y.floor() as i32, x + 1, (y + caret.height).ceil() as i32)
             .intersect(&self.clip);
         (!bar.is_empty()).then(|| to_window(bar))
     }
 
     fn character_at(&self, x: i32, y: i32) -> Option<Range<usize>> {
-        self.paragraph
+        let under = self
+            .paragraph
             .layout()
-            .grapheme_at(x as f32 - self.x, y as f32 - self.y)
+            .grapheme_at(x as f32 - self.x, y as f32 - self.y)?;
+        // `grapheme_at` takes the nearest line: only a point on the character, in view, counts.
+        let on = |r: &window::Rect| {
+            (r.x..r.x.saturating_add_unsigned(r.width)).contains(&x)
+                && (r.y..r.y.saturating_add_unsigned(r.height)).contains(&y)
+        };
+        self.rects(under.clone()).iter().any(on).then_some(under)
     }
 }
