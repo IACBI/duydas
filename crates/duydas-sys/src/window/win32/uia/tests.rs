@@ -2,6 +2,7 @@
 
 use std::ffi::c_void;
 use std::panic;
+use std::ptr::NonNull;
 use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::Duration;
@@ -92,10 +93,11 @@ fn query(object: This, iid: &ffi::Guid) -> Result<This, Hresult> {
 }
 
 fn unknown_of<'a>(object: This) -> &'a ffi::Unknown {
+    let object = NonNull::new(object.cast::<*const ffi::Unknown>()).expect("an interface pointer");
     // SAFETY: an interface pointer points to the pointer to its table.
-    let table = unsafe { *object.cast::<*const ffi::Unknown>() };
+    let table = unsafe { object.read() };
     // SAFETY: each table starts with IUnknown's methods and is static.
-    unsafe { &*table }
+    unsafe { table.as_ref() }.expect("a table")
 }
 
 fn release(object: This) -> u32 {
