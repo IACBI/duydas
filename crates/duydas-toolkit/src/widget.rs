@@ -7,6 +7,7 @@ use std::time::Instant;
 
 use duydas_render::{Color, IRect, Radii, Scene, ScrollLayer};
 
+use crate::access::AccessCx;
 use crate::event::{Event, Status};
 use crate::geometry::{Point, Rect, snap, snap_rect, to_render};
 use crate::id::{Id, key_of};
@@ -49,6 +50,13 @@ pub trait Widget<M> {
     fn overlay<'b>(&'b self, cx: &OverlayCx<'_>, node: &Node) -> Option<Element<'b, M>> {
         let _ = (cx, node);
         None
+    }
+
+    /// Describes the widget to assistive technology with [`AccessCx::add`]; containers pass on
+    /// to their children with [`AccessCx::forward`]. What no widget describes, a screen reader
+    /// does not find.
+    fn access(&self, cx: &mut AccessCx<'_>, node: &Node) {
+        let _ = (cx, node);
     }
 }
 
@@ -151,6 +159,9 @@ pub(crate) struct Interaction {
     /// The widget whose pop-up is open, and its type: a widget of another type in its slot
     /// does not inherit it.
     pub(crate) popup: Option<(Id, &'static str)>,
+    /// The action from assistive technology being handled is for the node around its target
+    /// widget, not the widget itself (see `AccessCx::add_around`).
+    pub(crate) around: bool,
 }
 
 /// Lays widgets out.
@@ -554,6 +565,12 @@ impl<M> EventCx<'_, M> {
         self.target == Some(node.order.start)
     }
 
+    /// Whether this action from assistive technology is for the node a widget described around
+    /// `node` ([`AccessCx::add_around`](crate::AccessCx)), rather than for the widget itself.
+    pub(crate) fn is_around(&self, node: &Node) -> bool {
+        self.interaction.around && self.is_target(node)
+    }
+
     /// Sends pointer moves and the release of the button that pressed to this widget until it
     /// releases, wherever the pointer goes. The capture ends, with `PointerCancelled`, when
     /// the window loses focus or the pointer; it ends silently when the widget leaves the view
@@ -577,6 +594,13 @@ impl<M> EventCx<'_, M> {
     /// Whether this widget has keyboard focus.
     pub fn is_focused(&self, node: &Node) -> bool {
         self.interaction.focused == node.id
+    }
+
+    /// Gives the widget keyboard focus, as Tab would.
+    pub fn focus(&mut self, node: &Node) {
+        self.interaction.focused = node.id;
+        self.interaction.focus_visible = true;
+        self.redraw = true;
     }
 
     /// Opens the widget's pop-up, which [`Widget::overlay`] gives, closing any other: only one
@@ -676,7 +700,7 @@ impl<M> EventCx<'_, M> {
     }
 }
 
-fn is_popup_of(interaction: &Interaction, node: &Node) -> bool {
+pub(crate) fn is_popup_of(interaction: &Interaction, node: &Node) -> bool {
     node.id
         .is_some_and(|id| interaction.popup == Some((id, node.kind)))
 }

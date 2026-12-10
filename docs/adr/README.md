@@ -19,7 +19,7 @@ Each ADR records one decision: context, decision, consequences. Copy [`template.
 | [0013](0013-markdown.md) | pulldown-cmark with a strict rendered subset | Accepted; not implemented, parser to be revisited under 0021 |
 | [0014](0014-license.md) | Apache-2.0 | Accepted |
 | [0015](0015-spike-text-and-ime.md) | Spike: Turkish/Japanese text and IME | Pending: needs manual runs |
-| [0016](0016-spike-accessibility.md) | Spike: screen-reader support | Pending |
+| [0016](0016-spike-accessibility.md) | Spike: screen-reader support | Superseded by 0042 |
 | [0017](0017-spike-renderer-baseline.md) | Spike: renderer, startup and memory baseline | Measured on Windows; superseded by 0024 and 0041 |
 | [0018](0018-spike-virtual-list.md) | Spike: virtualized message list | Measured on Windows; superseded by 0034 |
 | [0019](0019-spike-audio-pipeline.md) | Spike: audio pipeline | Pending |
@@ -45,3 +45,4 @@ Each ADR records one decision: context, decision, consequences. Copy [`template.
 | [0039](0039-system-fonts.md) | System fonts | Accepted |
 | [0040](0040-color-scheme.md) | The system's color scheme | Accepted |
 | [0041](0041-app-on-the-toolkit.md) | The app on the in-house toolkit | Accepted |
+| [0042](0042-accessibility.md) | Accessibility: a tree for screen readers, and UI Automation on Windows | Accepted; macOS and Linux bridges to come |

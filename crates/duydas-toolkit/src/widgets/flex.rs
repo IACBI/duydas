@@ -1,6 +1,7 @@
 //! Rows and columns.
 
 use crate::Element;
+use crate::access::AccessCx;
 use crate::event::{Event, Status};
 use crate::geometry::{Padding, Size};
 use crate::layout::{Alignment, Length, Limits, Node, Sizing};
@@ -256,6 +257,10 @@ impl<'a, M> Widget<M> for Flex<'a, M> {
     }
     fn overlay<'b>(&'b self, cx: &OverlayCx<'_>, node: &Node) -> Option<Element<'b, M>> {
         cx.forward(&self.children, node.children())
+    }
+
+    fn access(&self, cx: &mut AccessCx<'_>, node: &Node) {
+        cx.forward(&self.children, node);
     }
 }
 

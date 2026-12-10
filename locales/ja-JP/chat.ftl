@@ -4,3 +4,4 @@ composer-hint = Enter で送信 · Shift+Enter で改行
 message-count = { $countText } 件のメッセージ
 unread-mentions = 新しいメンション { $countText } 件
 composer-send = 送信
+message-history = メッセージ

@@ -36,6 +36,12 @@ impl Context {
     pub(crate) fn set_dark_title_bar(&mut self, _dark: bool) {
         match *self {}
     }
+    pub(crate) fn set_access_tree(&mut self, _tree: crate::access::Tree) {
+        match *self {}
+    }
+    pub(crate) fn announce(&mut self, _text: &str) {
+        match *self {}
+    }
     pub(crate) fn set_cursor(&mut self, _cursor: super::Cursor) {
         match *self {}
     }

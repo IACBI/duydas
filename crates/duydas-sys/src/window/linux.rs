@@ -93,6 +93,12 @@ impl Context {
     pub(crate) fn set_dark_title_bar(&mut self, dark: bool) {
         either!(self, cx => cx.set_dark_title_bar(dark));
     }
+    pub(crate) fn set_access_tree(&mut self, tree: crate::access::Tree) {
+        either!(self, cx => cx.set_access_tree(tree));
+    }
+    pub(crate) fn announce(&mut self, text: &str) {
+        either!(self, cx => cx.announce(text));
+    }
     pub(crate) fn set_cursor(&mut self, cursor: Cursor) {
         either!(self, cx => cx.set_cursor(cursor));
     }

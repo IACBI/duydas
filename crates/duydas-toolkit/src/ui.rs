@@ -4,9 +4,11 @@ use std::collections::HashMap;
 use std::time::Instant;
 
 use duydas_render::{IRect, Scene};
+use duydas_sys::access::{self, Action, NodeId, Tree};
 use duydas_sys::window::{self, Cursor, ImeEvent, Key, Modifiers};
 use duydas_text::shaping::Language;
 
+use crate::access::{AccessCx, node_id};
 use crate::app::{App, AppCx, Sender};
 use crate::event::Event;
 use crate::fonts::Fonts;
@@ -123,6 +125,14 @@ struct Core<M> {
     popup_hits: usize,
     /// The time events see instead of the system's, in tests.
     clock: Option<Instant>,
+    /// Assistive technology wants to know what is on screen.
+    access: bool,
+    /// What it has not been told yet.
+    tree: Option<Tree>,
+    /// The last tree's nodes that stand for a widget without being it, and the widget.
+    aliases: HashMap<NodeId, Id>,
+    /// What a screen reader is to say.
+    announcements: Vec<String>,
 }
 
 impl<A: App> UserInterface<A> {
@@ -162,6 +172,10 @@ impl<A: App> UserInterface<A> {
                 popup_rect: None,
                 popup_hits: 0,
                 clock: None,
+                access: false,
+                tree: None,
+                aliases: HashMap::new(),
+                announcements: Vec::new(),
             },
         }
     }
@@ -282,6 +296,18 @@ impl<A: App> UserInterface<A> {
         self.core.title.take()
     }
 
+    /// The interface as assistive technology sees it, if it changed since the last call. There
+    /// is one after each frame, once something asked for it with
+    /// [`access::Event::Activated`].
+    pub fn take_access_tree(&mut self) -> Option<Tree> {
+        self.core.tree.take()
+    }
+
+    /// What the app announced since the last call, for a screen reader to say.
+    pub fn take_announcements(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.core.announcements)
+    }
+
     /// The widget with keyboard focus.
     pub fn focused(&self) -> Option<Id> {
         self.core.interaction.focused
@@ -313,6 +339,7 @@ impl<A: App> UserInterface<A> {
             sender: &core.sender,
             exit: &mut core.exit,
             title: &mut core.title,
+            announcements: &mut core.announcements,
             language: &mut language,
         };
         self.app.update(message, &mut cx);
@@ -397,6 +424,10 @@ impl<A: App> UserInterface<A> {
             popup.widget().draw(&mut cx, node);
         }
         core.ime_area = cx.ime_area;
+        if core.access {
+            let (tree, aliases) = core.access_tree(&root, &laid);
+            (core.tree, core.aliases) = (Some(tree), aliases);
+        }
     }
 
     /// Handles an event from the window layer. Redraws, exposure and closing are the caller's.
@@ -589,6 +620,51 @@ impl<A: App> UserInterface<A> {
                 }
             }
             window::Event::Ime(ime) => self.ime(ime),
+            window::Event::Access(access::Event::Activated) => {
+                self.core.access = true;
+                // Whatever asked waits for an answer: not until the next frame.
+                let root = self.app.view();
+                self.core.views += 1;
+                let laid = self.core.layout(&root);
+                let (tree, aliases) = self.core.access_tree(&root, &laid);
+                (self.core.tree, self.core.aliases) = (Some(tree), aliases);
+            }
+            window::Event::Access(access::Event::Action(id, action)) => self.assist(id, action),
+            _ => {}
+        }
+    }
+
+    /// Does what assistive technology asks of a widget, which may be gone or hidden under a
+    /// pop-up by now.
+    fn assist(&mut self, id: NodeId, action: Action) {
+        let around = self.core.aliases.get(&id).copied();
+        let id = around.unwrap_or(Id::from_raw(id.0));
+        let root = self.app.view();
+        self.core.views += 1;
+        let laid = self.core.layout(&root);
+        let event = Event::Access(action);
+        self.core.interaction.around = around.is_some();
+        let (status, messages) = self
+            .core
+            .dispatch(&root, &laid, &event, Some(id), (0.0, 0.0));
+        self.core.interaction.around = false;
+        drop(laid);
+        drop(root);
+        self.update_all(messages);
+        let core = &mut self.core;
+        if status.is_captured() || !core.orders.contains_key(&id) {
+            return;
+        }
+        match event {
+            Event::Access(Action::Focus)
+                if core.hits.iter().any(|h| h.id == id && h.interest.focusable) =>
+            {
+                core.focus(id);
+            }
+            Event::Access(Action::Reveal) => {
+                core.reveal = Some(id);
+                core.redraw = true;
+            }
             _ => {}
         }
     }
@@ -1116,10 +1192,42 @@ impl<M> Core<M> {
             (None, true) => 0,
             (None, false) => n - 1,
         };
-        self.interaction.focused = Some(focusable[next]);
+        self.focus(focusable[next]);
+    }
+
+    /// Gives a widget focus, and shows it.
+    fn focus(&mut self, id: Id) {
+        self.interaction.focused = Some(id);
         self.interaction.focus_visible = true;
-        self.reveal = Some(focusable[next]);
+        self.reveal = Some(id);
         self.redraw = true;
+    }
+
+    /// The laid-out view as assistive technology sees it.
+    fn access_tree(
+        &self,
+        root: &Element<'_, M>,
+        laid: &Laid<'_, M>,
+    ) -> (Tree, HashMap<NodeId, Id>) {
+        let mut tree = Tree::new();
+        let mut aliases = HashMap::new();
+        let mut cx = AccessCx {
+            tree: &mut tree,
+            parent: NodeId::WINDOW,
+            store: &self.store,
+            interaction: &self.interaction,
+            scale: self.scale,
+            translate: 0,
+            clip: self.window(),
+            names: false,
+            aliases: &mut aliases,
+        };
+        root.widget().access(&mut cx, &laid.node);
+        if let (Some((popup, node)), Some((owner, _))) = (&laid.popup, self.interaction.popup) {
+            cx.parent = node_id(owner);
+            popup.widget().access(&mut cx, node);
+        }
+        (tree, aliases)
     }
 
     /// Sends the event into the tree that holds `target`, or by position into the open pop-up,

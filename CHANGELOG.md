@@ -101,6 +101,13 @@ All notable changes to this project are documented here. The format follows [Kee
   `pick_list` shows the selected option and opens a menu of the options. The menu works with the pointer and the keyboard, scrolls past eight options, and picks on release after a press on the pick list. A pointer move over an open menu, frame included, takes about 1 ms in the headless benchmark.
 - `duydas-toolkit`: the virtual list (ADR 0034), the port of ADR 0018's prototype. `virtual_list` lays out only the rows near the view, measures them as they come, and keeps the first row in view where it is while rows are added, removed or measured elsewhere. It can follow its end like a chat, jump to a row, and ask for more history as either end comes near. Adding older history moves no pixel on screen. On ADR 0018's script, 10,000 messages scroll at a p99 of 0.66–0.86 ms a frame at 1× and 1.4–1.9 ms at 2× on the CPU renderer, with no stalls.
 - `duydas-text`: a `testing` feature with a small font of box glyphs, for other crates' layout tests.
+- Screen readers on Windows (ADR 0042). Widgets describe themselves in a tree that no system owns, built only once assistive technology asks for it, and `duydas-sys` hands it to UI Automation through COM objects of its own. Narrator, NVDA and other clients can:
+  - read the app's headings, buttons, language picker, composer and message history by role and name;
+  - move through the composer's text by character, word, line and paragraph, and select, write and send;
+  - read the history message by message: with `virtual_list`'s new `.browsable(true)`, Tab reaches it and the arrow keys move from row to row;
+  - open the language picker and choose another language.
+
+  Startup and memory are unchanged; once something has asked, a frame costs up to 0.3 ms more. CI drives the real app this way on Windows. macOS and Linux get the tree but no bridge yet, and nobody has listened with a real screen reader so far.
 
 ### Changed
 

@@ -26,3 +26,5 @@ unread-mentions =
     }
 # Label of the button that sends the composed message.
 composer-send = Send
+# Name screen readers give the list of messages in a conversation.
+message-history = Messages

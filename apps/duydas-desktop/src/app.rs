@@ -104,6 +104,7 @@ impl App {
         let picker = pick_list(&self.languages, Some(Language(l.ui_locale())), |language| {
             Message::Language(language.0)
         })
+        .label(l.tr(Key::SettingsLanguage))
         .width(Length::Fill);
         let number = args!(value = l.format_integer(1_234_567));
         let date = args!(date = l.format_date(2026, 11, 21).unwrap_or_default());
@@ -111,6 +112,7 @@ impl App {
         column([
             text(l.tr(Key::SettingsTitle))
                 .size(type_scale::TITLE)
+                .heading(2)
                 .weight(Weight::Semibold)
                 .into(),
             self.caption(Key::SettingsLanguage).into(),
@@ -151,7 +153,10 @@ impl App {
         .follow_end(true)
         // Sending shows the message, wherever the user had scrolled to.
         .jump(self.next_id, Jump::end())
-        .focusable(true);
+        // Tab reaches the history, and the arrow keys go from message to message, which is how
+        // a screen reader reads it.
+        .browsable(true)
+        .label(self.l10n.tr(Key::MessageHistory));
         // The list keeps its scroll position whatever else the conversation shows.
         Element::from(list).key("history")
     }
@@ -180,6 +185,7 @@ impl App {
         let header = column([
             text(l.tr(Key::WelcomeHeading))
                 .size(type_scale::DISPLAY)
+                .heading(1)
                 .weight(Weight::Semibold)
                 .into(),
             text(l.tr(Key::AppTagline)).size(type_scale::TITLE).into(),

@@ -18,7 +18,6 @@ fn lparam_point(x: i16, y: i16) -> isize {
 
 #[link(name = "user32")]
 unsafe extern "system" {
-    fn ClientToScreen(hwnd: Handle, point: *mut ffi::Point) -> i32;
     fn GetQueueStatus(flags: u32) -> u32;
 }
 
@@ -33,7 +32,7 @@ fn paint_pending() -> bool {
 fn screen_lparam(hwnd: Handle, x: i32, y: i32) -> isize {
     let mut point = ffi::Point { x, y };
     // SAFETY: hwnd is a live window; point is a live, writable POINT.
-    assert_ne!(unsafe { ClientToScreen(hwnd, &raw mut point) }, 0);
+    assert_ne!(unsafe { ffi::ClientToScreen(hwnd, &raw mut point) }, 0);
     lparam_point(
         i16::try_from(point.x).expect("on screen"),
         i16::try_from(point.y).expect("on screen"),

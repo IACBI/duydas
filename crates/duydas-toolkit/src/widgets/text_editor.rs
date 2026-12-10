@@ -8,12 +8,14 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use duydas_render::Color;
+use duydas_sys::access::{Action as AccessAction, Node as AccessNode, Role, Text};
 use duydas_sys::window::Cursor;
 use duydas_text::bidi::Direction;
 use duydas_text::layout::Layout;
 use duydas_text::{next_grapheme_boundary, prev_grapheme_boundary};
 
 use crate::Element;
+use crate::access::AccessCx;
 use crate::editor::{
     self, Action, Content, Position, Selection, Unit, paragraph_at, segment_at, word_after,
     word_at, word_before, word_end_after, word_start_before,
@@ -52,6 +54,7 @@ pub struct TextEditor<'a, M> {
     on_action: Option<Box<dyn Fn(Action) -> M + 'a>>,
     on_submit: Option<M>,
     placeholder: Cow<'a, str>,
+    label: Cow<'a, str>,
     multiline: bool,
     style: TextStyle,
     padding: Padding,
@@ -68,6 +71,7 @@ pub fn text_editor<'a, M>(content: &'a Content) -> TextEditor<'a, M> {
         on_action: None,
         on_submit: None,
         placeholder: Cow::Borrowed(""),
+        label: Cow::Borrowed(""),
         multiline: true,
         style: TextStyle::default(),
         padding: Padding::all(8.0),
@@ -105,6 +109,14 @@ impl<'a, M> TextEditor<'a, M> {
     #[must_use]
     pub fn placeholder(mut self, placeholder: impl Into<Cow<'a, str>>) -> Self {
         self.placeholder = placeholder.into();
+        self
+    }
+
+    /// What the text is for, which screen readers say: the text of a label beside the editor. By
+    /// default, its placeholder.
+    #[must_use]
+    pub fn label(mut self, label: impl Into<Cow<'a, str>>) -> Self {
+        self.label = label.into();
         self
     }
 
@@ -628,8 +640,49 @@ impl<M: Clone> Widget<M> for TextEditor<'_, M> {
                 self.ime(cx, node, ime);
                 Status::Captured
             }
+            Event::Access(action) if target => self.assist(cx, node, action),
             _ => Status::Ignored,
         }
+    }
+
+    fn access(&self, cx: &mut AccessCx<'_>, node: &Node) {
+        let [text_node, ..] = node.children() else {
+            return;
+        };
+        let Some(paragraph) = text_node.text() else {
+            return;
+        };
+        let state = cx.state::<State>(node);
+        let shift = state.map_or(0.0, |s| s.shift);
+        let preedit = state.and_then(|s| s.preedit.as_ref());
+        let composing = preedit.is_some();
+        let (_, composed, caret) = display(self.content, preedit, self.multiline);
+        // The caret is in the composition, which took the selection's place.
+        let anchor = match composed {
+            Some(_) => caret.index,
+            None => self.content.selection().anchor.index,
+        };
+        let at = text_node.bounds();
+        let mut layout = None;
+        cx.inside(node, |cx| {
+            layout = Some(cx.text(paragraph, at.x - shift, at.y));
+        });
+        let name = if self.label.is_empty() {
+            &self.placeholder
+        } else {
+            &self.label
+        };
+        let editor = AccessNode {
+            disabled: self.on_action.is_none(),
+            text: layout.map(|layout| Text {
+                layout,
+                anchor,
+                focus: caret.index,
+                composing,
+            }),
+            ..AccessNode::new(Role::TextInput).name(&**name)
+        };
+        cx.add(node, editor);
     }
 }
 
@@ -684,6 +737,32 @@ impl<M: Clone> TextEditor<'_, M> {
         if let Some(on_action) = &self.on_action {
             cx.publish(on_action(action));
         }
+    }
+
+    /// Does what assistive technology asks, unless the input method is composing.
+    fn assist(&self, cx: &mut EventCx<'_, M>, node: &Node, action: &AccessAction) -> Status {
+        if !matches!(
+            action,
+            AccessAction::SetText(_) | AccessAction::SetSelection { .. }
+        ) {
+            return Status::Ignored;
+        }
+        if composing(cx, node) {
+            return Status::Captured;
+        }
+        match action {
+            AccessAction::SetText(text) => {
+                self.act(cx, node, Action::SelectAll);
+                // Nothing in place of the text deletes it.
+                self.act(cx, node, Action::Paste(self.incoming(text)));
+            }
+            AccessAction::SetSelection { anchor, focus } => {
+                let selection = Selection::new(Position::new(*anchor), Position::new(*focus));
+                self.select(cx, node, selection, false);
+            }
+            _ => {}
+        }
+        Status::Captured
     }
 
     /// Publishes an edit, and brings the caret into view after it.

@@ -11,6 +11,7 @@ mod ffi;
 mod ime;
 mod keys;
 mod present;
+mod uia;
 
 use std::any::Any;
 use std::cell::{Cell, RefCell};
@@ -24,9 +25,12 @@ use super::{
     ColorScheme, Cursor, Error, Event, Frame, Handler, ImeEvent, KeyEvent, PointerButton, Rect,
     WindowOptions,
 };
+use crate::access;
 
 const WM_APP_WAKE: u32 = ffi::WM_APP;
 const WM_APP_EXIT: u32 = ffi::WM_APP + 1;
+/// Assistive technology asked the window for something.
+const WM_APP_ACCESS: u32 = ffi::WM_APP + 2;
 
 /// Candidate list indices 0–3 as a mask, for placing every list an IME may open.
 const ALL_CANDIDATE_LISTS: usize = 0b1111;
@@ -73,6 +77,8 @@ struct State {
     hwnd: Cell<Handle>,
     /// Creation finished; events may be delivered.
     ready: Cell<bool>,
+    /// WM_DESTROY came: UI Automation gets no new bridge to a window on its way out.
+    destroyed: Cell<bool>,
     /// The message loop runs, so a posted exit is picked up and WM_DESTROY should end it.
     looping: Cell<bool>,
     dispatching: Cell<bool>,
@@ -104,6 +110,8 @@ struct State {
     /// The preference the handler was last told.
     color_scheme: Cell<Option<ColorScheme>>,
     wake: RefCell<Option<Arc<WakeTarget>>>,
+    /// The bridge to assistive technology, once any asked for it.
+    access: RefCell<Option<Arc<uia::Bridge>>>,
 }
 
 impl State {
@@ -112,6 +120,7 @@ impl State {
             active: Cell::new(false),
             hwnd: Cell::new(0),
             ready: Cell::new(false),
+            destroyed: Cell::new(false),
             looping: Cell::new(false),
             dispatching: Cell::new(false),
             hold: Cell::new(0),
@@ -136,12 +145,14 @@ impl State {
             reveal_pending: Cell::new(false),
             color_scheme: Cell::new(None),
             wake: RefCell::new(None),
+            access: RefCell::new(None),
         }
     }
 
     fn reset(&self) {
         self.hwnd.set(0);
         self.ready.set(false);
+        self.destroyed.set(false);
         self.looping.set(false);
         self.dispatching.set(false);
         self.hold.set(0);
@@ -164,6 +175,9 @@ impl State {
         self.reveal_pending.set(false);
         self.color_scheme.set(None);
         *self.wake.borrow_mut() = None;
+        if let Some(bridge) = self.access.borrow_mut().take() {
+            bridge.close();
+        }
     }
 
     fn contains(&self, (x, y): (i32, i32)) -> bool {
@@ -202,6 +216,18 @@ impl State {
         let scheme = color_scheme();
         if self.color_scheme.replace(scheme) != scheme {
             self.push(Event::ColorSchemeChanged(scheme));
+        }
+    }
+
+    fn bridge(&self) -> Option<Arc<uia::Bridge>> {
+        self.access.borrow().clone()
+    }
+
+    /// A composition started or ended, which a screen reader must not write over.
+    fn set_composing(&self, composing: bool) {
+        self.composing.set(composing);
+        if let Some(bridge) = self.bridge() {
+            bridge.set_composing(composing);
         }
     }
 
@@ -665,6 +691,9 @@ fn handle(state: &State, hwnd: Handle, msg: u32, wparam: usize, lparam: isize) -
         if let Some(wake) = state.wake.borrow().as_ref() {
             wake.lock().hwnd = 0;
         }
+        if let Some(bridge) = state.access.borrow_mut().take() {
+            bridge.close();
+        }
         state.hwnd.set(0);
         return None;
     }
@@ -699,6 +728,10 @@ fn handle(state: &State, hwnd: Handle, msg: u32, wparam: usize, lparam: isize) -
             Some(0)
         }
         ffi::WM_DESTROY => {
+            state.destroyed.set(true);
+            if let Some(bridge) = state.bridge() {
+                bridge.close();
+            }
             if state.looping.get() {
                 ffi::PostQuitMessage(0);
             }
@@ -711,10 +744,16 @@ fn handle(state: &State, hwnd: Handle, msg: u32, wparam: usize, lparam: isize) -
             None
         }
         ffi::WM_SETFOCUS => {
+            if let Some(bridge) = state.bridge() {
+                bridge.set_focused(true);
+            }
             state.push(Event::Focused(true));
             Some(0)
         }
         ffi::WM_KILLFOCUS => {
+            if let Some(bridge) = state.bridge() {
+                bridge.set_focused(false);
+            }
             state.high_surrogate.set(None);
             state.push(Event::Focused(false));
             Some(0)
@@ -915,7 +954,7 @@ fn handle(state: &State, hwnd: Handle, msg: u32, wparam: usize, lparam: isize) -
             Some(unsafe { ffi::DefWindowProcW(hwnd, msg, wparam, lparam) })
         }
         ffi::WM_IME_STARTCOMPOSITION if state.ime_allowed.get() => {
-            state.composing.set(true);
+            state.set_composing(true);
             if let Some(area) = state.ime_area.get() {
                 ime::set_cursor_area(hwnd, area, ALL_CANDIDATE_LISTS);
             }
@@ -936,7 +975,7 @@ fn handle(state: &State, hwnd: Handle, msg: u32, wparam: usize, lparam: isize) -
             }
         }
         ffi::WM_IME_ENDCOMPOSITION if state.ime_allowed.get() => {
-            state.composing.set(false);
+            state.set_composing(false);
             state.push(Event::Ime(ImeEvent::End));
             Some(0)
         }
@@ -953,6 +992,31 @@ fn handle(state: &State, hwnd: Handle, msg: u32, wparam: usize, lparam: isize) -
             }
             state.wakes.set(state.wakes.get().saturating_add(1));
             state.push(Event::Wake);
+            Some(0)
+        }
+        ffi::WM_GETOBJECT
+            if uia::is_wanted(lparam) && state.ready.get() && !state.destroyed.get() =>
+        {
+            let bridge = state.bridge().or_else(|| {
+                // SAFETY: takes nothing; on this, the window's thread, it names the window with
+                // keyboard focus.
+                let focused = unsafe { ffi::GetFocus() } == hwnd;
+                let bridge = uia::Bridge::new(hwnd, focused)?;
+                bridge.set_composing(state.composing.get());
+                *state.access.borrow_mut() = Some(Arc::clone(&bridge));
+                // The handler gives the tree before whoever asked looks at it.
+                state.push(Event::Access(access::Event::Activated));
+                state.pump();
+                Some(bridge)
+            });
+            bridge.map(|bridge| bridge.answer(wparam, lparam))
+        }
+        WM_APP_ACCESS => {
+            if let Some(bridge) = state.bridge() {
+                for event in bridge.take_asked() {
+                    state.push(Event::Access(event));
+                }
+            }
             Some(0)
         }
         WM_APP_EXIT => {
@@ -1157,6 +1221,22 @@ impl Context {
         }
     }
 
+    pub(crate) fn set_access_tree(&mut self, tree: access::Tree) {
+        if let Some(bridge) = self.with_state(State::bridge)
+            && self.alive()
+        {
+            bridge.set_tree(tree);
+        }
+    }
+
+    pub(crate) fn announce(&mut self, text: &str) {
+        if let Some(bridge) = self.with_state(State::bridge)
+            && self.alive()
+        {
+            bridge.announce(text);
+        }
+    }
+
     pub(crate) fn set_cursor(&mut self, cursor: Cursor) {
         let inside = self.with_state(|s| {
             s.cursor.set(cursor);
@@ -1185,7 +1265,8 @@ impl Context {
         self.with_state(|s| {
             s.ime_allowed.set(allowed);
             // The IME ignored the request to finish: close the composition for the handler.
-            if !allowed && s.composing.replace(false) {
+            if !allowed && s.composing.get() {
+                s.set_composing(false);
                 s.push(Event::Ime(ImeEvent::Preedit {
                     text: String::new(),
                     cursor: None,

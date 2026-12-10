@@ -2,7 +2,10 @@
 //! composer, beside a sidebar of a pick list and buttons, over the system fonts. Each frame builds the view,
 //! lays it out, records the scene and renders it on the CPU; presenting is not timed.
 //!
-//! cargo run --release -p duydas-toolkit --example ui_bench
+//! cargo run --release -p duydas-toolkit --example ui_bench [-- --access]
+//!
+//! With `--access`, each frame also builds the tree for assistive technology (ADR 0042), as
+//! once a screen reader has asked for it.
 
 #![allow(clippy::print_stdout, reason = "a benchmark reports on stdout")]
 
@@ -124,6 +127,7 @@ impl Bench {
     fn frame(&mut self) -> Duration {
         let start = Instant::now();
         self.ui.draw(&mut self.scene);
+        drop(self.ui.take_access_tree());
         self.renderer
             .render(&mut self.scene, &mut self.canvas, Theme::DARK.background);
         start.elapsed()
@@ -153,7 +157,12 @@ fn run(fonts: &Fonts, scale: f32) {
         canvas,
         scene: Scene::new(),
     };
-    println!("{scale}x ({w}x{h}), {MESSAGES} messages:");
+    let access = std::env::args().any(|arg| arg == "--access");
+    if access {
+        b.ui.event(window::Event::Access(duydas_sys::access::Event::Activated));
+    }
+    let with = if access { ", with the access tree" } else { "" };
+    println!("{scale}x ({w}x{h}), {MESSAGES} messages{with}:");
     let first = b.frame();
     println!("  {:<34} {first:>9.1?}", "first frame (cold caches)");
 

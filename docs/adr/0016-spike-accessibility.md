@@ -1,6 +1,6 @@
 # 0016. Spike: screen-reader support
 
-- Status: Pending
+- Status: Superseded by 0042
 - Date: 2026-11-21
 
 ## Context

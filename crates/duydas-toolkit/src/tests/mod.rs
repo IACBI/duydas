@@ -11,6 +11,7 @@ use crate::widgets::{
 };
 use crate::*;
 
+mod access;
 mod editing;
 mod fonts;
 mod list;
@@ -41,6 +42,9 @@ impl<S> App for Harness<S> {
     fn update(&mut self, message: Msg, cx: &mut AppCx<'_, Msg>) {
         if message == Msg::Exit {
             cx.exit();
+        }
+        if message == Msg::Toggle("announce") {
+            cx.announce("hello");
         }
         (self.update)(&mut self.state, &message);
         self.log.push(message);

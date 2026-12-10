@@ -3,6 +3,7 @@
 use duydas_render::Color;
 
 use crate::Element;
+use crate::access::AccessCx;
 use crate::event::{Event, Status};
 use crate::geometry::{Padding, Size};
 use crate::layout::{Alignment, Length, Limits, Node, Sizing};
@@ -215,6 +216,10 @@ impl<M> Widget<M> for Container<'_, M> {
     }
     fn overlay<'b>(&'b self, cx: &OverlayCx<'_>, node: &Node) -> Option<Element<'b, M>> {
         cx.forward(std::slice::from_ref(&self.content), node.children())
+    }
+
+    fn access(&self, cx: &mut AccessCx<'_>, node: &Node) {
+        cx.forward(std::slice::from_ref(&self.content), node);
     }
 }
 

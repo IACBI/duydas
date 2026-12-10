@@ -634,6 +634,11 @@ impl Context {
         set_dark_title_bar(&self.inner.window, dark);
     }
 
+    // The bridge to this system's screen readers is still to come (ADR 0042).
+    pub(crate) fn set_access_tree(&mut self, _tree: crate::access::Tree) {}
+
+    pub(crate) fn announce(&mut self, _text: &str) {}
+
     pub(crate) fn set_cursor(&mut self, cursor: Cursor) {
         self.inner.set_cursor(cursor);
     }

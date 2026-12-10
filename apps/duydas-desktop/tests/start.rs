@@ -1,5 +1,6 @@
-//! Starts the app as a user does and waits for its first frame. It opens a window, so it only
-//! runs where `DUYDAS_TEST_START` is set, as in CI.
+//! Starts the app as a user does and waits for its first frame, then, on Windows, uses it as a
+//! screen reader does. It opens a window, so it only runs where `DUYDAS_TEST_START` is set, as in
+//! CI.
 
 use std::io::{BufRead, BufReader};
 use std::process::{Child, Command, Stdio};
@@ -18,11 +19,8 @@ impl Drop for Running {
     }
 }
 
-#[test]
-fn the_app_shows_its_first_frame() {
-    if std::env::var_os("DUYDAS_TEST_START").is_none() {
-        return;
-    }
+/// The app, started, once it shows its first frame.
+fn start() -> Running {
     let mut app = Running(
         Command::new(env!("CARGO_BIN_EXE_duydas-desktop"))
             .env("DUYDAS_PERF", "1")
@@ -42,4 +40,38 @@ fn the_app_shows_its_first_frame() {
     let shown = marker.recv_timeout(PATIENCE);
     let ended = app.0.try_wait().expect("the app's status");
     assert_eq!((shown, ended), (Ok(()), None), "shown, and still running");
+    app
+}
+
+#[test]
+fn the_app_shows_its_first_frame() {
+    if std::env::var_os("DUYDAS_TEST_START").is_some() {
+        start();
+    }
+}
+
+/// Reads, writes, sends and changes the language as a screen reader does (ADR 0042).
+#[cfg(windows)]
+#[test]
+fn a_screen_reader_reads_writes_and_sends() {
+    if std::env::var_os("DUYDAS_TEST_START").is_none() {
+        return;
+    }
+    let app = start();
+    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/screen_reader.ps1");
+    let output = Command::new("powershell")
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+        ])
+        .arg(script)
+        .arg("-ProcessId")
+        .arg(app.0.id().to_string())
+        .output()
+        .expect("PowerShell runs");
+    let said = String::from_utf8_lossy(&output.stdout) + String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{said}");
 }
