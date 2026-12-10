@@ -12,7 +12,7 @@ use duydas_sys::access::{
 };
 use duydas_sys::window::{Event, Rect};
 
-use super::{NSPoint, NSRange, NSRect, drive, options, string, view};
+use super::{NSObject, NSPoint, NSRange, NSRect, drive, options, string, view};
 use crate::objc::*;
 
 const FIELD: NodeId = NodeId(1);
@@ -241,24 +241,47 @@ fn range(location: usize, length: usize) -> NSRange {
     NSRange { location, length }
 }
 
+classes! {
+    Asker = c"DuydasTestAsker";
+}
+
+thread_local! {
+    /// How many children the view named when first asked.
+    static ANSWERED: Cell<Option<usize>> = const { Cell::new(None) };
+}
+
+extern "C" fn ask_view(_: RawId, _: RawSel) {
+    let children = objects(get(view().id().as_ptr(), sel!(c"accessibilityChildren")));
+    ANSWERED.set(Some(children.len()));
+}
+
+/// Has the view asked for its children from the run loop, as a client does.
+fn ask_later() {
+    if let Some(class) = ClassBuilder::new::<Asker, NSObject>() {
+        // SAFETY: the function takes the receiver and the selector and returns nothing, as the
+        // types say.
+        unsafe { class.method(c"ask", ask_view as *const c_void, c"v@:") };
+        class.register();
+    }
+    // SAFETY: every class has `new`, which takes nothing and returns an object we own.
+    let raw: RawId = unsafe { ().send(class::<Asker>(), sel!(c"new")) };
+    // SAFETY: the object `new` made, with its reference.
+    let asker = unsafe { Id::owned(raw) }.expect("an asker");
+    let args = (sel!(c"ask"), ptr::null_mut::<c_void>(), 0.0_f64);
+    let sel = sel!(c"performSelector:withObject:afterDelay:");
+    // SAFETY: a live object; the method takes a selector, an object and a delay, retains the
+    // receiver until then, and sends the selector later, which ignores the object.
+    unsafe { send::<()>(asker.as_ptr(), sel, args) };
+}
+
 pub(super) fn screen_readers() {
     let asked = Rc::new(Cell::new(false));
     let kept: Rc<RefCell<Vec<Id>>> = Rc::default();
     let actions = Rc::new(Cell::new(0));
     let held = Rc::clone(&kept);
     let events = drive(options(), move |cx, event| match event {
-        Event::Resized { .. } if !asked.replace(true) => {
-            // A client asks from the run loop, not from inside the handler.
-            let args = (
-                sel!(c"accessibilityChildren"),
-                ptr::null_mut::<c_void>(),
-                0.0_f64,
-            );
-            let sel = sel!(c"performSelector:withObject:afterDelay:");
-            // SAFETY: the view is live; the method takes a selector, an object and a delay, and
-            // sends the selector later. A method that takes no object ignores the one passed.
-            unsafe { send::<()>(view().id().as_ptr(), sel, args) };
-        }
+        // A client asks from the run loop, not from inside the handler.
+        Event::Resized { .. } if !asked.replace(true) => ask_later(),
         Event::Access(AccessEvent::Activated) => {
             cx.set_access_tree(tree("a😀b\nüç", false));
             check(cx.scale_factor(), &held);
@@ -297,6 +320,8 @@ pub(super) fn screen_readers() {
             (LANGUAGE, Action::Expand),
         ]
     );
+    // The first answer already had the tree: the handler gave it before the view answered.
+    assert_eq!(ANSWERED.get(), Some(6));
     // The window is gone: its objects stand for nothing, and say so.
     for element in kept.borrow().iter() {
         assert!(!yes(element.as_ptr(), sel!(c"isAccessibilityElement")));
@@ -399,6 +424,25 @@ fn check(scale: f32, kept: &RefCell<Vec<Id>>) {
     assert_eq!(shown, range(0, 7));
     let a: NSRect = for_range(field, sel!(c"accessibilityFrameForRange:"), range(0, 1));
     assert_eq!(a.size.width, points(10.0));
+    let caret: NSRect = for_range(field, sel!(c"accessibilityFrameForRange:"), range(1, 0));
+    assert_eq!(
+        (caret.origin.x, caret.size.width),
+        (a.origin.x + a.size.width, points(1.0))
+    );
+    let right_of_a = NSPoint {
+        x: a.origin.x + a.size.width * 0.8,
+        y: a.origin.y + a.size.height / 2.0,
+    };
+    // SAFETY: a live field, whose method takes a point and returns a range.
+    let under: NSRange = unsafe {
+        send(
+            field,
+            sel!(c"accessibilityRangeForPosition:"),
+            (right_of_a,),
+        )
+    };
+    assert_eq!(under, range(0, 1));
+    assert!(yes(field, sel!(c"accessibilityNotifiesWhenDestroyed")));
 
     // What a client asks reaches the handler later; what a node would not do, never.
     let yeni = string("yeni");
@@ -421,6 +465,19 @@ fn check(scale: f32, kept: &RefCell<Vec<Id>>) {
     unsafe { send::<()>(items[1], sel!(c"setAccessibilityFocused:"), (true,)) };
     assert!(yes(language, press));
     assert!(yes(language, sel!(c"accessibilityPerformShowMenu")));
+
+    // What a client cannot mean asks nothing: no string, no range, a range past the end.
+    // SAFETY: a live field, whose method takes an object, here null.
+    unsafe {
+        send::<()>(
+            field,
+            sel!(c"setAccessibilityValue:"),
+            (ptr::null_mut::<c_void>(),),
+        )
+    };
+    let select = sel!(c"setAccessibilitySelectedTextRange:");
+    for_range::<()>(field, select, range(isize::MAX as usize, 0));
+    for_range::<()>(field, select, range(6, 5));
 
     let mut kept = kept.borrow_mut();
     for element in [field, items[1]] {

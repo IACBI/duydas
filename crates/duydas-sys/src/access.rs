@@ -129,6 +129,37 @@ pub trait TextLayout: fmt::Debug + Send + Sync {
     fn rects(&self, range: Range<usize>) -> Vec<Rect>;
     /// The offset nearest to a point.
     fn offset_at(&self, x: i32, y: i32) -> usize;
+
+    /// Where a caret at `at` shows, as a bar a pixel wide; none out of view. By default, the
+    /// leading edge of the character after it, or the trailing edge of the one before it at
+    /// the end, both as if the text ran left to right.
+    fn caret(&self, at: usize) -> Option<Rect> {
+        let after = self.next(TextUnit::Character, at);
+        if let Some(&rect) = self.rects(at..after).first() {
+            return Some(Rect { width: 1, ..rect });
+        }
+        let before = self.previous(TextUnit::Character, at);
+        self.rects(before..at).last().map(|&rect| Rect {
+            x: rect.x.saturating_add_unsigned(rect.width),
+            width: 1,
+            ..rect
+        })
+    }
+
+    /// The character under a point, if one is. By default, whichever of the characters on
+    /// either side of [`offset_at`](Self::offset_at) holds the point.
+    fn character_at(&self, x: i32, y: i32) -> Option<Range<usize>> {
+        let at = self.offset_at(x, y);
+        let before = self.previous(TextUnit::Character, at)..at;
+        let after = at..self.next(TextUnit::Character, at);
+        [before, after].into_iter().find(|range| {
+            !range.is_empty()
+                && self
+                    .rects(range.clone())
+                    .into_iter()
+                    .any(|r| contains(r, x, y))
+        })
+    }
 }
 
 /// Editable text and what of it is selected.
@@ -733,6 +764,23 @@ pub(crate) mod tests {
             let row = (y.max(0) / 20) as usize;
             (row * 3 + (x.max(0) / 10).min(3) as usize).min(self.0.len())
         }
+    }
+
+    #[test]
+    fn carets_and_characters_under_points_by_default() {
+        let plain = Plain("ab\nc");
+        assert_eq!(plain.caret(0), Some(rect(0, 0, 1, 20)));
+        assert_eq!(
+            plain.caret(2),
+            Some(rect(20, 0, 1, 20)),
+            "before the line break"
+        );
+        assert_eq!(plain.caret(4), Some(rect(10, 20, 1, 20)), "at the end");
+        assert_eq!(Plain("").caret(0), None);
+        // The right half of a is a, not b.
+        assert_eq!(plain.character_at(7, 5), Some(0..1));
+        assert_eq!(plain.character_at(12, 5), Some(1..2));
+        assert_eq!(plain.character_at(50, 5), None);
     }
 
     #[test]

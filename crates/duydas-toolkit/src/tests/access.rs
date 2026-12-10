@@ -198,6 +198,33 @@ fn the_tree_says_what_each_widget_is_and_where() {
 }
 
 #[test]
+fn a_field_shows_where_its_caret_and_characters_are() {
+    let mut ui = form_ui(3);
+    let tree = tree(&mut ui);
+    let field = node(&tree, Role::TextInput, "Message");
+    let layout = &field.text.as_ref().expect("text").layout;
+    let a = layout.rects(0..1)[0];
+    let c = layout.rects(2..3)[0];
+    let caret = layout.caret(3).expect("in view");
+    assert_eq!((caret.x, caret.width), (c.x + c.width.cast_signed(), 1));
+    assert_eq!(layout.caret(0).expect("in view").x, a.x);
+    // The right half of a is still a, though the nearest caret is after it.
+    let right = a.x + a.width.cast_signed() - 2;
+    assert_eq!(layout.character_at(right, a.y + 2), Some(0..1));
+    assert_eq!(layout.offset_at(right, a.y + 2), 1);
+    assert_eq!(layout.character_at(c.x + 100, c.y + 2), None);
+
+    let id = find(&tree, Role::TextInput, "Message");
+    ask(&mut ui, id, AccessAction::SetText(String::new()));
+    let empty = node(&self::tree(&mut ui), Role::TextInput, "Message");
+    let caret = empty.text.as_ref().expect("text").layout.caret(0);
+    assert!(
+        caret.is_some_and(|bar| bar.height > 0),
+        "an empty field still has its caret"
+    );
+}
+
+#[test]
 fn assistive_technology_presses_edits_and_focuses() {
     let mut ui = form_ui(3);
     let tree = tree(&mut ui);

@@ -19,8 +19,7 @@ use super::objc::*;
 use super::view::{b, cstr, implement, text_of};
 use super::{Inner, with};
 use crate::access::{
-    self, Action, Change, Node, NodeId, Role, TextUnit, Tree, byte, character, line_of, line_range,
-    units,
+    self, Action, Change, Node, NodeId, Role, Tree, byte, character, line_of, line_range, units,
 };
 
 classes! {
@@ -77,6 +76,7 @@ pub(super) fn register_class() {
     };
     implement!(class:
         c"isAccessibilityElement" = is_element as Question, cstr!(b!(), "@:");
+        c"accessibilityNotifiesWhenDestroyed" = notifies as Question, cstr!(b!(), "@:");
         c"isAccessibilitySelectorAllowed:" =
             is_allowed as extern "C" fn(RawId, RawSel, RawSel) -> RawBool,
             cstr!(b!(), "@::");
@@ -257,9 +257,12 @@ impl Inner {
     pub(super) fn close_access(&self) {
         self.access.active.set(false);
         self.access.nodes.borrow_mut().clear();
-        let elements = std::mem::take(&mut *self.access.elements.borrow_mut());
-        drop(elements);
         self.access.tree.replace(Tree::new());
+        let elements = std::mem::take(&mut *self.access.elements.borrow_mut());
+        // Told with nothing borrowed, while the objects are still ours.
+        for element in elements.values() {
+            post(element.id().as_ptr(), "AXUIElementDestroyed");
+        }
     }
 
     /// The object that stands for a node, made the first time; the view for the window.
@@ -417,17 +420,24 @@ fn role_name(tree: &Tree, id: NodeId, node: &Node) -> &'static str {
 
 // The view
 
-extern "C" fn view_children(_: RawId, _: RawSel) -> RawId {
+/// Runs `f` with the window a view is the view of, once a client has its tree: a view kept
+/// from an earlier window answers for none.
+fn with_view<R>(this: RawId, f: impl FnOnce(&Inner) -> R) -> Option<R> {
     with(|inner| {
-        inner.activate();
-        inner.children_of(NodeId::WINDOW)
+        (inner.view.id().as_ptr() == this).then(|| {
+            inner.activate();
+            f(inner)
+        })
     })
-    .unwrap_or(ptr::null_mut())
+    .flatten()
+}
+
+extern "C" fn view_children(this: RawId, _: RawSel) -> RawId {
+    with_view(this, |inner| inner.children_of(NodeId::WINDOW)).unwrap_or(ptr::null_mut())
 }
 
 extern "C" fn view_hit(this: RawId, _: RawSel, point: NSPoint) -> RawId {
-    let hit = with(|inner| {
-        inner.activate();
+    let hit = with_view(this, |inner| {
         let (x, y) = inner.screen_to_client(point);
         let id = inner.access.tree.borrow().hit(x, y);
         (id != NodeId::WINDOW).then(|| inner.element(id)).flatten()
@@ -438,8 +448,7 @@ extern "C" fn view_hit(this: RawId, _: RawSel, point: NSPoint) -> RawId {
 }
 
 extern "C" fn view_focused(this: RawId, _: RawSel) -> RawId {
-    let focused = with(|inner| {
-        inner.activate();
+    let focused = with_view(this, |inner| {
         let focus = inner.access.tree.borrow().focus();
         focus
             .filter(|_| inner.window.is_key())
@@ -452,6 +461,11 @@ extern "C" fn view_focused(this: RawId, _: RawSel) -> RawId {
 }
 
 // What a node is
+
+/// Each object says when its node goes, and when the window does.
+extern "C" fn notifies(_: RawId, _: RawSel) -> RawBool {
+    YES
+}
 
 extern "C" fn is_element(this: RawId, _: RawSel) -> RawBool {
     with_node(this, |_, _, _| YES).unwrap_or(NO)
@@ -621,7 +635,10 @@ extern "C" fn show_menu(this: RawId, _: RawSel) -> RawBool {
 }
 
 extern "C" fn set_value(this: RawId, _: RawSel, value: RawId) {
-    let text = text_of(value);
+    // Anything but a string, null included, writes nothing rather than empty the field.
+    let Some(text) = string_value(value) else {
+        return;
+    };
     with_node(this, |inner, id, node| {
         if node.text.is_some() {
             inner.ask(id, node, Action::SetText(text));
@@ -634,7 +651,13 @@ extern "C" fn set_selected_range(this: RawId, _: RawSel, range: NSRange) {
         let Some(text) = &node.text else {
             return;
         };
-        let range = bytes(text.layout.text(), range);
+        let shown = text.layout.text();
+        // A range beyond the text, or `NSNotFound`, selects nothing.
+        let end = range.location.checked_add(range.length);
+        if end.is_none_or(|end| end > units(shown, shown.len())) {
+            return;
+        }
+        let range = bytes(shown, range);
         let action = Action::SetSelection {
             anchor: range.start,
             focus: range.end,
@@ -644,6 +667,13 @@ extern "C" fn set_selected_range(this: RawId, _: RawSel, range: NSRange) {
 }
 
 // Text
+
+/// The text of a string or an attributed string, or none for anything else.
+fn string_value(raw: RawId) -> Option<String> {
+    // SAFETY: AppKit passes a live object, or null.
+    let id = unsafe { Id::retain(raw) }?;
+    (is_kind_of::<NSString>(&id) || is_kind_of::<NSAttributedString>(&id)).then(|| text_of(raw))
+}
 
 /// A UTF-16 range in bytes, within the text.
 fn bytes(text: &str, range: NSRange) -> Range<usize> {
@@ -740,9 +770,10 @@ extern "C" fn style_range(this: RawId, _: RawSel, _index: isize) -> NSRange {
 extern "C" fn range_for_position(this: RawId, _: RawSel, point: NSPoint) -> NSRange {
     with_text(this, |inner, _, text| {
         let (x, y) = inner.screen_to_client(point);
-        let at = text.layout.offset_at(x, y);
-        span(text.layout.text(), character(&*text.layout, at))
+        let under = text.layout.character_at(x, y)?;
+        Some(span(text.layout.text(), under))
     })
+    .flatten()
     .unwrap_or(NSRange::NONE)
 }
 
@@ -768,27 +799,7 @@ extern "C" fn frame_for_range(this: RawId, _: RawSel, range: NSRange) -> NSRect 
         let layout = &*text.layout;
         let range = bytes(layout.text(), range);
         let rects = if range.is_empty() {
-            // A caret: as tall as the character after it, or before it at the end.
-            let after = character(layout, range.start);
-            let around = if after.is_empty() {
-                layout.previous(TextUnit::Character, range.start)..range.start
-            } else {
-                after.clone()
-            };
-            layout
-                .rects(around)
-                .into_iter()
-                .take(1)
-                .map(|rect| Rect {
-                    x: if after.is_empty() {
-                        rect.x.saturating_add_unsigned(rect.width)
-                    } else {
-                        rect.x
-                    },
-                    width: 1,
-                    ..rect
-                })
-                .collect()
+            layout.caret(range.start).into_iter().collect()
         } else {
             layout.rects(range)
         };
