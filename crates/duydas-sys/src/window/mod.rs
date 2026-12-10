@@ -33,6 +33,8 @@
 use std::fmt;
 use std::marker::PhantomData;
 
+use crate::access;
+
 #[cfg(windows)]
 #[path = "win32/mod.rs"]
 mod imp;
@@ -203,6 +205,18 @@ impl Context {
     /// [`Error::Os`] if the clipboard stays locked by another program or memory runs out.
     pub fn set_clipboard_text(&mut self, text: &str) -> Result<(), Error> {
         self.imp.set_clipboard_text(text)
+    }
+
+    /// Gives assistive technology the window as it is now, once it asked for it with
+    /// [`access::Event::Activated`].
+    pub fn set_access_tree(&mut self, tree: access::Tree) {
+        self.imp.set_access_tree(tree);
+    }
+
+    /// Has a screen reader say `text`, after what it is saying: something happened that keyboard
+    /// focus does not show.
+    pub fn announce(&mut self, text: &str) {
+        self.imp.announce(text);
     }
 
     /// A handle other threads can use to wake the loop.
@@ -388,6 +402,8 @@ pub enum Event {
     /// Whether the user wants light or dark apps changed, or `None`: the system has no such
     /// preference. Also sent once the window starts, after its size, if there is one.
     ColorSchemeChanged(Option<ColorScheme>),
+    /// Assistive technology asks for something.
+    Access(access::Event),
 }
 
 /// What the user set in the system for apps to look like.

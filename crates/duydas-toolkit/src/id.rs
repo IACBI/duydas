@@ -29,6 +29,11 @@ impl Id {
         Self(mix(mix(self.0, KEY_TAG), key))
     }
 
+    /// The id that is this number.
+    pub(crate) const fn from_raw(raw: u64) -> Self {
+        Self(raw)
+    }
+
     /// The id as a number, for the renderer's scroll layers.
     pub const fn raw(self) -> u64 {
         self.0

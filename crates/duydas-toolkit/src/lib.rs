@@ -6,6 +6,7 @@
 //! toolkit keeps by widget [`Id`]. Layout is in logical pixels, drawing snaps to physical ones.
 //! [`run`] opens a window; [`UserInterface`] runs the same logic without one.
 
+mod access;
 mod app;
 pub mod editor;
 mod event;
@@ -25,8 +26,12 @@ pub mod widgets;
 #[cfg(test)]
 mod tests;
 
+pub use access::AccessCx;
 pub use app::{App, AppCx, Error, Sender, Settings, run};
 pub use duydas_render::Color;
+pub use duydas_sys::access::{
+    Action as AccessAction, Node as AccessNode, NodeId as AccessId, Role, Tree as AccessTree,
+};
 pub use duydas_sys::window::ColorScheme;
 pub use duydas_text::layout::{Align, LineHeight};
 pub use event::{Event, ImeEvent, Key, KeyEvent, Modifiers, PointerButton, Status};

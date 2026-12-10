@@ -20,7 +20,7 @@ ADR 0021 kept the desktop app on Iced until the in-house toolkit could do what t
 
 ## Not covered
 
-- Screen readers (step 6): Iced had no support for them either.
+- Screen readers (step 6): Iced had no support for them either. ADR 0042 added them on Windows.
 - A message on screen when the app cannot start. It goes to the standard error stream, which a release build on Windows does not show.
 
 ## Testing

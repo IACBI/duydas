@@ -1,0 +1,503 @@
+//! What assistive technology sees of the view, and what it asks of it. Text is 16 px of the box
+//! font, 24 px a line.
+
+use duydas_render::Scene;
+use duydas_sys::access::{Event as AccessEvent, Node as AccessNode};
+use duydas_sys::window::{self, ImeEvent, Key};
+
+use super::{Harness, Msg, fonts, key, label, log};
+use crate::editor::{Action, Content, Position, Selection};
+use crate::widgets::{
+    button, column, container, pick_list, row, scrollable, text, text_editor, virtual_list,
+};
+use crate::*;
+
+const WORDS: [&str; 3] = ["one", "two", "three"];
+
+/// An option as the tree describes it: its name, whether it is chosen, and its place.
+type Choice = (String, Option<bool>, Option<(u32, u32)>);
+
+struct Form {
+    content: Content,
+    words: Vec<&'static str>,
+    picked: &'static str,
+    rows: Vec<String>,
+}
+
+fn apply(form: &mut Form, message: &Msg) {
+    match message {
+        Msg::Edit(_, action) => form.content.perform(action.clone()),
+        Msg::Pick(option) => form.picked = option,
+        Msg::Toggle("more") => form.words.insert(0, "zero"),
+        _ => {}
+    }
+}
+
+fn view(form: &Form) -> Element<'_, Msg> {
+    let history = virtual_list(
+        &form.rows,
+        |row| row.clone(),
+        |row| text(row.as_str()).size(16.0).into(),
+    )
+    .height(100.0)
+    .estimate(24.0)
+    .browsable(true)
+    .label("History");
+    column([
+        text("Title").size(16.0).heading(1).into(),
+        pick_list(&form.words, Some(form.picked), Msg::Pick)
+            .label("Language")
+            .size(16.0)
+            .into(),
+        text_editor(&form.content)
+            .on_action(|a| Msg::Edit(0, a))
+            .placeholder("Message")
+            .size(16.0)
+            .into(),
+        row([
+            button(label("Send")).on_press(Msg::Send).into(),
+            button(label("Off")).into(),
+        ])
+        .into(),
+        history.into(),
+    ])
+    .into()
+}
+
+fn form_ui(rows: usize) -> UserInterface<Harness<Form>> {
+    let app = Harness {
+        state: Form {
+            content: Content::with_text("abc"),
+            words: WORDS.to_vec(),
+            picked: "two",
+            rows: (0..rows).map(|i| format!("row {i}")).collect(),
+        },
+        view,
+        update: apply,
+        log: Vec::new(),
+    };
+    let mut ui = UserInterface::new(app, fonts(), (400, 300), 1.0);
+    ui.event(window::Event::Access(AccessEvent::Activated));
+    ui
+}
+
+/// The tree after a frame.
+fn tree<A: App>(ui: &mut UserInterface<A>) -> AccessTree {
+    ui.draw(&mut Scene::new());
+    ui.take_access_tree().expect("a tree after each frame")
+}
+
+/// The first node, in tree order, with this role and name.
+fn find(tree: &AccessTree, role: Role, name: &str) -> AccessId {
+    let mut pending = vec![AccessId(0)];
+    while let Some(id) = pending.pop() {
+        let node = tree.get(id).expect("a node");
+        if node.role == role && node.name == name {
+            return id;
+        }
+        pending.extend(tree.children(id).iter().rev());
+    }
+    panic!("no {role:?} {name:?}");
+}
+
+fn node(tree: &AccessTree, role: Role, name: &str) -> AccessNode {
+    tree.get(find(tree, role, name)).expect("a node").clone()
+}
+
+fn ask<A: App>(ui: &mut UserInterface<A>, id: AccessId, action: AccessAction) {
+    ui.event(window::Event::Access(AccessEvent::Action(id, action)));
+}
+
+fn text_of(node: &AccessNode) -> (String, usize, usize) {
+    let text = node.text.as_ref().expect("text");
+    (text.layout.text().to_owned(), text.anchor, text.focus)
+}
+
+#[test]
+fn nothing_is_described_until_something_asks() {
+    let app = Harness {
+        state: Form {
+            content: Content::new(),
+            words: WORDS.to_vec(),
+            picked: "one",
+            rows: Vec::new(),
+        },
+        view,
+        update: apply,
+        log: Vec::new(),
+    };
+    let mut ui = UserInterface::new(app, fonts(), (400, 300), 1.0);
+    ui.draw(&mut Scene::new());
+    assert!(ui.take_access_tree().is_none());
+    // Whatever asked has the tree at once, before any frame.
+    ui.event(window::Event::Access(AccessEvent::Activated));
+    assert!(ui.take_access_tree().is_some());
+    assert!(ui.take_access_tree().is_none());
+    assert!(tree(&mut ui).get(AccessId(0)).is_some());
+}
+
+#[test]
+fn the_tree_says_what_each_widget_is_and_where() {
+    let mut ui = form_ui(30);
+    let tree = tree(&mut ui);
+    let top: Vec<Role> = tree
+        .children(AccessId(0))
+        .iter()
+        .map(|&id| tree.get(id).expect("a node").role)
+        .collect();
+    assert_eq!(
+        top,
+        [
+            Role::Heading(1),
+            Role::ComboBox,
+            Role::TextInput,
+            Role::Button,
+            Role::Button,
+            Role::List
+        ]
+    );
+    let heading = node(&tree, Role::Heading(1), "Title");
+    assert_eq!(
+        (heading.bounds.x, heading.bounds.y, heading.bounds.height),
+        (0, 0, 24)
+    );
+    let combo = node(&tree, Role::ComboBox, "Language");
+    assert_eq!(
+        (combo.value.as_deref(), combo.expanded, combo.focusable),
+        (Some("two"), Some(false), true)
+    );
+    let field = node(&tree, Role::TextInput, "Message");
+    assert_eq!(text_of(&field), ("abc".into(), 3, 3));
+    // The label names the button and is not told again inside it.
+    let send = find(&tree, Role::Button, "Send");
+    assert!(tree.children(send).is_empty());
+    assert!(!tree.get(send).expect("a button").disabled);
+    assert!(node(&tree, Role::Button, "Off").disabled);
+    // The history: the rows built, each with its place among all of them, and those scrolled
+    // out of view say so.
+    let list = find(&tree, Role::List, "History");
+    let rows: Vec<AccessNode> = tree
+        .children(list)
+        .iter()
+        .map(|&id| tree.get(id).expect("a row").clone())
+        .collect();
+    assert!(
+        rows.len() < 30,
+        "only the rows near the view: {}",
+        rows.len()
+    );
+    assert_eq!(rows[0].name, "row 0");
+    assert_eq!(rows[0].position, Some((1, 30)));
+    assert!(!rows[0].offscreen);
+    assert!(rows.iter().any(|row| row.offscreen));
+    assert!(
+        rows.iter()
+            .all(|row| row.role == Role::ListItem && row.focusable)
+    );
+    assert_eq!(tree.focus(), None);
+}
+
+#[test]
+fn assistive_technology_presses_edits_and_focuses() {
+    let mut ui = form_ui(3);
+    let tree = tree(&mut ui);
+    ask(
+        &mut ui,
+        find(&tree, Role::Button, "Send"),
+        AccessAction::Press,
+    );
+    assert_eq!(log(&ui), [Msg::Send]);
+    // A disabled button does nothing.
+    ask(
+        &mut ui,
+        find(&tree, Role::Button, "Off"),
+        AccessAction::Press,
+    );
+    assert_eq!(log(&ui).len(), 1);
+
+    let field = find(&tree, Role::TextInput, "Message");
+    ask(&mut ui, field, AccessAction::Focus);
+    assert_eq!(self::tree(&mut ui).focus(), Some(field));
+    ask(&mut ui, field, AccessAction::SetText("yeni metin".into()));
+    assert_eq!(ui.app().state.content.text(), "yeni metin");
+    ask(
+        &mut ui,
+        field,
+        AccessAction::SetSelection {
+            anchor: 0,
+            focus: 4,
+        },
+    );
+    let selection = Selection::new(Position::new(0), Position::new(4));
+    assert_eq!(ui.app().state.content.selection(), selection);
+    let now = self::tree(&mut ui);
+    assert_eq!(
+        text_of(&node(&now, Role::TextInput, "Message")),
+        ("yeni metin".into(), 0, 4)
+    );
+
+    // While the input method composes, the text shows the composition and nothing replaces it.
+    ui.event(window::Event::Ime(ImeEvent::Start));
+    ui.event(window::Event::Ime(ImeEvent::Preedit {
+        text: "にほ".into(),
+        cursor: None,
+    }));
+    let composing = self::tree(&mut ui);
+    let shown = text_of(&node(&composing, Role::TextInput, "Message"));
+    assert_eq!(shown, ("にほ metin".into(), 6, 6));
+    assert!(
+        node(&composing, Role::TextInput, "Message")
+            .text
+            .is_some_and(|t| t.composing)
+    );
+    ask(&mut ui, field, AccessAction::SetText("x".into()));
+    assert_eq!(ui.app().state.content.text(), "yeni metin");
+    ask(
+        &mut ui,
+        field,
+        AccessAction::SetSelection {
+            anchor: 1,
+            focus: 2,
+        },
+    );
+    assert_eq!(ui.app().state.content.selection(), selection);
+    let edits = log(&ui)
+        .iter()
+        .filter(|m| matches!(m, Msg::Edit(_, Action::Paste(_))))
+        .count();
+    assert_eq!(edits, 1);
+}
+
+#[test]
+fn a_combo_box_opens_and_its_options_are_picked() {
+    let mut ui = form_ui(3);
+    let tree = tree(&mut ui);
+    let combo = find(&tree, Role::ComboBox, "Language");
+    ask(&mut ui, combo, AccessAction::Expand);
+    let open = self::tree(&mut ui);
+    assert_eq!(open.get(combo).expect("a combo box").expanded, Some(true));
+    let menu = open.children(combo);
+    assert_eq!(menu.len(), 1);
+    let options: Vec<Choice> = open
+        .children(menu[0])
+        .iter()
+        .map(|&id| {
+            let option = open.get(id).expect("an option");
+            (option.name.clone(), option.selected, option.position)
+        })
+        .collect();
+    assert_eq!(
+        options,
+        [
+            ("one".into(), Some(false), Some((1, 3))),
+            ("two".into(), Some(true), Some((2, 3))),
+            ("three".into(), Some(false), Some((3, 3))),
+        ]
+    );
+    // Keys go to the highlighted option, which a screen reader follows.
+    let two = find(&open, Role::ListItem, "two");
+    assert_eq!(open.focus(), Some(two));
+    key(&mut ui, Key::ArrowDown, false);
+    let moved = self::tree(&mut ui);
+    assert_eq!(moved.focus(), Some(find(&moved, Role::ListItem, "three")));
+    // The menu is above what it covers.
+    let option = moved.get(find(&moved, Role::ListItem, "one")).expect("one");
+    assert_eq!(
+        moved.hit(option.bounds.x + 1, option.bounds.y + 1),
+        find(&moved, Role::ListItem, "one")
+    );
+
+    ask(
+        &mut ui,
+        find(&moved, Role::ListItem, "one"),
+        AccessAction::Select,
+    );
+    assert_eq!(log(&ui), [Msg::Pick("one")]);
+    let closed = self::tree(&mut ui);
+    let combo = closed.get(combo).expect("a combo box");
+    assert_eq!(
+        (combo.expanded, combo.value.as_deref()),
+        (Some(false), Some("one"))
+    );
+    assert!(
+        closed
+            .children(find(&closed, Role::ComboBox, "Language"))
+            .is_empty()
+    );
+    // Collapse closes it again without picking.
+    let id = find(&closed, Role::ComboBox, "Language");
+    ask(&mut ui, id, AccessAction::Press);
+    ask(&mut ui, id, AccessAction::Collapse);
+    assert_eq!(
+        self::tree(&mut ui).get(id).expect("combo").expanded,
+        Some(false)
+    );
+    assert_eq!(log(&ui).len(), 1);
+}
+
+#[test]
+fn the_keys_move_from_row_to_row_in_a_browsable_list() {
+    let mut ui = form_ui(30);
+    let tree = tree(&mut ui);
+    let first = find(&tree, Role::ListItem, "row 0");
+    ask(&mut ui, first, AccessAction::Focus);
+    assert_eq!(self::tree(&mut ui).focus(), Some(first));
+    key(&mut ui, Key::ArrowDown, false);
+    let next = self::tree(&mut ui);
+    assert_eq!(next.focus(), Some(find(&next, Role::ListItem, "row 1")));
+    // The last row, which was not built, comes into view.
+    key(&mut ui, Key::End, false);
+    let end = self::tree(&mut ui);
+    let last = find(&end, Role::ListItem, "row 29");
+    assert_eq!(end.focus(), Some(last));
+    let row = end.get(last).expect("a row");
+    assert_eq!((row.offscreen, row.position), (false, Some((30, 30))));
+    key(&mut ui, Key::ArrowUp, false);
+    let back = self::tree(&mut ui);
+    assert_eq!(back.focus(), Some(find(&back, Role::ListItem, "row 28")));
+    // Asked to, a row scrolls into view.
+    key(&mut ui, Key::Home, false);
+    let top = self::tree(&mut ui);
+    let hidden = top
+        .children(find(&top, Role::List, "History"))
+        .iter()
+        .copied()
+        .find(|&id| top.get(id).is_some_and(|row| row.offscreen))
+        .expect("a row out of view");
+    ask(&mut ui, hidden, AccessAction::Reveal);
+    assert!(!self::tree(&mut ui).get(hidden).expect("the row").offscreen);
+}
+
+#[test]
+fn an_option_keeps_its_id_when_others_come() {
+    let mut ui = form_ui(0);
+    let tree = tree(&mut ui);
+    ask(
+        &mut ui,
+        find(&tree, Role::ComboBox, "Language"),
+        AccessAction::Expand,
+    );
+    let three = find(&self::tree(&mut ui), Role::ListItem, "three");
+    // An option comes before it while the menu is open.
+    ui.update(Msg::Toggle("more"));
+    let now = self::tree(&mut ui);
+    assert_eq!(find(&now, Role::ListItem, "three"), three);
+    let place = now.get(three).expect("three").position;
+    assert_eq!(place, Some((4, 4)));
+    ask(&mut ui, three, AccessAction::Select);
+    assert_eq!(log(&ui).last(), Some(&Msg::Pick("three")));
+}
+
+/// A list of buttons, which a screen reader can press where they are.
+fn buttons(rows: &[u32; 2]) -> Element<'_, Msg> {
+    virtual_list(
+        rows,
+        |&id| id,
+        |&id| button(label("press")).on_press(Msg::Press(id)).into(),
+    )
+    .estimate(40.0)
+    .browsable(true)
+    .label("Buttons")
+    .into()
+}
+
+#[test]
+fn a_row_keeps_what_it_is_inside_its_item() {
+    let app = Harness {
+        state: [7, 8],
+        view: buttons,
+        update: |_, _| {},
+        log: Vec::new(),
+    };
+    let mut ui = UserInterface::new(app, fonts(), (400, 300), 1.0);
+    ui.event(window::Event::Access(AccessEvent::Activated));
+    let tree = tree(&mut ui);
+    let list = find(&tree, Role::List, "Buttons");
+    let items = tree.children(list).to_vec();
+    assert_eq!(items.len(), 2);
+    let inside = tree.children(items[1]);
+    assert_eq!(inside.len(), 1, "the button, inside its item");
+    let button = tree.get(inside[0]).expect("a button");
+    assert_eq!((button.role, button.name.as_str()), (Role::Button, "press"));
+    ask(&mut ui, inside[0], AccessAction::Press);
+    assert_eq!(log(&ui), [Msg::Press(8)]);
+    // Focus on the button goes to the button, which Space then presses.
+    ask(&mut ui, inside[0], AccessAction::Focus);
+    assert_eq!(self::tree(&mut ui).focus(), Some(inside[0]));
+    key(&mut ui, Key::Space, false);
+    assert_eq!(log(&ui), [Msg::Press(8), Msg::Press(8)]);
+    // The item stands for its row: focus goes there, and the keys go on from it.
+    ask(&mut ui, items[0], AccessAction::Focus);
+    assert_eq!(self::tree(&mut ui).focus(), Some(items[0]));
+    key(&mut ui, Key::ArrowDown, false);
+    assert_eq!(self::tree(&mut ui).focus(), Some(items[1]));
+}
+
+fn far_list(rows: &[u32; 2]) -> Element<'_, Msg> {
+    let list = virtual_list(rows, |&id| id, |_| text("row").size(16.0).into())
+        .height(100.0)
+        .estimate(24.0)
+        .browsable(true)
+        .label("Far");
+    let gap = container(text("gap").size(16.0)).height(400.0);
+    scrollable(column([gap.into(), list.into()])).into()
+}
+
+#[test]
+fn an_item_focused_out_of_view_comes_into_it() {
+    let app = Harness {
+        state: [1, 2],
+        view: far_list,
+        update: |_, _| {},
+        log: Vec::new(),
+    };
+    let mut ui = UserInterface::new(app, fonts(), (400, 300), 1.0);
+    ui.event(window::Event::Access(AccessEvent::Activated));
+    let tree = tree(&mut ui);
+    let items = tree.children(find(&tree, Role::List, "Far")).to_vec();
+    assert!(tree.get(items[1]).expect("an item").offscreen);
+    // What scrolls around the list brings the row into view, as the list itself would.
+    ask(&mut ui, items[1], AccessAction::Focus);
+    let tree = self::tree(&mut ui);
+    assert_eq!(tree.focus(), Some(items[1]));
+    let item = tree.get(items[1]).expect("the item");
+    assert!(!item.offscreen, "{item:?}");
+}
+
+fn reaching(rows: &[u32]) -> Element<'_, Msg> {
+    virtual_list(rows, |&id| id, |_| text("row").size(16.0).into())
+        .height(100.0)
+        .estimate(24.0)
+        .browsable(true)
+        .label("Pages")
+        .on_reach_start(Msg::Toggle("start"))
+        .on_reach_end(Msg::Toggle("end"))
+        .into()
+}
+
+#[test]
+fn the_keys_reaching_an_end_tell_the_app() {
+    let app = Harness {
+        state: (0..30).collect::<Vec<u32>>(),
+        view: |rows| reaching(rows),
+        update: |_, _| {},
+        log: Vec::new(),
+    };
+    let mut ui = UserInterface::new(app, fonts(), (400, 300), 1.0);
+    ui.event(window::Event::Access(AccessEvent::Activated));
+    let tree = tree(&mut ui);
+    let first = tree.children(find(&tree, Role::List, "Pages"))[0];
+    ask(&mut ui, first, AccessAction::Focus);
+    key(&mut ui, Key::End, false);
+    assert_eq!(log(&ui), [Msg::Toggle("end")]);
+    key(&mut ui, Key::Home, false);
+    assert_eq!(log(&ui), [Msg::Toggle("end"), Msg::Toggle("start")]);
+}
+
+#[test]
+fn announcements_wait_for_the_window() {
+    let mut ui = form_ui(0);
+    ui.update(Msg::Toggle("announce"));
+    assert_eq!(ui.take_announcements(), ["hello"]);
+    assert!(ui.take_announcements().is_empty());
+}

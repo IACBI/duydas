@@ -3,8 +3,10 @@
 use std::borrow::Cow;
 
 use duydas_render::Color;
+use duydas_sys::access::{Node as AccessNode, Role};
 use duydas_text::layout::{Align, LineHeight};
 
+use crate::access::AccessCx;
 use crate::event::{Event, Status};
 use crate::layout::{Length, Limits, Node, Sizing};
 use crate::text::{TextStyle, Weight};
@@ -17,6 +19,7 @@ pub struct Text<'a> {
     content: Cow<'a, str>,
     style: TextStyle,
     color: Option<Color>,
+    heading: Option<u8>,
     width: Length,
     height: Length,
 }
@@ -27,6 +30,7 @@ pub fn text<'a>(content: impl Into<Cow<'a, str>>) -> Text<'a> {
         content: content.into(),
         style: TextStyle::default(),
         color: None,
+        heading: None,
         width: Length::Shrink,
         height: Length::Shrink,
     }
@@ -65,6 +69,14 @@ impl Text<'_> {
     #[must_use]
     pub fn color(mut self, color: Color) -> Self {
         self.color = Some(color);
+        self
+    }
+
+    /// Makes the text a heading of this level, from 1 to 9, which screen readers move by. It
+    /// looks the same.
+    #[must_use]
+    pub fn heading(mut self, level: u8) -> Self {
+        self.heading = Some(level.clamp(1, 9));
         self
     }
 
@@ -131,6 +143,13 @@ impl<M> Widget<M> for Text<'_> {
 
     fn event(&self, _cx: &mut EventCx<'_, M>, _node: &Node, _event: &Event) -> Status {
         Status::Ignored
+    }
+
+    fn access(&self, cx: &mut AccessCx<'_>, node: &Node) {
+        if !self.content.is_empty() && !cx.is_naming() {
+            let role = self.heading.map_or(Role::Text, Role::Heading);
+            cx.add(node, AccessNode::new(role).name(&*self.content));
+        }
     }
 }
 

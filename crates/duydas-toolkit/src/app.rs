@@ -47,6 +47,7 @@ pub struct AppCx<'a, M> {
     pub(crate) sender: &'a Sender<M>,
     pub(crate) exit: &'a mut bool,
     pub(crate) title: &'a mut Option<String>,
+    pub(crate) announcements: &'a mut Vec<String>,
     pub(crate) language: &'a mut Option<String>,
 }
 
@@ -64,6 +65,12 @@ impl<M> AppCx<'_, M> {
     /// Sets the window title.
     pub fn set_title(&mut self, title: impl Into<String>) {
         *self.title = Some(title.into());
+    }
+
+    /// Has a screen reader say `text`: something happened that keyboard focus does not show,
+    /// such as a message arriving.
+    pub fn announce(&mut self, text: impl Into<String>) {
+        self.announcements.push(text.into());
     }
 
     /// Sets the language text is shaped for, as a BCP 47 tag such as `ja-JP`: call it when the
@@ -442,6 +449,12 @@ impl<A: App> Runner<A> {
         }
         if let Some(title) = self.ui.take_title() {
             cx.set_title(&title);
+        }
+        if let Some(tree) = self.ui.take_access_tree() {
+            cx.set_access_tree(tree);
+        }
+        for text in self.ui.take_announcements() {
+            cx.announce(&text);
         }
     }
 }

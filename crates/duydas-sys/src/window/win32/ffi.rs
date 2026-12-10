@@ -168,6 +168,7 @@ pub(super) const WM_CLOSE: u32 = 0x0010;
 pub(super) const WM_ERASEBKGND: u32 = 0x0014;
 pub(super) const WM_SETCURSOR: u32 = 0x0020;
 pub(super) const WM_GETMINMAXINFO: u32 = 0x0024;
+pub(super) const WM_GETOBJECT: u32 = 0x003D;
 pub(super) const WM_NCCREATE: u32 = 0x0081;
 pub(super) const WM_NCDESTROY: u32 = 0x0082;
 pub(super) const WM_KEYDOWN: u32 = 0x0100;
@@ -333,6 +334,9 @@ unsafe extern "system" {
     ) -> i32;
     pub(super) fn GetClientRect(hwnd: Handle, rect: *mut Rect) -> i32;
     pub(super) fn RedrawWindow(hwnd: Handle, rect: *const Rect, region: Handle, flags: u32) -> i32;
+    pub(super) fn ClientToScreen(hwnd: Handle, point: *mut Point) -> i32;
+    pub(super) fn GetFocus() -> Handle;
+    pub(super) fn GetForegroundWindow() -> Handle;
     pub(super) fn ScreenToClient(hwnd: Handle, point: *mut Point) -> i32;
     pub(super) fn BeginPaint(hwnd: Handle, paint: *mut PaintStruct) -> Handle;
     pub(super) fn EndPaint(hwnd: Handle, paint: *const PaintStruct) -> i32;

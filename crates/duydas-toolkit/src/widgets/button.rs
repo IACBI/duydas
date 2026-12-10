@@ -1,8 +1,10 @@
 //! Buttons.
 
+use duydas_sys::access::{Action, Node as AccessNode, Role};
 use duydas_sys::window::Cursor;
 
 use crate::Element;
+use crate::access::{AccessCx, label};
 use crate::event::{Event, Key, PointerButton, Status};
 use crate::geometry::{Padding, Size};
 use crate::layout::{Interest, Length, Limits, Node, Sizing};
@@ -246,11 +248,25 @@ impl<M: Clone> Widget<M> for Button<'_, M> {
                 cx.publish(message.clone());
                 Status::Captured
             }
+            Event::Access(Action::Press) => {
+                cx.publish(message.clone());
+                Status::Captured
+            }
             _ => Status::Ignored,
         }
     }
     fn overlay<'b>(&'b self, cx: &OverlayCx<'_>, node: &Node) -> Option<Element<'b, M>> {
         cx.forward(std::slice::from_ref(&self.content), node.children())
+    }
+
+    fn access(&self, cx: &mut AccessCx<'_>, node: &Node) {
+        let button = AccessNode {
+            disabled: self.on_press.is_none(),
+            ..AccessNode::new(Role::Button).name(label(node))
+        };
+        cx.add_with(node, button, |cx| {
+            cx.naming(|cx| cx.forward(std::slice::from_ref(&self.content), node));
+        });
     }
 }
 

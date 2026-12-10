@@ -4,3 +4,4 @@ composer-hint = Göndermek için Enter · Yeni satır için Shift+Enter
 message-count = { $countText } mesaj
 unread-mentions = { $countText } yeni bahsetme
 composer-send = Gönder
+message-history = Mesajlar

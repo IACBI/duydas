@@ -1,5 +1,6 @@
 //! The events widgets see.
 
+use duydas_sys::access::Action;
 pub use duydas_sys::window::{ImeEvent, Key, KeyEvent, Modifiers, PointerButton};
 
 use crate::geometry::Point;
@@ -63,6 +64,9 @@ pub enum Event {
     /// [`EventCx::cut`](crate::EventCx::cut): the widget removes it now, and only now, so a
     /// clipboard another program keeps locked loses no text.
     Cut(String),
+    /// Assistive technology asks the widget for something. If no widget takes it, asking for
+    /// focus gives it to a focusable widget, and asking to be revealed scrolls it into view.
+    Access(Action),
 }
 
 /// Whether a widget handled an event.

@@ -1,11 +1,15 @@
 //! Long lists that lay out only the rows in view, such as a chat history.
 
+use std::borrow::Cow;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::hash::Hash;
 
+use duydas_sys::access::{Action, Node as AccessNode, Role};
+
 use crate::Element;
+use crate::access::{AccessCx, label};
 use crate::event::{Event, Key, PointerButton, Status};
 use crate::geometry::{Padding, Rect, Size};
 use crate::heights::Heights;
@@ -90,6 +94,8 @@ pub struct VirtualList<'a, T, M> {
     height: Length,
     follow_end: bool,
     focusable: bool,
+    browsable: bool,
+    label: Cow<'a, str>,
     on_reach_start: Option<M>,
     on_reach_end: Option<M>,
     jump: Option<(u64, Jump)>,
@@ -108,6 +114,8 @@ pub struct VirtualList<'a, T, M> {
 /// One layout's rows, in order, and where it put the view.
 struct Batch<'a, M> {
     rows: Vec<Element<'a, M>>,
+    /// Which of the items each row shows.
+    items: Vec<usize>,
     bar: Bar,
 }
 
@@ -178,6 +186,8 @@ where
         height: Length::Fill,
         follow_end: false,
         focusable: false,
+        browsable: false,
+        label: Cow::Borrowed(""),
         on_reach_start: None,
         on_reach_end: None,
         jump: None,
@@ -198,7 +208,7 @@ impl<T, M> fmt::Debug for VirtualList<'_, T, M> {
     }
 }
 
-impl<T, M> VirtualList<'_, T, M> {
+impl<'a, T, M> VirtualList<'a, T, M> {
     /// How tall a row counts until it is laid out. The closer to the real average, the less the
     /// scrollbar moves as rows are measured.
     #[must_use]
@@ -256,6 +266,22 @@ impl<T, M> VirtualList<'_, T, M> {
         self
     }
 
+    /// Lets Tab focus the list, and the arrow keys, Page Up and Down, Home and End move from row
+    /// to row in it, which is how a screen reader reads a history. The row they are on shows the
+    /// focus ring.
+    #[must_use]
+    pub fn browsable(mut self, browsable: bool) -> Self {
+        self.browsable = browsable;
+        self
+    }
+
+    /// What the list is of, which screen readers say.
+    #[must_use]
+    pub fn label(mut self, label: impl Into<Cow<'a, str>>) -> Self {
+        self.label = label.into();
+        self
+    }
+
     /// Published when scrolling toward the start, the view comes within a screenful of it, or
     /// is there already: time to load older rows. Once until the view has been away again.
     #[must_use]
@@ -293,6 +319,12 @@ impl<T, M> VirtualList<'_, T, M> {
         let i = usize::try_from(node.tag()).ok()?;
         self.batches.get(i)
     }
+
+    /// Which of the batch's rows the keys are on, if it is in view.
+    fn browsed(&self, state: &State, batch: &Batch<'_, M>) -> Option<usize> {
+        let i = state.browsed(batch.bar).filter(|_| self.browsable)?;
+        batch.items.iter().position(|&item| item == i)
+    }
 }
 
 /// What the list keeps between views.
@@ -318,6 +350,10 @@ struct State {
     started: bool,
     /// The last jump made.
     jumped: Option<u64>,
+    /// The row the keys are on, in a list the user browses.
+    current: Option<u64>,
+    /// The row the next layout is to bring into view.
+    reveal: Option<u64>,
     /// The row the content coordinates are pinned to (see `VirtualList`).
     pin: Option<u64>,
     /// As of the last layout: the view's height, the content's, and where the rows start (below
@@ -362,6 +398,19 @@ impl State {
             i -= 1;
         }
         i
+    }
+
+    /// How tall row `i` is, without the spacing after it.
+    fn row_height(&self, i: usize) -> f64 {
+        f64::from(self.heights.height(i).unwrap_or(0.0) - self.spacing)
+    }
+
+    /// The row the keys are on, if a view there shows any of it.
+    fn browsed(&self, view: Bar) -> Option<usize> {
+        let i = self.position(self.current?)?;
+        let top = self.row_top(i);
+        let shows = top < view.offset + view.viewport && top + self.row_height(i) > view.offset;
+        shows.then_some(i)
     }
 
     fn position(&self, key: u64) -> Option<usize> {
@@ -774,11 +823,24 @@ impl<'a, T, M: Clone> Widget<M> for VirtualList<'a, T, M> {
         // spare, its top goes to the view's top, which is the same pixel however it rounds.
         let mut revealed = false;
         let scale = cx.scale();
-        if let Some(target) = cx.reveal()
-            && let Some((i, rect)) = laid
-                .iter()
+        let mut found = cx.reveal().and_then(|target| {
+            laid.iter()
                 .find_map(|(&i, (_, node))| node.find(target).map(|rect| (i, rect)))
-        {
+        });
+        // Or the keys moved to a row, which may be anywhere in the list.
+        let state = cx.state::<State>();
+        let row = state.reveal.take().and_then(|key| state.position(key));
+        if let (None, Some(i)) = (found, row) {
+            if !laid.contains_key(&i) {
+                revealed = true;
+                let aim = Aim::Anchor(i, 0.0);
+                (offset, window) = self.cover(cx, &mut laid, &mut visits, aim, viewport, width);
+            }
+            found = laid
+                .get(&i)
+                .map(|(_, node)| (i, Rect::from_size(node.size())));
+        }
+        if let Some((i, rect)) = found {
             let state = cx.state::<State>();
             let height = f64::from(rect.height);
             let spare = if rect.height + 2.0 / scale <= size.height {
@@ -849,6 +911,7 @@ impl<'a, T, M: Clone> Widget<M> for VirtualList<'a, T, M> {
             None => y as f32,
         };
         let mut rows = Vec::with_capacity(end.saturating_sub(first));
+        let mut items = Vec::with_capacity(end.saturating_sub(first));
         let mut nodes: Vec<Node> = Vec::with_capacity(end.saturating_sub(first));
         let mut now_shown = HashSet::new();
         let mut dropped = Vec::new();
@@ -863,6 +926,7 @@ impl<'a, T, M: Clone> Widget<M> for VirtualList<'a, T, M> {
             widest = widest.max(node.size().width);
             node.move_to(padding.left, at(i));
             rows.push(element);
+            items.push(i);
             nodes.push(node);
         }
         for ids in visits.into_values() {
@@ -916,7 +980,12 @@ impl<'a, T, M: Clone> Widget<M> for VirtualList<'a, T, M> {
             .width;
         let layout = self.layouts.get();
         self.layouts.set(layout + 1);
-        self.batches.set(layout, Batch { rows, bar: metrics });
+        let batch = Batch {
+            rows,
+            items,
+            bar: metrics,
+        };
+        self.batches.set(layout, batch);
         let clip = Rect::new(0.0, 0.0, (size.width - gutter).max(0.0), size.height);
         let node = Node::with_children(size, nodes)
             .clip(clip)
@@ -924,7 +993,7 @@ impl<'a, T, M: Clone> Widget<M> for VirtualList<'a, T, M> {
             .tagged(layout as u64)
             .interest(Interest {
                 hover: gutter > 0.0,
-                focusable: self.focusable,
+                focusable: self.focusable || self.browsable,
                 ..Interest::default()
             });
         match extent {
@@ -941,9 +1010,17 @@ impl<'a, T, M: Clone> Widget<M> for VirtualList<'a, T, M> {
         let Some(batch) = self.batch(node) else {
             return;
         };
+        let browsed = cx
+            .state::<State>(node)
+            .filter(|_| cx.shows_focus(node))
+            .and_then(|state| self.browsed(state, batch));
         cx.with_scroll_layer(node, viewport, |cx| {
             for (row, child) in batch.rows.iter().zip(node.children()) {
                 cx.draw_child(row, child);
+            }
+            if let Some(i) = browsed {
+                let focus = cx.theme().focus;
+                cx.stroke(node.children()[i].bounds(), 0.0, 2.0, focus);
             }
         });
         if let Some((_, thumb)) = bar(node, batch.bar) {
@@ -955,7 +1032,7 @@ impl<'a, T, M: Clone> Widget<M> for VirtualList<'a, T, M> {
             };
             cx.fill_rounded(thumb, THUMB / 2.0, color);
         }
-        if cx.shows_focus(node) {
+        if cx.shows_focus(node) && browsed.is_none() {
             let focus = cx.theme().focus;
             cx.stroke(viewport, 0.0, 2.0, focus);
         }
@@ -968,6 +1045,17 @@ impl<'a, T, M: Clone> Widget<M> for VirtualList<'a, T, M> {
         };
         let rows = batch.rows.as_slice();
         let base = batch.bar;
+        // Focus on the item around a row; focus on the row's own widget, a button say, goes to it.
+        if let Event::Access(Action::Focus) = event
+            && self.browsable
+            && let Some(i) = node.children().iter().position(|row| cx.is_around(row))
+        {
+            let state = cx.state::<State>(node);
+            let key = state.keys.get(batch.items[i]).copied();
+            (state.current, state.reveal) = (key, key);
+            cx.focus(node);
+            return Status::Captured;
+        }
         if cx.target.is_some() && !cx.is_target(node) {
             return cx.forward_scrolled(rows, node, event, viewport);
         }
@@ -1024,6 +1112,37 @@ impl<'a, T, M: Clone> Widget<M> for VirtualList<'a, T, M> {
     fn overlay<'b>(&'b self, cx: &OverlayCx<'_>, node: &Node) -> Option<Element<'b, M>> {
         cx.forward(&self.batch(node)?.rows, node.children())
     }
+
+    fn access(&self, cx: &mut AccessCx<'_>, node: &Node) {
+        let Some(batch) = self.batch(node) else {
+            return;
+        };
+        let browsed = cx
+            .state::<State>(node)
+            .filter(|_| cx.is_focused(node))
+            .and_then(|state| self.browsed(state, batch));
+        let count = u32::try_from(self.items.len()).unwrap_or(u32::MAX);
+        let list = AccessNode::new(Role::List).name(&*self.label);
+        cx.add_with(node, list, |cx| {
+            cx.inside(node, |cx| {
+                for (i, (row, child)) in batch.rows.iter().zip(node.children()).enumerate() {
+                    let place = u32::try_from(batch.items[i]).unwrap_or(u32::MAX);
+                    let item = AccessNode {
+                        focusable: self.browsable,
+                        position: Some((place.saturating_add(1), count)),
+                        ..AccessNode::new(Role::ListItem).name(label(child))
+                    };
+                    // Around the row, which may be a button or a field of its own.
+                    cx.add_around(child, item, |cx| {
+                        cx.naming(|cx| row.widget().access(cx, child));
+                    });
+                    if browsed == Some(i) {
+                        cx.set_focus_around(child);
+                    }
+                }
+            });
+        });
+    }
 }
 
 impl<T, M: Clone> VirtualList<'_, T, M> {
@@ -1073,6 +1192,58 @@ impl<T, M: Clone> VirtualList<'_, T, M> {
         }
     }
 
+    /// Moves from row to row. False when the key has the list scroll instead: it does not move
+    /// between rows, or the row it is on is taller than the view and has more to show.
+    fn browse(&self, cx: &mut EventCx<'_, M>, node: &Node, key: Key, base: Bar) -> bool {
+        let state = cx.state::<State>(node);
+        let Some(last) = state.keys.len().checked_sub(1) else {
+            return false;
+        };
+        let (start, end) = (base.offset, base.offset + base.viewport);
+        let page = base.viewport * 0.9;
+        let current = state.browsed(base);
+        let tall = current.is_some_and(|i| state.row_height(i) > base.viewport);
+        let more_above = tall && current.is_some_and(|i| state.row_top(i) < start);
+        let more_below =
+            tall && current.is_some_and(|i| state.row_top(i) + state.row_height(i) > end);
+        let (to, toward) = match (key, current) {
+            (Key::ArrowUp, _) if more_above => return false,
+            (Key::ArrowDown, _) if more_below => return false,
+            (Key::Home, _) => (0, Toward::Start),
+            (Key::End, _) => (last, Toward::End),
+            // From no row in view: the last one up, the first one down.
+            (Key::ArrowUp | Key::PageUp, None) => (state.row_at(end), Toward::Start),
+            (Key::ArrowDown | Key::PageDown, None) => (state.row_at(start), Toward::End),
+            (Key::ArrowUp, Some(i)) => (i.saturating_sub(1), Toward::Start),
+            (Key::ArrowDown, Some(i)) => (i + 1, Toward::End),
+            (Key::PageUp, Some(i)) => {
+                let to = state.row_at(state.row_top(i) - page);
+                (to.min(i.saturating_sub(1)), Toward::Start)
+            }
+            (Key::PageDown, Some(i)) => {
+                let to = state.row_at(state.row_top(i) + page);
+                (to.max(i + 1), Toward::End)
+            }
+            _ => return false,
+        };
+        let to = to.min(last);
+        let key = state.keys[to];
+        (state.current, state.reveal) = (Some(key), Some(key));
+        // Where the view goes to show the row, from which the app hears of reaching an end, as
+        // when scrolling there. The next layout puts the row exactly in view.
+        let (top, height) = (state.row_top(to), state.row_height(to));
+        let offset = if top < start {
+            top
+        } else if top + height > end {
+            (top + height - base.viewport).min(top)
+        } else {
+            base.offset
+        };
+        self.scroll(cx, node, base, offset, Some(toward));
+        cx.request_redraw();
+        true
+    }
+
     /// Events for the list itself: its thumb drag while captured and its keys while focused.
     fn targeted(&self, cx: &mut EventCx<'_, M>, node: &Node, event: &Event, base: Bar) -> Status {
         match event {
@@ -1108,6 +1279,11 @@ impl<T, M: Clone> VirtualList<'_, T, M> {
             Event::PointerCancelled => {
                 cx.state::<State>(node).drag = None;
                 cx.request_redraw();
+                Status::Captured
+            }
+            Event::Key(key)
+                if key.pressed && self.browsable && self.browse(cx, node, key.key, base) =>
+            {
                 Status::Captured
             }
             Event::Key(key) if key.pressed => {

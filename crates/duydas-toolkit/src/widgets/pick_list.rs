@@ -4,12 +4,15 @@ use std::borrow::Cow;
 use std::fmt::{self, Display};
 
 use duydas_render::Color;
+use duydas_sys::access::{Action, Node as AccessNode, Role};
 use duydas_sys::window::Cursor;
 
 use super::button::away;
 use crate::Element;
+use crate::access::{AccessCx, label};
 use crate::event::{Event, Key, KeyEvent, PointerButton, Status};
-use crate::geometry::{Padding, Point, Rect, Size, snap};
+use crate::geometry::{Padding, Point, Rect, Size, snap, snap_rect};
+use crate::id::key_of;
 use crate::layout::{Interest, Length, Limits, Node, Sizing};
 use crate::text::TextStyle;
 use crate::widget::{DrawCx, EventCx, LayoutCx, OverlayCx, Widget};
@@ -26,6 +29,7 @@ pub struct PickList<'a, T, M> {
     selected: Option<T>,
     on_select: Box<dyn Fn(T) -> M + 'a>,
     placeholder: Option<Cow<'a, str>>,
+    label: Cow<'a, str>,
     width: Length,
     padding: Padding,
     style: TextStyle,
@@ -46,6 +50,7 @@ where
         selected,
         on_select: Box::new(on_select),
         placeholder: None,
+        label: Cow::Borrowed(""),
         width: Length::Shrink,
         padding: Padding::symmetric(8.0, 12.0),
         style: TextStyle::default(),
@@ -81,6 +86,13 @@ where
     #[must_use]
     pub fn placeholder(mut self, placeholder: impl Into<Cow<'a, str>>) -> Self {
         self.placeholder = Some(placeholder.into());
+        self
+    }
+
+    /// What the pick list is for, which screen readers say: the text of a label beside it.
+    #[must_use]
+    pub fn label(mut self, label: impl Into<Cow<'a, str>>) -> Self {
+        self.label = label.into();
         self
     }
 
@@ -219,8 +231,29 @@ where
                 cx.open_popup(node);
                 Status::Captured
             }
+            Event::Access(action @ (Action::Press | Action::Expand | Action::Collapse)) => {
+                let open = cx.is_popup_open(node);
+                if open && *action != Action::Expand {
+                    cx.close_popup();
+                } else if !open && *action != Action::Collapse {
+                    // Only a focused widget keeps its pop-up open.
+                    cx.focus(node);
+                    cx.state::<Opened>(node).by_pointer = false;
+                    cx.open_popup(node);
+                }
+                Status::Captured
+            }
             _ => Status::Ignored,
         }
+    }
+
+    fn access(&self, cx: &mut AccessCx<'_>, node: &Node) {
+        let combo_box = AccessNode {
+            value: Some(label(node)),
+            expanded: Some(cx.is_popup_open(node)),
+            ..AccessNode::new(Role::ComboBox).name(&*self.label)
+        };
+        cx.add(node, combo_box);
     }
 
     fn overlay<'b>(&'b self, cx: &OverlayCx<'_>, node: &Node) -> Option<Element<'b, M>> {
@@ -574,6 +607,7 @@ impl<M> Widget<M> for Menu<'_, M> {
         state.highlight = state.highlight.filter(|&i| i < self.labels.len());
         let offset = state.offset;
         state.scroll_to(offset);
+        let id = cx.id();
         let children = rows
             .into_iter()
             .enumerate()
@@ -581,6 +615,11 @@ impl<M> Widget<M> for Menu<'_, M> {
                 let mut node = Node::new(paragraph.size()).paragraph(paragraph);
                 let y = INSET + i as f32 * row + ((row - node.size().height) / 2.0).floor();
                 node.move_to(self.padding.left, y);
+                // For assistive technology, which acts on options one by one: by what they say,
+                // so that an option it holds on to stays that option when others come or go.
+                let label = &self.labels[i];
+                let before = self.labels[..i].iter().filter(|l| *l == label).count();
+                node.id = Some(id.keyed(key_of(&(label, before))));
                 node
             })
             .collect();
@@ -656,6 +695,25 @@ impl<M> Widget<M> for Menu<'_, M> {
         let state = *cx.state::<MenuState>(node);
         match event {
             Event::PopupKey(key) => self.key(cx, node, key),
+            Event::Access(action) => {
+                let options = node.children();
+                let Some(index) = options.iter().position(|option| cx.is_target(option)) else {
+                    return Status::Ignored;
+                };
+                match action {
+                    Action::Press | Action::Select => self.choose(cx, index),
+                    Action::Focus | Action::Reveal => {
+                        let menu = cx.state::<MenuState>(node);
+                        if *action == Action::Focus {
+                            menu.highlight = Some(index);
+                        }
+                        menu.reveal(index);
+                        cx.request_redraw();
+                    }
+                    _ => return Status::Ignored,
+                }
+                Status::Captured
+            }
             Event::PointerMoved { .. } => {
                 if let Some(grab) = state.drag {
                     Self::drag(cx, node, grab);
@@ -731,6 +789,44 @@ impl<M> Widget<M> for Menu<'_, M> {
             }
             _ => Status::Ignored,
         }
+    }
+
+    fn access(&self, cx: &mut AccessCx<'_>, node: &Node) {
+        let Some(&state) = cx.state::<MenuState>(node) else {
+            return;
+        };
+        let rows = Self::rows(node, &state);
+        let span = Self::row_span(rows);
+        let shift = Self::shift(rows, &state, cx.scale);
+        let menu = AccessNode {
+            above: true,
+            ..AccessNode::new(Role::List)
+        };
+        cx.add_with(node, menu, |cx| {
+            let count = self.labels.len() as u32;
+            for (index, (option, label)) in node.children().iter().zip(&self.labels).enumerate() {
+                let top = rows.y + index as f32 * state.row - shift;
+                // The whole row, where it is drawn: the node holds only its text.
+                let place = Node {
+                    id: option.id,
+                    bounds: Rect::new(span.x, top, span.width, state.row),
+                    ..Node::default()
+                };
+                let item = AccessNode {
+                    focusable: true,
+                    selected: Some(self.selected == Some(index)),
+                    position: Some((index as u32 + 1, count)),
+                    ..AccessNode::new(Role::ListItem).name(label)
+                };
+                let saved = cx.clip;
+                cx.clip = cx.clip.intersect(&snap_rect(rows, cx.scale));
+                cx.add(&place, item);
+                cx.clip = saved;
+                if state.highlight == Some(index) {
+                    cx.set_focus(&place);
+                }
+            }
+        });
     }
 }
 
