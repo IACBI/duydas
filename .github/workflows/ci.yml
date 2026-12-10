@@ -147,6 +147,77 @@ jobs:
             || { cat "$RUNNER_TEMP/weston.log"; exit 1; }
         env:
           DUYDAS_REQUIRE_WAYLAND: "1"
+      # A virtual sound card, VB-CABLE, so the audio tests run real WASAPI streams. devcon from
+      # LABSN/sound-ci-helpers creates the device; the driver must match a known hash. Windows
+      # Server may refuse the attestation-signed Windows 10 driver, and then the Windows 7 one is
+      # trusted by its certificate, as the helper does.
+      - if: runner.os == 'Windows'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: LABSN/sound-ci-helpers
+          ref: 8d23f568d34e481a2ce2bc94445795476d29b53a
+          path: sound-ci-helpers
+          persist-credentials: false
+      - name: Install a virtual audio device
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $zip = "$env:RUNNER_TEMP\vbcable.zip"
+          $cable = "$env:RUNNER_TEMP\vbcable"
+          $devcon = 'sound-ci-helpers\windows\devcon.exe'
+          Invoke-WebRequest https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack46.zip -OutFile $zip
+          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash
+          if ($hash -ne 'BC44E8974191A5A2427D6C979E2DAB08DBB09925F3F435DFA2F0BA3E45B6EB90') {
+            throw "VBCABLE_Driver_Pack46.zip changed upstream (SHA-256 $hash); check it and update the hash"
+          }
+          Expand-Archive $zip $cable
+          # Waits for a condition for up to 30 s.
+          function Wait-For([scriptblock] $ready) {
+            for ($i = 0; $i -lt 60; $i++) {
+              if (& $ready) { return $true }
+              Start-Sleep -Milliseconds 500
+            }
+            return $false
+          }
+          $running = {
+            @(Get-PnpDevice -Class MEDIA -ErrorAction SilentlyContinue |
+              Where-Object { $_.HardwareID -contains 'VBAudioVACWDM' -and $_.Status -eq 'OK' }).Count -gt 0
+          }
+          # One endpoint to play to and one to record from.
+          $endpoints = {
+            $names = @(Get-PnpDevice -Class AudioEndpoint -ErrorAction SilentlyContinue |
+              Where-Object { $_.Status -eq 'OK' } | ForEach-Object FriendlyName)
+            ($names -like 'CABLE Input*').Count -gt 0 -and ($names -like 'CABLE Output*').Count -gt 0
+          }
+          # Whether the driver for $inf came up with its endpoints (anything else a function
+          # prints would be returned with the answer, hence Out-Host). devcon: 0 is done, 1 needs a
+          # restart, which a runner cannot have.
+          function Install-Cable([string] $inf) {
+            & $devcon install "$cable\$inf" VBAudioVACWDM | Out-Host
+            $code = $LASTEXITCODE
+            if ($code -ne 0) { Write-Host "devcon install $inf exited with $code"; return $false }
+            if (-not (Wait-For $running)) { Write-Host "$inf installed, but the device did not start"; return $false }
+            try {
+              Restart-Service AudioEndpointBuilder, AudioSrv -Force
+            } catch {
+              Write-Host "The audio services did not restart: $_"
+              return $false
+            }
+            if (-not (Wait-For $endpoints)) { Write-Host "$inf started, but its endpoints did not come"; return $false }
+            return $true
+          }
+          if (-not (Install-Cable vbMmeCable64_win10.inf)) {
+            Write-Host 'Trying the Windows 7 driver'
+            & $devcon remove VBAudioVACWDM | Out-Host
+            certutil -addstore TrustedPublisher sound-ci-helpers\windows\vbcable.cer | Out-Host
+            if ($LASTEXITCODE -ne 0) { throw "certutil exited with $LASTEXITCODE" }
+            if (-not (Install-Cable vbMmeCable64_win7.inf)) {
+              Get-PnpDevice -Class AudioEndpoint -ErrorAction SilentlyContinue | Format-Table -AutoSize Status, FriendlyName
+              throw 'VB-CABLE did not come up'
+            }
+          }
+          'DUYDAS_REQUIRE_AUDIO=1' >> $env:GITHUB_ENV
+          exit 0
       - if: runner.os != 'Linux'
         run: cargo nextest run --workspace --locked
       - run: cargo test --workspace --doc --locked

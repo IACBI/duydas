@@ -4,6 +4,9 @@
 //! `SAFETY:` comment, does one unsafe operation, and is wrapped in a safe function.
 
 pub mod access;
+pub mod audio;
+#[cfg(windows)]
+mod com;
 #[cfg(target_os = "linux")]
 mod dbus;
 pub mod fonts;
