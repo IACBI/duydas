@@ -1,5 +1,6 @@
-//! A small D-Bus client, for what the app asks of the Linux desktop (ADR 0040): connecting to
-//! the session bus, calling methods, and receiving replies and signals.
+//! A small D-Bus client, for what the app asks of the Linux desktop (ADR 0040) and what screen
+//! readers ask of it (ADR 0042): connecting to a bus, calling methods, answering calls, sending
+//! signals, and receiving messages.
 //!
 //! Everything read is checked: a message that breaks the protocol ends the connection.
 
@@ -12,6 +13,9 @@ use std::path::Path;
 
 /// The largest message taken, far above what the app asks for.
 const MAX_MESSAGE: usize = 1 << 20;
+/// The largest message the protocol allows, which a larger one than `MAX_MESSAGE` is passed
+/// over within.
+const MAX_PROTOCOL: usize = 1 << 27;
 /// The longest line taken while authenticating.
 const MAX_LINE: usize = 4096;
 /// How many variants may hold each other.
@@ -19,7 +23,6 @@ const MAX_NESTING: usize = 8;
 
 pub(crate) const METHOD_CALL: u8 = 1;
 pub(crate) const METHOD_RETURN: u8 = 2;
-#[cfg(test)]
 pub(crate) const ERROR: u8 = 3;
 pub(crate) const SIGNAL: u8 = 4;
 
@@ -32,7 +35,6 @@ const FIELD_MEMBER: u8 = 3;
 const FIELD_ERROR_NAME: u8 = 4;
 const FIELD_REPLY_SERIAL: u8 = 5;
 const FIELD_DESTINATION: u8 = 6;
-#[cfg(test)]
 const FIELD_SENDER: u8 = 7;
 const FIELD_SIGNATURE: u8 = 8;
 
@@ -143,6 +145,68 @@ impl Connection {
         Ok(connection)
     }
 
+    /// Authenticates, joins the bus, and waits for the name the bus gives this connection.
+    pub(crate) fn join(stream: UnixStream) -> io::Result<(Self, String)> {
+        let mut connection = Self::open(stream)?;
+        loop {
+            let message = connection.receive()?;
+            // `Hello` is the first call on a connection.
+            if message.reply_to == Some(1) {
+                // An error's text is no name.
+                if message.kind != METHOD_RETURN {
+                    return Err(invalid());
+                }
+                let name = message.body("s").and_then(|mut body| body.str());
+                return Ok((connection, name.ok_or_else(invalid)?.to_owned()));
+            }
+        }
+    }
+
+    /// Another end to read from, for a thread of its own; this one goes on writing.
+    pub(crate) fn incoming(&self) -> io::Result<Incoming> {
+        Ok(Incoming {
+            stream: self.stream.try_clone()?,
+        })
+    }
+
+    /// Answers a call with values, or with the name of an error.
+    pub(crate) fn answer(&mut self, call: &Message, result: Result<&Body, &str>) -> io::Result<()> {
+        let mut fields = vec![(FIELD_REPLY_SERIAL, Field::U32(call.serial))];
+        if let Some(sender) = call.sender.as_deref() {
+            fields.push((FIELD_DESTINATION, Field::Str(sender)));
+        }
+        match result {
+            Ok(body) => self.send(METHOD_RETURN, 0, &fields, body)?,
+            Err(name) => {
+                fields.push((FIELD_ERROR_NAME, Field::Str(name)));
+                self.send(ERROR, 0, &fields, &Body::default())?
+            }
+        };
+        Ok(())
+    }
+
+    /// Sends a signal from an object of this program.
+    pub(crate) fn emit(
+        &mut self,
+        path: &str,
+        interface: &str,
+        member: &str,
+        body: &Body,
+    ) -> io::Result<()> {
+        let fields = [
+            (FIELD_PATH, Field::Path(path)),
+            (FIELD_INTERFACE, Field::Str(interface)),
+            (FIELD_MEMBER, Field::Str(member)),
+        ];
+        self.send(SIGNAL, 0, &fields, body)?;
+        Ok(())
+    }
+
+    /// The serial the next message will have.
+    pub(crate) fn next_serial(&self) -> u32 {
+        self.serial.checked_add(1).unwrap_or(1)
+    }
+
     /// Calls a method and returns the call's serial, which its reply carries.
     pub(crate) fn call(
         &mut self,
@@ -181,12 +245,36 @@ impl Connection {
 
     /// The next message, waiting for it.
     pub(crate) fn receive(&mut self) -> io::Result<Message> {
+        read_message(&mut self.stream)
+    }
+}
+
+/// The reading end of a connection that another thread writes to.
+#[derive(Debug)]
+pub(crate) struct Incoming {
+    stream: UnixStream,
+}
+
+impl Incoming {
+    /// The next message, waiting for it.
+    pub(crate) fn receive(&mut self) -> io::Result<Message> {
+        read_message(&mut self.stream)
+    }
+}
+
+fn read_message(stream: &mut UnixStream) -> io::Result<Message> {
+    loop {
         let mut bytes = vec![0; 16];
-        self.stream.read_exact(&mut bytes)?;
-        let start = Start::parse(&bytes).ok_or_else(invalid)?;
-        bytes.resize(start.total, 0);
-        self.stream.read_exact(&mut bytes[16..])?;
-        Message::parse(&start, &bytes).ok_or_else(invalid)
+        stream.read_exact(&mut bytes)?;
+        if let Some(start) = Start::parse(&bytes) {
+            bytes.resize(start.total, 0);
+            stream.read_exact(&mut bytes[16..])?;
+            return Message::parse(&start, &bytes).ok_or_else(invalid);
+        }
+        // Too large to read, but not to send: passed over whole, so the next one is read.
+        let start = Start::within(&bytes, MAX_PROTOCOL).ok_or_else(invalid)?;
+        let rest = u64::try_from(start.total - 16).map_err(|_| invalid())?;
+        io::copy(&mut Read::by_ref(stream).take(rest), &mut io::sink())?;
     }
 }
 
@@ -211,7 +299,6 @@ enum Field<'a> {
     Path(&'a str),
     Str(&'a str),
     Signature(&'a str),
-    #[cfg(test)]
     U32(u32),
 }
 
@@ -232,17 +319,29 @@ pub(crate) struct Body {
 }
 
 impl Body {
-    pub(crate) fn str(mut self, text: &str) -> Self {
-        self.signature.push('s');
-        put_str(&mut self.data, text);
+    /// Values of these types, which `write` writes in order.
+    pub(crate) fn with(signature: &str, write: impl FnOnce(&mut Writer)) -> Self {
+        Self::default().and(signature, write)
+    }
+
+    /// More values, of these types.
+    #[must_use]
+    pub(crate) fn and(mut self, signature: &str, write: impl FnOnce(&mut Writer)) -> Self {
+        self.signature.push_str(signature);
+        let mut writer = Writer {
+            data: std::mem::take(&mut self.data),
+        };
+        write(&mut writer);
+        self.data = writer.data;
         self
     }
 
-    #[cfg(test)]
-    pub(crate) fn u32(mut self, value: u32) -> Self {
-        self.signature.push('u');
-        put_u32(&mut self.data, value);
-        self
+    pub(crate) fn str(self, text: &str) -> Self {
+        self.and("s", |w| w.str(text))
+    }
+
+    pub(crate) fn u32(self, value: u32) -> Self {
+        self.and("u", |w| w.u32(value))
     }
 
     /// A number inside as many variants as `depth`.
@@ -255,6 +354,108 @@ impl Body {
         put_u32(&mut self.data, value);
         self
     }
+}
+
+/// Writes values in order, each aligned from the start of the body. What is written must be
+/// what the body's signature says.
+#[derive(Debug)]
+pub(crate) struct Writer {
+    data: Vec<u8>,
+}
+
+impl Writer {
+    pub(crate) fn bool(&mut self, value: bool) {
+        put_u32(&mut self.data, u32::from(value));
+    }
+
+    pub(crate) fn i16(&mut self, value: i16) {
+        pad(&mut self.data, 2);
+        self.data.extend(value.to_le_bytes());
+    }
+
+    pub(crate) fn i32(&mut self, value: i32) {
+        put_u32(&mut self.data, value.cast_unsigned());
+    }
+
+    pub(crate) fn u32(&mut self, value: u32) {
+        put_u32(&mut self.data, value);
+    }
+
+    pub(crate) fn f64(&mut self, value: f64) {
+        pad(&mut self.data, 8);
+        self.data.extend(value.to_le_bytes());
+    }
+
+    /// A string; a NUL, which D-Bus strings cannot hold, becomes U+FFFD.
+    pub(crate) fn str(&mut self, text: &str) {
+        if text.contains('\0') {
+            put_str(&mut self.data, &text.replace('\0', "\u{FFFD}"));
+        } else {
+            put_str(&mut self.data, text);
+        }
+    }
+
+    /// An object path, written as a string is.
+    pub(crate) fn path(&mut self, path: &str) {
+        put_str(&mut self.data, path);
+    }
+
+    /// An array of values of type `element`, which `write` writes.
+    pub(crate) fn array(&mut self, element: &str, write: impl FnOnce(&mut Self)) {
+        pad(&mut self.data, 4);
+        let length = self.data.len();
+        self.data.extend([0; 4]);
+        // Even an empty array pads to where its first element would be.
+        pad(&mut self.data, alignment(element));
+        let start = self.data.len();
+        write(self);
+        // Too long to send is refused as a whole, by `encode`.
+        let size = u32::try_from(self.data.len() - start).unwrap_or(u32::MAX);
+        self.data[length..length + 4].copy_from_slice(&size.to_le_bytes());
+    }
+
+    /// A struct, or an entry of a dictionary.
+    pub(crate) fn structure(&mut self, write: impl FnOnce(&mut Self)) {
+        pad(&mut self.data, 8);
+        write(self);
+    }
+
+    /// A value of any one type, which `write` writes.
+    pub(crate) fn variant(&mut self, signature: &str, write: impl FnOnce(&mut Self)) {
+        put_signature(&mut self.data, signature);
+        write(self);
+    }
+}
+
+/// How values of a type align: by its first character, which says what kind it is.
+fn alignment(signature: &str) -> usize {
+    match signature.as_bytes().first() {
+        Some(b'n' | b'q') => 2,
+        Some(b'b' | b'i' | b'u' | b'h' | b's' | b'o' | b'a') => 4,
+        Some(b'x' | b't' | b'd' | b'(' | b'{') => 8,
+        _ => 1,
+    }
+}
+
+/// The first complete type of a signature, and the rest.
+fn split_type(signature: &str) -> Option<(&str, &str)> {
+    let bytes = signature.as_bytes();
+    let mut depth = 0_usize;
+    for (at, byte) in bytes.iter().enumerate() {
+        match byte {
+            b'a' => continue,
+            b'(' | b'{' => depth += 1,
+            b')' | b'}' => depth = depth.checked_sub(1)?,
+            b'y' | b'b' | b'n' | b'q' | b'i' | b'u' | b'x' | b't' | b'd' | b'h' | b's' | b'o'
+            | b'g' | b'v' => {}
+            // Nothing else is a type, and splitting at it could cut a character in two.
+            _ => return None,
+        }
+        if depth == 0 {
+            return Some(signature.split_at(at + 1));
+        }
+    }
+    None
 }
 
 fn pad(data: &mut Vec<u8>, to: usize) {
@@ -315,7 +516,6 @@ fn encode(
                 put_signature(&mut data, "g");
                 put_signature(&mut data, text);
             }
-            #[cfg(test)]
             Field::U32(value) => {
                 put_signature(&mut data, "u");
                 put_u32(&mut data, value);
@@ -344,6 +544,11 @@ struct Start {
 
 impl Start {
     fn parse(bytes: &[u8]) -> Option<Self> {
+        Self::within(bytes, MAX_MESSAGE)
+    }
+
+    /// The start of a message whose parts are each at most `limit` long.
+    fn within(bytes: &[u8], limit: usize) -> Option<Self> {
         let big_endian = match bytes.first()? {
             b'l' => false,
             b'B' => true,
@@ -362,7 +567,7 @@ impl Start {
         let body_length = usize::try_from(reader.u32()?).ok()?;
         let _serial = reader.u32()?;
         let fields_length = usize::try_from(reader.u32()?).ok()?;
-        if body_length > MAX_MESSAGE || fields_length > MAX_MESSAGE {
+        if body_length > limit || fields_length > limit {
             return None;
         }
         let fields = 16 + fields_length;
@@ -383,13 +588,14 @@ pub(crate) struct Message {
     pub(crate) kind: u8,
     /// The serial of the call this answers.
     pub(crate) reply_to: Option<u32>,
+    pub(crate) path: Option<String>,
     pub(crate) interface: Option<String>,
     pub(crate) member: Option<String>,
     pub(crate) error: Option<String>,
-    #[cfg(test)]
     pub(crate) sender: Option<String>,
-    #[cfg(test)]
     pub(crate) serial: u32,
+    /// Whether the sender of a call waits for its answer.
+    pub(crate) wants_reply: bool,
     signature: String,
     body: Vec<u8>,
     big_endian: bool,
@@ -408,24 +614,21 @@ impl Message {
             at: 16,
             big_endian: start.big_endian,
         };
-        #[cfg(test)]
-        {
-            let mut reader = Reader { at: 8, ..reader };
-            message.serial = reader.u32()?;
-        }
+        message.serial = Reader { at: 8, ..reader }.u32()?;
+        message.wants_reply = bytes.get(2)? & NO_REPLY_EXPECTED == 0;
         while reader.at < start.fields {
             reader.align(8)?;
             let code = reader.u8()?;
             match (code, reader.signature()?) {
+                (FIELD_PATH, "o") => message.path = Some(reader.str()?.to_owned()),
                 (FIELD_INTERFACE, "s") => message.interface = Some(reader.str()?.to_owned()),
                 (FIELD_MEMBER, "s") => message.member = Some(reader.str()?.to_owned()),
                 (FIELD_ERROR_NAME, "s") => message.error = Some(reader.str()?.to_owned()),
-                #[cfg(test)]
                 (FIELD_SENDER, "s") => message.sender = Some(reader.str()?.to_owned()),
                 (FIELD_REPLY_SERIAL, "u") => message.reply_to = Some(reader.u32()?),
                 (FIELD_SIGNATURE, "g") => reader.signature()?.clone_into(&mut message.signature),
                 // Fields of no interest, and those of protocols to come.
-                (_, kind) => reader.skip(kind)?,
+                (_, kind) => reader.skip(kind, 0)?,
             }
         }
         Some(message)
@@ -483,6 +686,47 @@ impl<'a> Reader<'a> {
         })
     }
 
+    pub(crate) fn i32(&mut self) -> Option<i32> {
+        self.u32().map(u32::cast_signed)
+    }
+
+    /// A boolean, which is 0 or 1 and nothing else.
+    pub(crate) fn bool(&mut self) -> Option<bool> {
+        match self.u32()? {
+            0 => Some(false),
+            1 => Some(true),
+            _ => None,
+        }
+    }
+
+    /// Where an array of values of type `element` ends: read them while before it.
+    pub(crate) fn array(&mut self, element: &str) -> Option<usize> {
+        let length = usize::try_from(self.u32()?).ok()?;
+        self.align(alignment(element))?;
+        let end = self.at.checked_add(length)?;
+        (end <= self.data.len()).then_some(end)
+    }
+
+    /// Where the reader is, to compare with where an array ends.
+    pub(crate) fn at(&self) -> usize {
+        self.at
+    }
+
+    /// The start of a struct, or of an entry of a dictionary.
+    pub(crate) fn structure(&mut self) -> Option<()> {
+        self.align(8)
+    }
+
+    /// The type of the value in a variant, which comes next.
+    pub(crate) fn variant(&mut self) -> Option<&'a str> {
+        self.signature()
+    }
+
+    /// Passes a value of any one complete type.
+    pub(crate) fn pass(&mut self, signature: &str) -> Option<()> {
+        self.skip(signature, 0)
+    }
+
     pub(crate) fn str(&mut self) -> Option<&'a str> {
         let length = usize::try_from(self.u32()?).ok()?;
         self.text(length)
@@ -514,21 +758,45 @@ impl<'a> Reader<'a> {
         None
     }
 
-    /// Passes a value of a basic type, as every header field has.
-    fn skip(&mut self, kind: &str) -> Option<()> {
-        let size = match kind {
-            "s" | "o" => {
+    /// Passes a value of one complete type, inside at most so many variants.
+    fn skip(&mut self, kind: &str, variants: usize) -> Option<()> {
+        let size = match kind.as_bytes() {
+            b"s" | b"o" => {
                 self.str()?;
                 return Some(());
             }
-            "g" => {
+            b"g" => {
                 self.signature()?;
                 return Some(());
             }
-            "y" => 1,
-            "n" | "q" => 2,
-            "b" | "i" | "u" | "h" => 4,
-            "x" | "t" | "d" => 8,
+            b"v" => {
+                if variants == MAX_NESTING {
+                    return None;
+                }
+                let inner = self.signature()?;
+                return self.skip(inner, variants + 1);
+            }
+            [b'a', element @ ..] => {
+                let element = str::from_utf8(element).ok()?;
+                split_type(element).filter(|(_, rest)| rest.is_empty())?;
+                let end = self.array(element)?;
+                self.at = end;
+                return Some(());
+            }
+            [b'(', .., b')'] | [b'{', .., b'}'] => {
+                self.structure()?;
+                let mut fields = &kind[1..kind.len() - 1];
+                while !fields.is_empty() {
+                    let (field, rest) = split_type(fields)?;
+                    self.skip(field, variants)?;
+                    fields = rest;
+                }
+                return Some(());
+            }
+            b"y" => 1,
+            b"n" | b"q" => 2,
+            b"b" | b"i" | b"u" | b"h" => 4,
+            b"x" | b"t" | b"d" => 8,
             _ => return None,
         };
         self.align(size)?;

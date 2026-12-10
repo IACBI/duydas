@@ -107,8 +107,9 @@ All notable changes to this project are documented here. The format follows [Kee
   - read the history message by message: with `virtual_list`'s new `.browsable(true)`, Tab reaches it and the arrow keys move from row to row;
   - open the language picker and choose another language.
 
-  Startup and memory are unchanged; once something has asked, a frame costs up to 0.3 ms more. CI drives the real app this way on Windows. Linux gets the tree but no bridge yet, and nobody has listened with a real screen reader so far.
+  Startup and memory are unchanged; once something has asked, a frame costs up to 0.3 ms more. CI drives the real app this way on Windows. Nobody has listened with a real screen reader so far.
 - Screen readers on macOS (ADR 0042). The window answers VoiceOver from the same tree: each node is an `NSAccessibilityElement` of a class of ours, kept while the node is there. Text is read by character and line in UTF-16 units, actions arrive as events, and changes are posted as notifications. CI drives the bridge on a real window; nobody has listened with VoiceOver yet.
+- Screen readers on Linux (ADR 0042), under X11 and Wayland. A bridge of our own speaks AT-SPI over the in-house D-Bus client, which now handles containers, answers calls and sends signals. It joins the accessibility bus once the desktop turns accessibility on, answers Orca from the same tree in characters, queues actions as events, and tells changes as signals that libatspi's cache can follow. CI drives the real app with libatspi from Python on at-spi2-core, under Xvfb and sway; nobody has listened with Orca yet.
 
 ### Changed
 

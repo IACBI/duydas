@@ -369,10 +369,10 @@ fn contains(rect: Rect, x: i32, y: i32) -> bool {
 /// Something that differs between two trees.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(
-    not(any(windows, target_os = "macos")),
+    not(any(windows, target_os = "macos", target_os = "linux")),
     allow(
         dead_code,
-        reason = "only Windows and macOS have a bridge to a screen reader yet"
+        reason = "every bridge to a screen reader tells what changed"
     )
 )]
 pub(crate) enum Change {
@@ -399,10 +399,10 @@ pub(crate) enum Change {
 /// What changed from one tree to the next, in the order to tell: first what is there, then what
 /// it is like, then where focus is.
 #[cfg_attr(
-    not(any(windows, target_os = "macos")),
+    not(any(windows, target_os = "macos", target_os = "linux")),
     allow(
         dead_code,
-        reason = "only Windows and macOS have a bridge to a screen reader yet"
+        reason = "every bridge to a screen reader tells what changed"
     )
 )]
 pub(crate) fn changes(old: &Tree, new: &Tree) -> Vec<Change> {
@@ -463,7 +463,7 @@ pub(crate) fn changes(old: &Tree, new: &Tree) -> Vec<Change> {
     not(any(windows, target_os = "macos")),
     allow(
         dead_code,
-        reason = "only Windows and macOS have a bridge to a screen reader yet"
+        reason = "only the UI Automation and macOS bridges ask for the text in view"
     )
 )]
 pub(crate) fn visible(layout: &dyn TextLayout, bounds: Rect) -> Range<usize> {
@@ -578,10 +578,10 @@ pub(crate) fn line_range(layout: &dyn TextLayout, line: usize) -> Option<Range<u
 
 /// The character a byte offset is in, as a range.
 #[cfg_attr(
-    not(target_os = "macos"),
+    not(any(target_os = "macos", target_os = "linux")),
     allow(
         dead_code,
-        reason = "only the macOS bridge counts in UTF-16 units and lines"
+        reason = "only the macOS and AT-SPI bridges ask for the character at an offset"
     )
 )]
 pub(crate) fn character(layout: &dyn TextLayout, at: usize) -> Range<usize> {
@@ -595,10 +595,10 @@ pub(crate) fn character(layout: &dyn TextLayout, at: usize) -> Range<usize> {
 
 /// The unit at the start of `range`: what a range becomes when asked to enclose one.
 #[cfg_attr(
-    not(windows),
+    not(any(windows, target_os = "linux")),
     allow(
         dead_code,
-        reason = "only the UI Automation bridge moves text ranges by unit"
+        reason = "only the UI Automation and AT-SPI bridges take text by unit"
     )
 )]
 pub(crate) fn enclosing(

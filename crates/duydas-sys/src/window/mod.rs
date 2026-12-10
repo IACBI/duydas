@@ -44,6 +44,9 @@ mod imp;
 mod imp;
 
 #[cfg(target_os = "linux")]
+mod atspi;
+
+#[cfg(target_os = "linux")]
 mod portal;
 
 #[cfg(target_os = "linux")]

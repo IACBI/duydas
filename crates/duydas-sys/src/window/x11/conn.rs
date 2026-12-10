@@ -340,6 +340,25 @@ impl Conn {
         unsafe { (self.x.XResizeWindow)(self.dpy, window, size.0.max(1), size.1.max(1)) };
     }
 
+    /// Where a window's top-left corner is on the screen; None when it is on another screen.
+    pub(super) fn origin(&self, window: Window) -> Option<(i32, i32)> {
+        let (mut x, mut y, mut child) = (0, 0, ffi::NONE);
+        // SAFETY: dpy is open and window one of its windows; the out-pointers are live locals.
+        let same_screen = unsafe {
+            (self.x.XTranslateCoordinates)(
+                self.dpy,
+                window,
+                self.root,
+                0,
+                0,
+                &raw mut x,
+                &raw mut y,
+                &raw mut child,
+            )
+        };
+        (same_screen != 0).then_some((x, y))
+    }
+
     pub(super) fn select_input(&self, window: Window, mask: c_long) {
         // SAFETY: dpy is open; selecting events on any window is a plain request.
         unsafe { (self.x.XSelectInput)(self.dpy, window, mask) };

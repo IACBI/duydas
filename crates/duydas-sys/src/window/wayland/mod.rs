@@ -36,9 +36,10 @@ use self::input::{Keyboard, Pointer};
 use self::present::{Buffers, Written};
 use self::protocol::*;
 use self::wire::{Arg, Connection, DISPLAY};
+use super::atspi::Bridge;
 use super::damage::union;
 use super::portal::Watcher;
-use super::{Cursor, Error, Event, Frame, Handler, Rect, WindowOptions};
+use super::{Cursor, Error, Event, Frame, Handler, ImeEvent, Rect, WindowOptions};
 
 /// Wayland events translated before wakes and frames are looked at again.
 const MAX_BATCH: u32 = 64;
@@ -272,6 +273,8 @@ struct Inner {
     wake_read: UnixStream,
     /// The desktop's preference for light or dark.
     portal: Watcher,
+    /// What screen readers see of the window: in window coordinates, which is all Wayland tells.
+    access: Bridge,
 }
 
 impl Inner {
@@ -295,7 +298,12 @@ impl Inner {
         let proxy = Proxy {
             target: Arc::clone(&wake),
         };
-        let portal = Watcher::start(move || proxy.nudge());
+        let portal = Watcher::start({
+            let proxy = proxy.clone();
+            move || proxy.nudge()
+        });
+        let access = Bridge::start(move || proxy.nudge());
+        access.set_title(&options.title);
         let side = |v: u32| v.clamp(1, MAX_SIDE);
         let size = (side(options.size.0), side(options.size.1));
         let inner = Self {
@@ -354,6 +362,7 @@ impl Inner {
             wake,
             wake_read,
             portal,
+            access,
         };
         // Globals, then what binding them made the compositor send (seat capabilities,
         // output scales).
@@ -434,6 +443,13 @@ impl Inner {
     }
 
     fn push(&self, event: Event) {
+        // What the bridge must know as soon as the handler does.
+        match event {
+            Event::Ime(ImeEvent::Start) => self.access.set_composing(true),
+            Event::Ime(ImeEvent::End) => self.access.set_composing(false),
+            Event::Focused(focused) => self.access.set_focused(focused),
+            _ => {}
+        }
         self.queue.borrow_mut().push_back(event);
     }
 
@@ -559,6 +575,11 @@ impl Inner {
             }
             let event = self.queue.borrow_mut().pop_front()?;
             let redraw = matches!(event, Event::RedrawRequested { .. });
+            // A tree the handler gives from now on shows what it made of the action, and edits
+            // asked after it build on that.
+            if matches!(event, Event::Access(crate::access::Event::Action(..))) {
+                self.access.handled();
+            }
             let result = panic::catch_unwind(AssertUnwindSafe(|| handler.event(cx, event)));
             if let Err(payload) = result {
                 return Some(payload);
@@ -755,6 +776,9 @@ impl Inner {
         }
         if let Some(scheme) = self.portal.take() {
             self.push(Event::ColorSchemeChanged(scheme));
+        }
+        for event in self.access.take() {
+            self.push(Event::Access(event));
         }
     }
 
@@ -1277,6 +1301,7 @@ impl Inner {
     }
 
     fn set_title(&self, title: &str) {
+        self.access.set_title(title);
         let title = truncate(title);
         if let Some(role) = self.role.get() {
             self.request(
@@ -1358,10 +1383,13 @@ impl Context {
         }
     }
 
-    // The bridge to this system's screen readers is still to come (ADR 0042).
-    pub(crate) fn set_access_tree(&mut self, _tree: crate::access::Tree) {}
+    pub(crate) fn set_access_tree(&mut self, tree: crate::access::Tree) {
+        self.inner.access.set_tree(tree);
+    }
 
-    pub(crate) fn announce(&mut self, _text: &str) {}
+    pub(crate) fn announce(&mut self, text: &str) {
+        self.inner.access.announce(text);
+    }
 
     pub(crate) fn set_cursor(&mut self, cursor: Cursor) {
         if self.inner.cursor.replace(cursor) != cursor {

@@ -177,7 +177,7 @@ pub(crate) fn node_id(id: Id) -> NodeId {
     NodeId(id.raw())
 }
 
-fn to_window(r: IRect) -> window::Rect {
+pub(crate) fn to_window(r: IRect) -> window::Rect {
     window::Rect {
         x: r.x0,
         y: r.y0,

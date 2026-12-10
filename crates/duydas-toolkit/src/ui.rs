@@ -8,7 +8,7 @@ use duydas_sys::access::{self, Action, NodeId, Tree};
 use duydas_sys::window::{self, Cursor, ImeEvent, Key, Modifiers};
 use duydas_text::shaping::Language;
 
-use crate::access::{AccessCx, node_id};
+use crate::access::{AccessCx, node_id, to_window};
 use crate::app::{App, AppCx, Sender};
 use crate::event::Event;
 use crate::fonts::Fonts;
@@ -1215,6 +1215,10 @@ impl<M> Core<M> {
         laid: &Laid<'_, M>,
     ) -> (Tree, HashMap<NodeId, Id>) {
         let mut tree = Tree::new();
+        // The frame covers the client area, where clients look for what is in it.
+        if let Some(frame) = tree.get_mut(NodeId::WINDOW) {
+            frame.bounds = to_window(self.window());
+        }
         let mut aliases = HashMap::new();
         let mut cx = AccessCx {
             tree: &mut tree,

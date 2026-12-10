@@ -133,7 +133,10 @@ fn nothing_is_described_until_something_asks() {
     ui.event(window::Event::Access(AccessEvent::Activated));
     assert!(ui.take_access_tree().is_some());
     assert!(ui.take_access_tree().is_none());
-    assert!(tree(&mut ui).get(AccessId(0)).is_some());
+    let tree = tree(&mut ui);
+    let frame = tree.get(AccessId(0)).expect("the frame").bounds;
+    let covers = (frame.x, frame.y, frame.width, frame.height);
+    assert_eq!(covers, (0, 0, 400, 300), "the client area");
 }
 
 #[test]

@@ -45,4 +45,4 @@ Each ADR records one decision: context, decision, consequences. Copy [`template.
 | [0039](0039-system-fonts.md) | System fonts | Accepted |
 | [0040](0040-color-scheme.md) | The system's color scheme | Accepted |
 | [0041](0041-app-on-the-toolkit.md) | The app on the in-house toolkit | Accepted |
-| [0042](0042-accessibility.md) | Accessibility: a tree for screen readers, UI Automation on Windows and NSAccessibility on macOS | Accepted; Linux bridge to come |
+| [0042](0042-accessibility.md) | Accessibility: a tree for screen readers, UI Automation on Windows, NSAccessibility on macOS and AT-SPI on Linux | Accepted |
