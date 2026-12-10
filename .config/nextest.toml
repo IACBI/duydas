@@ -11,6 +11,9 @@ slow-timeout = { period = "30s", terminate-after = 4 }
 x-server = { max-threads = 1 }
 wayland-compositor = { max-threads = 1 }
 macos-session = { max-threads = 1 }
+# The audio tests share the machine's devices: in CI one virtual cable, which refused a stream
+# opened while the other tests' streams came and went.
+audio-devices = { max-threads = 1 }
 
 [[profile.default.overrides]]
 filter = 'test(/::x11_/)'
@@ -23,6 +26,10 @@ test-group = 'wayland-compositor'
 [[profile.default.overrides]]
 filter = 'binary(cocoa)'
 test-group = 'macos-session'
+
+[[profile.default.overrides]]
+filter = 'package(duydas-sys) & test(/^audio::/)'
+test-group = 'audio-devices'
 
 # The app's own window runs alone.
 [[profile.default.overrides]]
