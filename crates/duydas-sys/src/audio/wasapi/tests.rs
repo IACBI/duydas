@@ -93,7 +93,35 @@ fn only_mono_and_stereo_are_opened() {
     assert_eq!(play(&config, |_| {}).err(), Some(Error::Unsupported));
 }
 
-/// What a stream on the default output heard through loopback: interleaved stereo.
+/// Where what is played can be heard again: through VB-CABLE where it is installed, as in CI,
+/// whose runners hear only silence through loopback; otherwise through loopback of the default
+/// device.
+struct Route {
+    play_on: Option<String>,
+    hear_from: Option<String>,
+}
+
+fn route() -> Route {
+    let cable = |direction| {
+        devices(direction)
+            .ok()?
+            .into_iter()
+            .find(|device| device.name.contains("VB-Audio Virtual Cable"))
+            .map(|device| device.id)
+    };
+    match (cable(Direction::Output), cable(Direction::Input)) {
+        (Some(into), Some(out_of)) => Route {
+            play_on: Some(into),
+            hear_from: Some(out_of),
+        },
+        _ => Route {
+            play_on: None,
+            hear_from: None,
+        },
+    }
+}
+
+/// What was heard, as interleaved stereo.
 struct Heard(Arc<Mutex<Vec<f32>>>);
 
 impl Heard {
@@ -102,32 +130,36 @@ impl Heard {
     }
 }
 
-fn listen() -> (Heard, super::Stream) {
+fn listen(route: &Route) -> (Heard, super::Stream) {
     let heard = Arc::new(Mutex::new(Vec::new()));
-    let listener = loopback(
-        &Config {
-            device: None,
-            channels: 2,
-        },
-        Box::new({
-            let heard = Arc::clone(&heard);
-            move |samples: &[f32]| heard.lock().expect("heard").extend_from_slice(samples)
-        }),
+    let config = Config {
+        device: route.hear_from.clone(),
+        channels: 2,
+    };
+    let on_input: super::OnInput = Box::new({
+        let heard = Arc::clone(&heard);
+        move |samples: &[f32]| heard.lock().expect("heard").extend_from_slice(samples)
+    });
+    let listener = match route.hear_from {
+        Some(_) => super::capture(&config, on_input),
+        None => loopback(&config, on_input),
+    };
+    (
+        Heard(heard),
+        listener.expect("a way to hear what is played"),
     )
-    .expect("loopback of the device played to");
-    (Heard(heard), listener)
 }
 
-/// Tones played quietly on the default device for calls come back through loopback, each in its
-/// channel and at its pitch, at the rate asked for: the samples went through the engine in the
-/// format asked for.
+/// Tones played quietly come back (see `Route`), each in its channel and at its pitch, at the
+/// rate asked for: the samples went through the engine in the format asked for.
 #[test]
 fn tones_played_are_heard_back() {
     const LEFT: f32 = 997.0;
     const RIGHT: f32 = 1499.0;
+    let route = route();
     for channels in [1u16, 2] {
         let config = Config {
-            device: None,
+            device: route.play_on.clone(),
             channels,
         };
         // Mono goes to both sides; stereo has a tone of its own on each.
@@ -151,7 +183,7 @@ fn tones_played_are_heard_back() {
         let Some(player) = or_skip("output device", player) else {
             return;
         };
-        let (heard, listener) = listen();
+        let (heard, listener) = listen(&route);
         // A format the engine misread on both sides would still sound right through loopback;
         // the wall clock would not agree.
         std::thread::sleep(Duration::from_millis(200));
@@ -191,71 +223,6 @@ fn tones_played_are_heard_back() {
             "{stats:?}"
         );
         eprintln!("{channels} channels: {rate:.0} frames a second, {stats:?}");
-    }
-}
-
-/// Where VB-CABLE is installed, as in CI, a tone played into the cable comes out of it: a
-/// stream on a named output and one on a named input, end to end through a driver.
-#[test]
-fn a_tone_crosses_a_virtual_cable() {
-    const TONE: f32 = 997.0;
-    let cable = |direction| {
-        devices(direction)
-            .ok()?
-            .into_iter()
-            .find(|device| device.name.contains("VB-Audio Virtual Cable"))
-    };
-    let (Some(into), Some(out_of)) = (cable(Direction::Output), cable(Direction::Input)) else {
-        return eprintln!("skipped: no VB-CABLE on this machine");
-    };
-    let mut phase = 0.0f32;
-    let _player = play(
-        &Config {
-            device: Some(into.id),
-            channels: 1,
-        },
-        move |out| {
-            for sample in out {
-                *sample = 0.05 * phase.sin();
-                phase = (phase + TAU * TONE / RATE as f32) % TAU;
-            }
-        },
-    )
-    .expect("the cable's input");
-    let heard = Arc::new(Mutex::new(Vec::new()));
-    let listener = capture(
-        &Config {
-            device: Some(out_of.id),
-            channels: 1,
-        },
-        {
-            let heard = Arc::clone(&heard);
-            move |samples| heard.lock().expect("heard").extend_from_slice(samples)
-        },
-    )
-    .expect("the cable's output");
-    let deadline = Instant::now() + Duration::from_secs(5);
-    while heard.lock().expect("heard").len() < RATE as usize && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    drop(listener);
-    let heard = heard.lock().expect("heard");
-    assert!(
-        heard.len() >= RATE as usize,
-        "{} samples in 5 s",
-        heard.len()
-    );
-    let tail = &heard[heard.len() - RATE as usize / 5..];
-    let loudest = tail
-        .iter()
-        .fold(0.0f32, |max, sample| max.max(sample.abs()));
-    let at_tone = power(tail, TONE);
-    for other in [440.0, 3000.0] {
-        assert!(
-            at_tone > 100.0 * power(tail, other),
-            "{at_tone} at the tone, {} at {other} Hz, loudest sample {loudest}",
-            power(tail, other)
-        );
     }
 }
 

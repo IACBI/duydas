@@ -49,7 +49,7 @@ The callback runs on the stream's own thread, where being late is heard. It shou
 
 The Windows tests use real devices:
 
-- **A tone played comes back through loopback.** A quiet tone (about −26 dBFS) is played on the default device for calls, in mono and in stereo, and captured through WASAPI loopback from the same device. Goertzel's algorithm must find the tone at least 100 times stronger than at 440 and 3,000 Hz.
+- **Tones played come back.** A quiet tone (about −26 dBFS) is played in mono and in stereo, and heard again in stereo: through WASAPI loopback of the default device for calls, or, where VB-CABLE is installed, from the cable's output after playing into its input. The second is how CI hears it, because loopback on GitHub's Windows runners hears only silence while the cable carries the tone. Goertzel's algorithm must find the tone at least 100 times stronger than at 440 and 3,000 Hz.
 - **The sample rate matches the wall clock.** Samples must come within 5% of 48,000 a second. A format the engine misread on both sides would still sound right through loopback. Forcing a wrong rate into the format, and forcing a mono format under a stereo callback, both make the test fail.
 - **Stereo keeps its sides.** The stereo stream plays a different tone on each side, and the loopback is stereo too. Each side must hold its own tone and not the other's.
 - **The rest:**
