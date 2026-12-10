@@ -4,6 +4,7 @@
 //! loop, and from an observer that runs before the run loop sleeps: AppKit's own loops, such as
 //! the one that resizes the window, run inside the calls of ours.
 
+mod access;
 mod appkit;
 mod keys;
 mod objc;
@@ -219,6 +220,8 @@ struct Inner {
     control_click: Cell<bool>,
     /// The preference the handler was last told.
     color_scheme: Cell<Option<ColorScheme>>,
+    /// What screen readers see.
+    access: access::Bridge,
 }
 
 impl fmt::Debug for Inner {
@@ -299,6 +302,7 @@ impl Inner {
             buttons: Cell::new(0),
             control_click: Cell::new(false),
             color_scheme: Cell::new(None),
+            access: access::Bridge::default(),
         };
         inner.measure();
         Ok(inner)
@@ -566,6 +570,7 @@ impl Inner {
     }
 
     fn teardown(&self) {
+        self.close_access();
         CURRENT.with(|current| current.take());
         self.window.set_delegate(None);
         self.window.close();
@@ -634,10 +639,13 @@ impl Context {
         set_dark_title_bar(&self.inner.window, dark);
     }
 
-    // The bridge to this system's screen readers is still to come (ADR 0042).
-    pub(crate) fn set_access_tree(&mut self, _tree: crate::access::Tree) {}
+    pub(crate) fn set_access_tree(&mut self, tree: crate::access::Tree) {
+        self.inner.set_access_tree(tree);
+    }
 
-    pub(crate) fn announce(&mut self, _text: &str) {}
+    pub(crate) fn announce(&mut self, text: &str) {
+        self.inner.announce(text);
+    }
 
     pub(crate) fn set_cursor(&mut self, cursor: Cursor) {
         self.inner.set_cursor(cursor);

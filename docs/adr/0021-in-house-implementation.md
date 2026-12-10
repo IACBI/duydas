@@ -33,7 +33,7 @@ Hand-written crypto would need an independent audit before anyone could trust it
 | 3 | Renderer: CPU rasterizer with damage tracking and scroll blitting; a GPU path only if measurements require it | wgpu, tiny-skia | **Done** (ADR 0024); no GPU path needed |
 | 4 | Text: OpenType parsing, glyph rasterization, font fallback, UAX #14 line breaking (Japanese line-breaking rules included) | cosmic-text | **Done**: segmentation (ADR 0025), font parsing and rasterization (ADR 0026), shaping and font fallback (ADR 0027), bidirectional text and right-to-left shaping (ADR 0028), paragraph layout (ADR 0029) and the glyph cache (ADR 0030). Variable fonts followed (ADR 0038). Arabic shaping and color glyphs not yet |
 | 5 | Widgets, layout and the Elm-style update loop; port of the virtual list (ADR 0018) | iced | **Done**: the core, layout, events, update loop and basic widgets (ADR 0031), text editing (ADR 0032), pop-ups with the pick list (ADR 0033), the virtual list (ADR 0034), system fonts (ADR 0039), the system's color scheme (ADR 0040), and the switch (ADR 0041) |
-| 6 | Accessibility: UI Automation, NSAccessibility, AT-SPI | (missing in Iced) | **Windows done** (ADR 0042); NSAccessibility and AT-SPI to come |
+| 6 | Accessibility: UI Automation, NSAccessibility, AT-SPI | (missing in Iced) | **Windows and macOS done** (ADR 0042); AT-SPI to come |
 | 7 | Audio I/O (WASAPI, CoreAudio, ALSA/PipeWire), echo cancellation, noise suppression, jitter buffer, RTP/RTCP, ICE/STUN | cpal and the str0m media stack (ADR 0006) | |
 | 8 | Event loop (IOCP, kqueue, epoll), HTTP/1.1, WebSocket, server storage | tokio, axum, sqlx (ADR 0005) | |
 

@@ -129,6 +129,46 @@ pub trait TextLayout: fmt::Debug + Send + Sync {
     fn rects(&self, range: Range<usize>) -> Vec<Rect>;
     /// The offset nearest to a point.
     fn offset_at(&self, x: i32, y: i32) -> usize;
+
+    /// Where a caret at `at` shows, as a bar a pixel wide; none out of view. By default, the
+    /// leading edge of the character after it, or the trailing edge of the one before it at
+    /// the end of the text or a line break, both as if the text ran left to right.
+    fn caret(&self, at: usize) -> Option<Rect> {
+        let after = self.next(TextUnit::Character, at);
+        if let Some(&rect) = self.rects(at..after).first() {
+            return Some(Rect { width: 1, ..rect });
+        }
+        // Not the line before: the character after may be on a line out of view.
+        let breaks = |c| matches!(c, '\n' | '\r' | '\u{2029}');
+        if !self
+            .text()
+            .get(at..after)
+            .is_some_and(|next| next.chars().all(breaks))
+        {
+            return None;
+        }
+        let before = self.previous(TextUnit::Character, at);
+        self.rects(before..at).last().map(|&rect| Rect {
+            x: rect.x.saturating_add_unsigned(rect.width),
+            width: 1,
+            ..rect
+        })
+    }
+
+    /// The character under a point, if one is. By default, whichever of the characters on
+    /// either side of [`offset_at`](Self::offset_at) holds the point.
+    fn character_at(&self, x: i32, y: i32) -> Option<Range<usize>> {
+        let at = self.offset_at(x, y);
+        let before = self.previous(TextUnit::Character, at)..at;
+        let after = at..self.next(TextUnit::Character, at);
+        [before, after].into_iter().find(|range| {
+            !range.is_empty()
+                && self
+                    .rects(range.clone())
+                    .into_iter()
+                    .any(|r| contains(r, x, y))
+        })
+    }
 }
 
 /// Editable text and what of it is selected.
@@ -329,8 +369,11 @@ fn contains(rect: Rect, x: i32, y: i32) -> bool {
 /// Something that differs between two trees.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(
-    not(windows),
-    allow(dead_code, reason = "only Windows has a bridge to a screen reader yet")
+    not(any(windows, target_os = "macos")),
+    allow(
+        dead_code,
+        reason = "only Windows and macOS have a bridge to a screen reader yet"
+    )
 )]
 pub(crate) enum Change {
     /// The node has other children, or has them in another order.
@@ -356,8 +399,11 @@ pub(crate) enum Change {
 /// What changed from one tree to the next, in the order to tell: first what is there, then what
 /// it is like, then where focus is.
 #[cfg_attr(
-    not(windows),
-    allow(dead_code, reason = "only Windows has a bridge to a screen reader yet")
+    not(any(windows, target_os = "macos")),
+    allow(
+        dead_code,
+        reason = "only Windows and macOS have a bridge to a screen reader yet"
+    )
 )]
 pub(crate) fn changes(old: &Tree, new: &Tree) -> Vec<Change> {
     let mut children = Vec::new();
@@ -412,12 +458,14 @@ pub(crate) fn changes(old: &Tree, new: &Tree) -> Vec<Change> {
     children
 }
 
-/// The unit at the start of `range`: what a range becomes when asked to enclose one.
-#[cfg_attr(
-    not(windows),
-    allow(dead_code, reason = "only Windows has a bridge to a screen reader yet")
-)]
 /// The lines of a text with something in view, in `bounds`, its node's.
+#[cfg_attr(
+    not(any(windows, target_os = "macos")),
+    allow(
+        dead_code,
+        reason = "only Windows and macOS have a bridge to a screen reader yet"
+    )
+)]
 pub(crate) fn visible(layout: &dyn TextLayout, bounds: Rect) -> Range<usize> {
     let right = bounds
         .x
@@ -452,6 +500,107 @@ pub(crate) fn visible(layout: &dyn TextLayout, bounds: Rect) -> Range<usize> {
     start..end
 }
 
+/// The UTF-16 offset of a byte offset, a character's start if it is inside one.
+#[cfg_attr(
+    not(target_os = "macos"),
+    allow(
+        dead_code,
+        reason = "only the macOS bridge counts in UTF-16 units and lines"
+    )
+)]
+pub(crate) fn units(text: &str, at: usize) -> usize {
+    let mut at = at.min(text.len());
+    while !text.is_char_boundary(at) {
+        at -= 1;
+    }
+    text[..at].encode_utf16().count()
+}
+
+/// The byte offset of a UTF-16 offset, the start of the character it is inside.
+#[cfg_attr(
+    not(target_os = "macos"),
+    allow(
+        dead_code,
+        reason = "only the macOS bridge counts in UTF-16 units and lines"
+    )
+)]
+pub(crate) fn byte(text: &str, units: usize) -> usize {
+    let mut seen = 0;
+    for (offset, c) in text.char_indices() {
+        if seen + c.len_utf16() > units {
+            return offset;
+        }
+        seen += c.len_utf16();
+    }
+    text.len()
+}
+
+/// The line, from 0, that a byte offset is on.
+#[cfg_attr(
+    not(target_os = "macos"),
+    allow(
+        dead_code,
+        reason = "only the macOS bridge counts in UTF-16 units and lines"
+    )
+)]
+pub(crate) fn line_of(layout: &dyn TextLayout, at: usize) -> usize {
+    let (mut line, mut start) = (0, 0);
+    loop {
+        let next = layout.next(TextUnit::Line, start);
+        let starts_there = next < at || (next == at && layout.starts(TextUnit::Line, at));
+        if next <= start || !starts_there {
+            return line;
+        }
+        line += 1;
+        start = next;
+    }
+}
+
+/// A line's bytes, with what ends it; none past the last.
+#[cfg_attr(
+    not(target_os = "macos"),
+    allow(
+        dead_code,
+        reason = "only the macOS bridge counts in UTF-16 units and lines"
+    )
+)]
+pub(crate) fn line_range(layout: &dyn TextLayout, line: usize) -> Option<Range<usize>> {
+    let mut start = 0;
+    for _ in 0..line {
+        let next = layout.next(TextUnit::Line, start);
+        if next <= start || !layout.starts(TextUnit::Line, next) {
+            return None;
+        }
+        start = next;
+    }
+    Some(start..layout.next(TextUnit::Line, start).max(start))
+}
+
+/// The character a byte offset is in, as a range.
+#[cfg_attr(
+    not(target_os = "macos"),
+    allow(
+        dead_code,
+        reason = "only the macOS bridge counts in UTF-16 units and lines"
+    )
+)]
+pub(crate) fn character(layout: &dyn TextLayout, at: usize) -> Range<usize> {
+    let start = if layout.starts(TextUnit::Character, at) {
+        at
+    } else {
+        layout.previous(TextUnit::Character, at)
+    };
+    start..layout.next(TextUnit::Character, start).max(start)
+}
+
+/// The unit at the start of `range`: what a range becomes when asked to enclose one.
+#[cfg_attr(
+    not(windows),
+    allow(
+        dead_code,
+        reason = "only the UI Automation bridge moves text ranges by unit"
+    )
+)]
 pub(crate) fn enclosing(
     text: &dyn TextLayout,
     unit: TextUnit,
@@ -468,7 +617,10 @@ pub(crate) fn enclosing(
 /// Where `at` goes by `count` units, or backward when negative, and by how many it went.
 #[cfg_attr(
     not(windows),
-    allow(dead_code, reason = "only Windows has a bridge to a screen reader yet")
+    allow(
+        dead_code,
+        reason = "only the UI Automation bridge moves text ranges by unit"
+    )
 )]
 pub(crate) fn step(text: &dyn TextLayout, unit: TextUnit, at: usize, count: i32) -> (usize, i32) {
     let (mut at, mut moved) = (at, 0);
@@ -491,7 +643,10 @@ pub(crate) fn step(text: &dyn TextLayout, unit: TextUnit, at: usize, count: i32)
 /// becomes the unit it lands on. A range with nowhere to go, or asked to go nowhere, stays.
 #[cfg_attr(
     not(windows),
-    allow(dead_code, reason = "only Windows has a bridge to a screen reader yet")
+    allow(
+        dead_code,
+        reason = "only the UI Automation bridge moves text ranges by unit"
+    )
 )]
 pub(crate) fn step_range(
     text: &dyn TextLayout,
@@ -627,6 +782,45 @@ pub(crate) mod tests {
             let row = (y.max(0) / 20) as usize;
             (row * 3 + (x.max(0) / 10).min(3) as usize).min(self.0.len())
         }
+    }
+
+    #[test]
+    fn carets_and_characters_under_points_by_default() {
+        let plain = Plain("ab\nc");
+        assert_eq!(plain.caret(0), Some(rect(0, 0, 1, 20)));
+        assert_eq!(
+            plain.caret(2),
+            Some(rect(20, 0, 1, 20)),
+            "before the line break"
+        );
+        assert_eq!(plain.caret(4), Some(rect(10, 20, 1, 20)), "at the end");
+        assert_eq!(Plain("").caret(0), None);
+        // The right half of a is a, not b.
+        assert_eq!(plain.character_at(7, 5), Some(0..1));
+        assert_eq!(plain.character_at(12, 5), Some(1..2));
+        assert_eq!(plain.character_at(50, 5), None);
+    }
+
+    #[test]
+    fn offsets_count_in_utf16_units_and_lines_from_zero() {
+        let text = "a😀b\nüç";
+        let found: Vec<usize> = [0, 1, 2, 5, 6, 11, 99].map(|at| units(text, at)).to_vec();
+        assert_eq!(found, [0, 1, 1, 3, 4, 7, 7], "inside the emoji: its start");
+        let found: Vec<usize> = [0, 1, 2, 3, 4, 99].map(|unit| byte(text, unit)).to_vec();
+        assert_eq!(found, [0, 1, 1, 5, 6, 11], "inside the emoji: its start");
+        let plain = Plain(text);
+        let lines: Vec<usize> = [0, 6, 7, 11].map(|at| line_of(&plain, at)).to_vec();
+        assert_eq!(lines, [0, 0, 1, 1], "a line break is on the line it ends");
+        assert_eq!(line_range(&plain, 0), Some(0..7));
+        assert_eq!(line_range(&plain, 1), Some(7..11));
+        assert_eq!(line_range(&plain, 2), None);
+        assert_eq!(character(&plain, 2), 1..5);
+        assert_eq!(character(&plain, 11), 11..11);
+        // An empty last line is a line of its own.
+        let ended = Plain("ab\n");
+        assert_eq!(line_of(&ended, 3), 1);
+        assert_eq!(line_range(&ended, 1), Some(3..3));
+        assert_eq!(line_range(&ended, 2), None);
     }
 
     #[test]

@@ -107,7 +107,8 @@ All notable changes to this project are documented here. The format follows [Kee
   - read the history message by message: with `virtual_list`'s new `.browsable(true)`, Tab reaches it and the arrow keys move from row to row;
   - open the language picker and choose another language.
 
-  Startup and memory are unchanged; once something has asked, a frame costs up to 0.3 ms more. CI drives the real app this way on Windows. macOS and Linux get the tree but no bridge yet, and nobody has listened with a real screen reader so far.
+  Startup and memory are unchanged; once something has asked, a frame costs up to 0.3 ms more. CI drives the real app this way on Windows. Linux gets the tree but no bridge yet, and nobody has listened with a real screen reader so far.
+- Screen readers on macOS (ADR 0042). The window answers VoiceOver from the same tree: each node is an `NSAccessibilityElement` of a class of ours, kept while the node is there. Text is read by character and line in UTF-16 units, actions arrive as events, and changes are posted as notifications. CI drives the bridge on a real window; nobody has listened with VoiceOver yet.
 
 ### Changed
 

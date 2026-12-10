@@ -1,7 +1,7 @@
-# 0042. Accessibility: a tree for screen readers, and UI Automation on Windows
+# 0042. Accessibility: a tree for screen readers, UI Automation on Windows and NSAccessibility on macOS
 
 - Status: Accepted
-- Date: 2026-12-09
+- Date: 2026-12-09 (macOS: 2026-12-10)
 
 ## Context
 
@@ -42,6 +42,16 @@ Screen readers are a 1.0 gate. ADR 0016 planned to try AccessKit's draft for Ice
 - **`UIAutomationCore.dll` and `oleaut32.dll` load when first asked for, from the system folder only.** Announcements use `UiaRaiseNotificationEvent` where Windows has it (10 version 1709 and later); elsewhere, they are dropped.
 - The window itself keeps the system's name and frame: the provider adds the client area's content to it.
 
+### On macOS: NSAccessibility
+
+- **Each node but the window is an object of a class of ours, `DuydasAccessibilityElement`,** under `NSAccessibilityElement`, registered with the Objective-C runtime as the window's other classes are. It is made when a client first asks for its node, or when the bridge first tells of it (its focus, a menu opening), and kept while the node is there, so a client holding one keeps the same node; the view stands for the window, and names the top nodes as its children, the node at a point and the focused node.
+- **AppKit asks on the main thread, where the tree is,** so every answer reads the tree as it is at that moment and nothing is shared across threads. The first question pushes `Activated` and runs the handler before answering, so even the first answer has the tree; a question that comes while the handler runs gets the tree as it was.
+- **Roles:** a text input is `AXTextArea`, a combo box `AXPopUpButton` whose menu is `AXMenu` with `AXMenuItem`s, a list `AXList`, a heading `AXHeading` with its level as its value, a button `AXButton`, text `AXStaticText`, and a list item `AXGroup` around its row. `isAccessibilitySelectorAllowed:` leaves text methods to text and each action to the nodes that do it.
+- **Text is read in UTF-16 units**, as NSAccessibility counts, and kept in bytes in the tree: a range is converted at the edge, never cutting a character in two. Lines are the lines as wrapped on screen, numbered from zero, and a range for a position is the character under it. A caret has a frame one pixel wide, also in an empty field.
+- **What a client asks is queued as an event, like input,** and the methods return at once. As on Windows, a disabled node refuses, a write or a selection waits for no composition and is refused during one, focus goes only to a node that takes it, a value is written as plain text from a string or an attributed string, and any other value, or a range beyond the text, asks nothing.
+- **Changes are told with `NSAccessibilityPostNotification`:** layout, title, value, selected text, selected children, a menu opening and closing, and focus while the window is the key window. A node that goes, and every node when the window closes, posts `AXUIElementDestroyed` and stands for nothing from then on. Announcements use `AXAnnouncementRequested` at medium priority.
+- **A node has keyboard focus only while the window is the key window.**
+
 ### In the app
 
 The welcome text is the first heading and the settings title the second, the language picker is labeled, and the history (`message-history`, new in all three locales) is a browsable list.
@@ -49,13 +59,17 @@ The welcome text is the first heading and the settings title the second, the lan
 ## Consequences
 
 - Narrator, NVDA and other UI Automation clients can read the app on Windows, move through the composer's text by word and line, write and send, read the history message by message, and change the language.
-- macOS and Linux get the tree, but no bridge yet: their `set_access_tree` and `announce` do nothing until NSAccessibility and AT-SPI bridges follow.
+- VoiceOver can read the app on macOS through the same tree: headings, controls, the composer's text by character and line, the history, and the language menu.
+- Linux gets the tree, but no bridge yet: its `set_access_tree` and `announce` do nothing until an AT-SPI bridge follows.
 - The `unsafe` code grows by the provider's COM objects. Each method checks what it is called with and runs inside `duydas-sys`'s rules (one operation, one `SAFETY` comment).
 - Startup is unchanged: nothing is loaded or built until a client asks. Measured as in `docs/performance.md`, in turns with the commit before this one: 47–61 ms against 55 ms (p50 of 15), 6.7 MB of private memory for both.
 
 ## Not covered
 
-- Listening with real screen readers. The tests drive the app through UI Automation as a screen reader does, but nobody has used it with Narrator, NVDA or JAWS yet, and their speech is not checked.
+- Listening with real screen readers. The tests drive the app through UI Automation and NSAccessibility as a screen reader does, but nobody has used it with Narrator, NVDA, JAWS or VoiceOver yet, and their speech is not checked.
+- On macOS, the tests call the objects' methods directly, as AppKit does; they do not go through the AX API of another process, which needs a permission CI cannot grant, so what AppKit itself filters (`isAccessibilitySelectorAllowed:`, the view's place among the window's elements) is untested.
+- On macOS, no action scrolls a node into view, and a list item does not tell its place among all the rows.
+- A caret where a line wraps is framed at the start of the next line: the tree keeps the caret's offset, not which side of the wrap the editor draws it on.
 - Announcing new messages. Nobody else can send one yet; `AppCx::announce` is there for when they can.
 - Text attributes (fonts, colors).
 - Rows of a virtual list that are not built. A client sees the rows near the view, each with its place among all of them, and the list's keys move through every row; UI Automation's ItemContainer and VirtualizedItem patterns, by which a client could find and build any row itself, are not there yet.
@@ -69,9 +83,12 @@ The welcome text is the first heading and the settings title the second, the lan
 
 - `duydas-sys` unit tests cover the tree, the diff, and text ranges by unit.
 - `duydas-sys` drives the provider on a real window from another thread, as UI Automation does, asking for it with `WM_GETOBJECT` so the tree is given before the answer comes back. It checks reference counts and calls with nowhere to answer, properties and focus, navigation, bounds against the client area the window's thread reports, hit testing, patterns, text ranges (`GetText` limits around an emoji, visible ranges, moves that go nowhere, ranges carried over an edit), refusals, actions reaching the window, and a closed window.
+- `duydas-sys` drives the macOS bridge on a real window in CI, asking from the run loop as a client does: the first answer has the tree; roles, names and values; the same objects across trees; frames in points and hit testing; no focus while the window is not the key window; text in UTF-16 units around an emoji, by line and character, with a caret's frame and the character under a point; actions arriving as events and those refused or meaningless never arriving; a node that goes, and objects kept after the window is gone.
 - `duydas-toolkit`'s headless tests check the tree each widget gives, its focus, the pick list's menu and its options' ids, the virtual list's row-by-row keys and rows that are buttons, and actions from assistive technology, also during a composition.
 - On Windows, CI starts the real app and drives it through the .NET UI Automation client (`tests/screen_reader.ps1`): it finds each control by role and name, focuses the composer, writes Turkish and Japanese text, reads it back by word, selects a word, sends, reads and focuses the message in the history, and picks another language from the menu. It compares elements by identity and text case-sensitively. Where the app cannot take the foreground, it checks that no element claims keyboard focus instead; there the .NET client waits about two seconds after each action for focus that cannot come.
 
 ### Review
 
-Codex (`gpt-6.2-sol`, three rounds) and an independent reviewer went through the change. Their findings, fixed before merging: panics and unchecked out-pointers at the COM boundary, a race in which a failed wake dropped another caller's action, writes reported as done while an input method composed, keyboard focus reported while another window had it or while the window was in the background, focus on a row's own button taken by the list, a caret carried over an edit turned into a selection, actions asked of a closed window, visible ranges empty for right-to-left text or taking in a hidden wrapped line, a composition left marked after the input method was taken away, a list item focused inside a scrolled-away list left out of view, Home and End in a list not telling the app it reached an end, text out of view reported visible, ranges carried back over an edit by a call that read the text first, a bridge left behind by a window being destroyed, text ranges that moved by zero units or shifted after an edit, list rows hiding the button they were, menu options changing identity, missing value events, and tests that could not fail where they claimed to check.
+The macOS bridge was reviewed by Codex (`gpt-6.2-sol`). Its findings, fixed before merging: a range for a position naming the character after a point's nearest edge, a value that is no string emptying the field and a range beyond the text moving the caret, objects not telling clients when the window closed, an empty field's caret framed at the screen's corner, a view kept from an earlier window answering for the current one, a range for a point beside the text or out of view, a caret framed on the line before a hidden one or past the view's edge, and tests that could pass without the first answer having the tree or with refused requests queued.
+
+For the Windows bridge, Codex (`gpt-6.2-sol`, three rounds) and an independent reviewer went through the change. Their findings, fixed before merging: panics and unchecked out-pointers at the COM boundary, a race in which a failed wake dropped another caller's action, writes reported as done while an input method composed, keyboard focus reported while another window had it or while the window was in the background, focus on a row's own button taken by the list, a caret carried over an edit turned into a selection, actions asked of a closed window, visible ranges empty for right-to-left text or taking in a hidden wrapped line, a composition left marked after the input method was taken away, a list item focused inside a scrolled-away list left out of view, Home and End in a list not telling the app it reached an end, text out of view reported visible, ranges carried back over an edit by a call that read the text first, a bridge left behind by a window being destroyed, text ranges that moved by zero units or shifted after an edit, list rows hiding the button they were, menu options changing identity, missing value events, and tests that could not fail where they claimed to check.

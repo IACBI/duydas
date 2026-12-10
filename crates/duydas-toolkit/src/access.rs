@@ -10,7 +10,7 @@ use duydas_sys::access::{Node as AccessNode, NodeId, TextLayout, TextUnit, Tree}
 use duydas_sys::window;
 use duydas_text::{is_grapheme_boundary, next_grapheme_boundary, prev_grapheme_boundary};
 
-use crate::editor::{word_after, word_before};
+use crate::editor::{Position, word_after, word_before};
 use crate::geometry::{Rect, snap_rect};
 use crate::id::Id;
 use crate::layout::Node;
@@ -316,5 +316,32 @@ impl TextLayout for ShownText {
             .layout()
             .hit(x as f32 - self.x, y as f32 - self.y)
             .index
+    }
+
+    fn caret(&self, at: usize) -> Option<window::Rect> {
+        if self.clip.is_empty() {
+            return None;
+        }
+        let caret = self.paragraph.layout().caret(Position::new(at));
+        // As the editor draws it: spaces hanging past a wrapped line's end leave the caret at
+        // the view's edge.
+        let x = ((self.x + caret.x).floor() as i32).clamp(self.clip.x0, self.clip.x1 - 1);
+        let y = self.y + caret.top;
+        let bar = IRect::new(x, y.floor() as i32, x + 1, (y + caret.height).ceil() as i32)
+            .intersect(&self.clip);
+        (!bar.is_empty()).then(|| to_window(bar))
+    }
+
+    fn character_at(&self, x: i32, y: i32) -> Option<Range<usize>> {
+        let under = self
+            .paragraph
+            .layout()
+            .grapheme_at(x as f32 - self.x, y as f32 - self.y)?;
+        // `grapheme_at` takes the nearest line: only a point on the character, in view, counts.
+        let on = |r: &window::Rect| {
+            (r.x..r.x.saturating_add_unsigned(r.width)).contains(&x)
+                && (r.y..r.y.saturating_add_unsigned(r.height)).contains(&y)
+        };
+        self.rects(under.clone()).iter().any(on).then_some(under)
     }
 }
