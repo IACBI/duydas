@@ -5,7 +5,7 @@
 //! The libraries are loaded once something asks for the window's tree, so a start without
 //! assistive technology does not pay for them.
 
-use std::ffi::{CStr, c_void};
+use std::ffi::c_void;
 use std::mem::ManuallyDrop;
 use std::panic::{self, AssertUnwindSafe};
 use std::ptr::{self, NonNull};
@@ -13,39 +13,18 @@ use std::sync::{Arc, OnceLock};
 
 use crate::window::imp::ffi::Handle;
 
-pub(super) type Hresult = i32;
-/// An interface pointer: a pointer to a pointer to the interface's table of methods.
-pub(super) type This = *mut c_void;
-
-pub(super) const S_OK: Hresult = 0;
+pub(super) use crate::com::IID_UNKNOWN;
+pub(super) use crate::com::{Guid, Hresult, S_OK, This, Unknown};
+use crate::com::{functions, guid, library};
 pub(super) const E_FAIL: Hresult = 0x8000_4005_u32 as i32;
 pub(super) const E_INVALIDARG: Hresult = 0x8007_0057_u32 as i32;
-pub(super) const E_NOINTERFACE: Hresult = 0x8000_4002_u32 as i32;
+pub(super) use crate::com::E_NOINTERFACE;
 pub(super) const E_OUTOFMEMORY: Hresult = 0x8007_000E_u32 as i32;
-pub(super) const E_POINTER: Hresult = 0x8000_4003_u32 as i32;
+pub(super) use crate::com::E_POINTER;
 pub(super) const NOT_ENABLED: Hresult = 0x8004_0200_u32 as i32;
 pub(super) const NOT_AVAILABLE: Hresult = 0x8004_0201_u32 as i32;
 pub(super) const INVALID_OPERATION: Hresult = 0x8013_1509_u32 as i32;
 
-#[repr(C)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct Guid {
-    a: u32,
-    b: u16,
-    c: u16,
-    d: [u8; 8],
-}
-
-const fn guid(value: u128) -> Guid {
-    Guid {
-        a: (value >> 96) as u32,
-        b: (value >> 80) as u16,
-        c: (value >> 64) as u16,
-        d: (value as u64).to_be_bytes(),
-    }
-}
-
-pub(super) const IID_UNKNOWN: Guid = guid(0x00000000_0000_0000_c000_000000000046);
 pub(super) const IID_SIMPLE: Guid = guid(0xd6dd68d1_86fd_4332_8666_9abedea2d24c);
 pub(super) const IID_FRAGMENT: Guid = guid(0xf7063da8_8359_439c_9297_bbc5299a7d87);
 pub(super) const IID_ROOT: Guid = guid(0x620ce2a5_ab8f_40a9_86cb_de3c75599b58);
@@ -64,13 +43,6 @@ pub(super) type Get<T> = unsafe extern "system" fn(This, *mut T) -> Hresult;
 pub(super) type Find<K, T> = unsafe extern "system" fn(This, K, *mut T) -> Hresult;
 /// A method that does something.
 pub(super) type Do = unsafe extern "system" fn(This) -> Hresult;
-
-#[repr(C)]
-pub(super) struct Unknown {
-    pub(super) query: Find<*const Guid, This>,
-    pub(super) add_ref: unsafe extern "system" fn(This) -> u32,
-    pub(super) release: unsafe extern "system" fn(This) -> u32,
-}
 
 /// IRawElementProviderSimple.
 #[repr(C)]
@@ -324,13 +296,8 @@ pub(super) const SELECTS_ONE_RANGE: i32 = 1;
 
 #[link(name = "kernel32")]
 unsafe extern "system" {
-    fn LoadLibraryExW(name: *const u16, file: Handle, flags: u32) -> Handle;
-    fn GetProcAddress(module: Handle, name: *const std::ffi::c_char) -> *const c_void;
     pub(super) fn lstrlenW(text: *const u16) -> i32;
 }
-
-/// Only Windows' own directory: a file of the same name elsewhere is never loaded.
-const LOAD_LIBRARY_SEARCH_SYSTEM32: u32 = 0x0800;
 
 /// What the bridge calls in UIAutomationCore.dll and oleaut32.dll.
 pub(super) struct Api {
@@ -350,35 +317,6 @@ pub(super) struct Api {
     new_array: unsafe extern "system" fn(u16, i32, u32) -> SafeArray,
     put_element: unsafe extern "system" fn(SafeArray, *const i32, *const c_void) -> Hresult,
     pub(super) free_array: unsafe extern "system" fn(SafeArray) -> Hresult,
-}
-
-fn library(name: &str) -> Option<Handle> {
-    let name = super::super::wide(name);
-    // SAFETY: the name is NUL-terminated and outlives the call.
-    let module = unsafe { LoadLibraryExW(name.as_ptr(), 0, LOAD_LIBRARY_SEARCH_SYSTEM32) };
-    (module != 0).then_some(module)
-}
-
-/// The function a library exports under this name.
-///
-/// # Safety
-/// `F` must be that function's type.
-unsafe fn function<F: Copy>(module: Handle, name: &CStr) -> Option<F> {
-    const { assert!(size_of::<F>() == size_of::<*const c_void>()) };
-    // SAFETY: the module stays loaded; the name is NUL-terminated.
-    let address = unsafe { GetProcAddress(module, name.as_ptr()) };
-    if address.is_null() {
-        return None;
-    }
-    // SAFETY: a function's address, which the caller says is of type F.
-    Some(unsafe { std::mem::transmute_copy::<*const c_void, F>(&address) })
-}
-
-macro_rules! functions {
-    ($module:expr, $name:literal) => {
-        // SAFETY: the field's type is the function's, from the SDK's headers.
-        unsafe { function($module, $name) }
-    };
 }
 
 impl Api {
