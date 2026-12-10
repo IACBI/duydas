@@ -15,6 +15,8 @@ use duydas_sys::window::{
 
 use crate::objc::*;
 
+mod access;
+
 const TESTS: &[(&str, fn())] = &[
     ("startup_reports_scale_then_size", startup),
     ("a_window_appears_with_its_first_frame", first_frame),
@@ -32,6 +34,10 @@ const TESTS: &[(&str, fn())] = &[
     ("the_pointer_moves_clicks_and_scrolls", pointing),
     ("the_color_scheme_is_followed", color_scheme),
     ("closing_asks_first", closing),
+    (
+        "screen_readers_read_the_tree_and_ask_the_window",
+        access::screen_readers,
+    ),
     ("the_clipboard_goes_both_ways", clipboard),
     ("panics_reach_the_caller", panicking),
     ("windows_need_the_main_thread_to_themselves", threads),

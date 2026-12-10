@@ -159,6 +159,7 @@ class_methods!(NSMutableDictionary {
 
 methods!(NSMutableDictionary {
     set = c"setObject:forKey:"(value: &NSNumber, key: &NSString) -> ();
+    set_string = c"setObject:forKey:"(value: &NSString, key: &NSString) -> ();
 });
 
 class_methods!(NSUserDefaults {
@@ -251,6 +252,8 @@ methods!(NSWindow {
     occlusion_state = c"occlusionState"() -> usize;
     screen = c"screen"() -> Option<NSScreen>;
     rect_to_screen = c"convertRectToScreen:"(rect: NSRect) -> NSRect;
+    rect_from_screen = c"convertRectFromScreen:"(rect: NSRect) -> NSRect;
+    is_key = c"isKeyWindow"() -> bool;
     invalidate_cursor_rects = c"invalidateCursorRectsForView:"(view: &super::view::View) -> ();
 });
 

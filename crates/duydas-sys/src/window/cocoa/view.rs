@@ -52,6 +52,7 @@ macro_rules! b {
         "B"
     };
 }
+pub(super) use b;
 
 /// A C string made of literals.
 macro_rules! cstr {
@@ -64,6 +65,7 @@ macro_rules! cstr {
         }
     };
 }
+pub(super) use cstr;
 
 const YES: RawBool = 1;
 const NO: RawBool = 0;
@@ -76,14 +78,17 @@ macro_rules! implement {
         unsafe { $class.method($sel, $imp as $ty as *const c_void, $types) };
     )*};
 }
+pub(super) use implement;
 
 type Action = extern "C" fn(RawId, RawSel, RawId);
 type Question = extern "C" fn(RawId, RawSel) -> RawBool;
 
 /// Makes the classes, once per process.
 pub(super) fn register_classes() {
+    super::access::register_class();
     if let Some(class) = ClassBuilder::new::<View, NSView>() {
         class.protocol(c"NSTextInputClient");
+        super::access::add_view_methods(&class);
         implement!(class:
             c"isFlipped" = yes as Question, cstr!(b!(), "@:");
             c"isOpaque" = yes as Question, cstr!(b!(), "@:");
@@ -220,7 +225,7 @@ extern "C" fn flags_changed(_: RawId, _: RawSel, event: RawId) {
 // Text
 
 /// The text of an `NSString` or `NSAttributedString` argument.
-fn text_of(raw: RawId) -> String {
+pub(super) fn text_of(raw: RawId) -> String {
     // SAFETY: AppKit passes these methods a live string.
     let Some(id) = (unsafe { Id::retain(raw) }) else {
         return String::new();

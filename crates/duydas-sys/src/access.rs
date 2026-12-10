@@ -329,8 +329,11 @@ fn contains(rect: Rect, x: i32, y: i32) -> bool {
 /// Something that differs between two trees.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(
-    not(windows),
-    allow(dead_code, reason = "only Windows has a bridge to a screen reader yet")
+    not(any(windows, target_os = "macos")),
+    allow(
+        dead_code,
+        reason = "only Windows and macOS have a bridge to a screen reader yet"
+    )
 )]
 pub(crate) enum Change {
     /// The node has other children, or has them in another order.
@@ -356,8 +359,11 @@ pub(crate) enum Change {
 /// What changed from one tree to the next, in the order to tell: first what is there, then what
 /// it is like, then where focus is.
 #[cfg_attr(
-    not(windows),
-    allow(dead_code, reason = "only Windows has a bridge to a screen reader yet")
+    not(any(windows, target_os = "macos")),
+    allow(
+        dead_code,
+        reason = "only Windows and macOS have a bridge to a screen reader yet"
+    )
 )]
 pub(crate) fn changes(old: &Tree, new: &Tree) -> Vec<Change> {
     let mut children = Vec::new();
@@ -412,12 +418,14 @@ pub(crate) fn changes(old: &Tree, new: &Tree) -> Vec<Change> {
     children
 }
 
-/// The unit at the start of `range`: what a range becomes when asked to enclose one.
-#[cfg_attr(
-    not(windows),
-    allow(dead_code, reason = "only Windows has a bridge to a screen reader yet")
-)]
 /// The lines of a text with something in view, in `bounds`, its node's.
+#[cfg_attr(
+    not(any(windows, target_os = "macos")),
+    allow(
+        dead_code,
+        reason = "only Windows and macOS have a bridge to a screen reader yet"
+    )
+)]
 pub(crate) fn visible(layout: &dyn TextLayout, bounds: Rect) -> Range<usize> {
     let right = bounds
         .x
@@ -452,6 +460,104 @@ pub(crate) fn visible(layout: &dyn TextLayout, bounds: Rect) -> Range<usize> {
     start..end
 }
 
+/// The UTF-16 offset of a byte offset, a character's start if it is inside one.
+#[cfg_attr(
+    not(target_os = "macos"),
+    allow(
+        dead_code,
+        reason = "only the macOS bridge counts in UTF-16 units and lines"
+    )
+)]
+pub(crate) fn units(text: &str, at: usize) -> usize {
+    let mut at = at.min(text.len());
+    while !text.is_char_boundary(at) {
+        at -= 1;
+    }
+    text[..at].encode_utf16().count()
+}
+
+/// The byte offset of a UTF-16 offset, the start of the character it is inside.
+#[cfg_attr(
+    not(target_os = "macos"),
+    allow(
+        dead_code,
+        reason = "only the macOS bridge counts in UTF-16 units and lines"
+    )
+)]
+pub(crate) fn byte(text: &str, units: usize) -> usize {
+    let mut seen = 0;
+    for (offset, c) in text.char_indices() {
+        if seen + c.len_utf16() > units {
+            return offset;
+        }
+        seen += c.len_utf16();
+    }
+    text.len()
+}
+
+/// The line, from 0, that a byte offset is on.
+#[cfg_attr(
+    not(target_os = "macos"),
+    allow(
+        dead_code,
+        reason = "only the macOS bridge counts in UTF-16 units and lines"
+    )
+)]
+pub(crate) fn line_of(layout: &dyn TextLayout, at: usize) -> usize {
+    let (mut line, mut start) = (0, 0);
+    loop {
+        let next = layout.next(TextUnit::Line, start);
+        let starts_there = next < at || (next == at && layout.starts(TextUnit::Line, at));
+        if next <= start || !starts_there {
+            return line;
+        }
+        line += 1;
+        start = next;
+    }
+}
+
+/// A line's bytes, with what ends it; none past the last.
+#[cfg_attr(
+    not(target_os = "macos"),
+    allow(
+        dead_code,
+        reason = "only the macOS bridge counts in UTF-16 units and lines"
+    )
+)]
+pub(crate) fn line_range(layout: &dyn TextLayout, line: usize) -> Option<Range<usize>> {
+    let mut start = 0;
+    for _ in 0..line {
+        let next = layout.next(TextUnit::Line, start);
+        if next <= start || !layout.starts(TextUnit::Line, next) {
+            return None;
+        }
+        start = next;
+    }
+    Some(start..layout.next(TextUnit::Line, start).max(start))
+}
+
+/// The character a byte offset is in, as a range.
+#[cfg_attr(
+    not(target_os = "macos"),
+    allow(
+        dead_code,
+        reason = "only the macOS bridge counts in UTF-16 units and lines"
+    )
+)]
+pub(crate) fn character(layout: &dyn TextLayout, at: usize) -> Range<usize> {
+    let start = if layout.starts(TextUnit::Character, at) {
+        at
+    } else {
+        layout.previous(TextUnit::Character, at)
+    };
+    start..layout.next(TextUnit::Character, start).max(start)
+}
+
+/// The unit at the start of `range`: what a range becomes when asked to enclose one.
+#[cfg_attr(
+    not(windows),
+    allow(dead_code, reason = "only Windows has a bridge to a screen reader yet")
+)]
 pub(crate) fn enclosing(
     text: &dyn TextLayout,
     unit: TextUnit,
@@ -627,6 +733,28 @@ pub(crate) mod tests {
             let row = (y.max(0) / 20) as usize;
             (row * 3 + (x.max(0) / 10).min(3) as usize).min(self.0.len())
         }
+    }
+
+    #[test]
+    fn offsets_count_in_utf16_units_and_lines_from_zero() {
+        let text = "a😀b\nüç";
+        let found: Vec<usize> = [0, 1, 2, 5, 6, 11, 99].map(|at| units(text, at)).to_vec();
+        assert_eq!(found, [0, 1, 1, 3, 4, 7, 7], "inside the emoji: its start");
+        let found: Vec<usize> = [0, 1, 2, 3, 4, 99].map(|unit| byte(text, unit)).to_vec();
+        assert_eq!(found, [0, 1, 1, 5, 6, 11], "inside the emoji: its start");
+        let plain = Plain(text);
+        let lines: Vec<usize> = [0, 6, 7, 11].map(|at| line_of(&plain, at)).to_vec();
+        assert_eq!(lines, [0, 0, 1, 1], "a line break is on the line it ends");
+        assert_eq!(line_range(&plain, 0), Some(0..7));
+        assert_eq!(line_range(&plain, 1), Some(7..11));
+        assert_eq!(line_range(&plain, 2), None);
+        assert_eq!(character(&plain, 2), 1..5);
+        assert_eq!(character(&plain, 11), 11..11);
+        // An empty last line is a line of its own.
+        let ended = Plain("ab\n");
+        assert_eq!(line_of(&ended, 3), 1);
+        assert_eq!(line_range(&ended, 1), Some(3..3));
+        assert_eq!(line_range(&ended, 2), None);
     }
 
     #[test]
