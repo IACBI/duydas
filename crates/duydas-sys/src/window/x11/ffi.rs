@@ -698,6 +698,9 @@ xlib! {
     XMapWindow: fn(*mut Display, Window) -> c_int;
     XWithdrawWindow: fn(*mut Display, Window, c_int) -> Status;
     XResizeWindow: fn(*mut Display, Window, c_uint, c_uint) -> c_int;
+    XTranslateCoordinates: fn(
+        *mut Display, Window, Window, c_int, c_int, *mut c_int, *mut c_int, *mut Window
+    ) -> Bool;
     XSelectInput: fn(*mut Display, Window, c_long) -> c_int;
     XInternAtom: fn(*mut Display, *const c_char, Bool) -> Atom;
     XChangeProperty: fn(

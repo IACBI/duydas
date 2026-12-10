@@ -1,7 +1,9 @@
 //! The client against scripted bytes, and against a real bus (`dbus-daemon`) with a portal
 //! played by the client itself. `DUYDAS_REQUIRE_DBUS` makes a missing `dbus-daemon` a failure.
 
+use std::io::Write;
 use std::io::{BufRead, BufReader};
+use std::os::unix::net::UnixStream;
 use std::process::{Child, Command, Stdio};
 use std::thread;
 
@@ -33,31 +35,6 @@ impl Connection {
                 return message;
             }
         }
-    }
-
-    pub(crate) fn answer(&mut self, call: &Message, result: Result<&Body, &str>) {
-        let sender = call.sender.as_deref().expect("a sender");
-        let mut fields = vec![
-            (FIELD_REPLY_SERIAL, Field::U32(call.serial)),
-            (FIELD_DESTINATION, Field::Str(sender)),
-        ];
-        let sent = match result {
-            Ok(body) => self.send(METHOD_RETURN, 0, &fields, body),
-            Err(name) => {
-                fields.push((FIELD_ERROR_NAME, Field::Str(name)));
-                self.send(ERROR, 0, &fields, &Body::default())
-            }
-        };
-        sent.expect("answered");
-    }
-
-    pub(crate) fn emit(&mut self, path: &str, interface: &str, member: &str, body: &Body) {
-        let fields = [
-            (FIELD_PATH, Field::Path(path)),
-            (FIELD_INTERFACE, Field::Str(interface)),
-            (FIELD_MEMBER, Field::Str(member)),
-        ];
-        self.send(SIGNAL, 0, &fields, body).expect("emitted");
     }
 }
 
@@ -102,6 +79,164 @@ impl Drop for Bus {
         let _ = self.daemon.kill();
         let _ = self.daemon.wait();
     }
+}
+
+#[test]
+fn containers_survive_the_round_trip() {
+    let body = Body::with("a{sv}(so)adnb", |w| {
+        w.array("{sv}", |w| {
+            for (key, value) in [("bir", 1), ("iki", -2)] {
+                w.structure(|w| {
+                    w.str(key);
+                    w.variant("i", |w| w.i32(value));
+                });
+            }
+            w.structure(|w| {
+                w.str("üç");
+                w.variant("a(ss)", |w| {
+                    w.array("(ss)", |w| {
+                        w.structure(|w| {
+                            w.str("a");
+                            w.str("b");
+                        });
+                    });
+                });
+            });
+        });
+        w.structure(|w| {
+            w.str(":1.7");
+            w.path("/org/a11y/atspi/accessible/root");
+        });
+        // An empty array of 8-byte values still pads to where they would start.
+        w.array("d", |_| {});
+        w.i16(-3);
+        w.bool(true);
+    });
+    let fields = [(FIELD_SIGNATURE, Field::Signature("a{sv}(so)adnb"))];
+    let bytes = encode(METHOD_RETURN, 0, 3, &fields, &body).expect("encoded");
+    let message = parse(&bytes).expect("parsed");
+    let mut reader = message.body("a{sv}(so)adnb").expect("the signature");
+    let end = reader.array("{sv}").expect("an array");
+    let mut seen = Vec::new();
+    while reader.at() < end {
+        reader.structure().expect("an entry");
+        let key = reader.str().expect("a key").to_owned();
+        let kind = reader.variant().expect("a variant");
+        if kind == "i" {
+            seen.push((key, reader.i32().expect("a number")));
+        } else {
+            assert_eq!(kind, "a(ss)");
+            reader.pass(kind).expect("passed");
+            seen.push((key, 0));
+        }
+    }
+    assert_eq!(
+        seen,
+        [("bir".into(), 1), ("iki".into(), -2), ("üç".into(), 0)]
+    );
+    reader.structure().expect("a struct");
+    assert_eq!(reader.str(), Some(":1.7"));
+    assert_eq!(reader.str(), Some("/org/a11y/atspi/accessible/root"));
+    let end = reader.array("d").expect("an array");
+    assert_eq!(reader.at(), end, "empty");
+    assert_eq!(
+        reader.u32().map(|n| n & 0xFFFF),
+        Some(0xFFFD),
+        "-3 in two bytes"
+    );
+    assert_eq!(reader.bool(), Some(true));
+}
+
+#[test]
+fn values_of_any_type_are_passed() {
+    let body = Body::with("a(iv)u", |w| {
+        w.array("(iv)", |w| {
+            w.structure(|w| {
+                w.i32(1);
+                w.variant("v", |w| w.variant("s", |w| w.str("iç")));
+            });
+        });
+        w.u32(9);
+    });
+    let fields = [(FIELD_SIGNATURE, Field::Signature("a(iv)u"))];
+    let bytes = encode(METHOD_RETURN, 0, 3, &fields, &body).expect("encoded");
+    let message = parse(&bytes).expect("parsed");
+    let mut reader = message.body("a(iv)u").expect("the signature");
+    reader.pass("a(iv)").expect("passed");
+    assert_eq!(reader.u32(), Some(9));
+    for broken in ["a", "(i", "i)", "a{s", "", "aé", "(é)", "(iw)"] {
+        let mut reader = message.body("a(iv)u").expect("the signature");
+        assert_eq!(reader.pass(broken), None, "{broken:?}");
+    }
+}
+
+#[test]
+fn variants_are_passed_to_a_depth() {
+    for (depth, passes) in [(1, true), (MAX_NESTING, true), (MAX_NESTING + 1, false)] {
+        let body = Body::default().variant(depth, 7).u32(9);
+        let fields = [(FIELD_SIGNATURE, Field::Signature("vu"))];
+        let bytes = encode(METHOD_RETURN, 0, 3, &fields, &body).expect("encoded");
+        let message = parse(&bytes).expect("parsed");
+        let mut reader = message.body("vu").expect("the signature");
+        assert_eq!(reader.pass("v").is_some(), passes, "{depth} variants");
+        if passes {
+            assert_eq!(reader.u32(), Some(9), "after {depth} variants");
+        }
+    }
+}
+
+#[test]
+fn strings_hold_no_nul() {
+    let body = Body::default().str("a\0b");
+    let fields = [(FIELD_SIGNATURE, Field::Signature("s"))];
+    let bytes = encode(METHOD_RETURN, 0, 3, &fields, &body).expect("encoded");
+    let message = parse(&bytes).expect("parsed");
+    let mut reader = message.body("s").expect("the signature");
+    assert_eq!(reader.str(), Some("a\u{FFFD}b"));
+}
+
+#[test]
+fn booleans_are_only_zero_or_one() {
+    let body = Body::default().u32(2);
+    let fields = [(FIELD_SIGNATURE, Field::Signature("u"))];
+    let bytes = encode(METHOD_RETURN, 0, 3, &fields, &body).expect("encoded");
+    let message = parse(&bytes).expect("parsed");
+    assert_eq!(message.body("u").and_then(|mut body| body.bool()), None);
+}
+
+#[test]
+fn calls_say_whether_they_wait_for_an_answer() {
+    let fields = [
+        (FIELD_PATH, Field::Path("/a")),
+        (FIELD_MEMBER, Field::Str("Do")),
+    ];
+    let waits = encode(METHOD_CALL, 0, 1, &fields, &Body::default()).expect("encoded");
+    assert!(parse(&waits).expect("parsed").wants_reply);
+    let body = Body::default();
+    let not = encode(METHOD_CALL, NO_REPLY_EXPECTED, 2, &fields, &body).expect("encoded");
+    let message = parse(&not).expect("parsed");
+    assert!(!message.wants_reply);
+    assert_eq!((message.serial, message.path.as_deref()), (2, Some("/a")));
+}
+
+#[test]
+fn messages_too_large_to_read_are_passed_over() {
+    let (mut ours, mut theirs) = UnixStream::pair().expect("a pair");
+    // Larger than this client reads, but within the protocol: a body of zeros it never parses.
+    let size = MAX_MESSAGE + 1;
+    let mut large = vec![b'l', METHOD_CALL, 0, 1];
+    large.extend(u32::try_from(size).expect("small").to_le_bytes());
+    large.extend(7_u32.to_le_bytes());
+    large.extend(0_u32.to_le_bytes());
+    large.resize(16 + size, 0);
+    let next = signal();
+    let writer = std::thread::spawn(move || {
+        theirs.write_all(&large).expect("written");
+        theirs.write_all(&next).expect("written");
+    });
+    let message = read_message(&mut ours).expect("the next message");
+    assert_eq!(message.member.as_deref(), Some("Changed"));
+    writer.join().expect("written");
 }
 
 fn parse(bytes: &[u8]) -> Option<Message> {
@@ -254,7 +389,9 @@ fn programs_on_a_real_bus_talk() {
     let call = server.serve();
     assert_eq!(call.member.as_deref(), Some("Get"));
     assert_eq!(call.body("s").and_then(|mut b| b.str()), Some("x"));
-    server.answer(&call, Ok(&Body::default().variant(1, 42)));
+    server
+        .answer(&call, Ok(&Body::default().variant(1, 42)))
+        .expect("answered");
     let reply = client.reply(serial);
     assert_eq!(reply.body("v").and_then(|mut b| b.variant_u32()), Some(42));
 
@@ -262,19 +399,23 @@ fn programs_on_a_real_bus_talk() {
         .call(target, "Missing", &Body::default())
         .expect("sent");
     let call = server.serve();
-    server.answer(&call, Err("io.duydas.Error"));
+    server
+        .answer(&call, Err("io.duydas.Error"))
+        .expect("answered");
     let reply = client.reply(serial);
     assert_eq!(
         (reply.kind, reply.error.as_deref()),
         (ERROR, Some("io.duydas.Error"))
     );
 
-    server.emit(
-        target.path,
-        target.interface,
-        "Changed",
-        &Body::default().str("y"),
-    );
+    server
+        .emit(
+            target.path,
+            target.interface,
+            "Changed",
+            &Body::default().str("y"),
+        )
+        .expect("emitted");
     let signal = loop {
         let message = client.receive().expect("a message");
         if message.is_signal(target.interface, "Changed") {

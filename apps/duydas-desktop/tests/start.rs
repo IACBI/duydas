@@ -1,6 +1,6 @@
-//! Starts the app as a user does and waits for its first frame, then, on Windows, uses it as a
-//! screen reader does. It opens a window, so it only runs where `DUYDAS_TEST_START` is set, as in
-//! CI.
+//! Starts the app as a user does and waits for its first frame, then, on Windows and Linux, uses
+//! it as a screen reader does. It opens a window, so it only runs where `DUYDAS_TEST_START` is
+//! set, as in CI.
 
 use std::io::{BufRead, BufReader};
 use std::process::{Child, Command, Stdio};
@@ -72,6 +72,28 @@ fn a_screen_reader_reads_writes_and_sends() {
         .arg(app.0.id().to_string())
         .output()
         .expect("PowerShell runs");
+    let said = String::from_utf8_lossy(&output.stdout) + String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{said}");
+}
+
+/// Reads, writes, sends and changes the language as Orca does, through libatspi (ADR 0042). It
+/// needs a session bus with at-spi2-core, and Python's bindings of libatspi: it runs where
+/// `DUYDAS_TEST_ATSPI` is set too, as in CI.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_screen_reader_reads_writes_and_sends() {
+    if std::env::var_os("DUYDAS_TEST_START").is_none()
+        || std::env::var_os("DUYDAS_TEST_ATSPI").is_none()
+    {
+        return;
+    }
+    let app = start();
+    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/screen_reader.py");
+    let output = Command::new("python3")
+        .arg(script)
+        .arg(app.0.id().to_string())
+        .output()
+        .expect("Python runs");
     let said = String::from_utf8_lossy(&output.stdout) + String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{said}");
 }

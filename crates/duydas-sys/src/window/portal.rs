@@ -250,7 +250,9 @@ pub(super) mod tests {
             let (values, changes) = channel();
             let thread = thread::spawn(move || {
                 let call = portal.serve();
-                portal.answer(&call, Ok(&Body::default().variant(1, 1)));
+                portal
+                    .answer(&call, Ok(&Body::default().variant(1, 1)))
+                    .expect("answered");
                 for value in changes {
                     change(&mut portal, NAMESPACE, KEY, value);
                 }
@@ -305,7 +307,9 @@ pub(super) mod tests {
 
     fn change(portal: &mut Connection, namespace: &str, key: &str, value: u32) {
         let body = Body::default().str(namespace).str(key).variant(1, value);
-        portal.emit(SETTINGS.path, SETTINGS.interface, "SettingChanged", &body);
+        portal
+            .emit(SETTINGS.path, SETTINGS.interface, "SettingChanged", &body)
+            .expect("emitted");
     }
 
     #[test]
@@ -320,7 +324,9 @@ pub(super) mod tests {
         assert_eq!(call.member.as_deref(), Some("ReadOne"));
         let mut asked = call.body("ss").expect("two names");
         assert_eq!((asked.str(), asked.str()), (Some(NAMESPACE), Some(KEY)));
-        portal.answer(&call, Ok(&Body::default().variant(1, 1)));
+        portal
+            .answer(&call, Ok(&Body::default().variant(1, 1)))
+            .expect("answered");
         becomes(&watcher, &news, Some(ColorScheme::Dark));
         assert_eq!(watcher.first(), Some(ColorScheme::Dark));
         assert_eq!(watcher.take(), None, "told already");
@@ -343,7 +349,9 @@ pub(super) mod tests {
         let (watcher, news) = watcher(&bus);
         let call = portal.serve();
         change(&mut portal, NAMESPACE, KEY, 2);
-        portal.answer(&call, Ok(&Body::default().variant(1, 1)));
+        portal
+            .answer(&call, Ok(&Body::default().variant(1, 1)))
+            .expect("answered");
         becomes(&watcher, &news, Some(ColorScheme::Light));
         change(&mut portal, NAMESPACE, KEY, 0);
         becomes(&watcher, &news, None);
@@ -358,10 +366,12 @@ pub(super) mod tests {
         portal.own(SETTINGS.name);
         let (watcher, news) = watcher(&bus);
         let call = portal.serve();
-        portal.answer(&call, Err(UNKNOWN_METHOD));
+        portal.answer(&call, Err(UNKNOWN_METHOD)).expect("answered");
         let call = portal.serve();
         assert_eq!(call.member.as_deref(), Some("Read"));
-        portal.answer(&call, Ok(&Body::default().variant(2, 2)));
+        portal
+            .answer(&call, Ok(&Body::default().variant(2, 2)))
+            .expect("answered");
         becomes(&watcher, &news, Some(ColorScheme::Light));
     }
 
