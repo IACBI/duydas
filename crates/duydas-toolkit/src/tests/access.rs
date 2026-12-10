@@ -472,6 +472,37 @@ fn far_list(rows: &[u32; 2]) -> Element<'_, Msg> {
     scrollable(column([gap.into(), list.into()])).into()
 }
 
+/// A field past the window's right edge, and one below its bottom.
+fn far_field(content: &Content) -> Element<'_, Msg> {
+    let wide = container(text("gap").size(16.0)).width(500.0);
+    let right = text_editor(content).placeholder("Right").size(16.0);
+    let tall = container(text("gap").size(16.0)).height(400.0);
+    let below = text_editor(content).placeholder("Below").size(16.0);
+    let side = row([wide.into(), right.into()]);
+    scrollable(column([side.into(), tall.into(), below.into()])).into()
+}
+
+#[test]
+fn a_field_out_of_view_has_no_caret_or_character_on_screen() {
+    let app = Harness {
+        state: Content::new(),
+        view: far_field,
+        update: |_, _| {},
+        log: Vec::new(),
+    };
+    let mut ui = UserInterface::new(app, fonts(), (400, 300), 1.0);
+    ui.event(window::Event::Access(AccessEvent::Activated));
+    let tree = tree(&mut ui);
+    for name in ["Right", "Below"] {
+        let field = node(&tree, Role::TextInput, name);
+        assert!(field.offscreen, "{name}");
+        let layout = &field.text.as_ref().expect("text").layout;
+        assert_eq!(layout.caret(0), None, "{name}");
+        let (x, y) = (field.bounds.x + 2, field.bounds.y + 2);
+        assert_eq!(layout.character_at(x, y), None, "{name}");
+    }
+}
+
 #[test]
 fn an_item_focused_out_of_view_comes_into_it() {
     let app = Harness {

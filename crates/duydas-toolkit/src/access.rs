@@ -319,6 +319,9 @@ impl TextLayout for ShownText {
     }
 
     fn caret(&self, at: usize) -> Option<window::Rect> {
+        if self.clip.is_empty() {
+            return None;
+        }
         let caret = self.paragraph.layout().caret(Position::new(at));
         // As the editor draws it: spaces hanging past a wrapped line's end leave the caret at
         // the view's edge.
