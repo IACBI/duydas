@@ -183,11 +183,11 @@ jobs:
             @(Get-PnpDevice -Class MEDIA -ErrorAction SilentlyContinue |
               Where-Object { $_.HardwareID -contains 'VBAudioVACWDM' -and $_.Status -eq 'OK' }).Count -gt 0
           }
-          # One endpoint to play to and one to record from.
+          # One endpoint to play to and one to record from. Their names vary ("CABLE Input" or
+          # "Speakers" for the first), but both end with the cable's.
           $endpoints = {
-            $names = @(Get-PnpDevice -Class AudioEndpoint -ErrorAction SilentlyContinue |
-              Where-Object { $_.Status -eq 'OK' } | ForEach-Object FriendlyName)
-            ($names -like 'CABLE Input*').Count -gt 0 -and ($names -like 'CABLE Output*').Count -gt 0
+            @(Get-PnpDevice -Class AudioEndpoint -ErrorAction SilentlyContinue |
+              Where-Object { $_.Status -eq 'OK' -and $_.FriendlyName -like '*(VB-Audio Virtual Cable)' }).Count -ge 2
           }
           # Whether the driver for $inf came up with its endpoints (anything else a function
           # prints would be returned with the answer, hence Out-Host). devcon: 0 is done, 1 needs a
