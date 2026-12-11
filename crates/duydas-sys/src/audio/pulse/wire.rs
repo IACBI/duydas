@@ -40,6 +40,7 @@ pub(super) const LOAD_MODULE: u32 = 51;
 #[cfg(test)]
 pub(super) const UNLOAD_MODULE: u32 = 52;
 pub(super) const REQUEST: u32 = 61;
+pub(super) const OVERFLOW: u32 = 62;
 pub(super) const UNDERFLOW: u32 = 63;
 pub(super) const PLAYBACK_STREAM_KILLED: u32 = 64;
 pub(super) const RECORD_STREAM_KILLED: u32 = 65;

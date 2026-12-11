@@ -183,12 +183,14 @@ fn a_stream_on_the_default_follows_it() {
             return;
         };
         default.set(&target);
+        // The device a stream runs on changes before its move is counted.
+        let moved = || stream.inner.device() == target && stream.stats().moves >= 1;
         assert!(
-            until(Duration::from_secs(5), || stream.inner.device() == target),
-            "{direction:?} still on {} rather than {target}",
+            until(Duration::from_secs(5), moved),
+            "{direction:?} on {} rather than {target}: {:?}",
             stream.inner.device(),
+            stream.stats(),
         );
-        assert!(stream.stats().moves >= 1, "{:?}", stream.stats());
         let frames = stream.stats().frames;
         assert!(
             until(Duration::from_secs(2), || stream.stats().frames

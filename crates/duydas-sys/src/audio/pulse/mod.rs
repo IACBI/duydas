@@ -22,7 +22,7 @@ use std::time::{Duration, Instant};
 use self::wire::{
     CREATE_PLAYBACK_STREAM, CREATE_RECORD_STREAM, Connection, ERROR, EVENT_FACILITY_MASK,
     EVENT_REMOVE, EVENT_SERVER, EVENT_SINK, EVENT_SOURCE, EVENT_TYPE_MASK, Frame, GET_SERVER_INFO,
-    GET_SINK_INFO_LIST, GET_SOURCE_INFO_LIST, INVALID_INDEX, LOOKUP_SINK, LOOKUP_SOURCE,
+    GET_SINK_INFO_LIST, GET_SOURCE_INFO_LIST, INVALID_INDEX, LOOKUP_SINK, LOOKUP_SOURCE, OVERFLOW,
     PLAYBACK_STREAM_KILLED, PLAYBACK_STREAM_MOVED, PLAYBACK_STREAM_SUSPENDED, POSITION_FRONT_LEFT,
     POSITION_FRONT_RIGHT, POSITION_MONO, RECORD_STREAM_KILLED, RECORD_STREAM_MOVED,
     RECORD_STREAM_SUSPENDED, REPLY, REQUEST, Reader, SAMPLE_FLOAT32LE, SUBSCRIBE, SUBSCRIBE_EVENT,
@@ -110,6 +110,9 @@ struct Shared {
     status: Status,
     /// Set by the drop: no call comes after it.
     stop: AtomicBool,
+    /// Set while the thread connects, which nothing can cut short: a drop then leaves the
+    /// thread to end on its own, as it does once it sees `stop`, without a call.
+    connecting: AtomicBool,
     /// The connection's socket, for the drop to shut down, which wakes the thread.
     socket: Mutex<Option<UnixStream>>,
     /// The stream's thread, for the drop to join.
@@ -184,6 +187,9 @@ impl Drop for Stream {
         let Some(handle) = lock(&shared.handle).take() else {
             return;
         };
+        if shared.connecting.load(Ordering::SeqCst) {
+            return;
+        }
         // A callback that drops its own stream runs on the stream's thread, which ends once the
         // callback returns.
         if handle.thread().id() == thread::current().id() {
@@ -226,9 +232,9 @@ enum End {
     Panicked,
     /// The server ended the stream: its device went, and the server did not move it.
     Killed,
-    /// The stream should open again: on the default named, which the server did not move it
-    /// to, or where the server puts it, after it stalled.
-    Reopen(Option<String>),
+    /// The stream should open again: on the server's default by name, when the server did not
+    /// move it there (`true`), or where the server puts it, after it stalled.
+    Reopen(bool),
     /// The connection failed: the server went, or broke the protocol.
     Broken,
 }
@@ -242,7 +248,7 @@ fn run(
     shared: &Shared,
     started: &SyncSender<Result<(), Error>>,
 ) {
-    let mut session = match Session::open(config, direction, shared, &mut callback, None) {
+    let mut session = match Session::open(config, direction, shared, &mut callback, false) {
         Ok(session) => session,
         Err(error) => {
             shared.forget();
@@ -257,25 +263,19 @@ fn run(
         let on = mem::take(&mut session.device);
         drop(session);
         shared.forget();
-        let mut prefer = match end {
+        let correct = match end {
             End::Stop => return,
             End::Panicked => return shared.fail(Error::Panicked),
             End::Killed | End::Broken if named => return shared.fail(Error::Lost),
-            End::Killed | End::Broken => None,
-            End::Reopen(prefer) => prefer,
+            End::Killed | End::Broken => false,
+            End::Reopen(correct) => correct,
         };
         // Opens the stream again, at once and then every `IDLE` while it cannot.
         session = loop {
             if shared.stopped() {
                 return;
             }
-            match Session::open(
-                config,
-                direction,
-                shared,
-                &mut callback,
-                prefer.take().as_deref(),
-            ) {
+            match Session::open(config, direction, shared, &mut callback, correct) {
                 Ok(session) => {
                     if session.device != on {
                         shared.status.add_move();
@@ -300,8 +300,10 @@ fn call(run: impl FnOnce()) -> bool {
     match panic::catch_unwind(AssertUnwindSafe(run)) {
         Ok(()) => true,
         Err(payload) => {
-            // Its destructor might panic too, and nothing here could catch that.
-            mem::forget(payload);
+            // The payload's destructor might panic too; only such a second payload is leaked.
+            if let Err(again) = panic::catch_unwind(AssertUnwindSafe(|| drop(payload))) {
+                mem::forget(again);
+            }
             false
         }
     }
@@ -349,29 +351,16 @@ struct State {
 
 impl Session {
     /// Connects, opens the stream, and, for playback, fills what the server asks for first.
-    /// `prefer` names the device a stream on the default opens on, where it is not the one
-    /// the server would choose.
+    /// `correct`: a stream on the default opens on the server's default by name, where the
+    /// server would put it elsewhere.
     fn open(
         config: &Config,
         direction: Direction,
         shared: &Shared,
         callback: &mut Callback,
-        prefer: Option<&str>,
+        correct: bool,
     ) -> Result<Self, Error> {
-        let mut connection = Connection::connect()?;
-        {
-            let handle = connection
-                .handle()
-                .map_err(|error| failure("dup", &error))?;
-            let mut socket = lock(&shared.socket);
-            // A drop that came first has shut the last one down, and will not see this one.
-            if shared.stopped() {
-                return Err(Error::NoDevice);
-            }
-            // Published before the handshake, so that a drop can cut a server's slow answer.
-            *socket = Some(handle);
-        }
-        connection.handshake()?;
+        let mut connection = Self::connect(shared)?;
         // Every stream hears when its device goes, which a server may not say otherwise; one
         // on the default hears when the defaults change too.
         let follow = config.device.is_none();
@@ -383,7 +372,7 @@ impl Session {
         connection.call("SUBSCRIBE", SUBSCRIBE, |body| {
             body.u32(mask);
         })?;
-        let default = if follow {
+        let prefer = if follow && correct {
             ask_defaults(&mut connection, direction)?
         } else {
             None
@@ -395,7 +384,13 @@ impl Session {
             suspended,
             requested,
             buffer,
-        } = create(&mut connection, config, direction, prefer)?;
+        } = create(&mut connection, config, direction, prefer.as_deref())?;
+        // Asked once the stream is there: a change after this answer comes as an event.
+        let default = if follow {
+            ask_defaults(&mut connection, direction)?
+        } else {
+            None
+        };
         let channels = usize::from(config.channels);
         let mut session = Self {
             connection,
@@ -442,6 +437,35 @@ impl Session {
             .set_read_timeout(TICK)
             .map_err(|error| failure("setsockopt", &error))?;
         Ok(session)
+    }
+
+    /// Connects, with the socket where a drop can shut it down before the handshake. PulseAudio
+    /// may read the first message before it asks Linux for the sender's credentials, and then
+    /// refuse a client it would have trusted, so a refusal gets one more try.
+    fn connect(shared: &Shared) -> Result<Connection, Error> {
+        let mut tries = 2;
+        loop {
+            shared.connecting.store(true, Ordering::SeqCst);
+            let connected = Connection::connect();
+            shared.connecting.store(false, Ordering::SeqCst);
+            let mut connection = connected?;
+            {
+                let handle = connection
+                    .handle()
+                    .map_err(|error| failure("dup", &error))?;
+                let mut socket = lock(&shared.socket);
+                // A drop that came first has shut the last one down, and will not see this one.
+                if shared.stopped() {
+                    return Err(Error::NoDevice);
+                }
+                *socket = Some(handle);
+            }
+            tries -= 1;
+            match connection.handshake() {
+                Err(Error::Denied) if tries > 0 => shared.forget(),
+                handshake => return handshake.map(|()| connection),
+            }
+        }
     }
 
     /// Keeps the stream running until something ends it.
@@ -522,10 +546,10 @@ impl Session {
             }
         }
         if state.astray.is_some_and(|since| since.elapsed() >= FOLLOW) {
-            return Some(End::Reopen(state.default.clone()));
+            return Some(End::Reopen(true));
         }
         if !state.suspended && state.heard.elapsed() >= STALL {
-            return Some(End::Reopen(None));
+            return Some(End::Reopen(false));
         }
         None
     }
@@ -631,7 +655,7 @@ impl State {
                 self.requested = self.requested.saturating_add(reader.u32()? as usize);
                 self.heard = Instant::now();
             }
-            UNDERFLOW if ours(&mut reader, self.channel)? => self.gaps += 1,
+            UNDERFLOW | OVERFLOW if ours(&mut reader, self.channel)? => self.gaps += 1,
             PLAYBACK_STREAM_KILLED | RECORD_STREAM_KILLED if ours(&mut reader, self.channel)? => {
                 self.killed = true;
             }

@@ -1,4 +1,4 @@
-# 0043. Audio I/O: one stream API, WASAPI on Windows and CoreAudio on macOS
+# 0043. Audio I/O: one stream API, WASAPI on Windows, CoreAudio on macOS and the PulseAudio protocol on Linux
 
 - Status: Accepted
 - Date: 2026-12-11
@@ -14,7 +14,7 @@ What the voice path needs from the device layer:
 - **Little CPU:** voice with five speakers and noise suppression has to stay under 4% of one core.
 - **Devices that change:** headsets get plugged in and out during calls, and users switch defaults in the middle of one.
 
-Like the window layer (ADR 0023), this is done system by system, Windows first. This ADR records the API and the Windows and macOS backends. ALSA/PipeWire will add its own section.
+Like the window layer (ADR 0023), this was done system by system, Windows first. This ADR records the API and the backends for Windows, macOS and Linux.
 
 ## Decision
 
@@ -59,6 +59,22 @@ The callback runs on the stream's own thread, where being late is heard. It shou
 - **Errors:** `kAudioHardwareBadDeviceError` and `kAudioHardwareBadObjectError` are `Lost`, `kAudioHardwareNotRunningError` is `NoDevice`, `kAudioDevicePermissionsError` (another process has the device to itself) is `Busy`, and anything else is `Os`. Before capture, `+[AVCaptureDevice authorizationStatusForMediaType:]` says whether the user denied the microphone or a policy restricts it, and either is `Denied`. While the user has not been asked, opening the microphone asks.
 - **Libraries:** CoreAudio, AudioToolbox and CoreFoundation are linked as system frameworks. AVFoundation is loaded at run time, only when a stream captures. The listener block is a global Objective-C block built by hand, and the Objective-C runtime module moved out of the Cocoa window backend so that audio can use it.
 
+### Linux: the PulseAudio protocol, served by PipeWire and PulseAudio
+
+- **The sound server, not ALSA.** Linux desktops run a sound server, PipeWire on most current distributions and PulseAudio on the rest, and it owns the devices: it mixes programs, follows the user's default, and moves streams between devices. A program that opens ALSA itself goes around all of that, and may not get the device at all. Both servers speak PulseAudio's native protocol, PipeWire through pipewire-pulse, so one client reaches either.
+- **Written from PulseAudio's sources, with no library and no `unsafe`.** The client sends and reads the protocol's frames and tagstructs over `std::os::unix::net::UnixStream`. It is written from PulseAudio's `pstream.c`, `tagstruct.c`, `protocol-native.c` and `pulse/stream.c`, and checked against pipewire-pulse's sources. It speaks version 35 and offers no shared memory, so audio travels inline in the socket. PipeWire's own protocol would need shared-memory buffers passed as file descriptors, which std cannot do without `unsafe`. Every value read is type-checked, and a frame over 4 MB or one that claims shared memory ends the connection.
+- **Connecting.** The socket is `PULSE_SERVER` when it names a local one (servers over the network are not used), otherwise `native` in `PULSE_RUNTIME_PATH` or `$XDG_RUNTIME_DIR/pulse`. Both servers trust a client of the same user from the socket's credentials, which Linux attaches on its own once the server asks for them. The PulseAudio cookie (`PULSE_COOKIE`, `~/.config/pulse/cookie` or `~/.pulse-cookie`) is sent too, for a server set up to ask for it. libpulse sends its credentials explicitly, which std cannot do; PulseAudio may read a first message before it has asked, so a stream whose `AUTH` is refused connects once more. Servers older than protocol 13 (PulseAudio 0.9.11) are refused as `Unsupported`.
+- **The server converts.** A stream asks for 48 kHz float in its own channel layout, and the server resamples and remixes to and from the device, so this backend needs no resampler of its own either.
+- **One connection and one thread per stream.** The thread waits on the socket, at most 100 ms at a time so that deadlines are seen, for the server's requests and its captured audio, and calls back from there. After each frame it waits for, it reads what else has come without waiting. pipewire-pulse sends a client nothing new while the client has not read what it sent, and keeps the audio in its own buffer, which can hold seconds; a client that read one frame per pass fell behind that way, unseen.
+- **Playback** asks for 20 ms in all, with `ADJUST_LATENCY`, and leaves to the server how much of it starts playback and how much it asks for at a time. The stream fills what the server asks for first before `play` returns, so it never starts with a gap. Each call fills at most 10 ms. The server's `UNDERFLOW`, and an `OVERFLOW` if its queue ever refuses audio, count as gaps.
+- **Capture** asks for 10 ms pieces. Captured audio waits in a backlog of the stream's own for the callback, which gets at most 10 ms a call and whole frames only. When more than 100 ms waits, everything but the newest 10 ms is dropped and counted as a gap. Neither server says when it drops captured audio for a slow client.
+- **The default device** is the server's default sink or source. A stream on the default is created without a device and may be moved, and both PipeWire and PulseAudio 15 and later move it when the default changes or its device goes. The stream subscribes to the server's changes, and asks for the defaults once it has been created, so a change while it opens is not missed. When the default changes and the server has not moved the stream there within 500 ms (an older PulseAudio, or a device remembered for the program by `module-stream-restore`), the stream opens again on the default by name, asking the server which it is on every try. A stream that has had no request and no audio for 2 s, while its device is not suspended, opens again too.
+- **A named device** is a sink or source name from `devices`. It is looked up first, because the servers refuse a stream on a device that is not there with different codes (PulseAudio's `INVALID` for a name it would not give a device, pipewire-pulse's `IO`), where a lookup says `NOENTITY`. The stream asks not to be moved. It is `Lost` when the server kills it, when the device's removal comes through its subscription (pipewire-pulse may suspend such a stream rather than kill it), or when the connection fails.
+- **Devices** are listed with their descriptions as names. A source that monitors a sink hears what the sink plays, not a microphone, so it is listed only when it is the default, but it can still be opened by name.
+- **Dropping a stream** sets its stop flag, shuts the socket down, which wakes the thread wherever it waits on the server, and joins the thread, except from the stream's own callback. A new connection's socket is published before its handshake, so a drop also cuts a slow handshake short. `connect` has no timeout in std, so a drop that comes while the thread connects during a reopen does not wait for it: the thread ends by itself once connected, when it sees the stop flag, without another call.
+- **Errors:** `ACCESS` is `Denied`, `NOENTITY` or no server is `NoDevice`, `BUSY` is `Busy`, `KILLED` is `Lost`, `VERSION` or `NOTSUPPORTED` is `Unsupported`, and anything else is `Os`, with the command and the code. A stream that fails for good lets go of its connection, so the server closes the stream.
+- **Not done yet:** the thread runs at normal priority; real-time scheduling through RTKit would need D-Bus calls of its own. Streams do not set `media.role` to `phone`, which would let PulseAudio load its own echo cancellation; whether that is ours or the system's is still open (issue #13).
+
 ### Tests
 
 The tests use real devices on every system, and `audio/tests.rs` holds the ones the backends share. Each backend says how to reach its devices: where to play and where to hear it back.
@@ -95,6 +111,16 @@ Both rate checks measure over a stretch in which the device reported no overload
 
 The first and the last change system settings, so they run only where `DUYDAS_REQUIRE_AUDIO` is set. CI installs BlackHole 2ch and 16ch 0.7.1 from their pinned packages (SHA-256 checked) and restarts `coreaudiod`. GitHub's macOS images already grant the runner microphone access. The tests run on Apple silicon (`macos-latest`) and on Intel (`macos-15-intel`), where calls follow the other ABI.
 
+On Linux the shared tests run too, against a null sink, `duydas_test`: they play into it and hear it back from its monitor. Three more tests are Linux's own:
+
+- **A stream on the default follows it.** A null sink is loaded, and the default sink, then the default source (its monitor), moves to it while a stream runs. The stream must move once and keep being called there.
+- **A named device that goes is `Lost`.** A stream plays on a null sink, then captures from its monitor, and the sink's module is unloaded. The stream must report `Lost` and not be called again.
+- **The server answers** where audio is required.
+
+Unit tests check the tagstruct values both ways, refuse values of the wrong type or cut short, and read sink and source lists as each protocol version from 13 to 35 sends them.
+
+CI runs them twice on Ubuntu, against PulseAudio and against PipeWire with pipewire-pulse and WirePlumber under a D-Bus session, whose packages conflict. `.github/scripts/linux-audio.sh` starts the server, makes the null sink the default sink and its monitor the default source, and sets `DUYDAS_REQUIRE_AUDIO`. A sound card runs on its own clock, but PulseAudio's null sink does not: while nothing plays into it, and after a suspend, it renders its monitor in blocks of up to 2 s. So under PulseAudio the script plays silence into the sink all along and unloads `module-suspend-on-idle`, and the follow test plays silence into its new sink and waits until it runs before switching. Locally, the tests ran in Docker on Ubuntu 24.04 against PulseAudio 16.1 and PipeWire 1.0.5.
+
 ## Consequences
 
 - The voice pipeline gets 48 kHz float on every system and never deals with device formats. The cost on Windows is the engine's resampler where the device runs at another rate. That runs in the audio service, not in our process.
@@ -103,4 +129,5 @@ The first and the last change system settings, so they run only where `DUYDAS_RE
 - Not tested yet: Bluetooth hands-free devices, which switch profile when a communications stream opens; a device unplugged during a test run; and CPU use, which will be measured with the voice pipeline against its 4% budget.
 - macOS runs no resampler of ours for playback, and capture uses the system's AudioConverter, so this step still needs no resampler written in-house.
 - The macOS backend has only run in CI, on virtual devices: the development machine is not a Mac. Not tested there yet: real microphones and speakers, Bluetooth devices, the microphone permission prompt, a device unplugged during a stream, and sleep and wake.
-- ALSA/PipeWire implements the same API next. Where a system cannot convert formats for us, that backend brings a resampler of its own.
+- On Linux the sound server converts, so the whole device layer still needs no resampler of ours. A system with no sound server, ALSA alone, gets `NoDevice`.
+- The Linux backend has run against null sinks only, in Docker and in CI. Not tested there yet: real microphones and speakers, Bluetooth devices, a device unplugged during a stream, sleep and wake, PulseAudio before 15, and CPU use.

@@ -43,10 +43,19 @@ pactl load-module module-null-sink sink_name=duydas_test rate=48000 channels=2 >
 pactl set-default-sink duydas_test
 pactl set-default-source duydas_test.monitor
 # WirePlumber may take a moment to make the new sink the default.
+defaults_set() {
+  [ "$(pactl get-default-sink)" = duydas_test ] &&
+    [ "$(pactl get-default-source)" = duydas_test.monitor ]
+}
 for _ in $(seq 100); do
-  [ "$(pactl get-default-sink)" = duydas_test ] && [ "$(pactl get-default-source)" = duydas_test.monitor ] && break
+  defaults_set && break
   sleep 0.1
 done
+if ! defaults_set; then
+  echo "the defaults stayed $(pactl get-default-sink) and $(pactl get-default-source)" >&2
+  cat "$log"
+  exit 1
+fi
 # A sound card's monitor runs on the card's clock. PulseAudio's null sink renders its monitor in
 # blocks of up to 2 s while nothing plays into it, and after a suspend, so there silence plays
 # into it all along, and it is not suspended.
