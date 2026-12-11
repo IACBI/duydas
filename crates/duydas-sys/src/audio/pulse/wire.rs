@@ -66,9 +66,15 @@ pub(super) const POSITION_FRONT_LEFT: u8 = 1;
 pub(super) const POSITION_FRONT_RIGHT: u8 = 2;
 pub(super) const VOLUME_NORM: u32 = 0x1_0000;
 
+pub(super) const SUBSCRIPTION_MASK_SINK: u32 = 0x0001;
+pub(super) const SUBSCRIPTION_MASK_SOURCE: u32 = 0x0002;
 pub(super) const SUBSCRIPTION_MASK_SERVER: u32 = 0x0080;
 pub(super) const EVENT_FACILITY_MASK: u32 = 0x000F;
+pub(super) const EVENT_SINK: u32 = 0x0000;
+pub(super) const EVENT_SOURCE: u32 = 0x0001;
 pub(super) const EVENT_SERVER: u32 = 0x0007;
+pub(super) const EVENT_TYPE_MASK: u32 = 0x0030;
+pub(super) const EVENT_REMOVE: u32 = 0x0020;
 
 const TAG_STRING: u8 = b't';
 const TAG_STRING_NULL: u8 = b'N';
@@ -457,13 +463,20 @@ fn program() -> String {
 impl Connection {
     /// Connects to the user's sound server and says who this is.
     pub(super) fn open() -> Result<Self, Error> {
+        let mut connection = Self::connect()?;
+        connection.handshake()?;
+        Ok(connection)
+    }
+
+    /// Connects to the user's sound server, which waits to hear who this is (`handshake`).
+    pub(super) fn connect() -> Result<Self, Error> {
         let path = address().ok_or(Error::NoDevice)?;
         let socket = UnixStream::connect(path).map_err(|error| failure("connect", &error))?;
         let timeouts = socket
             .set_read_timeout(Some(ANSWER))
             .and_then(|()| socket.set_write_timeout(Some(ANSWER)));
         timeouts.map_err(|error| failure("setsockopt", &error))?;
-        let mut connection = Self {
+        Ok(Self {
             socket,
             version: VERSION,
             next_tag: 0,
@@ -471,12 +484,16 @@ impl Connection {
             start: 0,
             end: 0,
             output: Vec::new(),
-        };
+        })
+    }
+
+    /// Says who this is, and settles the version both sides speak.
+    pub(super) fn handshake(&mut self) -> Result<(), Error> {
         // The server learns the user from the socket's credentials, which Linux adds as it has
         // asked for them; PulseAudio also takes the cookie, and the flags offer no shared memory,
         // so audio comes inline.
         let cookie = cookie();
-        let reply = connection.call("AUTH", AUTH, |body| {
+        let reply = self.call("AUTH", AUTH, |body| {
             body.u32(VERSION).arbitrary(&cookie);
         })?;
         let server = reply
@@ -484,19 +501,19 @@ impl Connection {
             .u32()
             .map_err(|error| failure("AUTH", &error))?
             & VERSION_MASK;
-        connection.version = server.min(VERSION);
-        if connection.version < OLDEST {
+        self.version = server.min(VERSION);
+        if self.version < OLDEST {
             return Err(Error::Unsupported);
         }
         let (name, pid) = (program(), std::process::id().to_string());
-        connection.call("SET_CLIENT_NAME", SET_CLIENT_NAME, |body| {
+        self.call("SET_CLIENT_NAME", SET_CLIENT_NAME, |body| {
             body.proplist(&[
                 ("application.name", &name),
                 ("application.process.binary", &name),
                 ("application.process.id", &pid),
             ]);
         })?;
-        Ok(connection)
+        Ok(())
     }
 
     /// Another handle to the socket, to shut it down from another thread.

@@ -157,15 +157,24 @@ fn a_stream_on_the_default_follows_it() {
             device: None,
             channels: 2,
         };
-        // PulseAudio's null sink renders its monitor in blocks of up to 2 s while nothing plays
-        // into it, unlike a sound card's.
-        let _feed = (direction == Direction::Input).then(|| {
-            let config = Config {
+        // A sound card runs on its own clock. PulseAudio's null sink renders its monitor in blocks
+        // of up to 2 s while nothing plays into it, and a new one starts with such a block, so
+        // silence plays into it until it runs as a card would.
+        let feed = play(
+            &Config {
                 device: Some(sink.name.clone()),
                 channels: 2,
-            };
-            play(&config, |samples| samples.fill(0.0)).expect("silence on the null sink")
-        });
+            },
+            |samples| samples.fill(0.0),
+        )
+        .expect("silence on the null sink");
+        let first = feed.stats().frames;
+        assert!(
+            until(Duration::from_secs(5), || feed.stats().frames
+                > first + 4800),
+            "the null sink does not run: {:?}",
+            feed.stats(),
+        );
         let stream = match direction {
             Direction::Output => play(&config, |samples| samples.fill(0.0)),
             Direction::Input => capture(&config, |_| {}),

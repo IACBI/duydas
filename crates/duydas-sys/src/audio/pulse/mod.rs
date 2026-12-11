@@ -21,12 +21,13 @@ use std::time::{Duration, Instant};
 
 use self::wire::{
     CREATE_PLAYBACK_STREAM, CREATE_RECORD_STREAM, Connection, ERROR, EVENT_FACILITY_MASK,
-    EVENT_SERVER, Frame, GET_SERVER_INFO, GET_SINK_INFO_LIST, GET_SOURCE_INFO_LIST, INVALID_INDEX,
-    LOOKUP_SINK, LOOKUP_SOURCE, PLAYBACK_STREAM_KILLED, PLAYBACK_STREAM_MOVED,
-    PLAYBACK_STREAM_SUSPENDED, POSITION_FRONT_LEFT, POSITION_FRONT_RIGHT, POSITION_MONO,
-    RECORD_STREAM_KILLED, RECORD_STREAM_MOVED, RECORD_STREAM_SUSPENDED, REPLY, REQUEST, Reader,
-    SAMPLE_FLOAT32LE, SUBSCRIBE, SUBSCRIBE_EVENT, SUBSCRIPTION_MASK_SERVER, UNDERFLOW, VOLUME_NORM,
-    failure,
+    EVENT_REMOVE, EVENT_SERVER, EVENT_SINK, EVENT_SOURCE, EVENT_TYPE_MASK, Frame, GET_SERVER_INFO,
+    GET_SINK_INFO_LIST, GET_SOURCE_INFO_LIST, INVALID_INDEX, LOOKUP_SINK, LOOKUP_SOURCE,
+    PLAYBACK_STREAM_KILLED, PLAYBACK_STREAM_MOVED, PLAYBACK_STREAM_SUSPENDED, POSITION_FRONT_LEFT,
+    POSITION_FRONT_RIGHT, POSITION_MONO, RECORD_STREAM_KILLED, RECORD_STREAM_MOVED,
+    RECORD_STREAM_SUSPENDED, REPLY, REQUEST, Reader, SAMPLE_FLOAT32LE, SUBSCRIBE, SUBSCRIBE_EVENT,
+    SUBSCRIPTION_MASK_SERVER, SUBSCRIPTION_MASK_SINK, SUBSCRIPTION_MASK_SOURCE, UNDERFLOW,
+    VOLUME_NORM, failure,
 };
 use super::{Config, Device, Direction, Error, OnInput, OnOutput, RATE, Status};
 
@@ -123,6 +124,18 @@ impl Shared {
         self.stop.load(Ordering::SeqCst)
     }
 
+    /// Lets go of the connection's socket: a copy kept here would keep the stream open on the
+    /// server.
+    fn forget(&self) {
+        lock(&self.socket).take();
+    }
+
+    /// Ends the stream for good, saying why.
+    fn fail(&self, error: Error) {
+        self.forget();
+        self.status.set_failed(Some(error));
+    }
+
     /// Waits for the stream to stop, for `limit` at most.
     fn rest(&self, limit: Duration) {
         let until = Instant::now() + limit;
@@ -213,14 +226,15 @@ enum End {
     Panicked,
     /// The server ended the stream: its device went, and the server did not move it.
     Killed,
-    /// The stream should open again: on a new default, or after it stalled.
-    Reopen,
+    /// The stream should open again: on the default named, which the server did not move it
+    /// to, or where the server puts it, after it stalled.
+    Reopen(Option<String>),
     /// The connection failed: the server went, or broke the protocol.
     Broken,
 }
 
 /// The stream's thread: opens the stream, tells `started` how that went, then keeps it running
-/// until the stream stops.
+/// until the stream stops or fails for good.
 fn run(
     config: &Config,
     direction: Direction,
@@ -228,9 +242,10 @@ fn run(
     shared: &Shared,
     started: &SyncSender<Result<(), Error>>,
 ) {
-    let mut session = match Session::open(config, direction, shared, &mut callback) {
+    let mut session = match Session::open(config, direction, shared, &mut callback, None) {
         Ok(session) => session,
         Err(error) => {
+            shared.forget();
             let _ = started.send(Err(error));
             return;
         }
@@ -241,23 +256,26 @@ fn run(
         let end = session.serve(&mut callback, shared);
         let on = mem::take(&mut session.device);
         drop(session);
-        let failure = match end {
+        shared.forget();
+        let mut prefer = match end {
             End::Stop => return,
-            End::Panicked => Some(Error::Panicked),
-            End::Killed | End::Broken if named => Some(Error::Lost),
-            End::Killed | End::Broken | End::Reopen => None,
+            End::Panicked => return shared.fail(Error::Panicked),
+            End::Killed | End::Broken if named => return shared.fail(Error::Lost),
+            End::Killed | End::Broken => None,
+            End::Reopen(prefer) => prefer,
         };
-        if let Some(failure) = failure {
-            shared.status.set_failed(Some(failure));
-            shared.rest(Duration::MAX);
-            return;
-        }
         // Opens the stream again, at once and then every `IDLE` while it cannot.
         session = loop {
             if shared.stopped() {
                 return;
             }
-            match Session::open(config, direction, shared, &mut callback) {
+            match Session::open(
+                config,
+                direction,
+                shared,
+                &mut callback,
+                prefer.take().as_deref(),
+            ) {
                 Ok(session) => {
                     if session.device != on {
                         shared.status.add_move();
@@ -265,17 +283,10 @@ fn run(
                     shared.status.set_failed(None);
                     break session;
                 }
-                Err(Error::Panicked) => {
-                    shared.status.set_failed(Some(Error::Panicked));
-                    shared.rest(Duration::MAX);
-                    return;
-                }
-                Err(Error::NoDevice) if named => {
-                    shared.status.set_failed(Some(Error::Lost));
-                    shared.rest(Duration::MAX);
-                    return;
-                }
+                Err(Error::Panicked) => return shared.fail(Error::Panicked),
+                Err(Error::NoDevice) if named => return shared.fail(Error::Lost),
                 Err(error) => {
+                    shared.forget();
                     shared.status.set_failed(Some(error));
                     shared.rest(IDLE);
                 }
@@ -309,7 +320,8 @@ struct State {
     channels: usize,
     /// The stream's channel on the connection.
     channel: u32,
-    /// The device it runs on.
+    /// The device it runs on, by index and by name.
+    index: u32,
     device: String,
     /// Whether it follows the default.
     follow: bool,
@@ -337,13 +349,16 @@ struct State {
 
 impl Session {
     /// Connects, opens the stream, and, for playback, fills what the server asks for first.
+    /// `prefer` names the device a stream on the default opens on, where it is not the one
+    /// the server would choose.
     fn open(
         config: &Config,
         direction: Direction,
         shared: &Shared,
         callback: &mut Callback,
+        prefer: Option<&str>,
     ) -> Result<Self, Error> {
-        let mut connection = Connection::open()?;
+        let mut connection = Connection::connect()?;
         {
             let handle = connection
                 .handle()
@@ -353,20 +368,34 @@ impl Session {
             if shared.stopped() {
                 return Err(Error::NoDevice);
             }
+            // Published before the handshake, so that a drop can cut a server's slow answer.
             *socket = Some(handle);
         }
-        // A stream on the default hears when the server's defaults change.
+        connection.handshake()?;
+        // Every stream hears when its device goes, which a server may not say otherwise; one
+        // on the default hears when the defaults change too.
         let follow = config.device.is_none();
+        let devices = match direction {
+            Direction::Input => SUBSCRIPTION_MASK_SOURCE,
+            Direction::Output => SUBSCRIPTION_MASK_SINK,
+        };
+        let mask = devices | if follow { SUBSCRIPTION_MASK_SERVER } else { 0 };
+        connection.call("SUBSCRIBE", SUBSCRIBE, |body| {
+            body.u32(mask);
+        })?;
         let default = if follow {
-            connection.call("SUBSCRIBE", SUBSCRIBE, |body| {
-                body.u32(SUBSCRIPTION_MASK_SERVER);
-            })?;
             ask_defaults(&mut connection, direction)?
         } else {
             None
         };
-        let (channel, device, suspended, requested, buffer) =
-            create(&mut connection, config, direction)?;
+        let Created {
+            channel,
+            index,
+            device,
+            suspended,
+            requested,
+            buffer,
+        } = create(&mut connection, config, direction, prefer)?;
         let channels = usize::from(config.channels);
         let mut session = Self {
             connection,
@@ -374,6 +403,7 @@ impl Session {
                 direction,
                 channels,
                 channel,
+                index,
                 device: device.clone(),
                 follow,
                 default,
@@ -492,10 +522,10 @@ impl Session {
             }
         }
         if state.astray.is_some_and(|since| since.elapsed() >= FOLLOW) {
-            return Some(End::Reopen);
+            return Some(End::Reopen(state.default.clone()));
         }
         if !state.suspended && state.heard.elapsed() >= STALL {
-            return Some(End::Reopen);
+            return Some(End::Reopen(None));
         }
         None
     }
@@ -606,7 +636,7 @@ impl State {
                 self.killed = true;
             }
             PLAYBACK_STREAM_MOVED | RECORD_STREAM_MOVED if ours(&mut reader, self.channel)? => {
-                reader.u32()?;
+                self.index = reader.u32()?;
                 self.device = reader.string()?.ok_or_else(wire::broken)?;
                 self.suspended = reader.bool()?;
                 self.moved = true;
@@ -620,11 +650,21 @@ impl State {
             }
             SUBSCRIBE_EVENT => {
                 let event = reader.u32()?;
-                // The defaults are the server's; one request at a time asks for them.
-                if self.follow
-                    && event & EVENT_FACILITY_MASK == EVENT_SERVER
-                    && self.asking.is_none()
+                let index = reader.u32()?;
+                let devices = match self.direction {
+                    Direction::Input => EVENT_SOURCE,
+                    Direction::Output => EVENT_SINK,
+                };
+                let facility = event & EVENT_FACILITY_MASK;
+                // PipeWire may suspend a stream whose device went rather than end it.
+                if facility == devices
+                    && event & EVENT_TYPE_MASK == EVENT_REMOVE
+                    && index == self.index
                 {
+                    self.killed = true;
+                }
+                // The defaults are the server's; one request at a time asks for them.
+                if self.follow && facility == EVENT_SERVER && self.asking.is_none() {
                     self.asking = Some(u32::MAX);
                 }
             }
@@ -700,13 +740,27 @@ fn lookup(connection: &mut Connection, direction: Direction, device: &str) -> Re
     }
 }
 
-/// Creates the stream on the connection: its channel, its device's name, whether that is
-/// suspended, the bytes the server asks for first, and how much the server buffers.
+/// A stream the server made.
+struct Created {
+    /// The stream's channel on the connection.
+    channel: u32,
+    /// Its device, by index and by name, and whether that is suspended.
+    index: u32,
+    device: String,
+    suspended: bool,
+    /// The bytes the server asks for first.
+    requested: usize,
+    /// How much the server buffers.
+    buffer: Duration,
+}
+
+/// Creates the stream on the connection, on `prefer` if the stream is on the default.
 fn create(
     connection: &mut Connection,
     config: &Config,
     direction: Direction,
-) -> Result<(u32, String, bool, usize, Duration), Error> {
+    prefer: Option<&str>,
+) -> Result<Created, Error> {
     let version = connection.version;
     let channels = config.channels as u8;
     let frame = 4 * u32::from(channels);
@@ -730,7 +784,7 @@ fn create(
         body.sample_spec(SAMPLE_FLOAT32LE, channels, RATE)
             .channel_map(positions)
             .u32(INVALID_INDEX)
-            .string(config.device.as_deref())
+            .string(config.device.as_deref().or(prefer))
             // The longest the server's queue may grow: its own choice.
             .u32(u32::MAX)
             // Not corked: it runs at once.
@@ -793,7 +847,7 @@ fn create(
                 .bool(false);
         }
     })?;
-    let read = || -> io::Result<(u32, String, bool, usize, Duration)> {
+    let read = || -> io::Result<Created> {
         let mut r = reply.reader();
         let channel = r.u32()?;
         r.u32()?;
@@ -808,7 +862,7 @@ fn create(
         }
         let (format, got, rate) = r.sample_spec()?;
         let map = r.channel_map()?;
-        r.u32()?;
+        let index = r.u32()?;
         let device = r.string()?.ok_or_else(wire::broken)?;
         let suspended = r.bool()?;
         let latency = r.usec()?;
@@ -824,7 +878,14 @@ fn create(
         }
         let buffer = Duration::from_secs_f64(f64::from(length) / f64::from(RATE * frame))
             + Duration::from_micros(latency);
-        Ok((channel, device, suspended, requested, buffer))
+        Ok(Created {
+            channel,
+            index,
+            device,
+            suspended,
+            requested,
+            buffer,
+        })
     };
     read().map_err(|error| failure(call, &error))
 }
