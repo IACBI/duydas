@@ -3,6 +3,7 @@
 //! there for tests, as CI runners are, and put the settings back.
 
 use std::ffi::{CString, c_char, c_void};
+use std::io::Write;
 use std::ptr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -51,12 +52,8 @@ fn named(name: &str) -> Option<String> {
         .map(|device| device.id)
 }
 
-fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(3);
-    while !done() {
-        assert!(Instant::now() < deadline, "{what}: not within 3 s");
-        std::thread::sleep(Duration::from_millis(10));
-    }
+fn wait_until(what: &str, done: impl FnMut() -> bool) {
+    assert!(settles(done), "{what}: not within 3 s");
 }
 
 /// Sets a property of the system or a device.
@@ -85,7 +82,7 @@ fn try_set<T>(object: ObjectId, selector: u32, value: T) -> OsStatus {
 /// The system's default device one way, set for a test and put back after.
 struct DefaultDevice {
     direction: Direction,
-    was: Option<ObjectId>,
+    was: ObjectId,
 }
 
 impl DefaultDevice {
@@ -100,7 +97,7 @@ impl DefaultDevice {
     fn set(direction: Direction, device: ObjectId) -> Self {
         let guard = Self {
             direction,
-            was: default_device(direction).ok(),
+            was: default_device(direction).expect("the default device, to put back"),
         };
         guard.to(device);
         guard
@@ -116,11 +113,13 @@ impl DefaultDevice {
 
 impl Drop for DefaultDevice {
     fn drop(&mut self) {
-        // Not a panic: this may run while one unwinds.
-        if let Some(was) = self.was
-            && try_set(SYSTEM, Self::selector(self.direction), was) != 0
-        {
-            eprintln!("the default {:?} device was not put back", self.direction);
+        let (direction, was) = (self.direction, self.was);
+        let put = try_set(SYSTEM, Self::selector(direction), was) == 0
+            && settles(|| default_device(direction) == Ok(was));
+        if !put {
+            warn(&format!(
+                "the default {direction:?} device was not put back"
+            ));
         }
     }
 }
@@ -152,11 +151,32 @@ impl NominalRate {
 
 impl Drop for NominalRate {
     fn drop(&mut self) {
-        // Not a panic: this may run while one unwinds.
-        if try_set(self.device, NOMINAL_RATE, self.was) != 0 {
-            eprintln!("the device's rate was not put back");
+        let (device, was) = (self.device, self.was);
+        let put = try_set(device, NOMINAL_RATE, was) == 0
+            && settles(|| get::<f64>(device, NOMINAL_RATE, SCOPE_GLOBAL) == Ok(was));
+        if !put {
+            warn("the device's rate was not put back");
         }
     }
+}
+
+/// Whether a setting the HAL applies on its own time took within 3 s. Guards wait for it, so
+/// that the next test does not take a setting of this one's for the machine's.
+fn settles(mut done: impl FnMut() -> bool) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while !done() {
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    true
+}
+
+/// Says something on stderr from a guard, which may run while a panic unwinds: `eprintln!`
+/// would panic again if stderr failed.
+fn warn(what: &str) {
+    let _ = writeln!(std::io::stderr(), "{what}");
 }
 
 /// A stream that counts its calls.

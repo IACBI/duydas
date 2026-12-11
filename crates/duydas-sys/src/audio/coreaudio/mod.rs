@@ -15,9 +15,9 @@ use std::ptr::{self, NonNull};
 use std::slice;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{SyncSender, sync_channel};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
-use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
+use std::thread::{self, JoinHandle, Thread};
+use std::time::{Duration, Instant};
 
 use self::ffi::{
     ALIVE, APPLE, Address, AudioComponentFindNext, AudioComponentInstanceDispose,
@@ -339,7 +339,7 @@ static CHANGED: GlobalBlock<ListenerBlockFn> = GlobalBlock::new(changed as Liste
 unsafe extern "C" fn changed(_block: *const c_void, _count: u32, _addresses: *const Address) {
     let streams: Vec<Arc<Shared>> = lock(&LISTENING).iter().filter_map(Weak::upgrade).collect();
     for shared in streams {
-        shared.wake(|wakes| wakes.changed = true);
+        shared.wake(&shared.changed);
     }
 }
 
@@ -402,7 +402,7 @@ unsafe extern "C" fn device_changed(
                 stream.status.add_gap();
             }
             if rate {
-                stream.wake(|wakes| wakes.changed = true);
+                stream.wake(&stream.changed);
             }
         }
     }
@@ -463,14 +463,6 @@ impl Drop for Watched {
     }
 }
 
-/// What woke a stream's thread, set by threads that may wait for the lock.
-#[derive(Debug, Default)]
-struct Wakes {
-    stop: bool,
-    /// The defaults or the devices changed.
-    changed: bool,
-}
-
 /// What a stream's thread found when it woke.
 #[derive(Debug, Clone, Copy)]
 struct Woke {
@@ -481,7 +473,8 @@ struct Woke {
     idle: bool,
 }
 
-/// What a stream's thread, its unit's calls and the stream share.
+/// What a stream's thread, its unit's calls and the stream share. Whatever wakes the thread
+/// sets a flag and unparks it, which takes no lock, so the IO thread may do it too.
 #[derive(Debug, Default)]
 struct Shared {
     status: Status,
@@ -491,43 +484,51 @@ struct Shared {
     stop: AtomicBool,
     /// Set once the callback panicked: it is not called again.
     dead: AtomicBool,
-    /// Set on the IO thread, which must not wait for a lock, when the unit fails.
+    /// The defaults or the devices changed.
+    changed: AtomicBool,
+    /// The unit failed, or the callback panicked.
     broken: AtomicBool,
-    wakes: Mutex<Wakes>,
-    woken: Condvar,
+    /// The most frames a unit asked for at once, which the next one is made to take.
+    most_frames: AtomicU32,
+    /// The stream's thread, once it runs.
+    thread: OnceLock<Thread>,
 }
 
 impl Shared {
-    fn wake(&self, set: impl FnOnce(&mut Wakes)) {
-        set(&mut lock(&self.wakes));
-        self.woken.notify_one();
+    /// Wakes the thread. An unpark before the thread parks is kept, so no wake is lost.
+    fn wake(&self, flag: &AtomicBool) {
+        flag.store(true, Ordering::SeqCst);
+        if let Some(thread) = self.thread.get() {
+            thread.unpark();
+        }
     }
 
-    /// Wakes the thread from the IO thread, without the lock. A wake that falls between the
-    /// thread's look and its wait is seen within `IDLE`.
     fn alarm(&self) {
-        self.broken.store(true, Ordering::SeqCst);
-        self.woken.notify_one();
+        self.wake(&self.broken);
     }
 
     /// Waits for something to wake the thread, for `IDLE` at most, and says what.
     fn wait(&self) -> Woke {
-        let pending =
-            |wakes: &Wakes| wakes.stop || wakes.changed || self.broken.load(Ordering::SeqCst);
-        let mut wakes = lock(&self.wakes);
+        let deadline = Instant::now() + IDLE;
         let mut idle = false;
-        if !pending(&wakes) {
-            let (woken, timeout) = self
-                .woken
-                .wait_timeout_while(wakes, IDLE, |wakes| !pending(wakes))
-                .unwrap_or_else(PoisonError::into_inner);
-            wakes = woken;
-            idle = timeout.timed_out();
+        loop {
+            if self.stop.load(Ordering::SeqCst)
+                || self.changed.load(Ordering::SeqCst)
+                || self.broken.load(Ordering::SeqCst)
+            {
+                break;
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                idle = true;
+                break;
+            }
+            thread::park_timeout(deadline - now);
         }
         // Whatever changed, the thread looks at all of it; stop stays set.
-        wakes.changed = false;
+        self.changed.store(false, Ordering::SeqCst);
         Woke {
-            stop: wakes.stop,
+            stop: self.stop.load(Ordering::SeqCst),
             broken: self.broken.swap(false, Ordering::SeqCst),
             idle,
         }
@@ -566,8 +567,7 @@ impl Stream {
 
 impl Drop for Stream {
     fn drop(&mut self) {
-        self.shared.stop.store(true, Ordering::SeqCst);
-        self.shared.wake(|wakes| wakes.stop = true);
+        self.shared.wake(&self.shared.stop);
         // A callback runs on the device's IO thread, which the stream's thread waits for as it
         // stops the unit, and streams on one device share that thread: a callback that waited
         // here could wait for itself. The stream ends once its callback returns.
@@ -629,6 +629,7 @@ fn run(
     shared: &Arc<Shared>,
     started: &SyncSender<Result<(), Error>>,
 ) {
+    let _ = shared.thread.set(thread::current());
     watch(shared);
     let mut callback = Some(callback);
     let opened = target(config, direction)
@@ -647,8 +648,11 @@ fn run(
     let mut seen = 0;
     // A named device that went, or a callback that panicked, leaves the stream stopped.
     let mut over = false;
+    // A unit that failed is opened again, even when that waits for a round the HAL answers.
+    let mut redo = false;
     loop {
         let woke = shared.wait();
+        redo |= woke.broken;
         if woke.stop {
             break;
         }
@@ -667,7 +671,13 @@ fn run(
                 Ok(Some(device)) if !gone(device) => Ok(device),
                 Ok(_) => {
                     close(&mut unit, &mut callback);
-                    shared.status.set_failed(Some(Error::Lost));
+                    // A callback that panicked as the unit closed says so first.
+                    let failure = if shared.dead.load(Ordering::SeqCst) {
+                        Error::Panicked
+                    } else {
+                        Error::Lost
+                    };
+                    shared.status.set_failed(Some(failure));
                     over = true;
                     continue;
                 }
@@ -677,11 +687,12 @@ fn run(
             None => default_device(direction),
         };
         let runs = unit.as_ref().is_some_and(|unit| {
-            !woke.broken && unit.current() && (!woke.idle || unit.called_since(&mut seen))
+            !redo && unit.current() && (!woke.idle || unit.called_since(&mut seen))
         });
         if runs && want.as_ref().ok() == unit.as_ref().map(|unit| &unit.device) {
             continue;
         }
+        redo = false;
         close(&mut unit, &mut callback);
         // A drop that came meanwhile must not see the unit open again.
         if shared.stop.load(Ordering::SeqCst) {
@@ -734,14 +745,18 @@ struct Io {
     pieces: Mutex<Pieces>,
 }
 
+/// Fields drop in order: the converter goes before the buffers it may still read.
 struct Pieces {
+    converter: Option<Converter>,
+    /// Set when the converter failed: it may hold on to `scratch`, so nothing more is rendered
+    /// into it until the unit is opened again.
+    halted: bool,
     callback: Option<Callback>,
     /// Input as the unit renders it, at the device's rate; or output, where the unit's buffer
     /// cannot take the callback's samples as they are.
     scratch: Vec<f32>,
     /// Input converted to 48 kHz.
     converted: Vec<f32>,
-    converter: Option<Converter>,
 }
 
 /// A call under way, counted in `busy` until it is dropped.
@@ -808,6 +823,15 @@ unsafe fn io_of<'a>(io: *mut c_void) -> Option<&'a Io> {
     NonNull::new(io.cast::<Io>()).map(|io| unsafe { io.as_ref() })
 }
 
+/// A call for more frames than the unit said it would ask for: a gap, and the stream's thread
+/// opens the unit again with room for them.
+fn overflow(io: &Io, frames: usize) {
+    let frames = u32::try_from(frames).unwrap_or(u32::MAX);
+    io.shared.most_frames.fetch_max(frames, Ordering::Relaxed);
+    io.shared.status.add_gap();
+    io.shared.alarm();
+}
+
 /// The unit's output callback: fills the buffer the unit lends.
 unsafe extern "C" fn render(
     io: *mut c_void,
@@ -869,19 +893,20 @@ unsafe extern "C" fn render(
                 out[frame] = (out[frame * 2] + out[frame * 2 + 1]) * 0.5;
             }
         }
-        // SAFETY: `given` floats fit the buffer, which `scratch` does not overlap.
+        // Whole frames only; a partial one at the end stays silent.
+        let written = if downmix { frames } else { wanted };
+        // SAFETY: `written` floats are no more than `given`, which fit the buffer, and no more
+        // than `out` holds; `scratch` does not overlap the buffer.
         unsafe {
             ptr::copy_nonoverlapping(
                 out.as_ptr().cast::<u8>(),
                 data.as_ptr(),
-                given * size_of::<f32>(),
+                written * size_of::<f32>(),
             )
         };
         returned
     } else {
-        // More than the unit said it would ask for: the stream's thread opens it again.
-        io.shared.status.add_gap();
-        io.shared.alarm();
+        overflow(io, frames);
         false
     };
     if returned {
@@ -911,19 +936,18 @@ unsafe extern "C" fn input(
         return 0;
     };
     let Pieces {
+        converter,
+        halted: halted @ false,
         callback: Some(Callback::Input(callback)),
         scratch,
         converted,
-        converter,
     } = pieces
     else {
         return 0;
     };
     let wanted = frames as usize * io.channels;
     let Some(rendered) = scratch.get_mut(..wanted) else {
-        // More than the unit said it would give: the stream's thread opens it again.
-        io.shared.status.add_gap();
-        io.shared.alarm();
+        overflow(io, frames as usize);
         return 0;
     };
     let mut list = BufferList {
@@ -953,6 +977,7 @@ unsafe extern "C" fn input(
         None => pass(rendered),
         Some(converter) => {
             if converter.convert(rendered, converted, pass).is_err() {
+                *halted = true;
                 io.shared.alarm();
             }
         }
@@ -1030,10 +1055,11 @@ impl Unit {
             busy: AtomicU32::new(0),
             calls: AtomicU64::new(0),
             pieces: Mutex::new(Pieces {
+                converter: None,
+                halted: false,
                 callback: None,
                 scratch: Vec::new(),
                 converted: Vec::new(),
-                converter: None,
             }),
         });
         let mut unit = Self {
@@ -1196,9 +1222,11 @@ impl Unit {
             .get::<u32>(MAX_FRAMES, UNIT_SCOPE_GLOBAL, ELEMENT_MAIN)
             .unwrap_or(0)
             .max(get::<u32>(self.device, BUFFER_FRAMES, SCOPE_GLOBAL).unwrap_or(0))
+            .max(shared.most_frames.load(Ordering::Relaxed))
             .max(MIN_FRAMES);
         if direction == Direction::Input {
-            self.rate = get::<f64>(self.device, NOMINAL_RATE, SCOPE_GLOBAL).ok();
+            // The rate the converter is made for; one that changed since is seen as stale.
+            self.rate = Some(hardware.rate);
         }
         let Some(io) = self.io() else {
             return Err(Error::Lost);
@@ -1316,30 +1344,34 @@ impl Unit {
         // SAFETY: the unit owns the `Io` and only ever shares it.
         let shared_io = unsafe { io.as_ref() };
         shared_io.closed.store(true, Ordering::SeqCst);
-        let mut disposed = true;
+        // A call that began before `closed` was set may still run, and render from the unit.
+        let drain = || {
+            while shared_io.busy.load(Ordering::SeqCst) > 0 {
+                thread::sleep(Duration::from_millis(1));
+            }
+        };
+        let mut done = true;
         if let Some(raw) = self.raw.take() {
             // SAFETY: a live unit; stopping one that did not start does nothing.
-            unsafe { AudioOutputUnitStop(raw.as_ptr()) };
+            done &= unsafe { AudioOutputUnitStop(raw.as_ptr()) } == 0;
+            drain();
             if self.initialized {
-                // SAFETY: a live unit, initialized.
+                // SAFETY: a live unit, initialized, with no call of ours under way.
                 unsafe { AudioUnitUninitialize(raw.as_ptr()) };
             }
             // SAFETY: a live unit, which is not used again.
-            disposed = unsafe { AudioComponentInstanceDispose(raw.as_ptr()) } == 0;
+            done &= unsafe { AudioComponentInstanceDispose(raw.as_ptr()) } == 0;
         }
         self.watched = None;
         shared_io.shared.device.store(UNKNOWN, Ordering::Relaxed);
-        // A call that began before `closed` was set may still run.
-        while shared_io.busy.load(Ordering::SeqCst) > 0 {
-            thread::sleep(Duration::from_millis(1));
-        }
+        drain();
         let callback = lock(&shared_io.pieces).callback.take();
-        if disposed {
-            // SAFETY: made by `Box::leak` in `open`; the unit that called with it is gone,
-            // and no call is under way.
+        if done {
+            // SAFETY: made by `Box::leak` in `open`; the unit that called with it stopped and
+            // is gone, and no call is under way.
             drop(unsafe { Box::from_raw(io.as_ptr()) });
         }
-        // Otherwise the unit might still call with it, and it is left to live.
+        // Otherwise a unit that did not stop might still call with it, and it is left to live.
         callback
     }
 }
@@ -1421,16 +1453,19 @@ impl Converter {
                     ptr::null_mut(),
                 )
             };
-            let made = frames as usize * channels;
+            if status != 0 && status != DRY {
+                return Err(status);
+            }
+            let made = (frames as usize * channels).min(output.len());
             if made > 0 {
                 pass(&output[..made]);
             }
             match status {
                 DRY => return Ok(()),
                 // The output filled up before the converter asked for more: it goes on.
-                0 if made > 0 => {}
-                0 => return Ok(()),
-                status => return Err(status),
+                _ if made > 0 => {}
+                // Nothing made and nothing asked for: the converter might still hold the input.
+                _ => return Err(status),
             }
         }
     }
