@@ -648,8 +648,11 @@ impl Connection {
                 }
                 shortened = true;
             }
-            if let Err(error) = self.fill() {
-                break Err(error);
+            match self.fill() {
+                // A wait on a socket with a timeout is cut short by a stop and a resume of the
+                // process (signal(7)); it goes on for what is left.
+                Err(error) if error.kind() != ErrorKind::Interrupted => break Err(error),
+                _ => {}
             }
         };
         if shortened {
@@ -665,7 +668,11 @@ impl Connection {
             let filled = self.fill();
             self.socket.set_nonblocking(false)?;
             match filled {
-                Err(error) if error.kind() == ErrorKind::WouldBlock => return Ok(None),
+                Err(error)
+                    if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) =>
+                {
+                    return Ok(None);
+                }
                 filled => filled?,
             }
         }
@@ -728,14 +735,7 @@ impl Connection {
                 self.input.resize(needed, 0);
             }
         }
-        // A wait on a socket with a timeout is cut short by a stop and a resume (signal(7)).
-        let read = loop {
-            match self.socket.read(&mut self.input[self.end..]) {
-                Err(error) if error.kind() == ErrorKind::Interrupted => {}
-                read => break read,
-            }
-        };
-        match read {
+        match self.socket.read(&mut self.input[self.end..]) {
             Ok(0) => Err(io::Error::new(
                 ErrorKind::UnexpectedEof,
                 "the sound server closed the connection",

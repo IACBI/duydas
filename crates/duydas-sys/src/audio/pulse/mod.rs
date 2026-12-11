@@ -72,20 +72,25 @@ fn ask_defaults(
     })
 }
 
-pub(super) fn devices(direction: Direction) -> Result<Vec<Device>, Error> {
-    let mut connection = Connection::open()?;
-    let default = ask_defaults(&mut connection, direction)?;
+/// The server's sinks or sources, monitors among them.
+fn infos(connection: &mut Connection, direction: Direction) -> Result<Vec<wire::Info>, Error> {
     let (call, command) = match direction {
         Direction::Input => ("GET_SOURCE_INFO_LIST", GET_SOURCE_INFO_LIST),
         Direction::Output => ("GET_SINK_INFO_LIST", GET_SINK_INFO_LIST),
     };
     let reply = connection.call(call, command, |_| {})?;
-    let list = wire::infos(
+    wire::infos(
         reply.bytes(),
         connection.version,
         direction == Direction::Input,
     )
-    .map_err(|error| failure(call, &error))?;
+    .map_err(|error| failure(call, &error))
+}
+
+pub(super) fn devices(direction: Direction) -> Result<Vec<Device>, Error> {
+    let mut connection = Connection::open()?;
+    let default = ask_defaults(&mut connection, direction)?;
+    let list = infos(&mut connection, direction)?;
     Ok(list
         .into_iter()
         // A sink's monitor hears what the sink plays, not a microphone; it is listed only when
@@ -333,6 +338,8 @@ struct State {
     asking: Option<u32>,
     /// When the last request for the defaults went out.
     asked: Instant,
+    /// Whether the defaults changed while a request for them was under way.
+    stale: bool,
     /// A default the server would not put the stream on when asked by name, as WirePlumber may
     /// not: the stream stays where it is until the default changes again.
     refused: Option<String>,
@@ -418,6 +425,7 @@ impl Session {
                 default: prefer,
                 asking,
                 asked: Instant::now(),
+                stale: false,
                 astray: None,
                 suspended,
                 heard: Instant::now(),
@@ -734,21 +742,32 @@ impl State {
                 {
                     self.killed = true;
                 }
-                // The defaults are the server's; one request at a time asks for them.
-                if self.follow && facility == EVENT_SERVER && self.asking.is_none() {
-                    self.asking = Some(u32::MAX);
+                // The defaults are the server's; one request at a time asks for them, and a
+                // change while one is under way may not be in its answer.
+                if self.follow && facility == EVENT_SERVER {
+                    match self.asking {
+                        None => self.asking = Some(u32::MAX),
+                        Some(u32::MAX) => {}
+                        Some(_) => self.stale = true,
+                    }
                 }
             }
             REPLY if self.asking == Some(tag) => {
-                self.asking = None;
+                self.asking = mem::take(&mut self.stale).then_some(u32::MAX);
                 let (sink, source) = defaults(reader)?;
-                self.default = match self.direction {
+                let default = match self.direction {
                     Direction::Input => source,
                     Direction::Output => sink,
                 };
+                if default != self.default {
+                    self.refused = None;
+                }
+                self.default = default;
                 self.check_default();
             }
-            ERROR if self.asking == Some(tag) => self.asking = None,
+            ERROR if self.asking == Some(tag) => {
+                self.asking = mem::take(&mut self.stale).then_some(u32::MAX);
+            }
             _ => {}
         }
         Ok(())
@@ -925,10 +944,18 @@ fn create(
         }
     });
     let reply = match (reply, &config.device) {
-        // pipewire-pulse refuses with IO a device that went since the lookup.
+        // pipewire-pulse refuses with IO a device that went since the lookup, and a stream on
+        // the default when there is no device at all.
         (Err(error @ Error::Os { .. }), Some(device)) => {
             lookup(connection, direction, device)?;
             return Err(error);
+        }
+        (Err(error @ Error::Os { .. }), None) => {
+            return Err(if infos(connection, direction)?.is_empty() {
+                Error::NoDevice
+            } else {
+                error
+            });
         }
         (reply, _) => reply?,
     };

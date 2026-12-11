@@ -18,8 +18,10 @@ XDG_CONFIG_HOME="$XDG_RUNTIME_DIR/config"
 XDG_STATE_HOME="$XDG_RUNTIME_DIR/state"
 PULSE_STATE_PATH="$XDG_RUNTIME_DIR/pulse-state"
 PULSE_SERVER="unix:$XDG_RUNTIME_DIR/pulse/native"
-export XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_STATE_HOME PULSE_STATE_PATH PULSE_SERVER
-unset PULSE_RUNTIME_PATH PULSE_COOKIE
+PIPEWIRE_RUNTIME_DIR="$XDG_RUNTIME_DIR"
+export XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_STATE_HOME PULSE_STATE_PATH PULSE_SERVER \
+  PIPEWIRE_RUNTIME_DIR
+unset PULSE_RUNTIME_PATH PULSE_COOKIE PIPEWIRE_REMOTE PIPEWIRE_CORE
 log="$XDG_RUNTIME_DIR/server.log"
 trap 'kill $(jobs -p) 2>/dev/null || true' EXIT
 
@@ -29,11 +31,15 @@ case "$server" in
     ;;
   pipewire)
     pipewire > "$log" 2>&1 &
-    # WirePlumber gives up when PipeWire is not listening yet.
+    # WirePlumber gives up when PipeWire does not answer yet.
     for _ in $(seq 100); do
-      [ -S "$XDG_RUNTIME_DIR/pipewire-0" ] && break
+      pw-cli info 0 > /dev/null 2>&1 && break
       sleep 0.1
     done
+    if ! pw-cli info 0 > /dev/null; then
+      cat "$log"
+      exit 1
+    fi
     wireplumber >> "$log" 2>&1 &
     pipewire-pulse >> "$log" 2>&1 &
     ;;
