@@ -1,4 +1,4 @@
-# 0043. Audio I/O: one stream API, WASAPI on Windows
+# 0043. Audio I/O: one stream API, WASAPI on Windows and CoreAudio on macOS
 
 - Status: Accepted
 - Date: 2026-12-11
@@ -14,7 +14,7 @@ What the voice path needs from the device layer:
 - **Little CPU:** voice with five speakers and noise suppression has to stay under 4% of one core.
 - **Devices that change:** headsets get plugged in and out during calls, and users switch defaults in the middle of one.
 
-Like the window layer (ADR 0023), this is done system by system, Windows first. This ADR records the API and the Windows backend. CoreAudio and ALSA/PipeWire will add their own sections.
+Like the window layer (ADR 0023), this is done system by system, Windows first. This ADR records the API and the Windows and macOS backends. ALSA/PipeWire will add its own section.
 
 ## Decision
 
@@ -45,9 +45,25 @@ The callback runs on the stream's own thread, where being late is heard. It shou
 - **Errors:** `AUDCLNT_E_DEVICE_INVALIDATED` is `Lost`, `AUDCLNT_E_DEVICE_IN_USE` is `Busy`, and `E_NOTFOUND` or `AUDCLNT_E_SERVICE_NOT_RUNNING` is `NoDevice`. `E_ACCESSDENIED` is `Denied`: Windows' privacy settings can keep desktop programs from the microphone, and the app will have to tell the user where to change that. Anything else is `Os`, with the call and its code.
 - **Libraries:** ole32.dll and avrt.dll are loaded from System32 at run time, as for UI Automation. The COM plumbing the two share (interface pointers that release themselves, GUIDs, the loader) moved to `duydas-sys`'s `com` module. The interface tables are written by hand from the Windows SDK's headers, and their layouts are checked at compile time where the headers pack them.
 
+### macOS: CoreAudio through AUHAL
+
+- **One AUHAL unit per stream** (`kAudioUnitSubType_HALOutput`), opened, watched and reopened by a thread of the stream's own. The callbacks run on the HAL's IO thread for the device, which CoreAudio already schedules for real time.
+- **Playback** gives the unit 48 kHz float, and the unit converts rate and channels for the device. A mono stream goes to both sides of the device's stereo pair (`kAudioDevicePropertyPreferredChannelsForStereo`) through the unit's channel map; without one the unit would give it to the first channel only. A stereo stream on a mono device is mixed down to (L+R)/2, which the unit would otherwise do by dropping the right side.
+- **Capture** gets no rate conversion from AUHAL (Apple's TN2091), so the unit gives float at the device's own rate and an AudioConverter of ours takes it to 48 kHz. The converter is given each piece once and asked for more until it has used it all, so it never reads a buffer after the callback returns. The channel map picks the device's stereo pair for a stereo stream and its first channel for a mono one.
+- **The default device** is `kAudioHardwarePropertyDefaultInputDevice` or `…DefaultOutputDevice`. macOS has no separate default for calls. A listener block on a global dispatch queue hears changes to the defaults and to the device list, and wakes every stream. On each device in use, plain listeners count `kAudioDeviceProcessorOverload` as a gap and wake the stream when the device's rate changes. A capture stream then reopens with a converter for the new rate. Once a second the stream's thread checks that the device is alive, at the same rate, and still calling, so a listener that never fires costs at most a second.
+- **A named device** is found by its UID through `kAudioHardwarePropertyTranslateUIDToDevice`. The stream is `Lost` only when the HAL says so: it knows no device with that UID, the device no longer goes the stream's way, or `kAudioDevicePropertyDeviceIsAlive` is 0. A query that fails is asked again on the next wake.
+- **The IO thread waits for nothing.** The callback's state sits behind a lock that only a closing unit takes, and the IO thread only tries it. Everything else it touches is atomic: it counts frames and gaps, and wakes the stream's thread by setting a flag and unparking it, which keeps a wake that comes before the thread parks. A panic, a failed render, a failed conversion or a call for more frames than the unit said it would ask for wakes the thread, which reopens the unit, with room for that many frames, or reports the panic. A converter that failed may still hold its input, so nothing more is rendered into that buffer until the reopen.
+- **Closing a unit** marks it closed, stops it, and waits for any call already under way before it uninitializes and disposes of it. The state the calls use is freed only when stopping and disposing both succeeded. Otherwise the unit might call again, so the state is leaked rather than risked.
+- **Dropping a stream** stops its unit and waits for it, except on a CoreAudio IO thread: streams on one device share that thread, so a stream dropped in any stream's callback ends once that callback returns. The API documents this.
+- **`Stream::stats().buffer`** is the device's IO buffer (`kAudioDevicePropertyBufferFrameSize`) plus its safety offset, at its rate.
+- **Errors:** `kAudioHardwareBadDeviceError` and `kAudioHardwareBadObjectError` are `Lost`, `kAudioHardwareNotRunningError` is `NoDevice`, `kAudioDevicePermissionsError` (another process has the device to itself) is `Busy`, and anything else is `Os`. Before capture, `+[AVCaptureDevice authorizationStatusForMediaType:]` says whether the user denied the microphone or a policy restricts it, and either is `Denied`. While the user has not been asked, opening the microphone asks.
+- **Libraries:** CoreAudio, AudioToolbox and CoreFoundation are linked as system frameworks. AVFoundation is loaded at run time, only when a stream captures. The listener block is a global Objective-C block built by hand, and the Objective-C runtime module moved out of the Cocoa window backend so that audio can use it.
+
 ### Tests
 
-The Windows tests use real devices:
+The tests use real devices on every system, and `audio/tests.rs` holds the ones the backends share. Each backend says how to reach its devices: where to play and where to hear it back.
+
+On Windows:
 
 - **Tones played come back.** A quiet tone (about −26 dBFS) is played in mono and in stereo, and heard again in stereo: through WASAPI loopback of the default device for calls, or, where VB-CABLE is installed, from the cable's output after playing into its input. The second is how CI hears it, because loopback on GitHub's Windows runners hears only silence while the cable carries the tone. Goertzel's algorithm must find the tone at least 100 times stronger than at 440 and 3,000 Hz.
 - **The sample rate matches the wall clock.** Samples must come within 5% of 48,000 a second. A format the engine misread on both sides would still sound right through loopback. Forcing a wrong rate into the format, and forcing a mono format under a stereo callback, both make the test fail.
@@ -69,10 +85,20 @@ Without a device the tests say so and pass, unless `DUYDAS_REQUIRE_AUDIO` is set
 
 On the development machine (Windows 11, Realtek), loopback measures 47,960 samples a second, and the tests saw no gaps.
 
+On macOS the shared tests run too, and play into BlackHole 2ch, a virtual loopback device, and hear it back from the same device. Three more tests are macOS's own:
+
+- **A stream on the default follows it.** The default output, then the default input, moves from BlackHole 2ch to BlackHole 16ch while a stream runs. The stream must move once and keep being called. A change to the other direction's default must not move it again.
+- **A named device that goes is `Lost`.** The stream plays on a private aggregate device over BlackHole 2ch, which the test then destroys. The stream must report `Lost` and not be called again.
+- **A device whose rate changes is still converted.** A capture stream opens on BlackHole 2ch at 48 kHz, and the device then switches to 44.1 kHz. The stream must still pass 48,000 frames a second, within 5%, and the tones must still be heard.
+
+The first and the last change system settings, so they run only where `DUYDAS_REQUIRE_AUDIO` is set. CI installs BlackHole 2ch and 16ch 0.7.1 from their pinned packages (SHA-256 checked) and restarts `coreaudiod`. GitHub's macOS images already grant the runner microphone access. The tests run on Apple silicon (`macos-latest`) and on Intel (`macos-15-intel`), where calls follow the other ABI.
+
 ## Consequences
 
 - The voice pipeline gets 48 kHz float on every system and never deals with device formats. The cost on Windows is the engine's resampler where the device runs at another rate. That runs in the audio service, not in our process.
 - Each direction adds a 20 ms buffer plus the engine's period, about 30 ms. That leaves most of the 150 ms budget for the network and the jitter buffer. Mouth-to-ear has not been measured with a physical loopback yet; that waits for the full voice pipeline (issue #13).
 - Streams do not declare themselves as communications (`AudioCategory_Communications` through `IAudioClient2::SetClientProperties`). They do open the default device for calls, though, and Windows may count that as communication activity and lower other programs' audio, as the user's Sound settings say. Whether echo cancellation is our own or the system's is still open (issue #13). Declaring the category is how the system's would be asked for, and it is there only where the device's audio effects offer it.
 - Not tested yet: Bluetooth hands-free devices, which switch profile when a communications stream opens; a device unplugged during a test run; and CPU use, which will be measured with the voice pipeline against its 4% budget.
-- CoreAudio and ALSA/PipeWire implement the same API next. Where a system cannot convert formats for us, that backend brings a resampler of its own.
+- macOS runs no resampler of ours for playback, and capture uses the system's AudioConverter, so this step still needs no resampler written in-house.
+- The macOS backend has only run in CI, on virtual devices: the development machine is not a Mac. Not tested there yet: real microphones and speakers, Bluetooth devices, the microphone permission prompt, a device unplugged during a stream, and sleep and wake.
+- ALSA/PipeWire implements the same API next. Where a system cannot convert formats for us, that backend brings a resampler of its own.
