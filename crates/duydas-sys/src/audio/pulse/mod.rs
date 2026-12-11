@@ -795,8 +795,10 @@ impl State {
                     Direction::Input => source,
                     Direction::Output => sink,
                 };
+                // A new default gets the server its own time to move the stream there.
                 if default != self.default {
                     self.refused = None;
+                    self.astray = None;
                 }
                 self.default = default;
                 self.check_default();
