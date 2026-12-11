@@ -1,6 +1,6 @@
 [package]
 name = "duydas-voice"
-description = "Duydaş voice: audio I/O, DSP, Opus and WebRTC transport"
+description = "Duydaş voice: RTP, RTCP, the jitter buffer, and later Opus, SRTP, ICE and DSP"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

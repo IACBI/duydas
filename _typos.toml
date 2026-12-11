@@ -24,6 +24,7 @@ extend-ignore-re = ['b"[A-Za-z0-9 !#]{4}"']
 trak = "trak"
 # Turkish words in the README's Türkçe section that resemble English typos.
 sistem = "sistem"
+paket = "paket"
 # Win32 SDK names (TME_LEAVE, a TrackMouseEvent flag).
 tme = "tme"
 # UAX #14 line break class BA (break after).
