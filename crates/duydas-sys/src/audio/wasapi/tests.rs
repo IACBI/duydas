@@ -1,11 +1,16 @@
 //! What the shared tests (`audio::tests`) need of WASAPI.
 
+use std::time::Duration;
+
 use super::super::tests::Route;
 use super::super::{Config, Direction, Error, OnInput, Stream, devices};
 
 /// A playback stream fills the engine's buffer through the callback before it starts, so the
 /// first call comes before `play` returns.
 pub(in crate::audio) const FILLS_FIRST: bool = true;
+
+/// Half the 20 ms a stream asks the engine for.
+pub(in crate::audio) const MIN_BUFFER: Duration = Duration::from_millis(10);
 
 /// Through VB-CABLE where it is installed, as in CI, whose runners hear only silence through
 /// loopback; otherwise through loopback of the default device for calls.

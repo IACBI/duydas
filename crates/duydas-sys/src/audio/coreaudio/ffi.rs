@@ -29,6 +29,7 @@ pub(super) const UNKNOWN: ObjectId = 0;
 pub(super) const DEVICES: u32 = code(b"dev#");
 pub(super) const DEFAULT_INPUT: u32 = code(b"dIn ");
 pub(super) const DEFAULT_OUTPUT: u32 = code(b"dOut");
+pub(super) const TRANSLATE_UID: u32 = code(b"uidd");
 pub(super) const NAME: u32 = code(b"lnam");
 pub(super) const UID: u32 = code(b"uid ");
 pub(super) const STREAMS: u32 = code(b"stm#");
@@ -369,6 +370,13 @@ unsafe extern "C" {
 #[link(name = "CoreFoundation", kind = "framework")]
 unsafe extern "C" {
     pub(super) fn CFRelease(object: CfRef);
+    pub(super) fn CFStringCreateWithBytes(
+        allocator: CfRef,
+        bytes: *const u8,
+        length: isize,
+        encoding: u32,
+        external: u8,
+    ) -> CfRef;
     pub(super) fn CFStringGetLength(string: CfRef) -> isize;
     pub(super) fn CFStringGetMaximumSizeForEncoding(length: isize, encoding: u32) -> isize;
     pub(super) fn CFStringGetCString(

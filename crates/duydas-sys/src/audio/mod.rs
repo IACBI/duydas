@@ -150,7 +150,9 @@ fn check(config: &Config) -> Result<(), Error> {
 }
 
 /// A running stream. It stops when dropped, once its callback has returned; a callback that
-/// drops its own stream ends it when it returns.
+/// drops its own stream ends it when it returns. On macOS a stream dropped in any stream's
+/// callback ends that way too: streams on one device call back on one thread, which must not wait
+/// for itself.
 #[derive(Debug)]
 pub struct Stream {
     inner: imp::Stream,

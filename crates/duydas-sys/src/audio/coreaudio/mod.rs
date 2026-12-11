@@ -26,15 +26,15 @@ use self::ffi::{
     AudioObjectGetPropertyData, AudioObjectGetPropertyDataSize, AudioObjectRemovePropertyListener,
     AudioOutputUnitStart, AudioOutputUnitStop, AudioUnitGetProperty, AudioUnitInitialize,
     AudioUnitRender, AudioUnitSetProperty, AudioUnitUninitialize, BAD_DEVICE, BAD_OBJECT,
-    BUFFER_FRAMES, Buffer, BufferList, CFRelease, CFStringGetCString, CFStringGetLength,
-    CFStringGetMaximumSizeForEncoding, CHANNEL_MAP, CURRENT_DEVICE, CfRef, ComponentDescription,
-    DEFAULT_INPUT, DEFAULT_OUTPUT, DEVICES, ELEMENT_MAIN, ENABLE_IO, FLOAT, GlobalBlock, HIDDEN,
-    HOGGED, INPUT_BUS, LINEAR_PCM, ListenerBlockFn, MAX_FRAMES, NAME, NOMINAL_RATE, NOT_RUNNING,
-    OUTPUT_BUS, OVERLOAD, ObjectId, OsStatus, PACKED, RTLD_LAZY, RTLD_LOCAL, RawConverter,
-    RenderCallback, SAFETY_OFFSET, SCOPE_GLOBAL, SCOPE_INPUT, SCOPE_OUTPUT, SET_INPUT_CALLBACK,
-    SET_RENDER_CALLBACK, STEREO_PAIR, STREAM_FORMAT, STREAMS, SYSTEM, StreamFormat, TimeStamp, UID,
-    UNIT_HAL, UNIT_OUTPUT, UNIT_SCOPE_GLOBAL, UNIT_SCOPE_INPUT, UNIT_SCOPE_OUTPUT, UNKNOWN, UTF8,
-    dispatch_get_global_queue, dlopen, dlsym,
+    BUFFER_FRAMES, Buffer, BufferList, CFRelease, CFStringCreateWithBytes, CFStringGetCString,
+    CFStringGetLength, CFStringGetMaximumSizeForEncoding, CHANNEL_MAP, CURRENT_DEVICE, CfRef,
+    ComponentDescription, DEFAULT_INPUT, DEFAULT_OUTPUT, DEVICES, ELEMENT_MAIN, ENABLE_IO, FLOAT,
+    GlobalBlock, HIDDEN, HOGGED, INPUT_BUS, LINEAR_PCM, ListenerBlockFn, MAX_FRAMES, NAME,
+    NOMINAL_RATE, NOT_RUNNING, OUTPUT_BUS, OVERLOAD, ObjectId, OsStatus, PACKED, RTLD_LAZY,
+    RTLD_LOCAL, RawConverter, RenderCallback, SAFETY_OFFSET, SCOPE_GLOBAL, SCOPE_INPUT,
+    SCOPE_OUTPUT, SET_INPUT_CALLBACK, SET_RENDER_CALLBACK, STEREO_PAIR, STREAM_FORMAT, STREAMS,
+    SYSTEM, StreamFormat, TRANSLATE_UID, TimeStamp, UID, UNIT_HAL, UNIT_OUTPUT, UNIT_SCOPE_GLOBAL,
+    UNIT_SCOPE_INPUT, UNIT_SCOPE_OUTPUT, UNKNOWN, UTF8, dispatch_get_global_queue, dlopen, dlsym,
 };
 use super::{Config, Device, Direction, Error, OnInput, OnOutput, RATE, Status};
 use crate::objc::{Id, Object, Pool, RawId, Selector, class, classes, sel, send};
@@ -148,6 +148,17 @@ fn get_objects(object: ObjectId, selector: u32, scope: u32) -> Result<Vec<Object
 struct CfString(NonNull<c_void>);
 
 impl CfString {
+    fn new(text: &str) -> Result<Self, Error> {
+        let length = isize::try_from(text.len()).map_err(|_| Error::NoDevice)?;
+        // SAFETY: `length` bytes of UTF-8; the result is a new CFString or null.
+        let raw = unsafe { CFStringCreateWithBytes(ptr::null(), text.as_ptr(), length, UTF8, 0) };
+        // SAFETY: a new CFString, whose reference the caller owns.
+        unsafe { Self::owned(raw) }.ok_or(Error::Os {
+            call: "CFStringCreateWithBytes",
+            code: 0,
+        })
+    }
+
     /// # Safety
     /// `raw` is null or a CFString the caller owns a reference to.
     unsafe fn owned(raw: CfRef) -> Option<Self> {
@@ -237,16 +248,43 @@ pub(super) fn devices(direction: Direction) -> Result<Vec<Device>, Error> {
         .collect())
 }
 
-/// The device with this UID that goes this way.
-fn find(uid: &str, direction: Direction) -> Result<ObjectId, Error> {
-    all(direction)?
-        .into_iter()
-        .find(|&device| get_string(device, UID).is_ok_and(|id| id == uid))
-        .ok_or(Error::NoDevice)
+/// The device with this UID, if there is one that goes this way. An error says the HAL did not
+/// answer, not that the device is gone.
+fn locate(uid: &str, direction: Direction) -> Result<Option<ObjectId>, Error> {
+    let uid = CfString::new(uid)?;
+    let qualifier = uid.0.as_ptr().cast_const();
+    let address = address(TRANSLATE_UID, SCOPE_GLOBAL);
+    let mut device = UNKNOWN;
+    let mut size = size_of::<ObjectId>() as u32;
+    // SAFETY: the address is live; the qualifier is the CFStringRef the property asks for, which
+    // outlives the call; `device` has room for `size` bytes.
+    let status = unsafe {
+        AudioObjectGetPropertyData(
+            SYSTEM,
+            &address,
+            size_of::<CfRef>() as u32,
+            ptr::from_ref(&qualifier).cast(),
+            &mut size,
+            ptr::from_mut(&mut device).cast(),
+        )
+    };
+    check("AudioObjectGetPropertyData", status)?;
+    if device == UNKNOWN {
+        return Ok(None);
+    }
+    let streams = size_of_property(device, STREAMS, scope(direction))
+        .map_err(|status| error("AudioObjectGetPropertyDataSize", status))?;
+    Ok((streams > 0).then_some(device))
 }
 
-fn alive(device: ObjectId) -> bool {
-    get::<u32>(device, ALIVE, SCOPE_GLOBAL).is_ok_and(|alive| alive != 0)
+/// The device with this UID, to open.
+fn find(uid: &str, direction: Direction) -> Result<ObjectId, Error> {
+    locate(uid, direction)?.ok_or(Error::NoDevice)
+}
+
+/// Whether the HAL says the device is gone; not knowing is not gone.
+fn gone(device: ObjectId) -> bool {
+    get::<u32>(device, ALIVE, SCOPE_GLOBAL) == Ok(0)
 }
 
 classes! {
@@ -425,15 +463,21 @@ impl Drop for Watched {
     }
 }
 
-/// What woke a stream's thread.
-#[derive(Debug, Default, Clone, Copy)]
+/// What woke a stream's thread, set by threads that may wait for the lock.
+#[derive(Debug, Default)]
 struct Wakes {
     stop: bool,
     /// The defaults or the devices changed.
     changed: bool,
+}
+
+/// What a stream's thread found when it woke.
+#[derive(Debug, Clone, Copy)]
+struct Woke {
+    stop: bool,
     /// The unit failed, or the callback panicked.
     broken: bool,
-    /// Nothing did, for `IDLE`.
+    /// Nothing happened for `IDLE`.
     idle: bool,
 }
 
@@ -447,6 +491,8 @@ struct Shared {
     stop: AtomicBool,
     /// Set once the callback panicked: it is not called again.
     dead: AtomicBool,
+    /// Set on the IO thread, which must not wait for a lock, when the unit fails.
+    broken: AtomicBool,
     wakes: Mutex<Wakes>,
     woken: Condvar,
 }
@@ -457,26 +503,34 @@ impl Shared {
         self.woken.notify_one();
     }
 
+    /// Wakes the thread from the IO thread, without the lock. A wake that falls between the
+    /// thread's look and its wait is seen within `IDLE`.
+    fn alarm(&self) {
+        self.broken.store(true, Ordering::SeqCst);
+        self.woken.notify_one();
+    }
+
     /// Waits for something to wake the thread, for `IDLE` at most, and says what.
-    fn wait(&self) -> Wakes {
+    fn wait(&self) -> Woke {
+        let pending =
+            |wakes: &Wakes| wakes.stop || wakes.changed || self.broken.load(Ordering::SeqCst);
         let mut wakes = lock(&self.wakes);
-        if !(wakes.stop || wakes.changed || wakes.broken) {
+        let mut idle = false;
+        if !pending(&wakes) {
             let (woken, timeout) = self
                 .woken
-                .wait_timeout_while(wakes, IDLE, |wakes| {
-                    !(wakes.stop || wakes.changed || wakes.broken)
-                })
+                .wait_timeout_while(wakes, IDLE, |wakes| !pending(wakes))
                 .unwrap_or_else(PoisonError::into_inner);
             wakes = woken;
-            wakes.idle = timeout.timed_out();
+            idle = timeout.timed_out();
         }
-        let woke = *wakes;
-        // Stop stays set.
-        *wakes = Wakes {
+        // Whatever changed, the thread looks at all of it; stop stays set.
+        wakes.changed = false;
+        Woke {
             stop: wakes.stop,
-            ..Wakes::default()
-        };
-        woke
+            broken: self.broken.swap(false, Ordering::SeqCst),
+            idle,
+        }
     }
 }
 
@@ -515,8 +569,8 @@ impl Drop for Stream {
         self.shared.stop.store(true, Ordering::SeqCst);
         self.shared.wake(|wakes| wakes.stop = true);
         // A callback runs on the device's IO thread, which the stream's thread waits for as it
-        // stops the unit: one of this stream's or another's that waited here would never return.
-        // The stream ends once the callback returns.
+        // stops the unit, and streams on one device share that thread: a callback that waited
+        // here could wait for itself. The stream ends once its callback returns.
         if let Some(thread) = self.thread.take()
             && !CALLING.get()
         {
@@ -601,18 +655,27 @@ fn run(
         if over {
             continue;
         }
+        // Before anything else: a panic stops the stream, whatever else happened.
         if shared.dead.load(Ordering::SeqCst) {
             close(&mut unit, &mut callback);
+            shared.status.set_failed(Some(Error::Panicked));
             over = true;
             continue;
         }
-        let want = target(config, direction);
-        if config.device.is_some() && !want.as_ref().is_ok_and(|&device| alive(device)) {
-            close(&mut unit, &mut callback);
-            shared.status.set_failed(Some(Error::Lost));
-            over = true;
-            continue;
-        }
+        let want = match &config.device {
+            Some(uid) => match locate(uid, direction) {
+                Ok(Some(device)) if !gone(device) => Ok(device),
+                Ok(_) => {
+                    close(&mut unit, &mut callback);
+                    shared.status.set_failed(Some(Error::Lost));
+                    over = true;
+                    continue;
+                }
+                // The HAL did not answer; the thread looks again at the next wake.
+                Err(_) => continue,
+            },
+            None => default_device(direction),
+        };
         let runs = unit.as_ref().is_some_and(|unit| {
             !woke.broken && unit.current() && (!woke.idle || unit.called_since(&mut seen))
         });
@@ -634,7 +697,10 @@ fn run(
                     on = opened.device;
                 }
                 seen = 0;
-                shared.status.set_failed(None);
+                // A callback that already panicked on it is seen at the next wake.
+                if !shared.dead.load(Ordering::SeqCst) {
+                    shared.status.set_failed(None);
+                }
                 unit = Some(opened);
             }
             Err(error) => shared.status.set_failed(Some(error)),
@@ -650,15 +716,19 @@ fn close(unit: &mut Option<Unit>, callback: &mut Option<Callback>) {
     }
 }
 
-/// What a unit's calls work with.
+/// What a unit's calls work with. Shared between the stream's thread and the IO thread, so
+/// everything in it is atomic or behind the lock.
 struct Io {
     shared: Arc<Shared>,
+    /// The callback's channels.
     channels: usize,
+    /// Set when a mono device plays a stereo stream: the unit gets the two sides mixed.
+    downmix: AtomicBool,
     unit: AtomicPtr<c_void>,
     /// Set before the unit stops: a call that sees it returns at once.
     closed: AtomicBool,
-    /// Set while a call is under way.
-    busy: AtomicBool,
+    /// Calls under way.
+    busy: AtomicU32,
     /// Calls so far.
     calls: AtomicU64,
     pieces: Mutex<Pieces>,
@@ -666,15 +736,15 @@ struct Io {
 
 struct Pieces {
     callback: Option<Callback>,
-    /// Input as the unit renders it, at the device's rate; or output, where the unit's buffer is
-    /// not aligned for floats.
+    /// Input as the unit renders it, at the device's rate; or output, where the unit's buffer
+    /// cannot take the callback's samples as they are.
     scratch: Vec<f32>,
     /// Input converted to 48 kHz.
     converted: Vec<f32>,
     converter: Option<Converter>,
 }
 
-/// A call under way: `busy` until it is dropped.
+/// A call under way, counted in `busy` until it is dropped.
 struct Call<'a> {
     io: &'a Io,
     pieces: Option<MutexGuard<'a, Pieces>>,
@@ -683,7 +753,7 @@ struct Call<'a> {
 impl Io {
     /// Starts a call, unless the unit is closing.
     fn enter(&self) -> Option<Call<'_>> {
-        self.busy.store(true, Ordering::SeqCst);
+        self.busy.fetch_add(1, Ordering::SeqCst);
         let mut call = Call {
             io: self,
             pieces: None,
@@ -712,9 +782,9 @@ impl Io {
             Err(payload) => {
                 // Its destructor might panic too, and nothing here could catch that.
                 mem::forget(payload);
+                // The stream's thread reports it: the failure takes a lock.
                 shared.dead.store(true, Ordering::SeqCst);
-                shared.status.set_failed(Some(Error::Panicked));
-                shared.wake(|wakes| wakes.broken = true);
+                shared.alarm();
                 false
             }
         }
@@ -724,9 +794,18 @@ impl Io {
 impl Drop for Call<'_> {
     fn drop(&mut self) {
         drop(self.pieces.take());
-        // Last: once it is clear, the closing thread may free the `Io`.
-        self.io.busy.store(false, Ordering::SeqCst);
+        // Last: once no call is under way, the closing thread may free the `Io`.
+        self.io.busy.fetch_sub(1, Ordering::SeqCst);
     }
+}
+
+/// The `Io` a unit's call was given.
+///
+/// # Safety
+/// `io` is the reference the unit was given: an `Io` that lives until the unit is disposed.
+unsafe fn io_of<'a>(io: *mut c_void) -> Option<&'a Io> {
+    // SAFETY: the caller's promise; the `Io` is only ever shared.
+    NonNull::new(io.cast::<Io>()).map(|io| unsafe { io.as_ref() })
 }
 
 /// The unit's output callback: fills the buffer the unit lends.
@@ -738,11 +817,10 @@ unsafe extern "C" fn render(
     frames: u32,
     data: *mut BufferList,
 ) -> OsStatus {
-    let Some(io) = NonNull::new(io.cast::<Io>()) else {
+    // SAFETY: the unit passes the reference it was given.
+    let Some(io) = (unsafe { io_of(io) }) else {
         return 0;
     };
-    // SAFETY: the unit's reference is the `Io` it was given, which outlives its calls.
-    let io = unsafe { io.as_ref() };
     let Some(mut list) = NonNull::new(data) else {
         return 0;
     };
@@ -755,12 +833,12 @@ unsafe extern "C" fn render(
     let Some(data) = NonNull::new(buffer.data.cast::<u8>()) else {
         return 0;
     };
+    let bytes = buffer.bytes as usize;
     // SAFETY: the unit's buffer holds `bytes` bytes for this call; silence until filled.
-    unsafe { data.write_bytes(0, buffer.bytes as usize) };
+    unsafe { data.write_bytes(0, bytes) };
     let Some(mut call) = io.enter() else {
         return 0;
     };
-    let samples = (buffer.bytes as usize / size_of::<f32>()).min(frames as usize * io.channels);
     let Some(pieces) = call.pieces.as_deref_mut() else {
         return 0;
     };
@@ -772,23 +850,42 @@ unsafe extern "C" fn render(
     else {
         return 0;
     };
-    let returned = if data.cast::<f32>().is_aligned() {
-        // SAFETY: `samples` floats of the buffer, zeroed above, which nothing else touches
+    let frames = frames as usize;
+    let downmix = io.downmix.load(Ordering::Relaxed);
+    // What the unit takes: one sample a frame when mixed down.
+    let given = (bytes / size_of::<f32>()).min(frames * if downmix { 1 } else { io.channels });
+    let frames = if downmix { given } else { given / io.channels };
+    let wanted = frames * io.channels;
+    let returned = if !downmix && data.cast::<f32>().is_aligned() {
+        // SAFETY: `wanted` floats of the buffer, zeroed above, which nothing else touches
         // until the call returns.
-        let out = unsafe { slice::from_raw_parts_mut(data.cast::<f32>().as_ptr(), samples) };
+        let out = unsafe { slice::from_raw_parts_mut(data.cast::<f32>().as_ptr(), wanted) };
         io.call(|| callback(out))
-    } else if let Some(out) = scratch.get_mut(..samples) {
+    } else if let Some(out) = scratch.get_mut(..wanted) {
         out.fill(0.0);
         let returned = io.call(|| callback(out));
-        // SAFETY: `samples` floats fit the buffer; the two do not overlap.
-        unsafe { ptr::copy_nonoverlapping(out.as_ptr().cast::<u8>(), data.as_ptr(), samples * 4) };
+        if downmix {
+            for frame in 0..frames {
+                out[frame] = (out[frame * 2] + out[frame * 2 + 1]) * 0.5;
+            }
+        }
+        // SAFETY: `given` floats fit the buffer, which `scratch` does not overlap.
+        unsafe {
+            ptr::copy_nonoverlapping(
+                out.as_ptr().cast::<u8>(),
+                data.as_ptr(),
+                given * size_of::<f32>(),
+            )
+        };
         returned
     } else {
+        // More than the unit said it would ask for: the stream's thread opens it again.
         io.shared.status.add_gap();
+        io.shared.alarm();
         false
     };
     if returned {
-        io.shared.status.add_frames((samples / io.channels) as u64);
+        io.shared.status.add_frames(frames as u64);
     }
     0
 }
@@ -803,11 +900,10 @@ unsafe extern "C" fn input(
     frames: u32,
     _data: *mut BufferList,
 ) -> OsStatus {
-    let Some(io) = NonNull::new(io.cast::<Io>()) else {
+    // SAFETY: the unit passes the reference it was given.
+    let Some(io) = (unsafe { io_of(io) }) else {
         return 0;
     };
-    // SAFETY: the unit's reference is the `Io` it was given, which outlives its calls.
-    let io = unsafe { io.as_ref() };
     let Some(mut call) = io.enter() else {
         return 0;
     };
@@ -825,14 +921,16 @@ unsafe extern "C" fn input(
     };
     let wanted = frames as usize * io.channels;
     let Some(rendered) = scratch.get_mut(..wanted) else {
+        // More than the unit said it would give: the stream's thread opens it again.
         io.shared.status.add_gap();
+        io.shared.alarm();
         return 0;
     };
     let mut list = BufferList {
         count: 1,
         buffers: [Buffer {
             channels: io.channels as u32,
-            bytes: (wanted * size_of::<f32>()) as u32,
+            bytes: size_of_val(rendered) as u32,
             data: rendered.as_mut_ptr().cast(),
         }],
     };
@@ -841,21 +939,23 @@ unsafe extern "C" fn input(
     // call returns; the flags and the time are the ones the unit passed.
     let status = unsafe { AudioUnitRender(unit, flags, time, INPUT_BUS, frames, &mut list) };
     if status != 0 {
-        io.shared.wake(|wakes| wakes.broken = true);
+        io.shared.alarm();
         return 0;
     }
-    let (samples, made) = match converter {
-        None => (&*rendered, frames as usize),
-        Some(converter) => match converter.convert(rendered, converted) {
-            Ok(made) => (&converted[..made * io.channels], made),
-            Err(_) => {
-                io.shared.wake(|wakes| wakes.broken = true);
-                return 0;
-            }
-        },
+    let mut pass = |samples: &[f32]| {
+        if io.call(|| callback(samples)) {
+            io.shared
+                .status
+                .add_frames((samples.len() / io.channels) as u64);
+        }
     };
-    if made > 0 && io.call(|| callback(samples)) {
-        io.shared.status.add_frames(made as u64);
+    match converter {
+        None => pass(rendered),
+        Some(converter) => {
+            if converter.convert(rendered, converted, pass).is_err() {
+                io.shared.alarm();
+            }
+        }
     }
     0
 }
@@ -867,8 +967,9 @@ struct Unit {
     initialized: bool,
     /// The device's rate when the unit opened, for input: the converter is made for it.
     rate: Option<f64>,
-    /// Boxed: the unit's calls hold its address.
-    io: Box<Io>,
+    /// What the unit's calls get as their reference: made by `Box::into_raw`, freed once the
+    /// unit is disposed of.
+    io: Option<NonNull<Io>>,
     watched: Option<Watched>,
 }
 
@@ -920,31 +1021,33 @@ impl Unit {
             call: "AudioComponentInstanceNew",
             code: 0,
         })?;
+        let io = Box::new(Io {
+            shared: Arc::clone(shared),
+            channels: usize::from(channels),
+            downmix: AtomicBool::new(false),
+            unit: AtomicPtr::new(raw.as_ptr()),
+            closed: AtomicBool::new(false),
+            busy: AtomicU32::new(0),
+            calls: AtomicU64::new(0),
+            pieces: Mutex::new(Pieces {
+                callback: None,
+                scratch: Vec::new(),
+                converted: Vec::new(),
+                converter: None,
+            }),
+        });
         let mut unit = Self {
             raw: Some(raw),
             device,
             initialized: false,
-            io: Box::new(Io {
-                shared: Arc::clone(shared),
-                channels: usize::from(channels),
-                unit: AtomicPtr::new(raw.as_ptr()),
-                closed: AtomicBool::new(false),
-                busy: AtomicBool::new(false),
-                calls: AtomicU64::new(0),
-                pieces: Mutex::new(Pieces {
-                    callback: None,
-                    scratch: Vec::new(),
-                    converted: Vec::new(),
-                    converter: None,
-                }),
-            }),
             rate: None,
+            io: Some(NonNull::from(Box::leak(io))),
             watched: None,
         };
         match unit.start(direction, channels, shared, callback) {
             Ok(()) => Ok(unit),
             Err(error) => {
-                if let Some(back) = unit.close() {
+                if let Some(back) = unit.shut() {
                     *callback = Some(back);
                 }
                 Err(error)
@@ -954,6 +1057,12 @@ impl Unit {
 
     fn raw(&self) -> *mut c_void {
         self.raw.map_or(ptr::null_mut(), NonNull::as_ptr)
+    }
+
+    /// The unit's `Io`, until it is shut.
+    fn io(&self) -> Option<&Io> {
+        // SAFETY: the unit owns the `Io` until `shut` takes it, and only ever shares it.
+        self.io.map(|io| unsafe { io.as_ref() })
     }
 
     fn set<T>(&self, property: u32, scope: u32, element: u32, value: &T) -> Result<(), Error> {
@@ -1026,6 +1135,9 @@ impl Unit {
         shared: &Shared,
         callback: &mut Option<Callback>,
     ) -> Result<(), Error> {
+        let Some(io) = self.io else {
+            return Err(Error::Lost);
+        };
         let (bus, device_side, client_side) = match direction {
             Direction::Input => (INPUT_BUS, UNIT_SCOPE_INPUT, UNIT_SCOPE_OUTPUT),
             Direction::Output => (OUTPUT_BUS, UNIT_SCOPE_OUTPUT, UNIT_SCOPE_INPUT),
@@ -1040,35 +1152,40 @@ impl Unit {
             ELEMENT_MAIN,
             &self.device,
         )?;
-        let hardware: StreamFormat = self.get_format(device_side, bus)?;
+        let hardware = self.get_format(device_side, bus)?;
         // The unit converts rates on the way out but not on the way in (TN2091): input comes at
         // the device's rate, and the converter here takes it to 48 kHz.
         let rate = match direction {
             Direction::Input => hardware.rate,
             Direction::Output => f64::from(RATE),
         };
-        self.set(STREAM_FORMAT, client_side, bus, &format(rate, channels))?;
-        self.map_channels(direction, channels, hardware.channels)?;
-        let io = ptr::from_ref::<Io>(&self.io).cast_mut().cast();
+        // The unit would give a mono device only the left side of a stereo stream.
+        let downmix = direction == Direction::Output && channels == 2 && hardware.channels == 1;
+        let client = if downmix { 1 } else { channels };
+        self.set(STREAM_FORMAT, client_side, bus, &format(rate, client))?;
+        self.map_channels(direction, client, hardware.channels)?;
+        let reference = RenderCallback {
+            proc_: match direction {
+                Direction::Input => input,
+                Direction::Output => render,
+            },
+            ref_con: io.as_ptr().cast(),
+        };
         match direction {
             Direction::Input => self.set(
                 SET_INPUT_CALLBACK,
                 UNIT_SCOPE_GLOBAL,
                 ELEMENT_MAIN,
-                &RenderCallback {
-                    proc_: input,
-                    ref_con: io,
-                },
+                &reference,
             )?,
-            Direction::Output => self.set(
-                SET_RENDER_CALLBACK,
-                UNIT_SCOPE_INPUT,
-                OUTPUT_BUS,
-                &RenderCallback {
-                    proc_: render,
-                    ref_con: io,
-                },
-            )?,
+            Direction::Output => {
+                self.set(
+                    SET_RENDER_CALLBACK,
+                    UNIT_SCOPE_INPUT,
+                    OUTPUT_BUS,
+                    &reference,
+                )?;
+            }
         }
         // SAFETY: a live unit, set up.
         check("AudioUnitInitialize", unsafe {
@@ -1080,20 +1197,24 @@ impl Unit {
             .unwrap_or(0)
             .max(get::<u32>(self.device, BUFFER_FRAMES, SCOPE_GLOBAL).unwrap_or(0))
             .max(MIN_FRAMES);
+        if direction == Direction::Input {
+            self.rate = get::<f64>(self.device, NOMINAL_RATE, SCOPE_GLOBAL).ok();
+        }
+        let Some(io) = self.io() else {
+            return Err(Error::Lost);
+        };
+        io.downmix.store(downmix, Ordering::Relaxed);
         {
-            let mut pieces = lock(&self.io.pieces);
+            let mut pieces = lock(&io.pieces);
             pieces.scratch = vec![0.0; most as usize * usize::from(channels)];
             if direction == Direction::Input && rate != f64::from(RATE) {
                 pieces.converter = Some(Converter::new(rate, channels)?);
-                let out = (f64::from(most) * f64::from(RATE) / rate).ceil() as usize + 16;
+                let out = (f64::from(most) * f64::from(RATE) / rate).ceil() as usize;
                 pieces.converted = vec![0.0; out * usize::from(channels)];
             }
             pieces.callback = callback.take();
         }
         shared.status.set_buffer(self.buffer(direction));
-        if direction == Direction::Input {
-            self.rate = get::<f64>(self.device, NOMINAL_RATE, SCOPE_GLOBAL).ok();
-        }
         self.watched = Some(Watched::new(self.device));
         shared.device.store(self.device, Ordering::Relaxed);
         // SAFETY: a live unit, initialized.
@@ -1120,8 +1241,8 @@ impl Unit {
         Ok(format)
     }
 
-    /// Routes the stream's channels to the device's own pair for stereo: mono goes to both
-    /// sides, as the unit would otherwise give it to the first channel only.
+    /// Routes the unit's channels to the device's own pair for stereo: mono goes to both sides,
+    /// as the unit would otherwise give it to the first channel only.
     fn map_channels(&self, direction: Direction, channels: u16, device: u32) -> Result<(), Error> {
         let device = device.max(1) as usize;
         // 1-based; a device that does not say has its first two.
@@ -1131,7 +1252,7 @@ impl Unit {
             (1..=device).contains(&channel).then(|| channel - 1)
         };
         match direction {
-            // As many entries as the device has channels: which of ours each plays.
+            // As many entries as the device has channels: which of the unit's each plays.
             Direction::Output => {
                 let mut map = vec![-1i32; device];
                 for side in 0..2 {
@@ -1141,7 +1262,7 @@ impl Unit {
                 }
                 self.set_slice(CHANNEL_MAP, UNIT_SCOPE_OUTPUT, OUTPUT_BUS, &map)
             }
-            // As many entries as ours: which of the device's each records.
+            // As many entries as the unit's: which of the device's each records.
             Direction::Input => {
                 let map: Vec<i32> = (0..usize::from(channels))
                     .map(|side| on_device(side).or_else(|| on_device(0)).unwrap_or(0) as i32)
@@ -1162,9 +1283,9 @@ impl Unit {
         }
     }
 
-    /// Whether the device is still there, at the rate the unit was made for.
+    /// Whether the device may still be there, at the rate the unit was made for.
     fn current(&self) -> bool {
-        alive(self.device)
+        !gone(self.device)
             && self.rate.is_none_or(|rate| {
                 get::<f64>(self.device, NOMINAL_RATE, SCOPE_GLOBAL)
                     .ok()
@@ -1174,20 +1295,28 @@ impl Unit {
 
     /// Whether the unit was called since the thread last looked, or is in a call now.
     fn called_since(&self, seen: &mut u64) -> bool {
-        let calls = self.io.calls.load(Ordering::Relaxed);
-        let called = calls != *seen || self.io.busy.load(Ordering::SeqCst);
+        let Some(io) = self.io() else {
+            return false;
+        };
+        let calls = io.calls.load(Ordering::Relaxed);
+        let called = calls != *seen || io.busy.load(Ordering::SeqCst) > 0;
         *seen = calls;
         called
     }
 
     /// Stops and disposes of the unit, and gives back the callback.
     fn close(mut self) -> Option<Callback> {
-        self.shut();
-        lock(&self.io.pieces).callback.take()
+        self.shut()
     }
 
-    fn shut(&mut self) {
-        self.io.closed.store(true, Ordering::SeqCst);
+    /// Stops and disposes of the unit, frees its `Io` once no call can come, and gives back
+    /// the callback.
+    fn shut(&mut self) -> Option<Callback> {
+        let io = self.io.take()?;
+        // SAFETY: the unit owns the `Io` and only ever shares it.
+        let shared_io = unsafe { io.as_ref() };
+        shared_io.closed.store(true, Ordering::SeqCst);
+        let mut disposed = true;
         if let Some(raw) = self.raw.take() {
             // SAFETY: a live unit; stopping one that did not start does nothing.
             unsafe { AudioOutputUnitStop(raw.as_ptr()) };
@@ -1196,14 +1325,22 @@ impl Unit {
                 unsafe { AudioUnitUninitialize(raw.as_ptr()) };
             }
             // SAFETY: a live unit, which is not used again.
-            unsafe { AudioComponentInstanceDispose(raw.as_ptr()) };
+            disposed = unsafe { AudioComponentInstanceDispose(raw.as_ptr()) } == 0;
         }
         self.watched = None;
-        self.io.shared.device.store(UNKNOWN, Ordering::Relaxed);
+        shared_io.shared.device.store(UNKNOWN, Ordering::Relaxed);
         // A call that began before `closed` was set may still run.
-        while self.io.busy.load(Ordering::SeqCst) {
+        while shared_io.busy.load(Ordering::SeqCst) > 0 {
             thread::sleep(Duration::from_millis(1));
         }
+        let callback = lock(&shared_io.pieces).callback.take();
+        if disposed {
+            // SAFETY: made by `Box::leak` in `open`; the unit that called with it is gone,
+            // and no call is under way.
+            drop(unsafe { Box::from_raw(io.as_ptr()) });
+        }
+        // Otherwise the unit might still call with it, and it is left to live.
+        callback
     }
 }
 
@@ -1247,39 +1384,54 @@ impl Converter {
         })
     }
 
-    /// Converts all of `input`, keeping what it cannot finish yet for the next time; returns
-    /// how many frames of `output` it filled.
-    fn convert(&mut self, input: &[f32], output: &mut [f32]) -> Result<usize, OsStatus> {
+    /// Converts `input`, passing what it makes to `pass` a piece of `output` at a time.
+    /// Returns once the converter has asked for more than `input`: until then it may still
+    /// read it.
+    fn convert(
+        &mut self,
+        input: &[f32],
+        output: &mut [f32],
+        mut pass: impl FnMut(&[f32]),
+    ) -> Result<(), OsStatus> {
         let channels = self.channels;
         let mut pending = Pending {
             data: input.as_ptr(),
             frames: (input.len() / channels) as u32,
             channels: channels as u32,
         };
-        let mut frames = (output.len() / channels) as u32;
-        let mut list = BufferList {
-            count: 1,
-            buffers: [Buffer {
-                channels: channels as u32,
-                bytes: size_of_val(output) as u32,
-                data: output.as_mut_ptr().cast(),
-            }],
-        };
-        // SAFETY: `supply` reads `pending`, which outlives the call; the list points at
-        // `output`, which has room for `frames` frames.
-        let status = unsafe {
-            AudioConverterFillComplexBuffer(
-                self.raw.as_ptr(),
-                supply,
-                ptr::from_mut(&mut pending).cast(),
-                &mut frames,
-                &mut list,
-                ptr::null_mut(),
-            )
-        };
-        match status {
-            0 | DRY => Ok(frames as usize),
-            status => Err(status),
+        loop {
+            let mut frames = (output.len() / channels) as u32;
+            let mut list = BufferList {
+                count: 1,
+                buffers: [Buffer {
+                    channels: channels as u32,
+                    bytes: size_of_val(output) as u32,
+                    data: output.as_mut_ptr().cast(),
+                }],
+            };
+            // SAFETY: `supply` reads `pending`, which outlives the call; the list points at
+            // `output`, which has room for `frames` frames.
+            let status = unsafe {
+                AudioConverterFillComplexBuffer(
+                    self.raw.as_ptr(),
+                    supply,
+                    ptr::from_mut(&mut pending).cast(),
+                    &mut frames,
+                    &mut list,
+                    ptr::null_mut(),
+                )
+            };
+            let made = frames as usize * channels;
+            if made > 0 {
+                pass(&output[..made]);
+            }
+            match status {
+                DRY => return Ok(()),
+                // The output filled up before the converter asked for more: it goes on.
+                0 if made > 0 => {}
+                0 => return Ok(()),
+                status => return Err(status),
+            }
         }
     }
 }

@@ -13,12 +13,15 @@ use super::super::{Config, Direction, Error, OnInput, RATE, Stream, capture, dev
 use super::ffi::{
     AudioHardwareCreateAggregateDevice, AudioHardwareDestroyAggregateDevice,
     AudioObjectSetPropertyData, CFRelease, CfRef, DEFAULT_INPUT, DEFAULT_OUTPUT, NOMINAL_RATE,
-    ObjectId, SCOPE_GLOBAL, SYSTEM, UTF8,
+    ObjectId, OsStatus, SCOPE_GLOBAL, SYSTEM, UTF8,
 };
 use super::{address, default_device, find, get};
 
 /// AUHAL calls back only once the device runs, after `play` returns.
 pub(in crate::audio) const FILLS_FIRST: bool = false;
+
+/// Any: the device's IO buffer is its own setting, which may be a few frames.
+pub(in crate::audio) const MIN_BUFFER: Duration = Duration::from_nanos(1);
 
 /// BlackHole's two-channel device, where it is installed, as in CI: what is played into it is
 /// recorded from it.
@@ -58,10 +61,16 @@ fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
 
 /// Sets a property of the system or a device.
 fn set<T>(object: ObjectId, selector: u32, value: T) {
+    let status = try_set(object, selector, value);
+    assert_eq!(status, 0, "setting {:?}", selector.to_be_bytes());
+}
+
+/// The same, saying how it went.
+fn try_set<T>(object: ObjectId, selector: u32, value: T) -> OsStatus {
     let address = address(selector, SCOPE_GLOBAL);
     // SAFETY: the address and the value are live for the call, which reads `size_of::<T>()`
     // bytes of the value.
-    let status = unsafe {
+    unsafe {
         AudioObjectSetPropertyData(
             object,
             &address,
@@ -70,8 +79,7 @@ fn set<T>(object: ObjectId, selector: u32, value: T) {
             size_of::<T>() as u32,
             ptr::from_ref(&value).cast(),
         )
-    };
-    assert_eq!(status, 0, "setting {:?}", selector.to_be_bytes());
+    }
 }
 
 /// The system's default device one way, set for a test and put back after.
@@ -88,24 +96,31 @@ impl DefaultDevice {
         }
     }
 
+    /// Sets the default, which the guard puts back even if it never changes.
     fn set(direction: Direction, device: ObjectId) -> Self {
-        let was = default_device(direction).ok();
-        set(SYSTEM, Self::selector(direction), device);
-        wait_until("the default changes", || {
-            default_device(direction) == Ok(device)
-        });
-        Self { direction, was }
+        let guard = Self {
+            direction,
+            was: default_device(direction).ok(),
+        };
+        guard.to(device);
+        guard
     }
 
     fn to(&self, device: ObjectId) {
         set(SYSTEM, Self::selector(self.direction), device);
+        wait_until("the default changes", || {
+            default_device(self.direction) == Ok(device)
+        });
     }
 }
 
 impl Drop for DefaultDevice {
     fn drop(&mut self) {
-        if let Some(was) = self.was {
-            set(SYSTEM, Self::selector(self.direction), was);
+        // Not a panic: this may run while one unwinds.
+        if let Some(was) = self.was
+            && try_set(SYSTEM, Self::selector(self.direction), was) != 0
+        {
+            eprintln!("the default {:?} device was not put back", self.direction);
         }
     }
 }
@@ -117,19 +132,30 @@ struct NominalRate {
 }
 
 impl NominalRate {
+    /// Sets the rate, which the guard puts back even if it never changes.
     fn set(device: ObjectId, rate: f64) -> Self {
-        let was = get::<f64>(device, NOMINAL_RATE, SCOPE_GLOBAL).expect("the device's rate");
-        set(device, NOMINAL_RATE, rate);
+        let guard = Self {
+            device,
+            was: get::<f64>(device, NOMINAL_RATE, SCOPE_GLOBAL).expect("the device's rate"),
+        };
+        guard.to(rate);
+        guard
+    }
+
+    fn to(&self, rate: f64) {
+        set(self.device, NOMINAL_RATE, rate);
         wait_until("the rate changes", || {
-            get::<f64>(device, NOMINAL_RATE, SCOPE_GLOBAL) == Ok(rate)
+            get::<f64>(self.device, NOMINAL_RATE, SCOPE_GLOBAL) == Ok(rate)
         });
-        Self { device, was }
     }
 }
 
 impl Drop for NominalRate {
     fn drop(&mut self) {
-        set(self.device, NOMINAL_RATE, self.was);
+        // Not a panic: this may run while one unwinds.
+        if try_set(self.device, NOMINAL_RATE, self.was) != 0 {
+            eprintln!("the device's rate was not put back");
+        }
     }
 }
 
@@ -353,9 +379,11 @@ fn a_device_at_another_rate_is_converted() {
     let route = route().expect("BlackHole 2ch");
     let id = route.hear_from.clone().expect("BlackHole 2ch");
     let device = find(&id, Direction::Input).expect("BlackHole 2ch");
-    let (stream, _) = counting(Direction::Input, Some(id));
-    std::thread::sleep(Duration::from_millis(300));
-    let rate = NominalRate::set(device, 44_100.0);
+    // Opened at 48 kHz, so that it has to follow the change.
+    let rate = NominalRate::set(device, f64::from(RATE));
+    let (stream, calls) = counting(Direction::Input, Some(id));
+    wait_until("calls", || calls.load(Ordering::SeqCst) > 0);
+    rate.to(44_100.0);
     // Time for a stream that heard nothing of the change to look.
     std::thread::sleep(Duration::from_millis(1_500));
     let (first, from) = (stream.stats().frames, Instant::now());

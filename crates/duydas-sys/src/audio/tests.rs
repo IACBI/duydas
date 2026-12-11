@@ -204,7 +204,7 @@ pub(super) fn hear_tones(route: &Route) {
             }
         }
         assert!(
-            stats.frames > 0 && stats.buffer >= Duration::from_millis(10),
+            stats.frames > 0 && stats.buffer >= backend::MIN_BUFFER,
             "{stats:?}"
         );
         eprintln!("{channels} channels: {rate:.0} frames a second, {stats:?}");

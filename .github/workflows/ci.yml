@@ -249,10 +249,11 @@ jobs:
           toolchain: stable
       - name: Install virtual audio devices
         run: bash .github/scripts/install-blackhole.sh
-      - run: cargo test -p duydas-sys --lib --locked -- --skip audio::
+      - run: cargo test -p duydas-sys --lib --locked -- --skip 'audio::'
       - run: cargo test -p duydas-sys --test cocoa --locked
       # The audio tests share the devices, and one moves the default between them.
-      - run: cargo test -p duydas-sys --lib --locked audio:: -- --test-threads=1
+      - run: cargo test -p duydas-sys --lib --locked 'audio::' -- --test-threads=1
+        timeout-minutes: 10
 
   deny:
     name: cargo-deny
