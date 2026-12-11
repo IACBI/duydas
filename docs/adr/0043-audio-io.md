@@ -91,6 +91,8 @@ On macOS the shared tests run too, and play into BlackHole 2ch, a virtual loopba
 - **A named device that goes is `Lost`.** The stream plays on a private aggregate device over BlackHole 2ch, which the test then destroys. The stream must report `Lost` and not be called again.
 - **A device whose rate changes is still converted.** A capture stream opens on BlackHole 2ch at 48 kHz, and the device then switches to 44.1 kHz. The stream must still pass 48,000 frames a second, within 5%, and the tones must still be heard.
 
+Both rate checks measure over a stretch in which the device reported no overload, taking the first of three such stretches. The Intel runner's virtual machine now and then misses the device's deadline: the HAL reports it, and the frames it lost say nothing of the rate. A wrong conversion is wrong in every stretch.
+
 The first and the last change system settings, so they run only where `DUYDAS_REQUIRE_AUDIO` is set. CI installs BlackHole 2ch and 16ch 0.7.1 from their pinned packages (SHA-256 checked) and restarts `coreaudiod`. GitHub's macOS images already grant the runner microphone access. The tests run on Apple silicon (`macos-latest`) and on Intel (`macos-15-intel`), where calls follow the other ABI.
 
 ## Consequences

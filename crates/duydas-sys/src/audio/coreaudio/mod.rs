@@ -406,7 +406,6 @@ unsafe extern "C" fn device_changed(
     for stream in streams.iter().filter_map(Weak::upgrade) {
         if stream.device.load(Ordering::Relaxed) == device {
             if overload {
-                eprintln!("DIAG overload on {device}");
                 stream.status.add_gap();
             }
             if rate {
@@ -672,9 +671,6 @@ fn run(
     let mut settling = 0;
     loop {
         let woke = shared.wait(if redo && settling > 0 { SETTLE } else { IDLE });
-        if woke.broken || woke.idle {
-            eprintln!("DIAG woke {woke:?}");
-        }
         redo |= woke.broken;
         if woke.stop {
             break;
@@ -734,16 +730,6 @@ fn run(
         });
         match opened {
             Ok(opened) => {
-                eprintln!(
-                    "DIAG open {:?} device {} unit rate {:?} nominal {:?} format {:?} current {} settling {}",
-                    direction,
-                    opened.device,
-                    opened.rate,
-                    get::<f64>(opened.device, NOMINAL_RATE, SCOPE_GLOBAL),
-                    opened.get_format(UNIT_SCOPE_INPUT, INPUT_BUS).map(|f| f.rate),
-                    opened.current(),
-                    settling
-                );
                 // Past the tries, the stream goes on as it is and looks every `IDLE`.
                 if opened.current() {
                     settling = 0;
@@ -878,7 +864,6 @@ unsafe fn io_of<'a>(io: *mut c_void) -> Option<&'a Io> {
 /// A call for more frames than the unit said it would ask for: a gap, and the stream's thread
 /// opens the unit again with room for them.
 fn overflow(io: &Io, frames: usize) {
-    eprintln!("DIAG overflow {frames}");
     let frames = u32::try_from(frames).unwrap_or(u32::MAX);
     io.shared.most_frames.fetch_max(frames, Ordering::Relaxed);
     io.shared.status.add_gap();
@@ -1016,7 +1001,6 @@ unsafe extern "C" fn input(
     // call returns; the flags and the time are the ones the unit passed.
     let status = unsafe { AudioUnitRender(unit, flags, time, INPUT_BUS, frames, &mut list) };
     if status != 0 {
-        eprintln!("DIAG render error {status}");
         io.shared.alarm();
         return 0;
     }
@@ -1030,8 +1014,7 @@ unsafe extern "C" fn input(
     match converter {
         None => pass(rendered),
         Some(converter) => {
-            if let Err(status) = converter.convert(rendered, converted, pass) {
-                eprintln!("DIAG convert error {status}");
+            if converter.convert(rendered, converted, pass).is_err() {
                 *halted = true;
                 io.shared.alarm();
             }

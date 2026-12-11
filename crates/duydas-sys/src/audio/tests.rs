@@ -138,6 +138,24 @@ fn tones_played_are_heard_back() {
     hear_tones(&route);
 }
 
+/// Frames a second that a stream passes, counted by `frames`, over a stretch in which it had no
+/// gap, and the gaps in the stretch measured. A device that missed its deadline lost frames that
+/// say nothing of the rate; virtual machines' devices do now and then. A rate that is wrong is
+/// wrong in every stretch, so the first of three without a gap is taken, or else the last.
+pub(super) fn steady_rate(stream: &Stream, frames: impl Fn() -> u64) -> (f64, u64) {
+    let mut measured = (0.0, 0);
+    for _ in 0..3 {
+        let (gaps, first, from) = (stream.stats().gaps, frames(), Instant::now());
+        std::thread::sleep(Duration::from_millis(800));
+        let rate = (frames() - first) as f64 / from.elapsed().as_secs_f64();
+        measured = (rate, stream.stats().gaps - gaps);
+        if measured.1 == 0 {
+            break;
+        }
+    }
+    measured
+}
+
 /// Plays tones on the route's way and checks what comes back.
 pub(super) fn hear_tones(route: &Route) {
     const LEFT: f32 = 997.0;
@@ -172,13 +190,10 @@ pub(super) fn hear_tones(route: &Route) {
         // A format the system misread on both sides would still sound right when heard again;
         // the wall clock would not agree.
         std::thread::sleep(Duration::from_millis(200));
-        let (first, from) = (heard.len(), Instant::now());
-        std::thread::sleep(Duration::from_millis(800));
-        let rate = (heard.len() - first) as f64 / 2.0 / from.elapsed().as_secs_f64();
+        let (rate, gaps) = steady_rate(&listener, || heard.len() as u64 / 2);
         assert!(
             (rate - f64::from(RATE)).abs() < f64::from(RATE) / 20.0,
-            "{channels} channels: {rate:.0} frames a second, listener {:?}",
-            listener.stats()
+            "{channels} channels: {rate:.0} frames a second, with {gaps} gaps"
         );
         drop(listener);
         let stats = player.stats();

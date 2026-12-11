@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use super::super::tests::{Route, hear_tones, required};
+use super::super::tests::{Route, hear_tones, required, steady_rate};
 use super::super::{Config, Direction, Error, OnInput, RATE, Stream, capture, devices, play};
 use super::ffi::{
     AudioHardwareCreateAggregateDevice, AudioHardwareDestroyAggregateDevice,
@@ -137,7 +137,6 @@ impl NominalRate {
             device,
             was: get::<f64>(device, NOMINAL_RATE, SCOPE_GLOBAL).expect("the device's rate"),
         };
-        eprintln!("DIAG rate guard was {} -> {rate}", guard.was);
         guard.to(rate);
         guard
     }
@@ -407,13 +406,10 @@ fn a_device_at_another_rate_is_converted() {
     rate.to(44_100.0);
     // Time for a stream that heard nothing of the change to look.
     std::thread::sleep(Duration::from_millis(1_500));
-    let (first, from) = (stream.stats().frames, Instant::now());
-    std::thread::sleep(Duration::from_millis(1_000));
-    let frames = (stream.stats().frames - first) as f64 / from.elapsed().as_secs_f64();
+    let (frames, gaps) = steady_rate(&stream, || stream.stats().frames);
     assert!(
         (frames - f64::from(RATE)).abs() < f64::from(RATE) / 20.0,
-        "{frames:.0} frames a second after the change, {:?}",
-        stream.stats()
+        "{frames:.0} frames a second after the change, with {gaps} gaps"
     );
     assert_eq!(stream.failed(), None);
     drop(stream);
