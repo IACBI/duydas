@@ -41,6 +41,13 @@ use crate::objc::{Id, Object, Pool, RawId, Selector, class, classes, sel, send};
 
 /// How long a stream may go without a call before its thread looks at the device.
 const IDLE: Duration = Duration::from_secs(1);
+
+/// How soon a unit that opened stale is tried again: a device whose rate just changed can still
+/// show a new unit the old format for a moment.
+const SETTLE: Duration = Duration::from_millis(20);
+
+/// How many times in a row, before the stream goes back to looking every `IDLE`.
+const SETTLE_TRIES: u32 = 50;
 /// What the converter's supplier returns once it has given all it has.
 const DRY: OsStatus = i32::from_be_bytes(*b"dry!");
 /// What the backend asks of a property whose value did not fit.
@@ -512,9 +519,9 @@ impl Shared {
         self.wake(&self.broken);
     }
 
-    /// Waits for something to wake the thread, for `IDLE` at most, and says what.
-    fn wait(&self) -> Woke {
-        let deadline = Instant::now() + IDLE;
+    /// Waits for something to wake the thread, for `timeout` at most, and says what.
+    fn wait(&self, timeout: Duration) -> Woke {
+        let deadline = Instant::now() + timeout;
         let mut idle = false;
         loop {
             if self.stop.load(Ordering::SeqCst)
@@ -660,8 +667,10 @@ fn run(
     let mut over = false;
     // A unit that failed is opened again, even when that waits for a round the HAL answers.
     let mut redo = false;
+    // Units in a row that opened stale.
+    let mut settling = 0;
     loop {
-        let woke = shared.wait();
+        let woke = shared.wait(if redo && settling > 0 { SETTLE } else { IDLE });
         redo |= woke.broken;
         if woke.stop {
             break;
@@ -721,6 +730,13 @@ fn run(
         });
         match opened {
             Ok(opened) => {
+                // Past the tries, the stream goes on as it is and looks every `IDLE`.
+                if opened.current() {
+                    settling = 0;
+                } else if settling < SETTLE_TRIES {
+                    settling += 1;
+                    redo = true;
+                }
                 if opened.device != on {
                     shared.status.add_move();
                     on = opened.device;
