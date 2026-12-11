@@ -329,8 +329,13 @@ struct State {
     follow: bool,
     /// The server's default for the stream's direction, as last heard.
     default: Option<String>,
-    /// A request for the defaults, under way.
+    /// A request for the defaults: under way by its tag, or to be sent (`u32::MAX`).
     asking: Option<u32>,
+    /// When the last request for the defaults went out.
+    asked: Instant,
+    /// A default the server would not put the stream on when asked by name, as WirePlumber may
+    /// not: the stream stays where it is until the default changes again.
+    refused: Option<String>,
     /// Since when the stream has not been on the default.
     astray: Option<Instant>,
     suspended: bool,
@@ -409,8 +414,10 @@ impl Session {
                 index,
                 device: device.clone(),
                 follow,
+                refused: prefer.clone().filter(|prefer| *prefer != device),
                 default: prefer,
                 asking,
+                asked: Instant::now(),
                 astray: None,
                 suspended,
                 heard: Instant::now(),
@@ -549,9 +556,17 @@ impl Session {
         if state.killed {
             return Some(End::Killed);
         }
+        // A server owes every request an answer; one that has not come is asked again.
+        if state.asking.is_some_and(|tag| tag != u32::MAX) && state.asked.elapsed() >= wire::ANSWER
+        {
+            state.asking = Some(u32::MAX);
+        }
         if state.asking == Some(u32::MAX) {
             match self.connection.send(GET_SERVER_INFO, |_| {}) {
-                Ok(tag) => state.asking = Some(tag),
+                Ok(tag) => {
+                    state.asking = Some(tag);
+                    state.asked = Instant::now();
+                }
                 Err(_) => return Some(End::Broken),
             }
         }
@@ -649,10 +664,9 @@ impl State {
     /// Notes whether the stream is off the default it follows, and since when.
     fn check_default(&mut self) {
         let astray = self.follow
-            && self
-                .default
-                .as_ref()
-                .is_some_and(|default| *default != self.device);
+            && self.default.as_ref().is_some_and(|default| {
+                *default != self.device && Some(default) != self.refused.as_ref()
+            });
         match (astray, self.astray) {
             (true, None) => self.astray = Some(Instant::now()),
             (false, _) => self.astray = None,
@@ -909,7 +923,15 @@ fn create(
                 .bool(false)
                 .bool(false);
         }
-    })?;
+    });
+    let reply = match (reply, &config.device) {
+        // pipewire-pulse refuses with IO a device that went since the lookup.
+        (Err(error @ Error::Os { .. }), Some(device)) => {
+            lookup(connection, direction, device)?;
+            return Err(error);
+        }
+        (reply, _) => reply?,
+    };
     let read = || -> io::Result<Created> {
         let mut r = reply.reader();
         let channel = r.u32()?;

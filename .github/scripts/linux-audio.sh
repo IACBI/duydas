@@ -1,18 +1,25 @@
 #!/usr/bin/env bash
-# Starts a sound server, PulseAudio or PipeWire with its PulseAudio service, for the audio
-# tests, with a null sink as the default and its monitor as the default source, then runs the
-# command given and stops the server. Usage: linux-audio.sh pulseaudio|pipewire command...
+# Starts a sound server of its own, PulseAudio or PipeWire with its PulseAudio service, for the
+# audio tests, with a null sink as the default and its monitor as the default source, then runs
+# the command given and stops the server. Meant for CI and containers; the server, its clients
+# and its state stay apart from a desktop's. Usage: linux-audio.sh pulseaudio|pipewire command...
 set -euo pipefail
 
 server="$1"
 shift
-# WirePlumber, which links streams to devices and keeps the defaults, needs a session bus.
-if [ "$server" = pipewire ] && [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
-  exec dbus-run-session -- bash "$0" "$server" "$@"
+# WirePlumber, which links streams to devices and keeps the defaults, needs a session bus: one
+# of its own.
+if [ "$server" = pipewire ] && [ -z "${DUYDAS_AUDIO_BUS:-}" ]; then
+  DUYDAS_AUDIO_BUS=1 exec dbus-run-session -- bash "$0" "$server" "$@"
 fi
 XDG_RUNTIME_DIR="$(mktemp -d)"
-export XDG_RUNTIME_DIR
 chmod 700 "$XDG_RUNTIME_DIR"
+XDG_CONFIG_HOME="$XDG_RUNTIME_DIR/config"
+XDG_STATE_HOME="$XDG_RUNTIME_DIR/state"
+PULSE_STATE_PATH="$XDG_RUNTIME_DIR/pulse-state"
+PULSE_SERVER="unix:$XDG_RUNTIME_DIR/pulse/native"
+export XDG_RUNTIME_DIR XDG_CONFIG_HOME XDG_STATE_HOME PULSE_STATE_PATH PULSE_SERVER
+unset PULSE_RUNTIME_PATH PULSE_COOKIE
 log="$XDG_RUNTIME_DIR/server.log"
 trap 'kill $(jobs -p) 2>/dev/null || true' EXIT
 
@@ -22,6 +29,11 @@ case "$server" in
     ;;
   pipewire)
     pipewire > "$log" 2>&1 &
+    # WirePlumber gives up when PipeWire is not listening yet.
+    for _ in $(seq 100); do
+      [ -S "$XDG_RUNTIME_DIR/pipewire-0" ] && break
+      sleep 0.1
+    done
     wireplumber >> "$log" 2>&1 &
     pipewire-pulse >> "$log" 2>&1 &
     ;;

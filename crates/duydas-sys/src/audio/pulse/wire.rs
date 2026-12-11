@@ -358,6 +358,8 @@ pub(super) struct Connection {
     socket: UnixStream,
     /// How long a wait for a frame lasts at most.
     wait: Duration,
+    /// The PulseAudio cookie the handshake sends.
+    cookie: [u8; COOKIE],
     /// The version both sides speak.
     pub(super) version: u32,
     next_tag: u32,
@@ -501,6 +503,9 @@ impl Connection {
         timeouts.map_err(|error| failure("setsockopt", &error))?;
         Ok(Self {
             socket,
+            // Read here, where a drop does not wait: a file can block as a socket shut down
+            // cannot.
+            cookie: cookie(),
             wait: ANSWER,
             version: VERSION,
             next_tag: 0,
@@ -516,7 +521,7 @@ impl Connection {
         // The server learns the user from the socket's credentials, which Linux adds as it has
         // asked for them; PulseAudio also takes the cookie, and the flags offer no shared memory,
         // so audio comes inline.
-        let cookie = cookie();
+        let cookie = self.cookie;
         let mut auth = || {
             self.call("AUTH", AUTH, |body| {
                 body.u32(VERSION).arbitrary(&cookie);
@@ -600,10 +605,11 @@ impl Connection {
         // What else comes counts against the wait too.
         let until = Instant::now() + ANSWER;
         loop {
-            if Instant::now() >= until {
-                return Err(failure(call, &ErrorKind::TimedOut.into()));
-            }
-            match self.frame().map_err(|error| failure(call, &error))? {
+            let frame = self
+                .complete_by(until)
+                .and_then(|range| self.parse(range))
+                .map_err(|error| failure(call, &error))?;
+            match frame {
                 Frame::Packet(REPLY, got, reader) if got == tag => {
                     return Ok(Reply(reader.data.to_vec()));
                 }
@@ -619,16 +625,37 @@ impl Connection {
     /// The next frame, waiting for it as long as the read timeout lets, in all: a frame that
     /// comes a little at a time is kept for the next call.
     pub(super) fn frame(&mut self) -> io::Result<Frame<'_>> {
-        let until = Instant::now() + self.wait;
-        loop {
-            if let Some(range) = self.complete()? {
-                return self.parse(range);
+        let range = self.complete_by(Instant::now() + self.wait)?;
+        self.parse(range)
+    }
+
+    /// The bounds of the next whole frame, read by `until` at the latest.
+    fn complete_by(&mut self, until: Instant) -> io::Result<(usize, usize)> {
+        let mut shortened = false;
+        let complete = loop {
+            match self.complete() {
+                Ok(Some(range)) => break Ok(range),
+                Ok(None) => {}
+                Err(error) => break Err(error),
             }
-            if Instant::now() >= until {
-                return Err(ErrorKind::TimedOut.into());
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break Err(ErrorKind::TimedOut.into());
             }
-            self.fill()?;
+            if left < self.wait {
+                if let Err(error) = self.socket.set_read_timeout(Some(left)) {
+                    break Err(error);
+                }
+                shortened = true;
+            }
+            if let Err(error) = self.fill() {
+                break Err(error);
+            }
+        };
+        if shortened {
+            self.socket.set_read_timeout(Some(self.wait))?;
         }
+        complete
     }
 
     /// The next frame if one has come, without waiting.
@@ -701,7 +728,14 @@ impl Connection {
                 self.input.resize(needed, 0);
             }
         }
-        match self.socket.read(&mut self.input[self.end..]) {
+        // A wait on a socket with a timeout is cut short by a stop and a resume (signal(7)).
+        let read = loop {
+            match self.socket.read(&mut self.input[self.end..]) {
+                Err(error) if error.kind() == ErrorKind::Interrupted => {}
+                read => break read,
+            }
+        };
+        match read {
             Ok(0) => Err(io::Error::new(
                 ErrorKind::UnexpectedEof,
                 "the sound server closed the connection",
