@@ -255,6 +255,36 @@ jobs:
       - run: cargo test -p duydas-sys --lib --locked 'audio::' -- --test-threads=1
         timeout-minutes: 10
 
+  # The audio tests on Linux against both servers that speak the PulseAudio protocol: PulseAudio
+  # itself and PipeWire's pipewire-pulse, whose packages conflict.
+  linux-audio:
+    name: audio (${{ matrix.server }})
+    strategy:
+      fail-fast: false
+      matrix:
+        server: [pulseaudio, pipewire]
+    runs-on: ubuntu-latest
+    env:
+      SERVER: ${{ matrix.server }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch
+        with:
+          toolchain: stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Install the sound server
+        run: |
+          case "$SERVER" in
+            pulseaudio) packages='pulseaudio pulseaudio-utils' ;;
+            pipewire) packages='pipewire pipewire-pulse wireplumber pulseaudio-utils dbus' ;;
+          esac
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends $packages
+      # The audio tests share the server, and some move its defaults.
+      - run: bash .github/scripts/linux-audio.sh "$SERVER" cargo test -p duydas-sys --lib --locked 'audio::' -- --test-threads=1
+        timeout-minutes: 10
+
   deny:
     name: cargo-deny
     runs-on: ubuntu-latest

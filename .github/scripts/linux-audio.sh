@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# Starts a sound server, PulseAudio or PipeWire with its PulseAudio service, for the audio
+# tests, with a null sink as the default and its monitor as the default source, then runs the
+# command given and stops the server. Usage: linux-audio.sh pulseaudio|pipewire command...
+set -euo pipefail
+
+server="$1"
+shift
+# WirePlumber, which links streams to devices and keeps the defaults, needs a session bus.
+if [ "$server" = pipewire ] && [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
+  exec dbus-run-session -- "$0" "$server" "$@"
+fi
+XDG_RUNTIME_DIR="$(mktemp -d)"
+export XDG_RUNTIME_DIR
+chmod 700 "$XDG_RUNTIME_DIR"
+log="$XDG_RUNTIME_DIR/server.log"
+trap 'kill $(jobs -p) 2>/dev/null || true' EXIT
+
+case "$server" in
+  pulseaudio)
+    pulseaudio --daemonize=no --exit-idle-time=-1 --log-target=stderr > "$log" 2>&1 &
+    ;;
+  pipewire)
+    pipewire > "$log" 2>&1 &
+    wireplumber >> "$log" 2>&1 &
+    pipewire-pulse >> "$log" 2>&1 &
+    ;;
+  *)
+    echo "unknown sound server: $server" >&2
+    exit 2
+    ;;
+esac
+
+for _ in $(seq 100); do
+  pactl info > /dev/null 2>&1 && break
+  sleep 0.1
+done
+if ! pactl info; then
+  cat "$log"
+  exit 1
+fi
+pactl load-module module-null-sink sink_name=duydas_test rate=48000 channels=2 > /dev/null
+pactl set-default-sink duydas_test
+pactl set-default-source duydas_test.monitor
+# WirePlumber may take a moment to make the new sink the default.
+for _ in $(seq 100); do
+  [ "$(pactl get-default-sink)" = duydas_test ] && [ "$(pactl get-default-source)" = duydas_test.monitor ] && break
+  sleep 0.1
+done
+# A sound card's monitor runs on the card's clock. PulseAudio's null sink renders its monitor in
+# blocks of up to 2 s while nothing plays into it, and after a suspend, so there silence plays
+# into it all along, and it is not suspended.
+if [ "$server" = pulseaudio ]; then
+  pactl unload-module module-suspend-on-idle
+  pacat --latency-msec=20 --device=duydas_test --format=float32le --rate=48000 --channels=2 \
+    < /dev/zero &
+fi
+pactl list short sinks
+pactl list short sources
+
+DUYDAS_REQUIRE_AUDIO=1 "$@" || { cat "$log"; exit 1; }

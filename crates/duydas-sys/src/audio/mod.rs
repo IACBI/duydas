@@ -22,12 +22,17 @@ mod wasapi;
 #[cfg(windows)]
 use wasapi as imp;
 
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(target_os = "linux")]
+mod pulse;
+#[cfg(target_os = "linux")]
+use pulse as imp;
+
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 mod unsupported;
-#[cfg(not(any(windows, target_os = "macos")))]
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 use unsupported as imp;
 
-#[cfg(all(test, any(windows, target_os = "macos")))]
+#[cfg(all(test, any(windows, target_os = "macos", target_os = "linux")))]
 mod tests;
 
 /// Samples per second, per channel, of every stream.
@@ -187,7 +192,10 @@ pub struct Stats {
 
 /// What a stream's thread tells the stream.
 #[derive(Debug, Default)]
-#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
+#[cfg_attr(
+    not(any(windows, target_os = "macos", target_os = "linux")),
+    allow(dead_code)
+)]
 pub(crate) struct Status {
     frames: AtomicU64,
     gaps: AtomicU64,
@@ -196,7 +204,10 @@ pub(crate) struct Status {
     failed: Mutex<Option<Error>>,
 }
 
-#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
+#[cfg_attr(
+    not(any(windows, target_os = "macos", target_os = "linux")),
+    allow(dead_code)
+)]
 impl Status {
     fn stats(&self) -> Stats {
         Stats {
