@@ -15,8 +15,9 @@ extend-exclude = [
 ]
 
 [default]
-# Four-byte OpenType tags (b"vai ", b"GAE "): script and language codes, not words.
-extend-ignore-re = ['b"[A-Za-z0-9 ]{4}"']
+# Four-byte tags: OpenType script and language codes (b"vai ", b"GAE "), and CoreAudio's
+# selectors and errors (b"dev#", b"!siz"); not words.
+extend-ignore-re = ['b"[A-Za-z0-9 !#]{4}"']
 
 [default.extend-words]
 # The OpenType tracking table.

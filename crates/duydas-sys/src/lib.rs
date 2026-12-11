@@ -11,4 +11,6 @@ mod com;
 mod dbus;
 pub mod fonts;
 pub mod locale;
+#[cfg(target_os = "macos")]
+mod objc;
 pub mod window;

@@ -13,15 +13,22 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
+#[cfg(target_os = "macos")]
+mod coreaudio;
+#[cfg(target_os = "macos")]
+use coreaudio as imp;
 #[cfg(windows)]
 mod wasapi;
 #[cfg(windows)]
 use wasapi as imp;
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 mod unsupported;
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 use unsupported as imp;
+
+#[cfg(all(test, any(windows, target_os = "macos")))]
+mod tests;
 
 /// Samples per second, per channel, of every stream.
 pub const RATE: u32 = 48_000;
@@ -143,7 +150,10 @@ fn check(config: &Config) -> Result<(), Error> {
 }
 
 /// A running stream. It stops when dropped, once its callback has returned; a callback that
-/// drops its own stream ends it when it returns.
+/// drops its own stream ends it when it returns. On macOS a stream dropped in any stream's
+/// callback is not waited for either: streams on one device call back on one thread, which must
+/// not wait for itself. That stream then stops on its own, and a call of its own under way may end
+/// after the drop returns.
 #[derive(Debug)]
 pub struct Stream {
     inner: imp::Stream,
@@ -177,7 +187,7 @@ pub struct Stats {
 
 /// What a stream's thread tells the stream.
 #[derive(Debug, Default)]
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 pub(crate) struct Status {
     frames: AtomicU64,
     gaps: AtomicU64,
@@ -186,7 +196,7 @@ pub(crate) struct Status {
     failed: Mutex<Option<Error>>,
 }
 
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 impl Status {
     fn stats(&self) -> Stats {
         Stats {

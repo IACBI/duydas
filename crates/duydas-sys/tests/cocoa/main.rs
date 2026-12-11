@@ -13,7 +13,7 @@ mod macos;
     unused_macros,
     reason = "shared with the backend, which uses all of it"
 )]
-#[path = "../../src/window/cocoa/objc.rs"]
+#[path = "../../src/objc.rs"]
 mod objc;
 
 #[cfg(target_os = "macos")]
