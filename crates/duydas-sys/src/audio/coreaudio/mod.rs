@@ -730,6 +730,16 @@ fn run(
         });
         match opened {
             Ok(opened) => {
+                eprintln!(
+                    "DIAG open {:?} device {} unit rate {:?} nominal {:?} format {:?} current {} settling {}",
+                    direction,
+                    opened.device,
+                    opened.rate,
+                    get::<f64>(opened.device, NOMINAL_RATE, SCOPE_GLOBAL),
+                    opened.get_format(UNIT_SCOPE_INPUT, INPUT_BUS).map(|f| f.rate),
+                    opened.current(),
+                    settling
+                );
                 // Past the tries, the stream goes on as it is and looks every `IDLE`.
                 if opened.current() {
                     settling = 0;

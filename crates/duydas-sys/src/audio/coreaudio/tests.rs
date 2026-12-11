@@ -137,6 +137,7 @@ impl NominalRate {
             device,
             was: get::<f64>(device, NOMINAL_RATE, SCOPE_GLOBAL).expect("the device's rate"),
         };
+        eprintln!("DIAG rate guard was {} -> {rate}", guard.was);
         guard.to(rate);
         guard
     }

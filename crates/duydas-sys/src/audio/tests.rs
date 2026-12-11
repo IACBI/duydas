@@ -177,7 +177,8 @@ pub(super) fn hear_tones(route: &Route) {
         let rate = (heard.len() - first) as f64 / 2.0 / from.elapsed().as_secs_f64();
         assert!(
             (rate - f64::from(RATE)).abs() < f64::from(RATE) / 20.0,
-            "{channels} channels: {rate:.0} frames a second"
+            "{channels} channels: {rate:.0} frames a second, listener {:?}",
+            listener.stats()
         );
         drop(listener);
         let stats = player.stats();
