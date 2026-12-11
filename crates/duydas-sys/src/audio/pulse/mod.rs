@@ -23,11 +23,11 @@ use self::wire::{
     CREATE_PLAYBACK_STREAM, CREATE_RECORD_STREAM, Connection, ERROR, EVENT_FACILITY_MASK,
     EVENT_REMOVE, EVENT_SERVER, EVENT_SINK, EVENT_SOURCE, EVENT_TYPE_MASK, Frame, GET_SERVER_INFO,
     GET_SINK_INFO_LIST, GET_SOURCE_INFO_LIST, INVALID_INDEX, LOOKUP_SINK, LOOKUP_SOURCE, OVERFLOW,
-    PLAYBACK_STREAM_KILLED, PLAYBACK_STREAM_MOVED, PLAYBACK_STREAM_SUSPENDED, POSITION_FRONT_LEFT,
-    POSITION_FRONT_RIGHT, POSITION_MONO, RECORD_STREAM_KILLED, RECORD_STREAM_MOVED,
-    RECORD_STREAM_SUSPENDED, REPLY, REQUEST, Reader, SAMPLE_FLOAT32LE, SUBSCRIBE, SUBSCRIBE_EVENT,
-    SUBSCRIPTION_MASK_SERVER, SUBSCRIPTION_MASK_SINK, SUBSCRIPTION_MASK_SOURCE, UNDERFLOW,
-    VOLUME_NORM, failure,
+    PLAYBACK_BUFFER_ATTR_CHANGED, PLAYBACK_STREAM_KILLED, PLAYBACK_STREAM_MOVED,
+    PLAYBACK_STREAM_SUSPENDED, POSITION_FRONT_LEFT, POSITION_FRONT_RIGHT, POSITION_MONO,
+    RECORD_STREAM_KILLED, RECORD_STREAM_MOVED, RECORD_STREAM_SUSPENDED, REPLY, REQUEST, Reader,
+    SAMPLE_FLOAT32LE, SUBSCRIBE, SUBSCRIBE_EVENT, SUBSCRIPTION_MASK_SERVER, SUBSCRIPTION_MASK_SINK,
+    SUBSCRIPTION_MASK_SOURCE, UNDERFLOW, VOLUME_NORM, failure,
 };
 use super::{Config, Device, Direction, Error, OnInput, OnOutput, RATE, Status};
 
@@ -346,6 +346,8 @@ struct State {
     bytes: Vec<u8>,
     gaps: u64,
     moved: bool,
+    /// How much the server buffers, when that changed.
+    buffer: Option<Duration>,
     killed: bool,
 }
 
@@ -385,9 +387,15 @@ impl Session {
             requested,
             buffer,
         } = create(&mut connection, config, direction, prefer.as_deref())?;
-        // Asked once the stream is there: a change after this answer comes as an event.
-        let default = if follow {
-            ask_defaults(&mut connection, direction)?
+        // A server that could not use the device named may have put the stream elsewhere.
+        if config.device.as_ref().is_some_and(|named| *named != device) {
+            return Err(Error::NoDevice);
+        }
+        // Asked once the stream is there, so that a change while it opened is not missed, and
+        // answered in the stream's loop, which takes all that comes for the stream meanwhile.
+        let asking = if follow {
+            let asked = connection.send(GET_SERVER_INFO, |_| {});
+            Some(asked.map_err(|error| failure("GET_SERVER_INFO", &error))?)
         } else {
             None
         };
@@ -401,8 +409,8 @@ impl Session {
                 index,
                 device: device.clone(),
                 follow,
-                default,
-                asking: None,
+                default: prefer,
+                asking,
                 astray: None,
                 suspended,
                 heard: Instant::now(),
@@ -412,6 +420,7 @@ impl Session {
                 bytes: Vec::with_capacity(CHUNK * channels * 4),
                 gaps: 0,
                 moved: false,
+                buffer: None,
                 killed: false,
             },
             device,
@@ -439,33 +448,31 @@ impl Session {
         Ok(session)
     }
 
-    /// Connects, with the socket where a drop can shut it down before the handshake. PulseAudio
-    /// may read the first message before it asks Linux for the sender's credentials, and then
-    /// refuse a client it would have trusted, so a refusal gets one more try.
+    /// Connects, with the socket where a drop can shut it down before the handshake.
     fn connect(shared: &Shared) -> Result<Connection, Error> {
-        let mut tries = 2;
-        loop {
-            shared.connecting.store(true, Ordering::SeqCst);
-            let connected = Connection::connect();
-            shared.connecting.store(false, Ordering::SeqCst);
-            let mut connection = connected?;
-            {
-                let handle = connection
-                    .handle()
-                    .map_err(|error| failure("dup", &error))?;
-                let mut socket = lock(&shared.socket);
-                // A drop that came first has shut the last one down, and will not see this one.
-                if shared.stopped() {
-                    return Err(Error::NoDevice);
-                }
-                *socket = Some(handle);
+        // Against the drop's store of `stop` and load of `connecting`: a drop either sees this
+        // and does not wait for a connect it cannot cut short, or this sees the drop.
+        shared.connecting.store(true, Ordering::SeqCst);
+        let connected = if shared.stopped() {
+            Err(Error::NoDevice)
+        } else {
+            Connection::connect()
+        };
+        shared.connecting.store(false, Ordering::SeqCst);
+        let mut connection = connected?;
+        {
+            let handle = connection
+                .handle()
+                .map_err(|error| failure("dup", &error))?;
+            let mut socket = lock(&shared.socket);
+            // A drop that came first has shut the last one down, and will not see this one.
+            if shared.stopped() {
+                return Err(Error::NoDevice);
             }
-            tries -= 1;
-            match connection.handshake() {
-                Err(Error::Denied) if tries > 0 => shared.forget(),
-                handshake => return handshake.map(|()| connection),
-            }
+            *socket = Some(handle);
         }
+        connection.handshake()?;
+        Ok(connection)
     }
 
     /// Keeps the stream running until something ends it.
@@ -524,6 +531,9 @@ impl Session {
         let state = &mut self.state;
         for _ in 0..mem::take(&mut state.gaps) {
             shared.status.add_gap();
+        }
+        if let Some(buffer) = state.buffer.take() {
+            shared.status.set_buffer(buffer);
         }
         if mem::take(&mut state.moved) {
             if state.device != self.device {
@@ -623,6 +633,19 @@ fn timed_out(error: &io::Error) -> bool {
 }
 
 impl State {
+    /// How much the server buffers, from the attributes it sends for the stream.
+    fn buffered(&self, reader: &mut Reader<'_>) -> io::Result<Duration> {
+        reader.u32()?;
+        // Playback: the target length, where it starts and how much it asks for at a time.
+        // Capture: how much comes at a time.
+        let length = reader.u32()?;
+        if self.direction == Direction::Output {
+            reader.u32()?;
+            reader.u32()?;
+        }
+        Ok(buffered(length, self.channels, reader.usec()?))
+    }
+
     /// Notes whether the stream is off the default it follows, and since when.
     fn check_default(&mut self) {
         let astray = self.follow
@@ -661,10 +684,20 @@ impl State {
             }
             PLAYBACK_STREAM_MOVED | RECORD_STREAM_MOVED if ours(&mut reader, self.channel)? => {
                 self.index = reader.u32()?;
-                self.device = reader.string()?.ok_or_else(wire::broken)?;
+                let device = reader.string()?.ok_or_else(wire::broken)?;
+                // A stream on a device named does not go to another.
+                if !self.follow && device != self.device {
+                    self.killed = true;
+                }
+                self.device = device;
                 self.suspended = reader.bool()?;
+                self.buffer = Some(self.buffered(&mut reader)?);
                 self.moved = true;
                 self.heard = Instant::now();
+            }
+            // Only playback's: libpulse would misread capture's, so servers do not send it.
+            PLAYBACK_BUFFER_ATTR_CHANGED if ours(&mut reader, self.channel)? => {
+                self.buffer = Some(self.buffered(&mut reader)?);
             }
             PLAYBACK_STREAM_SUSPENDED | RECORD_STREAM_SUSPENDED
                 if ours(&mut reader, self.channel)? =>
@@ -762,6 +795,12 @@ fn lookup(connection: &mut Connection, direction: Direction, device: &str) -> Re
         }
         Err(error) => Err(error),
     }
+}
+
+/// How much the server buffers: `length` bytes, and the device's latency in µs.
+fn buffered(length: u32, channels: usize, latency: u64) -> Duration {
+    let rate = f64::from(RATE) * 4.0 * channels as f64;
+    Duration::from_secs_f64(f64::from(length) / rate) + Duration::from_micros(latency)
 }
 
 /// A stream the server made.
@@ -900,8 +939,7 @@ fn create(
         {
             return Err(wire::broken());
         }
-        let buffer = Duration::from_secs_f64(f64::from(length) / f64::from(RATE * frame))
-            + Duration::from_micros(latency);
+        let buffer = buffered(length, usize::from(channels), latency);
         Ok(Created {
             channel,
             index,

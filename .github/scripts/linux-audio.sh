@@ -40,18 +40,21 @@ if ! pactl info; then
   exit 1
 fi
 pactl load-module module-null-sink sink_name=duydas_test rate=48000 channels=2 > /dev/null
-pactl set-default-sink duydas_test
-pactl set-default-source duydas_test.monitor
-# WirePlumber may take a moment to make the new sink the default.
+# pipewire-pulse refuses to set a default ("Not supported") until WirePlumber has published where
+# it keeps them, and WirePlumber may take a moment to apply one.
 defaults_set() {
   [ "$(pactl get-default-sink)" = duydas_test ] &&
     [ "$(pactl get-default-source)" = duydas_test.monitor ]
 }
 for _ in $(seq 100); do
-  defaults_set && break
+  pactl set-default-sink duydas_test 2> /dev/null &&
+    pactl set-default-source duydas_test.monitor 2> /dev/null &&
+    defaults_set && break
   sleep 0.1
 done
 if ! defaults_set; then
+  pactl set-default-sink duydas_test || true
+  pactl set-default-source duydas_test.monitor || true
   echo "the defaults stayed $(pactl get-default-sink) and $(pactl get-default-source)" >&2
   cat "$log"
   exit 1

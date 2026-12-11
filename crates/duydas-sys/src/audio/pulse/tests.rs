@@ -127,6 +127,16 @@ impl Drop for Default {
     }
 }
 
+/// Whether a test may load sinks and change the defaults: only on a server set up for the tests,
+/// as CI's is, not on the desktop of whoever runs them.
+fn changes_allowed() -> bool {
+    let allowed = required();
+    if !allowed {
+        eprintln!("skipped: it would change the sound server's devices and defaults");
+    }
+    allowed
+}
+
 /// Waits up to `limit` for `done`.
 fn until(limit: Duration, mut done: impl FnMut() -> bool) -> bool {
     let start = Instant::now();
@@ -142,6 +152,9 @@ fn until(limit: Duration, mut done: impl FnMut() -> bool) -> bool {
 /// A stream on the default goes where the default goes, and keeps calling back there.
 #[test]
 fn a_stream_on_the_default_follows_it() {
+    if !changes_allowed() {
+        return;
+    }
     for direction in [Direction::Output, Direction::Input] {
         let Some(sink) = NullSink::load("duydas_follow") else {
             return;
@@ -207,6 +220,9 @@ fn a_stream_on_the_default_follows_it() {
 /// A stream on a device named for it stays there; when the device goes, the stream says so.
 #[test]
 fn a_named_device_that_goes_is_lost() {
+    if !changes_allowed() {
+        return;
+    }
     for direction in [Direction::Output, Direction::Input] {
         let Some(mut sink) = NullSink::load("duydas_lost") else {
             return;

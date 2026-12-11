@@ -9,7 +9,7 @@ use std::io::{self, ErrorKind, Read, Write};
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::super::Error;
 
@@ -49,6 +49,7 @@ pub(super) const PLAYBACK_STREAM_SUSPENDED: u32 = 76;
 pub(super) const RECORD_STREAM_SUSPENDED: u32 = 77;
 pub(super) const PLAYBACK_STREAM_MOVED: u32 = 78;
 pub(super) const RECORD_STREAM_MOVED: u32 = 79;
+pub(super) const PLAYBACK_BUFFER_ATTR_CHANGED: u32 = 94;
 
 /// Error codes (pulse/def.h).
 pub(super) const ERR_ACCESS: u32 = 1;
@@ -355,6 +356,8 @@ pub(super) enum Frame<'a> {
 #[derive(Debug)]
 pub(super) struct Connection {
     socket: UnixStream,
+    /// How long a wait for a frame lasts at most.
+    wait: Duration,
     /// The version both sides speak.
     pub(super) version: u32,
     next_tag: u32,
@@ -396,22 +399,41 @@ pub(super) fn refusal(call: &'static str, code: u32) -> Error {
 /// directory's.
 fn address() -> Option<PathBuf> {
     match std::env::var("PULSE_SERVER") {
-        Ok(servers) if !servers.trim().is_empty() => local_server(&servers),
+        Ok(servers) if !servers.trim().is_empty() => {
+            local_server(&servers, machine_id().as_deref())
+        }
         _ => runtime_dir().map(|dir| dir.join("native")),
     }
 }
 
-/// The first local socket in a `PULSE_SERVER` list; servers over the network are not used.
-pub(super) fn local_server(servers: &str) -> Option<PathBuf> {
+/// The first local socket in a `PULSE_SERVER` list that is for this machine; servers over the
+/// network are not used.
+pub(super) fn local_server(servers: &str, machine: Option<&str>) -> Option<PathBuf> {
     servers.split_whitespace().find_map(|server| {
-        // "{machine id}" limits a server to one machine, which only a server on this one can be.
+        // "{machine id}" limits a server to one machine (pulsecore/parseaddr.c).
         let server = match server.strip_prefix('{') {
-            Some(rest) => &rest[rest.find('}')? + 1..],
+            Some(rest) => {
+                let (id, rest) = rest.split_once('}')?;
+                (Some(id) == machine).then_some(rest)?
+            }
             None => server,
         };
         let path = server.strip_prefix("unix:").unwrap_or(server);
         path.starts_with('/').then(|| PathBuf::from(path))
     })
+}
+
+/// The machine's id as PulseAudio reads it (`pa_machine_id`): systemd's or D-Bus's, or else the
+/// host's name.
+fn machine_id() -> Option<String> {
+    let first_line = |path| {
+        let text = std::fs::read_to_string(path).ok()?;
+        let line = text.lines().next()?.trim().to_owned();
+        (!line.is_empty()).then_some(line)
+    };
+    first_line("/etc/machine-id")
+        .or_else(|| first_line("/var/lib/dbus/machine-id"))
+        .or_else(|| first_line("/proc/sys/kernel/hostname"))
 }
 
 fn runtime_dir() -> Option<PathBuf> {
@@ -479,6 +501,7 @@ impl Connection {
         timeouts.map_err(|error| failure("setsockopt", &error))?;
         Ok(Self {
             socket,
+            wait: ANSWER,
             version: VERSION,
             next_tag: 0,
             input: vec![0; 64 << 10],
@@ -494,9 +517,17 @@ impl Connection {
         // asked for them; PulseAudio also takes the cookie, and the flags offer no shared memory,
         // so audio comes inline.
         let cookie = cookie();
-        let reply = self.call("AUTH", AUTH, |body| {
-            body.u32(VERSION).arbitrary(&cookie);
-        })?;
+        let mut auth = || {
+            self.call("AUTH", AUTH, |body| {
+                body.u32(VERSION).arbitrary(&cookie);
+            })
+        };
+        // PulseAudio may read AUTH before it has asked Linux for the sender's credentials. It
+        // refuses then, but keeps the connection and has them for the next try.
+        let reply = match auth() {
+            Err(Error::Denied) => auth()?,
+            reply => reply?,
+        };
         let server = reply
             .reader()
             .u32()
@@ -522,9 +553,9 @@ impl Connection {
         self.socket.try_clone()
     }
 
-    pub(super) fn set_read_timeout(&self, timeout: Duration) -> io::Result<()> {
-        self.socket
-            .set_read_timeout(Some(timeout.max(Duration::from_millis(1))))
+    pub(super) fn set_read_timeout(&mut self, timeout: Duration) -> io::Result<()> {
+        self.wait = timeout.max(Duration::from_millis(1));
+        self.socket.set_read_timeout(Some(self.wait))
     }
 
     /// Sends a command, and returns its tag, by which its reply comes.
@@ -566,7 +597,12 @@ impl Connection {
         let tag = self
             .send(command, body)
             .map_err(|error| failure(call, &error))?;
+        // What else comes counts against the wait too.
+        let until = Instant::now() + ANSWER;
         loop {
+            if Instant::now() >= until {
+                return Err(failure(call, &ErrorKind::TimedOut.into()));
+            }
             match self.frame().map_err(|error| failure(call, &error))? {
                 Frame::Packet(REPLY, got, reader) if got == tag => {
                     return Ok(Reply(reader.data.to_vec()));
@@ -580,11 +616,16 @@ impl Connection {
         }
     }
 
-    /// The next frame, waiting for it as long as the read timeout lets.
+    /// The next frame, waiting for it as long as the read timeout lets, in all: a frame that
+    /// comes a little at a time is kept for the next call.
     pub(super) fn frame(&mut self) -> io::Result<Frame<'_>> {
+        let until = Instant::now() + self.wait;
         loop {
             if let Some(range) = self.complete()? {
                 return self.parse(range);
+            }
+            if Instant::now() >= until {
+                return Err(ErrorKind::TimedOut.into());
             }
             self.fill()?;
         }
@@ -817,7 +858,8 @@ mod tests {
 
     #[test]
     fn only_local_servers_are_used() {
-        let path = |servers| local_server(servers).map(|path| path.display().to_string());
+        let path =
+            |servers| local_server(servers, Some("abc")).map(|path| path.display().to_string());
         assert_eq!(
             path("unix:/run/user/1000/pulse/native").as_deref(),
             Some("/run/user/1000/pulse/native")
@@ -826,6 +868,8 @@ mod tests {
         assert_eq!(path("tcp:host:4713 {abc}unix:/a").as_deref(), Some("/a"));
         assert_eq!(path("host tcp6:[::1]"), None);
         assert_eq!(path("{abc"), None);
+        assert_eq!(path("{xyz}unix:/b {abc}/c").as_deref(), Some("/c"));
+        assert_eq!(local_server("{abc}/a", None), None);
     }
 
     /// Two sinks (`source` false) or two sources, the second a sink's monitor, as a server at
