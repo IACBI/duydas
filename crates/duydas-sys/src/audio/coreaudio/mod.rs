@@ -492,6 +492,9 @@ struct Shared {
     most_frames: AtomicU32,
     /// The stream's thread, once it runs.
     thread: OnceLock<Thread>,
+    /// The stream's thread, for a drop to join. A drop in a callback leaves it here, so that the
+    /// IO thread does not detach it.
+    handle: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl Shared {
@@ -545,11 +548,10 @@ enum Callback {
     Output(OnOutput),
 }
 
-/// A running stream: its thread, and what it shares with it.
+/// A running stream: what it shares with its thread.
 #[derive(Debug)]
 pub(super) struct Stream {
     shared: Arc<Shared>,
-    thread: Option<JoinHandle<()>>,
 }
 
 impl Stream {
@@ -570,10 +572,11 @@ impl Drop for Stream {
         self.shared.wake(&self.shared.stop);
         // A callback runs on the device's IO thread, which the stream's thread waits for as it
         // stops the unit, and streams on one device share that thread: a callback that waited
-        // here could wait for itself. The stream ends once its callback returns.
-        if let Some(thread) = self.thread.take()
-            && !CALLING.get()
-        {
+        // here could wait for itself. The stream's thread stops it on its own then.
+        if CALLING.get() {
+            return;
+        }
+        if let Some(thread) = lock(&self.shared.handle).take() {
             let _ = thread.join();
         }
     }
@@ -603,10 +606,8 @@ fn start(config: &Config, direction: Direction, callback: Callback) -> Result<St
             call: "pthread_create",
             code: 0,
         })?;
-    let stream = Stream {
-        shared,
-        thread: Some(thread),
-    };
+    *lock(&shared.handle) = Some(thread);
+    let stream = Stream { shared };
     // A thread that ended without a word panicked.
     result.recv().unwrap_or(Err(Error::Panicked))?;
     Ok(stream)
@@ -629,6 +630,9 @@ fn run(
     shared: &Arc<Shared>,
     started: &SyncSender<Result<(), Error>>,
 ) {
+    // The first wait sets up what an unpark signals, which may allocate: done here, before
+    // anything can unpark this thread, it is never an IO thread that does it.
+    thread::park_timeout(Duration::from_nanos(1));
     let _ = shared.thread.set(thread::current());
     watch(shared);
     let mut callback = Some(callback);
@@ -698,6 +702,14 @@ fn run(
         if shared.stop.load(Ordering::SeqCst) {
             break;
         }
+        // A callback that panicked as the unit closed stops the stream, rather than reopening.
+        if shared.dead.load(Ordering::SeqCst) {
+            shared.status.set_failed(Some(Error::Panicked));
+            over = true;
+            continue;
+        }
+        // Whatever the old unit's calls reported is over with it.
+        shared.broken.store(false, Ordering::SeqCst);
         let opened = want.and_then(|device| {
             Unit::open(device, direction, config.channels, shared, &mut callback)
         });
