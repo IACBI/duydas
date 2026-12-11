@@ -8,7 +8,7 @@ server="$1"
 shift
 # WirePlumber, which links streams to devices and keeps the defaults, needs a session bus.
 if [ "$server" = pipewire ] && [ -z "${DBUS_SESSION_BUS_ADDRESS:-}" ]; then
-  exec dbus-run-session -- "$0" "$server" "$@"
+  exec dbus-run-session -- bash "$0" "$server" "$@"
 fi
 XDG_RUNTIME_DIR="$(mktemp -d)"
 export XDG_RUNTIME_DIR
