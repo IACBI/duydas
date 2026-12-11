@@ -227,11 +227,14 @@ jobs:
           }
           'DUYDAS_REQUIRE_AUDIO=1' >> $env:GITHUB_ENV
           exit 0
+      - name: Install virtual audio devices
+        if: runner.os == 'macOS'
+        run: bash .github/scripts/install-blackhole.sh
       - if: runner.os != 'Linux'
         run: cargo nextest run --workspace --locked
       - run: cargo test --workspace --doc --locked
 
-  # Objective-C calls differ on Intel Macs.
+  # Objective-C calls differ on Intel Macs; the audio tests run there too, on the other ABI.
   intel-mac:
     name: Cocoa (Intel)
     runs-on: macos-15-intel
@@ -244,7 +247,12 @@ jobs:
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable branch
         with:
           toolchain: stable
-      - run: cargo test -p duydas-sys --lib --test cocoa --locked
+      - name: Install virtual audio devices
+        run: bash .github/scripts/install-blackhole.sh
+      - run: cargo test -p duydas-sys --lib --locked -- --skip audio::
+      - run: cargo test -p duydas-sys --test cocoa --locked
+      # The audio tests share the devices, and one moves the default between them.
+      - run: cargo test -p duydas-sys --lib --locked audio:: -- --test-threads=1
 
   deny:
     name: cargo-deny

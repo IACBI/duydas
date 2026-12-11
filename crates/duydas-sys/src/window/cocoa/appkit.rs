@@ -1,7 +1,7 @@
 //! The parts of AppKit, Foundation and Core Animation the backend uses. Each selector has the
 //! types the macOS SDK's headers declare for it; everything here belongs to the main thread.
 
-use super::objc::*;
+use crate::objc::*;
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Default)]

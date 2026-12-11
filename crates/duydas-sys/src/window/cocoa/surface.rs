@@ -9,7 +9,7 @@ use std::marker::PhantomData;
 use super::super::damage;
 use super::super::{Frame, Rect};
 use super::appkit::{NSMutableDictionary, NSNumber, NSString};
-use super::objc::*;
+use crate::objc::*;
 
 /// The most surfaces one window keeps: one on screen, two on their way there, one to write.
 const MAX_SURFACES: usize = 4;

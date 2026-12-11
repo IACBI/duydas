@@ -9,14 +9,14 @@ use std::ptr::{self, NonNull};
 use std::sync::atomic::{AtomicPtr, Ordering};
 
 /// An object as the runtime passes it; may be null.
-pub(super) type RawId = *mut c_void;
+pub(crate) type RawId = *mut c_void;
 /// A selector.
-pub(super) type RawSel = *mut c_void;
+pub(crate) type RawSel = *mut c_void;
 /// A class.
-pub(super) type RawClass = *mut c_void;
+pub(crate) type RawClass = *mut c_void;
 /// A boolean as the runtime passes it: `signed char` on Intel and `bool` on Apple silicon, which
 /// are the same byte for 0 and 1.
-pub(super) type RawBool = i8;
+pub(crate) type RawBool = i8;
 /// A method's implementation, whatever its type.
 type Imp = unsafe extern "C-unwind" fn();
 
@@ -47,14 +47,14 @@ unsafe extern "C-unwind" {
 
 /// An object this value owns a reference to.
 #[derive(Debug, PartialEq, Eq)]
-pub(super) struct Id(NonNull<c_void>);
+pub(crate) struct Id(NonNull<c_void>);
 
 impl Id {
     /// Takes a reference of its own.
     ///
     /// # Safety
     /// `raw` is null or a live object.
-    pub(super) unsafe fn retain(raw: RawId) -> Option<Self> {
+    pub(crate) unsafe fn retain(raw: RawId) -> Option<Self> {
         let raw = NonNull::new(raw)?;
         // SAFETY: the caller passed a live object.
         unsafe { objc_retain(raw.as_ptr()) };
@@ -65,11 +65,11 @@ impl Id {
     ///
     /// # Safety
     /// `raw` is null or a live object, with a reference nobody else will release.
-    pub(super) unsafe fn owned(raw: RawId) -> Option<Self> {
+    pub(crate) unsafe fn owned(raw: RawId) -> Option<Self> {
         NonNull::new(raw).map(Self)
     }
 
-    pub(super) fn as_ptr(&self) -> RawId {
+    pub(crate) fn as_ptr(&self) -> RawId {
         self.0.as_ptr()
     }
 }
@@ -90,7 +90,7 @@ impl Drop for Id {
 }
 
 /// A type that stands for an Objective-C class.
-pub(super) trait Object: Sized + Debug {
+pub(crate) trait Object: Sized + Debug {
     const NAME: &'static CStr;
     fn from_id(id: Id) -> Self;
     fn id(&self) -> &Id;
@@ -115,11 +115,11 @@ macro_rules! classes {
         }
     )*};
 }
-pub(super) use classes;
+pub(crate) use classes;
 
 /// A class by its type, which must be one the process has: one of the system's, or one of this
 /// backend's after it was registered.
-pub(super) fn class<T: Object>() -> RawClass {
+pub(crate) fn class<T: Object>() -> RawClass {
     // SAFETY: a C string; the result is the class, or null if there is none.
     let class = unsafe { objc_getClass(T::NAME.as_ptr()) };
     assert!(!class.is_null(), "no class {:?}", T::NAME);
@@ -127,20 +127,20 @@ pub(super) fn class<T: Object>() -> RawClass {
 }
 
 /// A selector, looked up once.
-pub(super) struct Selector {
+pub(crate) struct Selector {
     name: &'static CStr,
     raw: AtomicPtr<c_void>,
 }
 
 impl Selector {
-    pub(super) const fn new(name: &'static CStr) -> Self {
+    pub(crate) const fn new(name: &'static CStr) -> Self {
         Self {
             name,
             raw: AtomicPtr::new(ptr::null_mut()),
         }
     }
 
-    pub(super) fn get(&self) -> RawSel {
+    pub(crate) fn get(&self) -> RawSel {
         let mut raw = self.raw.load(Ordering::Relaxed);
         if raw.is_null() {
             // SAFETY: a C string; the same name always gives the same selector.
@@ -158,16 +158,16 @@ macro_rules! sel {
         SELECTOR.get()
     }};
 }
-pub(super) use sel;
+pub(crate) use sel;
 
 /// A value that can go into a message.
-pub(super) trait ToObjc {
+pub(crate) trait ToObjc {
     type Raw;
     fn to_raw(&self) -> Self::Raw;
 }
 
 /// A value a message can return.
-pub(super) trait FromObjc {
+pub(crate) trait FromObjc {
     type Raw;
     /// # Safety
     /// `raw` came from a method that returns this type, without a reference for the caller.
@@ -192,7 +192,7 @@ macro_rules! plain {
         }
     )*};
 }
-pub(super) use plain;
+pub(crate) use plain;
 
 plain!((), f32, f64, i16, u16, isize, usize, u64);
 
@@ -259,7 +259,7 @@ fn messenger<R>() -> Imp {
 }
 
 /// The arguments of a message, in a tuple.
-pub(super) trait Arguments {
+pub(crate) trait Arguments {
     /// # Safety
     /// The receiver is a live object or class with a method for `sel` that takes exactly these
     /// arguments and returns `R`.
@@ -297,7 +297,7 @@ arguments!(a: A, b: B, c: C, d: D, e: E, f: F, g: G, h: H, i: I, j: J);
 /// # Safety
 /// As [`Arguments::send`], with `R::Raw`, and the object it returns, if any, is not the
 /// caller's to release.
-pub(super) unsafe fn send<R: FromObjc>(receiver: RawId, sel: RawSel, args: impl Arguments) -> R {
+pub(crate) unsafe fn send<R: FromObjc>(receiver: RawId, sel: RawSel, args: impl Arguments) -> R {
     // SAFETY: the caller's promise.
     let raw = unsafe { args.send::<R::Raw>(receiver, sel) };
     // SAFETY: the method just returned it.
@@ -315,7 +315,7 @@ macro_rules! methods {
         )*}
     };
 }
-pub(super) use methods;
+pub(crate) use methods;
 
 /// Class methods, in the same form.
 macro_rules! class_methods {
@@ -329,7 +329,7 @@ macro_rules! class_methods {
         )*}
     };
 }
-pub(super) use class_methods;
+pub(crate) use class_methods;
 
 /// Initializers, in the same form.
 macro_rules! initializers {
@@ -348,26 +348,26 @@ macro_rules! initializers {
         )*}
     };
 }
-pub(super) use initializers;
+pub(crate) use initializers;
 
 /// Whether an object has a method.
-pub(super) fn responds_to(object: &impl Object, sel: RawSel) -> bool {
+pub(crate) fn responds_to(object: &impl Object, sel: RawSel) -> bool {
     // SAFETY: every object has this method, which takes a selector and returns a boolean.
     unsafe { send(object.id().as_ptr(), sel!(c"respondsToSelector:"), (sel,)) }
 }
 
 /// Whether an object's class is `T` or inherits from it.
-pub(super) fn is_kind_of<T: Object>(object: &Id) -> bool {
+pub(crate) fn is_kind_of<T: Object>(object: &Id) -> bool {
     // SAFETY: every object has this method, which takes a class and returns a boolean.
     unsafe { send(object.as_ptr(), sel!(c"isKindOfClass:"), (class::<T>(),)) }
 }
 
 /// Keeps objects the system returns alive until it is dropped. Pools must be dropped in the
 /// reverse order of their making: keep them in local variables.
-pub(super) struct Pool(*mut c_void);
+pub(crate) struct Pool(*mut c_void);
 
 impl Pool {
-    pub(super) fn new() -> Self {
+    pub(crate) fn new() -> Self {
         // SAFETY: no preconditions.
         Self(unsafe { objc_autoreleasePoolPush() })
     }
@@ -381,11 +381,11 @@ impl Drop for Pool {
 }
 
 /// A class being defined.
-pub(super) struct ClassBuilder(RawClass);
+pub(crate) struct ClassBuilder(RawClass);
 
 impl ClassBuilder {
     /// Starts the class `T` names, under `S`, or `None` if it exists already.
-    pub(super) fn new<T: Object, S: Object>() -> Option<Self> {
+    pub(crate) fn new<T: Object, S: Object>() -> Option<Self> {
         // SAFETY: a live class and a C string; the result is a new class or null.
         let class = unsafe { objc_allocateClassPair(class::<S>(), T::NAME.as_ptr(), 0) };
         (!class.is_null()).then_some(Self(class))
@@ -396,7 +396,7 @@ impl ClassBuilder {
     /// # Safety
     /// `imp` is an `extern "C"` function that takes the object and the selector, then what the
     /// system passes to this method, and returns what it expects; `types` encodes that.
-    pub(super) unsafe fn method(&self, sel: &'static CStr, imp: *const c_void, types: &CStr) {
+    pub(crate) unsafe fn method(&self, sel: &'static CStr, imp: *const c_void, types: &CStr) {
         // SAFETY: a C string.
         let sel = unsafe { sel_registerName(sel.as_ptr()) };
         // SAFETY: the class is not registered yet; the caller vouches for the function.
@@ -404,7 +404,7 @@ impl ClassBuilder {
     }
 
     /// Declares that the class conforms to a protocol.
-    pub(super) fn protocol(&self, name: &CStr) {
+    pub(crate) fn protocol(&self, name: &CStr) {
         // SAFETY: a C string; the result is the protocol, or null if the process has none.
         let protocol = unsafe { objc_getProtocol(name.as_ptr()) };
         if !protocol.is_null() {
@@ -414,7 +414,7 @@ impl ClassBuilder {
     }
 
     /// Makes the class ready for use.
-    pub(super) fn register(self) {
+    pub(crate) fn register(self) {
         // SAFETY: the class was allocated by `new` and is registered once.
         unsafe { objc_registerClassPair(self.0) };
     }

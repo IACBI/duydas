@@ -7,7 +7,7 @@
 
 mod ffi;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 use std::panic::{self, AssertUnwindSafe};
 use std::ptr::{self, NonNull};
@@ -358,6 +358,13 @@ pub(super) struct Stream {
 impl Stream {
     pub(super) fn status(&self) -> &Status {
         &self.status
+    }
+
+    /// Whether the stream was told to stop.
+    #[cfg(test)]
+    pub(super) fn stop_signal(&self) -> impl Fn() -> bool + Send + 'static {
+        let stop = Arc::clone(&self.stop);
+        move || stop.is_set()
     }
 }
 

@@ -7,7 +7,6 @@
 mod access;
 mod appkit;
 mod keys;
-mod objc;
 mod run_loop;
 mod surface;
 mod text;
@@ -24,12 +23,12 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use self::appkit::*;
-use self::objc::{Pool, Selector, responds_to, sel};
 use self::run_loop::{RunLoop, WakeTarget};
 use self::surface::Surfaces;
 use self::text::Text;
 use self::view::{Delegate, View};
 use super::{ColorScheme, Cursor, Error, Event, Frame, Handler, Rect, WindowOptions};
+use crate::objc::{self, Pool, Selector, responds_to, sel};
 
 /// The largest window side, in logical pixels.
 const MAX_SIDE: u32 = 16_384;

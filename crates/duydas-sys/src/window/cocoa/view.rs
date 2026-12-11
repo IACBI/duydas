@@ -8,8 +8,8 @@ use std::ptr::{self, NonNull};
 
 use super::super::{Event, KeyEvent, PointerButton};
 use super::appkit::*;
-use super::objc::*;
 use super::{Inner, keys, with};
+use crate::objc::*;
 
 /// What the scroll wheel's pixels are worth: the toolkit scrolls 48 logical pixels a notch.
 const PIXELS_PER_NOTCH: f64 = 48.0;
