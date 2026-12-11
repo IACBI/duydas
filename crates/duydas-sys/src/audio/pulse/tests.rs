@@ -217,6 +217,92 @@ fn a_stream_on_the_default_follows_it() {
     }
 }
 
+/// Moves this process's streams of a direction to `device`, as a user would in a mixer.
+fn move_ours(direction: Direction, device: &str) {
+    let pactl = |arguments: &[&str]| {
+        let output = std::process::Command::new("pactl")
+            .args(arguments)
+            .output()
+            .expect("pactl");
+        assert!(output.status.success(), "pactl {arguments:?}");
+        String::from_utf8(output.stdout).expect("pactl's output")
+    };
+    let rows = |text: &str| -> Vec<Vec<String>> {
+        text.lines()
+            .map(|line| line.split('\t').map(str::to_owned).collect())
+            .collect()
+    };
+    let me = super::wire::program();
+    let clients: Vec<String> = rows(&pactl(&["list", "short", "clients"]))
+        .into_iter()
+        .filter(|row| row.get(2) == Some(&me))
+        .map(|row| row[0].clone())
+        .collect();
+    let (list, command) = match direction {
+        Direction::Input => ("source-outputs", "move-source-output"),
+        Direction::Output => ("sink-inputs", "move-sink-input"),
+    };
+    let streams = rows(&pactl(&["list", "short", list]));
+    let ours: Vec<&Vec<String>> = streams
+        .iter()
+        .filter(|row| row.get(2).is_some_and(|client| clients.contains(client)))
+        .collect();
+    assert!(!ours.is_empty(), "no stream of ours among {streams:?}");
+    for row in ours {
+        pactl(&[command, &row[0], device]);
+    }
+}
+
+/// A stream on the default that is moved elsewhere goes back to the default: by itself, as
+/// neither server moves it back.
+#[test]
+fn a_stream_moved_off_the_default_goes_back() {
+    if !changes_allowed() {
+        return;
+    }
+    for direction in [Direction::Output, Direction::Input] {
+        let Some(sink) = NullSink::load("duydas_aside") else {
+            return;
+        };
+        let (aside, home) = match direction {
+            Direction::Output => (sink.name.clone(), SINK.to_owned()),
+            Direction::Input => (format!("{}.monitor", sink.name), format!("{SINK}.monitor")),
+        };
+        let config = Config {
+            device: None,
+            channels: 2,
+        };
+        let stream = match direction {
+            Direction::Output => play(&config, |samples| samples.fill(0.0)),
+            Direction::Input => capture(&config, |_| {}),
+        };
+        let Some(stream) = or_skip("default device", stream) else {
+            return;
+        };
+        assert_eq!(
+            stream.inner.device(),
+            home,
+            "{direction:?} not on the default"
+        );
+        move_ours(direction, &aside);
+        let back = || stream.inner.device() == home && stream.stats().moves >= 2;
+        assert!(
+            until(Duration::from_secs(5), back),
+            "{direction:?} on {} rather than back on {home}: {:?}",
+            stream.inner.device(),
+            stream.stats(),
+        );
+        let frames = stream.stats().frames;
+        assert!(
+            until(Duration::from_secs(2), || stream.stats().frames
+                > frames + 4800),
+            "{direction:?} stopped calling back once back: {:?}",
+            stream.stats(),
+        );
+        assert_eq!(stream.failed(), None);
+    }
+}
+
 /// A stream on a device named for it stays there; when the device goes, the stream says so.
 #[test]
 fn a_named_device_that_goes_is_lost() {

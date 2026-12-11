@@ -38,8 +38,9 @@ const BACKLOG: usize = RATE as usize / 10;
 /// How long a stream on the default waits for the server to move it to a new default itself,
 /// as PipeWire and PulseAudio 15 do, before it opens there anew.
 const FOLLOW: Duration = Duration::from_millis(500);
-/// How long a running stream may go without a request or audio before it is opened again.
-const STALL: Duration = Duration::from_secs(2);
+/// How long a running stream may go without a request or audio before it is opened again:
+/// longer than the 2 s a PulseAudio null sink's monitor can go between blocks when idle.
+const STALL: Duration = Duration::from_secs(4);
 /// How often a stream that cannot open tries again, and the thread's longest wait.
 const IDLE: Duration = Duration::from_secs(1);
 /// How long a wait on the connection lasts at most, so that deadlines are seen.
@@ -265,6 +266,25 @@ fn run(
     let named = config.device.is_some();
     loop {
         let end = session.serve(&mut callback, shared);
+        if let End::Reopen(true) = end {
+            // The stream stays where it runs until it runs on the default, which may refuse it,
+            // as a sink busy with passthrough does.
+            match Session::open(config, direction, shared, &mut callback, true) {
+                Ok(next) => {
+                    if next.device != session.device {
+                        shared.status.add_move();
+                    }
+                    session = next;
+                    continue;
+                }
+                Err(Error::Panicked) => return shared.fail(Error::Panicked),
+                Err(_) => match session.resume(shared) {
+                    Ok(()) => continue,
+                    Err(End::Stop) => return,
+                    Err(_) => {}
+                },
+            }
+        }
         let on = mem::take(&mut session.device);
         drop(session);
         shared.forget();
@@ -272,8 +292,7 @@ fn run(
             End::Stop => return,
             End::Panicked => return shared.fail(Error::Panicked),
             End::Killed | End::Broken if named => return shared.fail(Error::Lost),
-            End::Killed | End::Broken => false,
-            End::Reopen(correct) => correct,
+            End::Killed | End::Broken | End::Reopen(_) => false,
         };
         // Opens the stream again, at once and then every `IDLE` while it cannot.
         session = loop {
@@ -444,11 +463,6 @@ impl Session {
             session.state.samples.clear();
         }
         session.state.check_default();
-        shared.status.set_buffer(buffer);
-        #[cfg(test)]
-        {
-            *lock(&shared.device) = session.device.clone();
-        }
         // The server starts playback once it has what it asked for first.
         if let Callback::Output(callback) = callback {
             session.fill(callback, shared).map_err(|end| match end {
@@ -460,7 +474,28 @@ impl Session {
             .connection
             .set_read_timeout(TICK)
             .map_err(|error| failure("setsockopt", &error))?;
+        shared.status.set_buffer(buffer);
+        #[cfg(test)]
+        {
+            *lock(&shared.device) = session.device.clone();
+        }
         Ok(session)
+    }
+
+    /// Runs on after a stream meant to replace it could not open: on a device the server would
+    /// not open the default's stream on, it stays until the default changes again.
+    fn resume(&mut self, shared: &Shared) -> Result<(), End> {
+        let handle = self.connection.handle().map_err(|_| End::Broken)?;
+        {
+            let mut socket = lock(&shared.socket);
+            if shared.stopped() {
+                return Err(End::Stop);
+            }
+            *socket = Some(handle);
+        }
+        self.state.refused.clone_from(&self.state.default);
+        self.state.check_default();
+        Ok(())
     }
 
     /// Connects, with the socket where a drop can shut it down before the handshake.
@@ -578,7 +613,8 @@ impl Session {
                 Err(_) => return Some(End::Broken),
             }
         }
-        if state.astray.is_some_and(|since| since.elapsed() >= FOLLOW) {
+        // A default heard while a request for the defaults is under way may be gone already.
+        if state.asking.is_none() && state.astray.is_some_and(|since| since.elapsed() >= FOLLOW) {
             return Some(End::Reopen(true));
         }
         if !state.suspended && state.heard.elapsed() >= STALL {

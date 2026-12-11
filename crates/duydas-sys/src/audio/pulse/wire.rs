@@ -478,7 +478,7 @@ fn read_cookie(path: &Path, cookie: &mut [u8; COOKIE]) -> io::Result<()> {
 }
 
 /// What the program is called, for the server's list of clients.
-fn program() -> String {
+pub(super) fn program() -> String {
     std::env::current_exe()
         .ok()
         .and_then(|exe| Some(exe.file_stem()?.to_string_lossy().into_owned()))

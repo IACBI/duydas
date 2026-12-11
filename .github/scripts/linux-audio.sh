@@ -32,11 +32,15 @@ case "$server" in
   pipewire)
     pipewire > "$log" 2>&1 &
     # WirePlumber gives up when PipeWire does not answer yet.
+    pipewire_ready() {
+      timeout 2 pw-cli info 0 2> /dev/null | grep -c 'object.id = "0"' > /dev/null
+    }
     for _ in $(seq 100); do
-      pw-cli info 0 > /dev/null 2>&1 && break
+      pipewire_ready && break
       sleep 0.1
     done
-    if ! pw-cli info 0 > /dev/null; then
+    if ! pipewire_ready; then
+      echo "PipeWire does not answer" >&2
       cat "$log"
       exit 1
     fi
