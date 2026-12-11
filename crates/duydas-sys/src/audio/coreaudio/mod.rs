@@ -492,9 +492,11 @@ struct Shared {
     most_frames: AtomicU32,
     /// The stream's thread, once it runs.
     thread: OnceLock<Thread>,
-    /// The stream's thread, for a drop to join. A drop in a callback leaves it here, so that the
-    /// IO thread does not detach it.
+    /// The stream's thread, for a drop to join.
     handle: Mutex<Option<JoinHandle<()>>>,
+    /// Set by a drop in a callback, which does not join: the thread then detaches itself, as
+    /// detaching takes a lock the IO thread must not wait for.
+    abandoned: AtomicBool,
 }
 
 impl Shared {
@@ -569,11 +571,15 @@ impl Stream {
 
 impl Drop for Stream {
     fn drop(&mut self) {
-        self.shared.wake(&self.shared.stop);
         // A callback runs on the device's IO thread, which the stream's thread waits for as it
         // stops the unit, and streams on one device share that thread: a callback that waited
         // here could wait for itself. The stream's thread stops it on its own then.
-        if CALLING.get() {
+        let calling = CALLING.get();
+        if calling {
+            self.shared.abandoned.store(true, Ordering::SeqCst);
+        }
+        self.shared.wake(&self.shared.stop);
+        if calling {
             return;
         }
         if let Some(thread) = lock(&self.shared.handle).take() {
@@ -730,6 +736,10 @@ fn run(
         }
     }
     close(&mut unit, &mut callback);
+    if shared.abandoned.load(Ordering::SeqCst) {
+        // Its own handle, which no one joins: dropping it detaches this thread.
+        drop(lock(&shared.handle).take());
+    }
 }
 
 /// Closes the unit, if one is open, and takes the callback back from it.
