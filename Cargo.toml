@@ -48,6 +48,11 @@ todo = "warn"
 unwrap_used = "warn"
 print_stdout = "warn"
 
+# Voice processing has to keep up with real time, 10 ms of audio in well under 10 ms, even in
+# a debug build of the app: unoptimized, echo cancellation takes about 13 ms a hop.
+[profile.dev.package.duydas-voice]
+opt-level = 2
+
 [profile.release]
 lto = "thin"
 codegen-units = 1
