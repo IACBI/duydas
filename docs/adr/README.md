@@ -49,3 +49,4 @@ Each ADR records one decision: context, decision, consequences. Copy [`template.
 | [0043](0043-audio-io.md) | Audio I/O: one stream API, WASAPI on Windows, CoreAudio on macOS and the PulseAudio protocol on Linux | Accepted |
 | [0044](0044-voice-packets-and-jitter-buffer.md) | Voice packets: RTP, RTCP and the jitter buffer | Accepted |
 | [0045](0045-opus-codec.md) | The Opus codec: vendored libopus, built without a build crate | Accepted |
+| [0046](0046-noise-suppression.md) | Noise suppression: MCRA and OM-LSA, with an FFT of our own | Accepted |
