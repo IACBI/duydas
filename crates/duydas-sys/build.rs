@@ -434,10 +434,12 @@ fn deployment_target(target: &Target) -> Result<String, String> {
         .map_err(|e| format!("rustc could not run: {e}"))?;
     String::from_utf8_lossy(&output.stdout)
         .lines()
+        // `MACOSX_DEPLOYMENT_TARGET=11.0`; older releases printed `deployment_target=11.0`.
         .find_map(|line| {
-            line.trim()
-                .strip_prefix("deployment_target=")
-                .map(str::to_owned)
+            let (key, value) = line.trim().split_once('=')?;
+            key.to_ascii_lowercase()
+                .ends_with("deployment_target")
+                .then(|| value.to_owned())
         })
         .ok_or_else(|| "rustc printed no deployment target".into())
 }
