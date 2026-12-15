@@ -13,4 +13,5 @@ pub mod fonts;
 pub mod locale;
 #[cfg(target_os = "macos")]
 mod objc;
+pub mod opus;
 pub mod window;

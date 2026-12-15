@@ -6,3 +6,9 @@ This product is licensed under the Apache License, Version 2.0 (see LICENSE).
 crates/duydas-text contains tables and test data generated from the Unicode
 Character Database, Copyright (c) 1991-2026 Unicode, Inc., used under the
 Unicode License v3 (see crates/duydas-text/LICENSE-UNICODE).
+
+crates/duydas-sys/vendor/opus contains libopus, the Opus codec,
+Copyright 2001-2023 Xiph.Org, Skype Limited, Octasic, Jean-Marc Valin,
+Timothy B. Terriberry, CSIRO, Gregory Maxwell, Mark Borgerding,
+Erik de Castro Lopo, Mozilla and Amazon, used under the BSD 3-Clause License, with the patent
+licenses it refers to (see crates/duydas-sys/vendor/opus/COPYING).

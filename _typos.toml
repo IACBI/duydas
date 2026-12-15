@@ -12,12 +12,14 @@ extend-exclude = [
     "crates/duydas-text/tests/data/",
     # Generated from the Wayland protocols: message signatures.
     "crates/duydas-sys/src/window/wayland/protocol.rs",
+    # libopus, vendored as released (ADR 0045).
+    "crates/duydas-sys/vendor/",
 ]
 
 [default]
 # Four-byte tags: OpenType script and language codes (b"vai ", b"GAE "), and CoreAudio's
-# selectors and errors (b"dev#", b"!siz"); not words.
-extend-ignore-re = ['b"[A-Za-z0-9 !#]{4}"']
+# selectors and errors (b"dev#", b"!siz"); not words. And cl's options, as "/Fo" (the object file).
+extend-ignore-re = ['b"[A-Za-z0-9 !#]{4}"', '"/Fo']
 
 [default.extend-words]
 # The OpenType tracking table.
