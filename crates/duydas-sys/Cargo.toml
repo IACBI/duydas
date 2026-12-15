@@ -1,6 +1,6 @@
 [package]
 name = "duydas-sys"
-description = "Operating-system bindings for Duydaş; the only crate allowed to use unsafe"
+description = "Operating-system bindings and the Opus codec for Duydaş; the only crate allowed to use unsafe"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

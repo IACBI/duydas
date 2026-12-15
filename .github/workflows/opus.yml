@@ -1,0 +1,31 @@
+name: Opus
+
+# Checks the vendored libopus against xiph.org's release (ADR 0045). It downloads from
+# downloads.xiph.org, so like the Unicode check it is kept out of the required CI checks: it
+# runs weekly, by hand, and on pull requests that touch the vendored sources or this check.
+on:
+  pull_request:
+    paths:
+      - crates/duydas-sys/vendor/**
+      - .github/scripts/verify-opus.sh
+      - .github/workflows/opus.yml
+  schedule:
+    - cron: "41 4 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: opus-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  vendored:
+    name: vendored libopus matches the release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: bash .github/scripts/verify-opus.sh

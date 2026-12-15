@@ -4,7 +4,7 @@ Thanks for helping. This guide covers setup, the checks your change must pass, a
 
 ## Setup
 
-1. Install Rust with [rustup](https://rustup.rs). `rust-toolchain.toml` selects the stable channel; the minimum supported version is 1.98.
+1. Install Rust with [rustup](https://rustup.rs). `rust-toolchain.toml` selects the stable channel; the minimum supported version is 1.98. `duydas-sys` compiles the vendored Opus codec, so you also need a C compiler: Visual Studio's C++ build tools on Windows (Rust's MSVC toolchain needs them anyway), the Xcode Command Line Tools on macOS, or gcc or clang on Linux ([ADR 0045](docs/adr/0045-opus-codec.md)).
 2. Build and run. No development packages are needed, on Linux either: the app loads the system's X11, xkbcommon and fontconfig libraries when it starts.
 
    ```sh
