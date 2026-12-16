@@ -7,9 +7,8 @@
 //! - **The delay is found** between the two: up to [`MAX_DELAY`], which covers what the
 //!   playback and capture buffers, the system's mixer and a Bluetooth link add. For each lag,
 //!   10 ms apart, it tracks how coherent the captured spectrum is with the played one that
-//!   long before, between 200 Hz and 4 kHz; the echo's lag is the most coherent one, and
-//!   another replaces it once it has been the most coherent for 100 ms. Until a lag stands
-//!   out, the signal passes unchanged.
+//!   long before, between 200 Hz and 4 kHz; the echo's lag is the most coherent one. Until
+//!   a lag stands out, the signal passes unchanged.
 //! - **The echo is modelled** by an adaptive filter of [`TAIL`] from 10 ms before that delay,
 //!   in the frequency domain: 12 partitions of 10 ms (Soo and Pang's multidelay filter). Its
 //!   estimate of the echo is subtracted from the microphone's signal, which adds no delay.
@@ -29,12 +28,15 @@
 //! down.
 //!
 //! The delay is found from the lag between the counts of hops played and captured, not from
-//! when the calls come, so the two may be called unevenly. Played samples have to reach
-//! [`EchoCanceller::render`] before their echo reaches [`EchoCanceller::process`]: playback
-//! code should pass on what it gives the device, silence included, as it gives it. Played
-//! hops that then come later than ever before, as after the speakers ran dry, or captured
-//! hops that never come, move the echo by as many hops: the delay and the filters move with
-//! it, and keep what they learned.
+//! when the calls come, so the two may be called unevenly: played hops may run up to 500 ms
+//! ahead, in batches, as long as they come back to their latest at least once a second.
+//! Played samples have to reach [`EchoCanceller::render`] before their echo reaches
+//! [`EchoCanceller::process`]: playback code should pass on what it gives the device, silence
+//! included, as it gives it, and capture code a hop of zeros for each one it knows was lost,
+//! which keeps the counts exact. The echo is still followed when audio goes missing unseen,
+//! keeping what the filters learned: at once when played hops come later than the delay
+//! allows, as after the speakers ran dry; within a few seconds when captured audio was lost.
+//! Clock drift between the playback and capture devices is not handled.
 //!
 //! A captured hop of nothing but zeros, as from a muted microphone, teaches nothing: it would
 //! only teach the filters that the echo is gone.
@@ -63,11 +65,15 @@ const PARTITIONS: usize = 12;
 /// Partitions the filter starts before the delay found, for an echo that begins a little
 /// earlier than the lag that is most coherent with it.
 const HEADROOM: i64 = 1;
-/// How far the played samples may run ahead of where the anchor puts them, in hops, before
-/// the anchor moves to them.
-const SLACK: i64 = 20;
-/// Spectra of played hops kept: every lag and partition, and the slack.
-const BLOCKS: usize = LAGS + PARTITIONS + SLACK as usize + 2;
+/// How far played hops may run ahead of their latest, in hops, with all of the ones an echo
+/// can be of still kept: 500 ms. Past that, the oldest lags and partitions are left out.
+const AHEAD: i64 = 50;
+/// For how many hops in a row played hops have to stay ahead of their latest before lag 0
+/// moves down to where they now are: a second.
+const LOWER_HOLD: u32 = 100;
+/// Spectra of played hops kept: every lag and partition, as far ahead as played hops may
+/// run.
+const BLOCKS: usize = LAGS + PARTITIONS + AHEAD as usize + 2;
 
 /// The bins the delay is found from: 200 Hz to 4 kHz, where speech has most of its power.
 const BAND: Range<usize> = 4..80;
@@ -77,9 +83,10 @@ const COHERENCE_SMOOTHING: f32 = 0.98;
 const MIN_SEEN: u32 = 25;
 /// The mean coherence over the band a lag needs to be taken for the delay.
 const MIN_COHERENCE: f32 = 0.2;
-/// For how many hops in a row another lag has to be the most coherent to replace the delay
-/// in use.
-const SWITCH_HOLD: u32 = 10;
+/// How many times more coherent than the delay in use another lag has to be to replace it:
+/// with two reflections about as strong, the delay would otherwise go back and forth
+/// between them, each time moving the other out of the filters.
+const SWITCH_RATIO: f32 = 1.3;
 
 /// The background filter's step.
 const STEP: f32 = 1.0;
@@ -146,6 +153,12 @@ pub struct EchoCanceller {
     delay: Option<i64>,
     /// Partition p of the filters is played hop t − lead − p for captured hop t.
     lead: i64,
+    /// Hops in a row in which played hops were ahead of the anchor, and the least they were
+    /// ahead by.
+    below: u32,
+    highest_below: i64,
+    /// How far the anchor last moved down, while the delay has not changed since.
+    lowered: i64,
 
     foreground: Vec<Complex>,
     background: Vec<Complex>,
@@ -197,6 +210,9 @@ impl EchoCanceller {
             estimator: DelayEstimator::new(),
             delay: None,
             lead: 0,
+            below: 0,
+            highest_below: i64::MIN,
+            lowered: 0,
             foreground: vec![Complex::ZERO; PARTITIONS * BINS],
             background: vec![Complex::ZERO; PARTITIONS * BINS],
             constrain: 0,
@@ -233,6 +249,9 @@ impl EchoCanceller {
             estimator,
             delay,
             lead,
+            below,
+            highest_below,
+            lowered,
             foreground,
             background,
             constrain,
@@ -269,7 +288,8 @@ impl EchoCanceller {
         }
         uncertainty.fill(INITIAL_UNCERTAINTY);
         estimator.reset();
-        (*blocks, *hops, *lead, *constrain, *better) = (0, 0, 0, 0, 0);
+        (*blocks, *hops, *lead, *constrain) = (0, 0, 0, 0);
+        (*better, *below, *highest_below, *lowered) = (0, 0, i64::MIN, 0);
         (*anchor, *delay) = (None, None);
         (*mic_power, *foreground_power, *background_power) = (0.0, 0.0, 0.0);
         *taken = 1.0;
@@ -343,58 +363,114 @@ impl EchoCanceller {
             return;
         }
         let newest = self.blocks - 1;
-        if newest >= 0 {
-            self.line_up(t - newest);
-            let (previous, current) = self.frame.split_at_mut(HOP);
-            previous.copy_from_slice(&self.last_captured);
-            current.copy_from_slice(samples);
-            self.fft.forward(&self.frame, &mut self.spectrum);
-            let anchor = self.anchor.unwrap_or_default();
-            let (played, power, blocks) = (&self.played, &self.played_power, self.blocks);
-            let found = self.estimator.update(
-                &self.spectrum,
-                |lag| {
-                    slot(blocks, t - anchor - lag as i64)
-                        .map(|slot| (&played[slot * BINS..(slot + 1) * BINS], power[slot]))
-                },
-                self.delay.map(|delay| (delay - anchor) as usize),
-            );
-            if let Some(lag) = found {
-                self.set_delay(anchor + lag as i64);
-            }
-            if self.delay.is_some() {
-                self.cancel(t, samples);
-            }
+        if newest < 0 {
+            self.last_captured.copy_from_slice(samples.as_slice());
+            return;
         }
+        self.line_up(t - newest);
+        let (previous, current) = self.frame.split_at_mut(HOP);
+        previous.copy_from_slice(&self.last_captured);
+        current.copy_from_slice(samples);
+        // The next window starts with this hop as captured, not as it comes out: the delay
+        // is found from what the microphone heard.
         self.last_captured.copy_from_slice(samples.as_slice());
+        self.fft.forward(&self.frame, &mut self.spectrum);
+        let anchor = self.anchor.unwrap_or_default();
+        let (played, power, blocks) = (&self.played, &self.played_power, self.blocks);
+        let found = self.estimator.update(
+            &self.spectrum,
+            |lag| {
+                slot(blocks, t - anchor - lag as i64)
+                    .map(|slot| (&played[slot * BINS..(slot + 1) * BINS], power[slot]))
+            },
+            self.delay.map(|delay| (delay - anchor) as usize),
+        );
+        if let Some(lag) = found {
+            self.set_delay(anchor + lag as i64);
+        }
+        if self.delay.is_some() {
+            self.cancel(t, samples);
+        }
     }
 
-    /// Keeps captured hops lined up with played ones that are there: `offset` is this
-    /// captured hop's number minus the newest played hop's.
+    /// Keeps captured hops lined up with played ones: `offset` is this captured hop's number
+    /// minus the newest played hop's.
     ///
-    /// The anchor puts lag 0 at the newest played hop, at the latest it has come so far,
-    /// since nothing newer can have been heard yet. When played hops come later than that,
-    /// as after the speakers ran dry, or run so far ahead that the longest lags would no
-    /// longer be kept, as after captured audio was lost, the anchor moves. Since playback
-    /// code passes on what it gives the device as it gives it, the echo has moved by as
-    /// much: the delay and the filters move with the anchor, and what was learned at each
-    /// lag stays valid.
+    /// The anchor puts lag 0 at the newest played hop at its latest, since nothing newer
+    /// can have been heard yet: the delay is at least the offset. Played hops that run
+    /// ahead of that, as in batches, change nothing.
+    ///
+    /// Played hops that come later than the delay allows mean that the echo has moved, as
+    /// when the speakers ran dry: the anchor, the delay and the filters move up by as much,
+    /// and what was learned at each lag stays valid. Played hops that come later than the
+    /// anchor but not than the delay, as when captured hops come in a burst, move nothing.
+    /// Before a delay is found, the anchor just moves up to them.
+    ///
+    /// Played hops that stay ahead of the anchor for [`LOWER_HOLD`] captured hops in a row
+    /// may mean that captured audio was lost unseen, or only that playback now runs further
+    /// ahead. The anchor moves down to the latest they have been since, so that a delay
+    /// below the old lag 0 can be found, but the delay and the filters stay; [`set_delay`]
+    /// moves them down if the delay is then found as far below.
+    ///
+    /// [`set_delay`]: Self::set_delay
     fn line_up(&mut self, offset: i64) {
         let Some(anchor) = self.anchor else {
             self.anchor = Some(offset);
             return;
         };
-        if offset <= anchor && offset >= anchor - SLACK {
+        if offset >= anchor {
+            self.below = 0;
+            self.highest_below = i64::MIN;
+        }
+        if offset > anchor {
+            match &mut self.delay {
+                Some(delay) if *delay >= offset => {}
+                Some(delay) => {
+                    *delay += offset - anchor;
+                    self.lead += offset - anchor;
+                    self.anchor = Some(offset);
+                    self.lowered = 0;
+                }
+                None => {
+                    self.estimator.shift(offset - anchor);
+                    self.anchor = Some(offset);
+                }
+            }
             return;
         }
-        self.anchor = Some(offset);
-        if let Some(delay) = &mut self.delay {
-            *delay += offset - anchor;
-            self.lead += offset - anchor;
+        if offset == anchor {
+            return;
+        }
+        self.below += 1;
+        self.highest_below = self.highest_below.max(offset);
+        if self.below < LOWER_HOLD {
+            return;
+        }
+        // The delay in use has to stay among the lags looked at.
+        let lower = match self.delay {
+            Some(delay) => self.highest_below.max(delay - (LAGS as i64 - 1)),
+            None => self.highest_below,
+        };
+        self.anchor = Some(lower);
+        self.below = 0;
+        self.highest_below = i64::MIN;
+        self.estimator.shift(lower - anchor);
+        if self.delay.is_some() {
+            self.lowered = anchor - lower;
         }
     }
 
     fn set_delay(&mut self, delay: i64) {
+        // The anchor moved down, and the echo is found as far below where it was: captured
+        // audio was lost unseen. The echo of each played hop has moved by as much, so the
+        // filters move with the delay, and keep what they learned.
+        if self.lowered > 0 && self.delay == Some(delay + self.lowered) {
+            self.lead -= self.lowered;
+            self.lowered = 0;
+            self.delay = Some(delay);
+            return;
+        }
+        self.lowered = 0;
         let anchor = self.anchor.unwrap_or_default();
         let lead = (delay - HEADROOM).max(anchor);
         if self.delay.is_none() {
@@ -612,8 +688,6 @@ struct DelayEstimator {
     far: Vec<f32>,
     near: Vec<f32>,
     seen: Vec<u32>,
-    /// A lag that has stood out from the one in use, and for how many hops in a row.
-    candidate: Option<(usize, u32)>,
 }
 
 const WIDTH: usize = BAND.end - BAND.start;
@@ -625,7 +699,6 @@ impl DelayEstimator {
             far: vec![0.0; LAGS * WIDTH],
             near: vec![0.0; LAGS * WIDTH],
             seen: vec![0; LAGS],
-            candidate: None,
         }
     }
 
@@ -634,7 +707,6 @@ impl DelayEstimator {
         self.far.fill(0.0);
         self.near.fill(0.0);
         self.seen.fill(0);
-        self.candidate = None;
     }
 
     /// Learns from a captured spectrum, given the played hop and its mean square at each lag;
@@ -674,21 +746,8 @@ impl DelayEstimator {
                 Some((_, b)) if b >= c => best,
                 _ => Some((lag, c)),
             })?;
-        if coherence < MIN_COHERENCE || Some(best) == current {
-            self.candidate = None;
-            return None;
-        }
-        let held = match self.candidate {
-            Some((lag, held)) if lag == best => held + 1,
-            _ => 1,
-        };
-        if current.is_none() || held >= SWITCH_HOLD {
-            self.candidate = None;
-            Some(best)
-        } else {
-            self.candidate = Some((best, held));
-            None
-        }
+        let wins = current.is_none_or(|current| coherence > SWITCH_RATIO * self.coherence(current));
+        (coherence >= MIN_COHERENCE && Some(best) != current && wins).then_some(best)
     }
 
     /// The mean over [`BAND`] of the magnitude-squared coherence at `lag`.
@@ -701,6 +760,25 @@ impl DelayEstimator {
             .map(|((c, f), n)| c.norm() / (f * n + TINY))
             .sum::<f32>()
             / WIDTH as f32
+    }
+
+    /// Moves what was learned for lag ℓ to lag ℓ − `by`, when the anchor moves by `by`.
+    fn shift(&mut self, by: i64) {
+        let n = (by.unsigned_abs() as usize).min(LAGS);
+        fn slide<T: Copy + Default>(v: &mut [T], by: i64, n: usize, width: usize) {
+            let len = v.len();
+            if by > 0 {
+                v.copy_within(n * width.., 0);
+                v[len - n * width..].fill(T::default());
+            } else if by < 0 {
+                v.copy_within(..len - n * width, n * width);
+                v[..n * width].fill(T::default());
+            }
+        }
+        slide(&mut self.cross, by, n, WIDTH);
+        slide(&mut self.far, by, n, WIDTH);
+        slide(&mut self.near, by, n, WIDTH);
+        slide(&mut self.seen, by, n, 1);
     }
 }
 

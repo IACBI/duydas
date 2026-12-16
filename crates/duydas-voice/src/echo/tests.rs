@@ -355,19 +355,192 @@ fn speakers_that_run_dry_are_followed() {
 }
 
 #[test]
-fn captured_audio_that_is_lost_is_followed() {
-    // At 5 s, 300 ms of captured audio never reaches the canceller.
+fn captured_audio_lost_and_told_of_keeps_its_place() {
+    // At 5 s, 10 or 300 ms of captured audio is lost, and the capture code passes zeros for
+    // it.
     for seed in SEEDS {
-        let call = quiet_call(10.0, 0, seed);
+        let call = quiet_call(12.0, 0, seed);
+        for lost in [1, 30] {
+            let mut canceller = EchoCanceller::new();
+            let mut out = call.mic();
+            for (hop, (far, mic)) in call.far.chunks(HOP).zip(out.chunks_mut(HOP)).enumerate() {
+                canceller.render(far);
+                if (500..500 + lost).contains(&hop) {
+                    mic.fill(0.0);
+                }
+                canceller.process(mic);
+            }
+            let (soon, later) = (
+                call.erle(&out, seconds(5.4), seconds(7.0)),
+                call.erle(&out, seconds(7.0), seconds(12.0)),
+            );
+            assert_eq!(lag(&canceller), Some(0), "seed {seed}, {lost} hops");
+            assert!(soon > 20.0, "seed {seed}, {lost} hops: {soon:.1} dB to 7 s");
+            assert!(
+                later > 28.0,
+                "seed {seed}, {lost} hops: {later:.1} dB from 7 s"
+            );
+        }
+    }
+}
+
+#[test]
+fn captured_audio_lost_unseen_is_found_again() {
+    // At 5 s, 10 to 300 ms of captured audio never reaches the canceller. With no delay to
+    // spare, the echo then comes before lag 0 until the anchor moves down, and the delay is
+    // found again below.
+    for seed in SEEDS {
+        let call = quiet_call(20.0, 0, seed);
+        for lost in [1, 5, 30] {
+            let mut canceller = EchoCanceller::new();
+            let out = run_with(&call, &mut canceller, |hop| hop + 1, 500..500 + lost);
+            let later = call.erle(&out, seconds(12.0), seconds(20.0));
+            assert_eq!(lag(&canceller), Some(0), "seed {seed}, {lost} hops");
+            assert!(
+                later > 26.0,
+                "seed {seed}, {lost} hops: {later:.1} dB from 12 s"
+            );
+        }
+    }
+}
+
+#[test]
+fn playing_that_stays_ahead_changes_nothing() {
+    // From 5 s, played hops come three further ahead of their echo than before, for good,
+    // as when the playback buffer grows; the echo does not move. The anchor moves down,
+    // as it would for captured audio lost unseen, but the delay is found where it was.
+    for seed in SEEDS {
+        let call = quiet_call(14.0, seconds(0.1), seed);
+        let even = call.run(&mut EchoCanceller::new());
         let mut canceller = EchoCanceller::new();
-        let out = run_with(&call, &mut canceller, |hop| hop + 1, 500..530);
-        let (soon, later) = (
-            call.erle(&out, seconds(5.4), seconds(6.0)),
-            call.erle(&out, seconds(7.0), seconds(10.0)),
+        let ahead = run_with(
+            &call,
+            &mut canceller,
+            |hop| match hop {
+                ..500 => hop + 1,
+                _ => hop + 4,
+            },
+            0..0,
         );
-        assert_eq!(lag(&canceller), Some(0), "seed {seed}");
-        assert!(soon > 16.0, "seed {seed}: {soon:.1} dB from 5.4 s to 6 s");
-        assert!(later > 26.0, "seed {seed}: {later:.1} dB from 7 s");
+        let (even, ahead) = (
+            call.erle(&even, seconds(5.0), seconds(14.0)),
+            call.erle(&ahead, seconds(5.0), seconds(14.0)),
+        );
+        assert_eq!(canceller.delay, Some(10), "seed {seed}");
+        assert!(
+            (even - ahead).abs() < 1.0,
+            "seed {seed}: {even:.1} and {ahead:.1} dB"
+        );
+    }
+}
+
+#[test]
+fn two_reflections_as_strong_keep_one_delay() {
+    // Two paths as strong, 30 ms apart, are about as coherent: the delay must not go back
+    // and forth between them, moving the other out of the filters each time.
+    for seed in SEEDS {
+        let mut room = vec![0.0; seconds(0.25)];
+        room[seconds(0.1)] = 0.4;
+        room[seconds(0.13)] = 0.4;
+        let call = Call::new(
+            speech(20.0, seed + 3).samples,
+            &room,
+            noise(Noise::Pink, 20.0, -60.0, seed + 8),
+        );
+        let mut canceller = EchoCanceller::new();
+        let mut out = call.mic();
+        let (mut changes, mut last) = (0, None);
+        for (far, mic) in call.far.chunks(HOP).zip(out.chunks_mut(HOP)) {
+            canceller.render(far);
+            canceller.process(mic);
+            if canceller.delay != last {
+                changes += 1;
+                last = canceller.delay;
+            }
+        }
+        let erle = call.erle(&out, seconds(5.0), seconds(20.0));
+        assert!(changes <= 5, "seed {seed}: {changes} changes");
+        assert!(erle > 20.0, "seed {seed}: {erle:.1} dB");
+    }
+}
+
+#[test]
+fn playing_in_batches_changes_nothing() {
+    // From 3 s, played hops come 30 or 50 at a time, ahead of their echo, which comes
+    // straight away or 250 ms later.
+    for seed in SEEDS {
+        for delay in [0.0, 0.25] {
+            let call = quiet_call(12.0, seconds(delay), seed);
+            let even = call.run(&mut EchoCanceller::new());
+            let even = call.erle(&even, seconds(6.0), seconds(12.0));
+            for batch in [30, 50] {
+                let out = run_with(
+                    &call,
+                    &mut EchoCanceller::new(),
+                    |hop| match hop {
+                        ..300 => hop + 1,
+                        _ => (hop / batch + 1) * batch,
+                    },
+                    0..0,
+                );
+                let batched = call.erle(&out, seconds(6.0), seconds(12.0));
+                assert!(
+                    (even - batched).abs() < 0.5,
+                    "seed {seed}, {delay} s, {batch}: {even:.1} and {batched:.1} dB"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn captured_hops_in_a_burst_change_nothing() {
+    // At 5 s, captured hops come up to 2 hops before the played ones, for 50 ms; the echo
+    // is 100 ms late, so nothing it is of comes too late.
+    for seed in SEEDS {
+        let call = quiet_call(10.0, seconds(0.1), seed);
+        let even = call.run(&mut EchoCanceller::new());
+        let mut canceller = EchoCanceller::new();
+        let burst = run_with(
+            &call,
+            &mut canceller,
+            |hop| match hop {
+                500..505 => hop - 2,
+                _ => hop + 1,
+            },
+            0..0,
+        );
+        let (even, burst) = (
+            call.erle(&even, seconds(5.0), seconds(10.0)),
+            call.erle(&burst, seconds(5.0), seconds(10.0)),
+        );
+        assert_eq!(lag(&canceller), Some(10), "seed {seed}");
+        assert!(
+            (even - burst).abs() < 0.5,
+            "seed {seed}: {even:.1} and {burst:.1} dB"
+        );
+    }
+}
+
+#[test]
+fn the_delay_is_found_from_what_the_microphone_heard() {
+    // A direct path at 37 ms and a reflection at 145 ms: the delay found has to leave both
+    // in the filter. Found from what comes out, with the direct path already taken out of
+    // half of each window, it came out a hop short, and the reflection past the filter.
+    for seed in SEEDS {
+        let mut room = vec![0.0; seconds(0.2)];
+        room[seconds(0.037)] = 0.5;
+        room[seconds(0.145)] = 0.3;
+        let call = Call::new(
+            speech(8.0, seed + 3).samples,
+            &room,
+            noise(Noise::Pink, 8.0, -60.0, seed + 8),
+        );
+        let mut canceller = EchoCanceller::new();
+        let out = call.run(&mut canceller);
+        let erle = call.erle(&out, seconds(3.0), seconds(8.0));
+        assert_eq!(lag(&canceller), Some(4), "seed {seed}");
+        assert!(erle > 10.0, "seed {seed}: {erle:.1} dB");
     }
 }
 
@@ -393,6 +566,29 @@ fn a_long_call_keeps_getting_better() {
         let out = call.run(&mut EchoCanceller::new());
         let late = call.erle(&out, seconds(50.0), seconds(60.0));
         assert!(late > 30.5, "seed {seed}: {late:.1} dB after 50 s");
+    }
+}
+
+#[test]
+fn playing_that_starts_ahead_is_lined_up() {
+    // For the first 0.8 s, played hops come 20 ahead of their echo; then one ahead. The
+    // anchor moves up as they fall back, before the delay is found, and what was learned
+    // of each lag has to move with it.
+    for seed in SEEDS {
+        let call = quiet_call(8.0, seconds(0.1), seed);
+        let mut canceller = EchoCanceller::new();
+        let out = run_with(
+            &call,
+            &mut canceller,
+            |hop| match hop {
+                ..80 => hop + 20,
+                _ => hop + 1,
+            },
+            0..0,
+        );
+        let erle = call.erle(&out, seconds(2.0), seconds(8.0));
+        assert_eq!(canceller.delay, Some(10), "seed {seed}");
+        assert!(erle > 14.0, "seed {seed}: {erle:.1} dB");
     }
 }
 
@@ -442,6 +638,22 @@ fn nothing_played_leaves_the_signal_alone() {
         canceller.process(hop);
     }
     assert_eq!(out, mic);
+}
+
+#[test]
+fn headphones_leave_the_signal_alone() {
+    // Something is played, but none of it reaches the microphone: no lag is coherent
+    // enough to be taken for a delay, so nothing is taken out of the speech or the noise.
+    for seed in SEEDS {
+        for gain in [-20.0, 0.0] {
+            let mut call = talking_call(12.0, seed, 0.0, gain);
+            call.echo.fill(0.0);
+            let mut canceller = EchoCanceller::new();
+            let out = call.run(&mut canceller);
+            assert_eq!(canceller.delay, None, "seed {seed}, {gain} dB");
+            assert_eq!(out, call.mic(), "seed {seed}, {gain} dB");
+        }
+    }
 }
 
 #[test]
@@ -551,8 +763,9 @@ fn a_reset_starts_over() {
     let call = quiet_call(3.0, 0, 9);
     let fresh = call.run(&mut EchoCanceller::new());
     let mut canceller = EchoCanceller::new();
-    talking_call(3.0, 10, 0.0, 0.0).run(&mut canceller);
-    assert!(canceller.delay.is_some());
+    // Another call, with another delay: what was learned of it must not stay.
+    quiet_call(3.0, seconds(0.2), 10).run(&mut canceller);
+    assert_eq!(canceller.delay, Some(20));
     canceller.reset();
     assert_eq!(call.run(&mut canceller), fresh);
 }

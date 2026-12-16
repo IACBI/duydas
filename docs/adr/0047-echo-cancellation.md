@@ -21,14 +21,15 @@ It runs on the microphone's signal first, before noise suppression (ADR 0046) an
 
 ### Lining up what is played with what is captured
 
-Played and captured hops are numbered as they come. Captured hop t is lined up with played hop t − anchor, and the echo's delay is a number of hops on top of that. The anchor is set at the first hop captured after one is played, to the newest played hop: nothing newer can have been heard yet. So the two may be called unevenly, in bursts, or with playback starting late, as long as played samples reach `render` before their echo reaches `process`.
+Played and captured hops are numbered as they come. Captured hop t is lined up with played hop t − anchor, and the echo's delay is a number of hops on top of that. The anchor puts lag 0 at the newest played hop at its latest: nothing newer can have been heard yet, so the delay is at least the offset between the two counts. The two may therefore be called unevenly: played hops may run ahead in batches, up to 500 ms, and playback may start late, as long as played samples reach `render` before their echo reaches `process`. Played hops further ahead than that push out the oldest lags and partitions, which are then left out.
 
-The anchor moves in two cases:
+The counts only stay true if nothing goes missing. Playback code therefore passes on what it gives the device, silence included, as it gives it; capture code passes a hop of zeros for each one it knows was lost, which keeps the counts exact and teaches nothing. Audio can still go missing unseen, and the counts alone cannot tell played hops that ran ahead from captured hops that were lost. So:
 
-- **Played hops come later than ever before,** as after the speakers ran dry: lag 0 moves to the newest played hop again.
-- **Played hops run more than 20 hops ahead** of where the anchor puts them, as after captured audio was lost: the longest lags would no longer be kept.
+- **Played hops that come later than the delay allows** mean that the echo has moved, as when the speakers ran dry: the anchor, the delay and the filters move up by as much, at once.
+- **Played hops that come later than the anchor, but not than the delay,** as when captured hops come in a burst, move nothing. Before a delay is found, the anchor moves up to them, and what was learned of each lag stays with the played hops it was learned from.
+- **Played hops that stay ahead of the anchor for a second,** never once reaching it, may mean that captured audio was lost, and the echo is now that much earlier; or that playback now runs further ahead for good, and the echo has not moved. The anchor moves down to the latest the played hops have been since, so that a delay below the old lag 0 can be found, but the delay and the filters stay. If the delay is then found exactly as far below, audio was lost: the delay and the filters move down by as much.
 
-In both, the echo has moved by as many hops as the anchor: playback code passes on what it gives the device as it gives it, so played hops that come late were played late, and captured hops that never came leave the rest of the capture that much earlier. The delay and the filters therefore move with the anchor, and what was learned at each lag stays valid. A first draft kept each partition with the played hop it was learned from instead, which threw the room away: the echo came through almost whole for a second, and was still about 15 dB louder than in an undisturbed call two seconds later.
+Moving the delay and the filters with the anchor keeps what the filters learned: the echo of each played hop has moved by as many hops. A first draft kept each partition with the played hop it was learned from instead, which threw the room away after the speakers ran dry: the echo came through almost whole for a second, and was still about 15 dB louder than in an undisturbed call two seconds later. Another moved the anchor down at once whenever played hops ran more than 200 ms ahead, and up whenever they came later than ever; playing in batches of 300 ms then made it move both ways within each batch, and the echo came through whole. A third moved the delay and the filters down with the anchor straight away: when playback had only come three hops further ahead, the echo came through for about five seconds, 12 to 14 dB down from 8 s against 30 to 31 dB now.
 
 ### Finding the delay
 
@@ -36,9 +37,14 @@ For each of 50 lags, 10 ms apart, from 0 to 490 ms, the canceller tracks the mag
 
 - over the bins from 200 Hz to 4 kHz, where speech has most of its power;
 - smoothed with 0.98, about 0.5 s of played sound;
-- only from hops in which something was played at that lag, above −70 dBFS.
+- only from hops in which something was played at that lag, above −70 dBFS;
+- from what the microphone heard, before any echo is taken out of it.
 
-A lag can be taken once it has seen 25 such hops and its mean coherence is at least 0.2. The most coherent lag is the delay. Another replaces it once it has been the most coherent for 10 hops in a row. Until a lag is taken, the signal passes unchanged.
+A lag can be taken once it has seen 25 such hops and its mean coherence is at least 0.2. The most coherent lag is the delay, and another replaces it once it is 1.3 times as coherent. Until a lag is taken, the signal passes unchanged: with headphones, where nothing played reaches the microphone, that is all along.
+
+Without that margin, two paths as strong, 30 ms apart, made the delay go back and forth between them over a hundred times in 30 s, each time moving the other path out of the filters: 4 to 5 dB, against 23 to 32 dB with it.
+
+A first draft windowed the hop before with the echo already taken out of it. With a direct path at 37 ms and a reflection at 145 ms, the delay then came out a hop short, which left the reflection past the filter: 5 to 7 dB, against 14 to 18 dB.
 
 500 ms covers what the playback and capture buffers, the system's mixer and a Bluetooth link add.
 
@@ -96,17 +102,23 @@ The figure is the echo return loss enhancement: the echo's power over the power 
 | A new room at 6 s, from 8 s | > 10 dB | 13.5 to 14.4 dB |
 | A new room at 6 s, loudest hop over the input | < 5 dB | 2.7 to 3.4 dB |
 | Both spoke, then a new room at 8 s, from 11 s | > 15 dB | 17.1 to 20.8 dB |
-| The echo 50 ms later from 5 s, from 7 s | > 7 dB | 10.5 to 14.1 dB |
+| The echo 50 ms later from 5 s, from 7 s | > 7 dB | 10.6 to 14.4 dB |
 | The speakers dry for 50 ms at 5 s, 5.1 to 6 s | > 18 dB | 24.1 to 26.8 dB |
 | The speakers dry for 50 ms at 5 s, from 7 s | > 26 dB | 29.3 to 30.9 dB |
-| 300 ms of capture lost at 5 s, 5.4 to 6 s | > 16 dB | 21.8 to 27.6 dB |
-| 300 ms of capture lost at 5 s, from 7 s | > 26 dB | 28.8 to 31.1 dB |
-| Delays of 0, 37, 150, 260 and 490 ms, 2.5 to 4 s, one seed each | > 6.5 dB | 8.2 to 15.6 dB |
+| 10 or 300 ms of capture lost at 5 s and passed as zeros, to 7 s | > 20 dB | 23.6 to 28.3 dB |
+| 10 or 300 ms of capture lost at 5 s and passed as zeros, from 7 s | > 28 dB | 30.1 to 31.9 dB |
+| 10, 50 or 300 ms of capture lost unseen at 5 s, from 12 s | > 26 dB | 29.6 to 32.7 dB |
+| Two paths as strong, 100 and 130 ms, 5 to 20 s | > 20 dB | 28.4 to 31.0 dB |
+| Played hops 20 ahead for 0.8 s, then 1, from 2 s | > 14 dB | 15.5 to 18.8 dB |
+| A direct path at 37 ms and a reflection at 145 ms, from 3 s | > 10 dB | 14.4 to 18.4 dB |
+| Delays of 0, 37, 150, 260 and 490 ms, 2.5 to 4 s, one seed each | > 6.5 dB | 8.4 to 15.6 dB |
 
 The tests also check:
 
 - **The delay** is found to within a hop, at the five delays above, before 1.2 s, with speech from 0.3 s: it was found at 0.57 to 1.03 s.
-- **Uneven calls,** with played hops one to four ahead in bursts, do within 1 dB of even ones; they measure the same.
+- **Uneven calls,** with played hops one to four ahead in bursts, do within 1 dB of even ones; played hops 30 or 50 at a time, with the echo straight away or 250 ms later, within 0.5 dB; and played hops three further ahead for good from 5 s, within 1 dB. All measure the same. With the two paths as strong, the delay changes at most 5 times (1 to 3).
+- **Captured hops that come up to 2 hops before the played ones** for 50 ms, with the echo 100 ms late, change nothing (within 0.5 dB; they measure the same).
+- **With headphones,** where nothing played reaches the microphone, no delay is found, and the signal comes out exactly as it went in, with the other side speaking 20 dB quieter or as loud.
 - **Playing that starts 300 ms late** is lined up, and does within 1 dB of a call that starts on time (17.1 and 16.5 dB).
 - **Nothing played,** or only silence, leaves the signal exactly as it was; so does speech once the echo is over.
 - **A muted microphone** comes out as zeros, and the echo after it is taken out no more than 3 dB worse than before; it measured better (20.9 dB before, 23.8 dB after).
@@ -116,8 +128,11 @@ The tests also check:
 
 **Breaking a part on purpose fails a test:**
 
-- never moving the anchor;
-- keeping the delay, or the filters, where they were when the anchor moves;
+- finding the delay from what comes out instead of what the microphone heard;
+- moving the delay up whenever the anchor moves, or never once it is found;
+- moving what was learned of each lag the wrong way when the anchor moves up;
+- never moving the anchor down, or moving the delay and the filters down with it straight away, or not moving the filters with a delay then found as far below, or not keeping what was learned of each lag where it was;
+- no minimum coherence, or no minimum of hops seen, for a delay, or no margin for replacing it;
 - a plain normalized filter as the foreground;
 - no drift in the foreground's uncertainty;
 - never copying the background, or never setting it back;
@@ -126,15 +141,14 @@ The tests also check:
 - no headroom before the delay;
 - the background normalized by the power now alone;
 - a delay change that moves no filter;
-- a switch of the delay after one hop instead of 10;
 - learning from a muted microphone;
 - only non-finite samples counted as garbage;
 - no flushing of tiny samples;
 - a reset that keeps the delay estimate, or the foreground's uncertainty.
 
-Two parts were taken out because no test could tell them apart from their absence: a margin by which another lag had to be more coherent to replace the delay, and smoothing of the foreground's error power over hops.
+Two parts were taken out because no test could tell them apart from their absence: a number of hops for which another lag had to be the most coherent before replacing the delay, and smoothing of the foreground's error power over hops. The margin by which it has to be more coherent was taken out for the same reason, and put back when the two paths as strong showed what it is for.
 
-The canceller costs 72 to 76 µs per 10 ms at the median, with p99 between 186 and 370 µs, while both sides speak: about 0.75% of one core. That was measured on the development machine (i5-11400H, release build, other programs busy), with `cargo test -p duydas-voice --release -- --ignored --nocapture`.
+The canceller costs 63 to 76 µs per 10 ms at the median, with p99 between 93 and 370 µs, while both sides speak: about 0.7% of one core. That was measured on the development machine (i5-11400H, release build, other programs busy), with `cargo test -p duydas-voice --release -- --ignored --nocapture`.
 
 Without optimization, it took about 13 ms per 10 ms, more than real time, which a debug build of the app could not keep up with. `duydas-voice` is therefore built at `opt-level = 2` in the dev profile; its tests run in seconds instead of close to a minute.
 
@@ -143,7 +157,8 @@ Without optimization, it took about 13 ms per 10 ms, more than real time, which 
 - The others in a call hear 20 to 25 dB less of their own echo once the canceller has settled, which takes a few seconds of their speech, and 7 to 10 dB less in the first seconds.
 - Echo the filter cannot model is left: echo past its 120 ms, as in a large room, and what the speakers add that is not linear, as when they are driven hard. A residual echo suppressor is to take that down, and is next.
 - When the room changes, or the delay does, the echo comes through for a second or two until the filters learn again.
-- If both sides talk from the very start, the canceller learns slower: about 8 dB down after 4 s at worst.
-- Playback code has to pass on what it gives the device, silence included, as it gives it, and before its echo can be captured.
+- If both sides talk from the very start, the canceller learns slower: about 8 dB down after 4 s at worst. If the other side talks 6 dB louder than the echo's source, without a pause, from the very start, the delay may not be found at all until they pause: in 20 s of that, it was not for two seeds of three.
+- Playback code has to pass on what it gives the device, silence included, as it gives it, and before its echo can be captured, no more than 500 ms ahead, and coming back to its latest at least once a second; capture code has to pass zeros for audio it knows it lost. Audio lost unseen lets the echo through for a few seconds, up to about seven for a single lost hop.
+- Clock drift between the playback and capture devices is not handled. An independent reviewer's simulation with 20 ppm of drift kept only 10 to 13 dB; drift would need the two streams resampled to one clock first.
 - Not verified yet: listening tests, and real speakers, microphones and rooms.
 - Next in step 7: the residual echo suppressor, then SRTP and ICE/STUN.
