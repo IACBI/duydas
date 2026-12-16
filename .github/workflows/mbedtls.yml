@@ -1,0 +1,32 @@
+name: Mbed TLS
+
+# Checks the vendored Mbed TLS against Trusted Firmware's release (ADR 0049). It downloads from
+# github.com, so like the Opus and Unicode checks it is kept out of the required CI checks: it
+# runs weekly, by hand, and on pull requests that touch the vendored sources or this check.
+on:
+  pull_request:
+    paths:
+      - crates/duydas-sys/vendor/mbedtls/**
+      - crates/duydas-sys/vendor/mbedtls.sha256
+      - .github/scripts/verify-mbedtls.sh
+      - .github/workflows/mbedtls.yml
+  schedule:
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mbedtls-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  vendored:
+    name: vendored Mbed TLS matches the release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: bash .github/scripts/verify-mbedtls.sh

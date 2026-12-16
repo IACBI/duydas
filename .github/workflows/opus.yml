@@ -6,7 +6,8 @@ name: Opus
 on:
   pull_request:
     paths:
-      - crates/duydas-sys/vendor/**
+      - crates/duydas-sys/vendor/opus/**
+      - crates/duydas-sys/vendor/opus.sha256
       - .github/scripts/verify-opus.sh
       - .github/workflows/opus.yml
   schedule:

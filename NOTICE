@@ -12,3 +12,9 @@ Copyright 2001-2023 Xiph.Org, Skype Limited, Octasic, Jean-Marc Valin,
 Timothy B. Terriberry, CSIRO, Gregory Maxwell, Mark Borgerding,
 Erik de Castro Lopo, Mozilla and Amazon, used under the BSD 3-Clause License, with the patent
 licenses it refers to (see crates/duydas-sys/vendor/opus/COPYING).
+
+crates/duydas-sys/vendor/mbedtls contains Mbed TLS and TF-PSA-Crypto,
+Copyright The Mbed TLS Contributors, used under the Apache License, Version 2.0
+(see crates/duydas-sys/vendor/mbedtls/LICENSE). Its Curve25519 code, from
+Project Everest, is Copyright 2016-2018 INRIA and Microsoft Corporation, also under
+the Apache License, Version 2.0.

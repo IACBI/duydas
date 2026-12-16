@@ -52,3 +52,4 @@ Each ADR records one decision: context, decision, consequences. Copy [`template.
 | [0046](0046-noise-suppression.md) | Noise suppression: MCRA and OM-LSA, with an FFT of our own | Accepted |
 | [0047](0047-echo-cancellation.md) | Echo cancellation: a delay estimate, and two frequency-domain filters | Accepted |
 | [0048](0048-residual-echo-suppression.md) | Residual echo suppression: the canceller's estimate, in the noise suppressor's gain | Accepted |
+| [0049](0049-cryptography-library.md) | Cryptography: vendored Mbed TLS, configured down to what Duydaş calls | Accepted |

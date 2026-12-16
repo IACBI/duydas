@@ -1,4 +1,5 @@
-//! Operating-system bindings for Duydaş, written by hand instead of pulled from crates.
+//! Operating-system bindings for Duydaş, written by hand instead of pulled from crates, and the
+//! bindings to the two C libraries it vendors: libopus (ADR 0045) and Mbed TLS (ADR 0049).
 //!
 //! This is the only crate in the workspace allowed to use `unsafe`. Every block carries a
 //! `SAFETY:` comment, does one unsafe operation, and is wrapped in a safe function.
@@ -7,6 +8,7 @@ pub mod access;
 pub mod audio;
 #[cfg(windows)]
 mod com;
+pub mod crypto;
 #[cfg(target_os = "linux")]
 mod dbus;
 pub mod fonts;
