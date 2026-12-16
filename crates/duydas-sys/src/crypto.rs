@@ -16,7 +16,7 @@ use std::sync::{Mutex, PoisonError};
 mod tests;
 
 mod ffi {
-    use std::ffi::c_char;
+    use std::ffi::{c_char, c_void};
 
     #[allow(dead_code)]
     mod statuses {
@@ -39,6 +39,8 @@ mod ffi {
         pub(super) fn duydas_import_aes_gcm(key: *const u8, length: usize, id: *mut KeyId) -> i32;
         pub(super) fn duydas_destroy_key(id: KeyId) -> i32;
         pub(super) fn duydas_random(output: *mut u8, length: usize) -> i32;
+        // platform/platform_util.c, which zeroes in a way the C compiler keeps.
+        pub(super) fn mbedtls_platform_zeroize(buffer: *mut c_void, length: usize);
         pub(super) fn duydas_hmac_sha1_sign(
             id: KeyId,
             parts: *const *const u8,
@@ -174,6 +176,18 @@ fn init() -> Result<(), Error> {
     Error::check(status)?;
     READY.store(true, Ordering::Release);
     Ok(())
+}
+
+/// Overwrites `bytes` with zeros, for secrets that pass through Rust's memory on their way into
+/// the library, such as keys derived from a master key.
+///
+/// Rust may leave out a write to memory that is never read again; it cannot leave out this call,
+/// which goes to the library's `mbedtls_platform_zeroize`. Copies the compiler made earlier, in
+/// registers or moved values, are beyond its reach.
+pub fn wipe(bytes: &mut [u8]) {
+    // SAFETY: the pointer and length are the slice's own, writable for the whole call; the
+    // function writes nothing for a length of zero.
+    unsafe { ffi::mbedtls_platform_zeroize(bytes.as_mut_ptr().cast(), bytes.len()) };
 }
 
 /// Fills `output` with random bytes from the library's generator (CTR_DRBG with AES-256,

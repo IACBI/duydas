@@ -76,7 +76,7 @@ PSA, the library's API, keeps key attributes and operations in structures whose 
 - `HmacSha1` takes keys of 1 to 8191 bytes. It tags a message that can come in up to eight parts, as SRTP tags a packet and then its rollover counter. Tags may be cut to 4 to 20 bytes, and are verified in constant time.
 - `AesCtr` applies the key stream from a 16-byte counter block. The block counts up as one big-endian 128-bit number. SRTP's block counts only in its last 16 bits, which gives the same blocks for any packet under 1 MiB.
 - `AesGcm` seals and opens with a 12-byte nonce and a 16-byte tag. A tag that does not match leaves nothing of the plaintext in the output.
-- `fill_random` gives random bytes. `keys_in_use` counts the keys the library holds, for diagnostics and tests. The library reads its key store unlocked for that count, so the glue takes the library's key-slot lock around it, as other threads import and drop keys.
+- `fill_random` gives random bytes. `wipe` zeroes a secret held in Rust's memory with the library's `mbedtls_platform_zeroize` (added with SRTP, ADR 0050). `keys_in_use` counts the keys the library holds, for diagnostics and tests. The library reads its key store unlocked for that count, so the glue takes the library's key-slot lock around it, as other threads import and drop keys.
 
 Keys are imported into the library, which keeps them and wipes them when the Rust value is dropped. Every key may be used from several threads at once. The library starts on first use, from whichever thread is first. If that fails, with no entropy from the system yet for instance, the call fails and the next one tries again.
 

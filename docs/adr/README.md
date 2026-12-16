@@ -53,3 +53,4 @@ Each ADR records one decision: context, decision, consequences. Copy [`template.
 | [0047](0047-echo-cancellation.md) | Echo cancellation: a delay estimate, and two frequency-domain filters | Accepted |
 | [0048](0048-residual-echo-suppression.md) | Residual echo suppression: the canceller's estimate, in the noise suppressor's gain | Accepted |
 | [0049](0049-cryptography-library.md) | Cryptography: vendored Mbed TLS, configured down to what Duydaş calls | Accepted |
+| [0050](0050-srtp.md) | SRTP: AES-CM with HMAC-SHA-1 and AES-GCM, on the vendored library | Accepted |

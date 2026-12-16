@@ -404,6 +404,14 @@ fn aes_gcm_wants_room_for_its_output() {
 }
 
 #[test]
+fn wipe_leaves_zeros() {
+    let mut secret = [0x5a_u8; 37];
+    wipe(&mut secret);
+    assert_eq!(secret, [0; 37]);
+    wipe(&mut []);
+}
+
+#[test]
 fn random_bytes_are_random() {
     let mut a = [0u8; 4096];
     let mut b = [0u8; 4096];
