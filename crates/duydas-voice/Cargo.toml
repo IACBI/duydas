@@ -1,6 +1,6 @@
 [package]
 name = "duydas-voice"
-description = "Duydaş voice: RTP, RTCP, the jitter buffer, noise suppression, echo cancellation, and later SRTP and ICE"
+description = "Duydaş voice: RTP, RTCP, SRTP, the jitter buffer, noise suppression, echo cancellation, and later ICE"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -10,6 +10,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+duydas-sys.workspace = true
 
 [lints]
 workspace = true

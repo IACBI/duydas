@@ -74,6 +74,9 @@ dependencies = [
 [[package]]
 name = "duydas-voice"
 version = "0.0.1"
+dependencies = [
+ "duydas-sys",
+]
 
 [[package]]
 name = "xtask"
