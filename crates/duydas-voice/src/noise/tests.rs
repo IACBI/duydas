@@ -80,6 +80,10 @@ fn spikiness(samples: &[f32]) -> f32 {
     (ratios / bins.len() as f64) as f32
 }
 
+fn seconds_at(s: f32) -> usize {
+    (s * SECOND as f32) as usize
+}
+
 /// SNR of `output` against `clean`, in dB.
 fn snr(clean: &[f32], output: &[f32]) -> f32 {
     let error: Vec<f32> = clean.iter().zip(output).map(|(c, o)| o - c).collect();
@@ -449,6 +453,110 @@ fn a_reset_starts_over() {
     assert_eq!(a, b);
 }
 
+/// Speech in noise, and an echo estimate that the error follows: a tenth of it is left in.
+fn with_echo(seconds: f32, seed: u64) -> (Vec<f32>, Vec<f32>) {
+    let estimate = speech(seconds, seed + 1).samples;
+    let near = mix(
+        &speech(seconds, seed).samples,
+        &noise(Noise::Pink, seconds, -50.0, seed + 2),
+    );
+    let input = mix(&near, &estimate.iter().map(|x| 0.3 * x).collect::<Vec<_>>());
+    let len = input.len() / HOP * HOP;
+    (input[..len].to_vec(), estimate[..len].to_vec())
+}
+
+#[test]
+fn an_estimate_of_no_echo_changes_nothing() {
+    let (input, _) = with_echo(3.0, 60);
+    let (mut a, mut b) = (input.clone(), input);
+    NoiseSuppressor::new().process(&mut a);
+    NoiseSuppressor::new().process_with_echo(&mut b, &vec![0.0; a.len()]);
+    assert_eq!(a, b);
+}
+
+#[test]
+fn no_estimate_after_one_is_an_estimate_of_zeros() {
+    // As when the canceller is switched off during a call, and on again: what was left of the
+    // echo still dies away, and nothing else changes.
+    let (input, estimate) = with_echo(6.0, 66);
+    // Off right after the far end's loudest hop around 2 s, which the window still holds.
+    let loudest = (seconds_at(1.5) / HOP..seconds_at(2.5) / HOP)
+        .max_by(|&a, &b| {
+            power(&estimate[a * HOP..(a + 1) * HOP])
+                .total_cmp(&power(&estimate[b * HOP..(b + 1) * HOP]))
+        })
+        .expect("hops to choose from");
+    let (off, on) = ((loudest + 1) * HOP, seconds_at(4.0));
+    let (mut a, mut b) = (input.clone(), input);
+    let (mut with, mut zeros) = (NoiseSuppressor::new(), NoiseSuppressor::new());
+    with.process_with_echo(&mut a[..off], &estimate[..off]);
+    zeros.process_with_echo(&mut b[..off], &estimate[..off]);
+    with.process(&mut a[off..on]);
+    zeros.process_with_echo(&mut b[off..on], &vec![0.0; on - off]);
+    with.process_with_echo(&mut a[on..], &estimate[on..]);
+    zeros.process_with_echo(&mut b[on..], &estimate[on..]);
+    assert_eq!(a, b);
+}
+
+#[test]
+fn a_garbage_estimate_is_no_estimate() {
+    let (input, estimate) = with_echo(3.0, 61);
+    let mut garbage = estimate.clone();
+    garbage[seconds_at(1.0)] = f32::NAN;
+    garbage[seconds_at(2.0)] = 100.0;
+    let mut zeros = estimate;
+    for hop in [seconds_at(1.0) / HOP, seconds_at(2.0) / HOP] {
+        zeros[hop * HOP..(hop + 1) * HOP].fill(0.0);
+    }
+    let (mut a, mut b) = (input.clone(), input);
+    NoiseSuppressor::new().process_with_echo(&mut a, &garbage);
+    NoiseSuppressor::new().process_with_echo(&mut b, &zeros);
+    assert_eq!(a, b);
+    assert!(a.iter().all(|x| x.is_finite()));
+}
+
+#[test]
+fn a_reset_forgets_the_echo() {
+    let (first, first_estimate) = with_echo(2.0, 62);
+    let (second, second_estimate) = with_echo(2.0, 63);
+    let mut used = NoiseSuppressor::new();
+    used.process_with_echo(&mut first.clone(), &first_estimate);
+    used.reset();
+    let (mut a, mut b) = (second.clone(), second);
+    used.process_with_echo(&mut a, &second_estimate);
+    NoiseSuppressor::new().process_with_echo(&mut b, &second_estimate);
+    assert_eq!(a, b);
+}
+
+#[test]
+fn a_muted_microphone_teaches_nothing_of_the_echo() {
+    // Muted for two seconds and for four, the estimate of the echo zero too, as the canceller
+    // gives it: by then what was left of the echo has died away, and the rest was not touched.
+    let (before, before_estimate) = with_echo(3.0, 64);
+    let (after, after_estimate) = with_echo(2.0, 65);
+    let outputs: Vec<Vec<f32>> = [2.0, 4.0]
+        .into_iter()
+        .map(|muted| {
+            let gap = seconds_at(muted);
+            let mut input = before.clone();
+            input.extend(vec![0.0; gap]);
+            input.extend(&after);
+            let mut estimate = before_estimate.clone();
+            estimate.extend(vec![0.0; gap]);
+            estimate.extend(&after_estimate);
+            NoiseSuppressor::new().process_with_echo(&mut input, &estimate);
+            input[input.len() - after.len()..].to_vec()
+        })
+        .collect();
+    assert_eq!(outputs[0], outputs[1]);
+}
+
+#[test]
+#[should_panic(expected = "as long as the samples")]
+fn an_estimate_of_another_length_is_refused() {
+    NoiseSuppressor::new().process_with_echo(&mut [0.0; HOP], &[0.0; 2 * HOP]);
+}
+
 #[test]
 fn the_floor_is_kept_in_range() {
     let mut suppressor = NoiseSuppressor::new();
@@ -508,4 +616,26 @@ fn cost() {
     times.sort();
     let at = |q: f64| times[((times.len() - 1) as f64 * q) as usize];
     eprintln!("per 10 ms: median {:?}, p99 {:?}", at(0.5), at(0.99));
+    let echo = noise(Noise::White, 10.0, -30.0, 40);
+    let mut times = Vec::new();
+    for _ in 0..5 {
+        let mut samples = input[..input.len() / HOP * HOP].to_vec();
+        for (hop, echo) in samples
+            .as_chunks_mut::<HOP>()
+            .0
+            .iter_mut()
+            .zip(echo.as_chunks::<HOP>().0)
+        {
+            let start = std::time::Instant::now();
+            suppressor.process_with_echo(hop, echo);
+            times.push(start.elapsed());
+        }
+    }
+    times.sort();
+    let at = |q: f64| times[((times.len() - 1) as f64 * q) as usize];
+    eprintln!(
+        "with echo, per 10 ms: median {:?}, p99 {:?}",
+        at(0.5),
+        at(0.99)
+    );
 }

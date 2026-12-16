@@ -29,6 +29,23 @@
 //!
 //! Noise that comes and goes faster than the estimate can follow, such as other people talking
 //! or keys typed, is left mostly as it was.
+//!
+//! **Residual echo**, what an echo canceller could not take out, is turned down by the same
+//! gain when the suppressor is given the canceller's estimate of the echo
+//! ([`NoiseSuppressor::process_with_echo`]), with no more delay. The residual is estimated
+//! from that estimate, in 28 bands (two bins wide up to 800 Hz, about a quarter of an octave
+//! above): as the share of the estimate's power that rises and falls in the canceller's
+//! output too, the slope of one on the other over about a second (after Valin's leak
+//! estimate, 2007). Near-end speech and noise do not follow the far end, so they leave that
+//! slope alone on average; the slope learns fastest where the estimate is ten times the output
+//! or more, and holds still while the far end is silent. The residual is taken four times over, since the
+//! slope is an average and what distorting speakers add peaks as the far end is loudest, and
+//! it fades as a room's reverberation does once the estimate falls, by 60 dB in under a
+//! second, for the room's tail past the canceller's filter. It counts with the noise in the
+//! gain, and the floor stands between the noise's and [`ECHO_ATTENUATION`], as much of each as
+//! there is: residual echo is turned down by up to 40 dB even with the noise floor at 0 dB,
+//! once the estimate has started. Near-end speech louder than the residual keeps the gain
+//! open, so while both sides talk less of the echo is taken out.
 
 use crate::fft::{Complex, RealFft};
 
@@ -78,6 +95,24 @@ const QUIET: f32 = 1e-15;
 /// only rumble and hum, always turned down to the floor.
 const BELOW_SPEECH: usize = 2;
 
+/// How fast each band's leak of echo follows: about a second, at its full rate.
+const LEAK_SMOOTHING: f32 = 0.99;
+/// The leak learns at its full rate where the estimate's power is at least ten times what
+/// came out of the canceller, and in proportion below that, as near-end speech or noise add
+/// to the output: by chance, they would seem to rise and fall with the echo. With the far end
+/// silent, the estimate is zero and the leak holds still.
+const LEARNING_SHARE: f32 = 0.1;
+/// How much of a hop's residual echo power is thought to be left in the next one, for the
+/// room's tail past the canceller's filter: down 0.7 dB a hop, as a room's reverberation
+/// fades, 60 dB in about 850 ms.
+const ECHO_DECAY: f32 = 0.85;
+/// How many times over the leak is taken: it is an average, and the residual of speakers
+/// that distort comes in bursts as the far end is loudest.
+const OVERESTIMATE: f32 = 4.0;
+
+/// How far residual echo is turned down at most, in dB, whatever the noise floor.
+pub const ECHO_ATTENUATION: f32 = 40.0;
+
 /// The default floor, in dB.
 pub const DEFAULT_ATTENUATION: f32 = 18.0;
 /// The deepest floor allowed, in dB.
@@ -86,7 +121,8 @@ pub const MAX_ATTENUATION: f32 = 40.0;
 /// A noise suppressor for one mono stream at 48 kHz.
 ///
 /// [`NoiseSuppressor::process`] takes the signal in place, in multiples of 10 ms, and gives it
-/// back [`DELAY`] samples later. It allocates nothing after [`NoiseSuppressor::new`].
+/// back [`DELAY`] samples later; [`NoiseSuppressor::process_with_echo`] does the same, and
+/// takes residual echo out too. It allocates nothing after [`NoiseSuppressor::new`].
 #[derive(Debug)]
 pub struct NoiseSuppressor {
     fft: RealFft,
@@ -107,6 +143,39 @@ pub struct NoiseSuppressor {
     last_silent: bool,
     floor: f32,
     attenuation: f32,
+
+    /// The last window of the canceller's estimate of the echo, and its power in each bin.
+    echo_input: Vec<f32>,
+    echo_spectrum: Vec<Complex>,
+    echo_power: Vec<f32>,
+    /// The residual echo thought to be in each bin.
+    residual: Vec<f32>,
+    /// Each bin's band, and what each band tracks of how the echo leaks past the canceller.
+    band_of: Vec<usize>,
+    bands: Vec<Leak>,
+    echo_floor: f32,
+    /// Whether there is echo to follow: an estimate in the window, or a residual not yet died
+    /// away. Without, the suppressor works as it does with no canceller, and as fast.
+    echoing: bool,
+    /// The gain each bin got in the last hop, for tests to apply to parts of the signal.
+    #[cfg(test)]
+    pub(crate) gains: Vec<f32>,
+}
+
+/// How much of the canceller's estimate of the echo is left as residual echo in one band:
+/// the slope of the error's power on the estimate's, from their covariance over time
+/// (after Valin's leak estimate). Near-end speech and noise do not rise and fall with the
+/// echo, so they leave the slope alone.
+#[derive(Clone, Copy, Debug, Default)]
+struct Leak {
+    echo_mean: f32,
+    error_mean: f32,
+    covariance: f32,
+    variance: f32,
+    leak: f32,
+    /// This window's powers over the band.
+    echo: f32,
+    error: f32,
 }
 
 /// What the suppressor tracks for one frequency.
@@ -149,6 +218,16 @@ impl NoiseSuppressor {
             last_silent: true,
             floor: 1.0,
             attenuation: 0.0,
+            echo_input: vec![0.0; WINDOW],
+            echo_spectrum: vec![Complex::ZERO; BINS],
+            echo_power: vec![0.0; BINS],
+            residual: vec![0.0; BINS],
+            band_of: band_of(),
+            bands: vec![Leak::default(); band_of()[BINS - 1] + 1],
+            echo_floor: 10f32.powf(-ECHO_ATTENUATION / 20.0),
+            echoing: false,
+            #[cfg(test)]
+            gains: vec![1.0; BINS],
         };
         suppressor.set_attenuation(DEFAULT_ATTENUATION);
         suppressor
@@ -180,6 +259,10 @@ impl NoiseSuppressor {
         self.bins.fill(Bin::default());
         self.updates = 0;
         self.last_silent = true;
+        self.echo_input.fill(0.0);
+        self.residual.fill(0.0);
+        self.bands.fill(Leak::default());
+        self.echoing = false;
     }
 
     /// Takes noise out of `samples` in place. They come out [`DELAY`] samples later: the first
@@ -196,11 +279,47 @@ impl NoiseSuppressor {
             samples.len()
         );
         for hop in samples.as_chunks_mut::<HOP>().0 {
-            self.hop(hop);
+            self.hop(hop, None);
         }
     }
 
-    fn hop(&mut self, samples: &mut [f32]) {
+    /// As [`NoiseSuppressor::process`], and turns down residual echo too: what is left of
+    /// the echo after an echo canceller, whose estimate of the echo in `samples` is `echo`
+    /// ([`EchoCanceller::process_with_estimate`](crate::echo::EchoCanceller::process_with_estimate)).
+    /// `echo` has to be the estimate for these same samples, as the canceller gave it.
+    ///
+    /// Residual echo is turned down by up to [`ECHO_ATTENUATION`], even with the noise floor
+    /// at 0 dB, once the estimate has started (as for noise, after about 100 ms of sound).
+    /// How much of the echo is left is learned over about a second of the far end speaking,
+    /// so little of it is taken out at first and after [`NoiseSuppressor::reset`]. An
+    /// estimate of zeros gives exactly what [`NoiseSuppressor::process`] gives, and a 10 ms
+    /// hop of estimate with a sample that is not finite or past ±8 counts as zeros.
+    ///
+    /// # Panics
+    ///
+    /// If `samples` is not a multiple of [`HOP`] long, or `echo` is not as long as it.
+    pub fn process_with_echo(&mut self, samples: &mut [f32], echo: &[f32]) {
+        assert!(
+            samples.len().is_multiple_of(HOP),
+            "noise suppression takes multiples of 10 ms, not {} samples",
+            samples.len()
+        );
+        assert_eq!(
+            echo.len(),
+            samples.len(),
+            "the echo estimate has to be as long as the samples"
+        );
+        for (hop, echo) in samples
+            .as_chunks_mut::<HOP>()
+            .0
+            .iter_mut()
+            .zip(echo.as_chunks::<HOP>().0)
+        {
+            self.hop(hop, Some(echo));
+        }
+    }
+
+    fn hop(&mut self, samples: &mut [f32], echo: Option<&[f32; HOP]>) {
         self.input.copy_within(HOP.., 0);
         let garbage = samples.iter().any(|x| !x.is_finite() || x.abs() > LIMIT);
         let mut silent = true;
@@ -219,6 +338,12 @@ impl NoiseSuppressor {
         for (power, x) in self.power.iter_mut().zip(&self.spectrum) {
             *power = x.norm();
         }
+        let echoing = echo.is_some() || self.echoing;
+        if echoing {
+            self.echo(echo);
+        }
+        #[cfg(test)]
+        self.gains.fill(1.0);
         if self.updates == 0 {
             if live {
                 self.start();
@@ -231,6 +356,9 @@ impl NoiseSuppressor {
             }
             if live {
                 self.estimate();
+                if echoing {
+                    self.learn_leak();
+                }
             }
         }
         self.fft.inverse(&self.spectrum, &mut self.frame);
@@ -296,8 +424,82 @@ impl NoiseSuppressor {
         self.updates += 1;
     }
 
-    /// Turns each bin down by its OM-LSA gain.
+    /// Takes in the canceller's estimate of the echo for this hop, and from it and what is
+    /// known of the leak, the residual echo in each bin.
+    fn echo(&mut self, echo: Option<&[f32; HOP]>) {
+        self.echo_input.copy_within(HOP.., 0);
+        match echo {
+            Some(echo) if echo.iter().all(|x| x.is_finite() && x.abs() <= LIMIT) => {
+                for (to, &x) in self.echo_input[HOP..].iter_mut().zip(echo) {
+                    *to = if x.abs() < QUIET { 0.0 } else { x };
+                }
+            }
+            _ => self.echo_input[HOP..].fill(0.0),
+        }
+        if self.echo_input.iter().all(|&x| x == 0.0) {
+            self.echo_power.fill(0.0);
+        } else {
+            for ((to, x), w) in self
+                .frame
+                .iter_mut()
+                .zip(&self.echo_input)
+                .zip(&self.window)
+            {
+                *to = x * w;
+            }
+            self.fft.forward(&self.frame, &mut self.echo_spectrum);
+            for (power, x) in self.echo_power.iter_mut().zip(&self.echo_spectrum) {
+                *power = x.norm();
+            }
+        }
+        for ((residual, &power), &band) in self
+            .residual
+            .iter_mut()
+            .zip(&self.echo_power)
+            .zip(&self.band_of)
+        {
+            let now = OVERESTIMATE * self.bands[band].leak * power;
+            let tail = ECHO_DECAY * *residual;
+            // Kept from going subnormal as it decays.
+            *residual = if now.max(tail) < TINY {
+                0.0
+            } else {
+                now.max(tail)
+            };
+        }
+        self.echoing = self.echo_input[HOP..].iter().any(|&x| x != 0.0)
+            || self.residual.iter().any(|&r| r != 0.0);
+    }
+
+    /// Learns each band's leak from this window.
+    fn learn_leak(&mut self) {
+        let a = LEAK_SMOOTHING;
+        for leak in &mut self.bands {
+            (leak.echo, leak.error) = (0.0, 0.0);
+        }
+        for ((&band, &echo), &error) in self.band_of.iter().zip(&self.echo_power).zip(&self.power) {
+            self.bands[band].echo += echo;
+            self.bands[band].error += error;
+        }
+        for leak in &mut self.bands {
+            let (echo, error) = (leak.echo, leak.error);
+            let rate = (1.0 - a) * (LEARNING_SHARE * echo / error.max(TINY)).min(1.0);
+            leak.echo_mean += rate * (echo - leak.echo_mean);
+            leak.error_mean += rate * (error - leak.error_mean);
+            let (dy, de) = (echo - leak.echo_mean, error - leak.error_mean);
+            leak.covariance += rate * (dy * de - leak.covariance);
+            leak.variance += rate * (dy * dy - leak.variance);
+            leak.leak = if leak.variance > TINY {
+                (leak.covariance / leak.variance).max(0.0)
+            } else {
+                0.0
+            };
+        }
+    }
+
+    /// Turns each bin down by its OM-LSA gain, against noise and residual echo.
     fn apply(&mut self) {
+        let (floor, echo_floor) = (self.floor * self.floor, self.echo_floor * self.echo_floor);
         let log_floor = self.floor.ln();
         for (k, (bin, x)) in self
             .bins
@@ -305,7 +507,16 @@ impl NoiseSuppressor {
             .zip(self.spectrum.iter_mut())
             .enumerate()
         {
-            let posterior = (self.power[k] / bin.noise).min(1e8);
+            let residual = self.residual[k];
+            let interference = bin.noise + residual;
+            // The floor in between the noise's and the echo's, as much of each as there is.
+            let (floor, log_floor) = if residual == 0.0 {
+                (self.floor, log_floor)
+            } else {
+                let floor = ((floor * bin.noise + echo_floor * residual) / interference).sqrt();
+                (floor, floor.ln())
+            };
+            let posterior = (self.power[k] / interference).min(1e8);
             let prior = (DECISION * bin.last_clean + (1.0 - DECISION) * (posterior - 1.0).max(0.0))
                 .max(MIN_PRIOR);
             let present = log_spectral_amplitude(prior, posterior);
@@ -318,15 +529,32 @@ impl NoiseSuppressor {
             let clean = present * present * posterior;
             bin.last_clean = if clean < 1e-20 { 0.0 } else { clean };
             let gain = if k < BELOW_SPEECH {
-                self.floor
+                floor
             } else {
                 (likely * present.max(TINY).ln() + (1.0 - likely) * log_floor)
                     .exp()
-                    .clamp(self.floor, 1.0)
+                    .clamp(floor, 1.0)
             };
+            #[cfg(test)]
+            {
+                self.gains[k] = gain;
+            }
             *x = x.scale(gain);
         }
     }
+}
+
+/// Each bin's band for the leak of echo: two bins wide at the bottom, then a fifth of where
+/// it starts, about a quarter of an octave; 28 bands in all.
+fn band_of() -> Vec<usize> {
+    let mut of = vec![0; BINS];
+    let (mut start, mut band) = (0, 0);
+    while start < BINS {
+        let end = (start + (start / 5).max(2)).min(BINS);
+        of[start..end].fill(band);
+        (start, band) = (end, band + 1);
+    }
+    of
 }
 
 /// A bin's power smoothed with its neighbors' (MCRA's window b, of 1/4, 1/2 and 1/4).

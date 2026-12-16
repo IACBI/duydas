@@ -759,6 +759,12 @@ fn part_of_a_hop_is_refused_when_captured() {
 }
 
 #[test]
+#[should_panic(expected = "as long as the samples")]
+fn an_estimate_of_another_length_is_refused() {
+    EchoCanceller::new().process_with_estimate(&mut [0.0; HOP], &mut [0.0; 2 * HOP]);
+}
+
+#[test]
 fn a_reset_starts_over() {
     let call = quiet_call(3.0, 0, 9);
     let fresh = call.run(&mut EchoCanceller::new());
@@ -796,3 +802,5 @@ fn cost() {
         times[times.len() * 99 / 100]
     );
 }
+
+mod residual;

@@ -1,6 +1,6 @@
 //! Voice: how audio travels between the people in a call (ADR 0044, step 7 of ADR 0021), and
-//! what is done to it on the way: noise suppression (ADR 0046) and echo cancellation
-//! (ADR 0047).
+//! what is done to it on the way: noise suppression (ADR 0046), echo cancellation (ADR 0047)
+//! and residual echo suppression (ADR 0048).
 //!
 //! The modules are sans-IO: they take bytes, samples and times, and give bytes, samples and
 //! decisions. Sockets, clocks and audio devices are the caller's.
