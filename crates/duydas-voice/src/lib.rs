@@ -1,5 +1,5 @@
 //! Voice: how audio travels between the people in a call (ADR 0044, step 7 of ADR 0021), how
-//! it is protected on the way (SRTP, ADR 0050), the STUN messages that find its way (ADR 0051),
+//! it is protected on the way (SRTP, ADR 0050), the STUN messages ICE uses to find a path for it (ADR 0051),
 //! and what is done to it: noise suppression (ADR 0046), echo cancellation (ADR 0047) and
 //! residual echo suppression (ADR 0048).
 //!

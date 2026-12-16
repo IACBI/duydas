@@ -4,8 +4,9 @@
 //! with DTLS and SRTP (RFC 7983).
 //!
 //! [`Message::parse`] reads a message and checks its structure and fingerprint. The caller then
-//! checks its integrity with [`Message::verify`], under the password its username names.
-//! [`Writer`] builds one. Long-term credentials, which only TURN needs, and
+//! checks it with [`Message::verify`], under the password the username names for a request, or
+//! the one the request went out under for a response; only a [`Verified`] message's attributes
+//! can be read. [`Writer`] builds one. Long-term credentials, which only TURN needs, and
 //! MESSAGE-INTEGRITY-SHA256, which ICE does not use, are not here (ADR 0051).
 
 use std::fmt;
@@ -55,7 +56,26 @@ pub mod attribute {
     pub const ICE_CONTROLLED: u16 = 0x8029;
     pub const ICE_CONTROLLING: u16 = 0x802A;
 
-    /// Those of the types that must be understood which this module understands.
+    /// The types this module knows, which [`super::Writer::attribute`] does not write.
+    pub(super) const KNOWN: [u16; 12] = [
+        MAPPED_ADDRESS,
+        USERNAME,
+        MESSAGE_INTEGRITY,
+        ERROR_CODE,
+        UNKNOWN_ATTRIBUTES,
+        XOR_MAPPED_ADDRESS,
+        PRIORITY,
+        USE_CANDIDATE,
+        SOFTWARE,
+        FINGERPRINT,
+        ICE_CONTROLLED,
+        ICE_CONTROLLING,
+    ];
+
+    /// Those of the types that must be understood which this module understands. It does not
+    /// read MAPPED-ADDRESS, which RFC 8489 §14.1 has servers send only to RFC 3489's clients,
+    /// whose messages have no magic cookie; it is understood so that a response carrying it
+    /// anyway is not dropped.
     pub(super) const UNDERSTOOD: [u16; 8] = [
         MAPPED_ADDRESS,
         USERNAME,
@@ -96,7 +116,7 @@ pub enum Error {
     /// An attribute runs past the message, one this module knows is not in its form, or
     /// FINGERPRINT is not the last.
     Attribute,
-    /// FINGERPRINT does not match the message.
+    /// FINGERPRINT does not match the message, or one being verified has none.
     Fingerprint,
     /// MESSAGE-INTEGRITY is missing, or does not match under the key.
     Integrity,
@@ -146,10 +166,11 @@ pub fn new_transaction() -> Result<[u8; 12], Error> {
     Ok(transaction)
 }
 
-/// A message read from bytes, which it borrows.
+/// A message read from bytes, which it borrows, whose integrity is not yet known.
 ///
-/// Only the attributes before MESSAGE-INTEGRITY count: RFC 8489 §9 has the ones after it
-/// ignored, except FINGERPRINT. Of an attribute that appears twice, the first counts.
+/// Before [`Message::verify`], only what is needed to choose a key and route the message can be
+/// read: the header, the username, and whether the message is fingerprinted and has integrity.
+/// Everything else is on [`Verified`], so that nothing a forger wrote is acted on.
 #[derive(Clone, Copy)]
 pub struct Message<'a> {
     data: &'a [u8],
@@ -172,12 +193,14 @@ fn u32_at(data: &[u8], at: usize) -> u32 {
 
 impl<'a> Message<'a> {
     /// Reads a message, and checks its FINGERPRINT if it has one. The values of the attributes
-    /// this module knows are checked here, so that reading them later cannot fail.
+    /// this module reads are checked here, so that reading them later cannot fail.
     pub fn parse(data: &'a [u8]) -> Result<Self, Error> {
         if data.len() < HEADER || data[0] & 0xC0 != 0 || u32_at(data, 4) != MAGIC_COOKIE {
             return Err(Error::NotStun);
         }
         let length = usize::from(u16_at(data, 2));
+        // The walk below indexes each attribute's 4-byte header unchecked: it relies on the
+        // attributes being whole words, so that one always fits where the last one ended.
         if !length.is_multiple_of(4) || HEADER + length != data.len() {
             return Err(Error::NotStun);
         }
@@ -244,12 +267,7 @@ impl<'a> Message<'a> {
         transaction
     }
 
-    /// The bytes the message was read from.
-    pub fn bytes(&self) -> &'a [u8] {
-        self.data
-    }
-
-    /// Whether the message ends with a FINGERPRINT, which matched. ICE requires one.
+    /// Whether the message ends with a FINGERPRINT, which matched.
     pub fn fingerprinted(&self) -> bool {
         self.fingerprinted
     }
@@ -259,9 +277,19 @@ impl<'a> Message<'a> {
         self.integrity.is_some()
     }
 
-    /// Checks MESSAGE-INTEGRITY under `key`, the HMAC key made from the password (RFC 8489
-    /// §9.1.1), in constant time: [`Error::Integrity`] if it is missing or does not match.
-    pub fn verify(&self, key: &HmacSha1) -> Result<(), Error> {
+    /// USERNAME, unauthenticated: only for choosing the key to verify the message under.
+    pub fn username(&self) -> Option<&'a str> {
+        self.find(attribute::USERNAME).map(text)
+    }
+
+    /// Checks the message as ICE takes it: it must end with FINGERPRINT (RFC 8445 §7.2.4, §7.3),
+    /// or [`Error::Fingerprint`]; and its MESSAGE-INTEGRITY must match under `key`, the HMAC key
+    /// made from the password (RFC 8489 §9.1.1), compared in constant time, or
+    /// [`Error::Integrity`].
+    pub fn verify(&self, key: &HmacSha1) -> Result<Verified<'a>, Error> {
+        if !self.fingerprinted {
+            return Err(Error::Fingerprint);
+        }
         let at = self.integrity.ok_or(Error::Integrity)?;
         // The HMAC is over the message up to MESSAGE-INTEGRITY, with the header's length counting
         // up to MESSAGE-INTEGRITY's end (RFC 8489 §14.5), whatever comes after it.
@@ -272,22 +300,13 @@ impl<'a> Message<'a> {
         header[2..4].copy_from_slice(&length.to_be_bytes());
         let tag = &self.data[at + 4..at + 4 + HmacSha1::TAG];
         key.verify(&[&header, &self.data[HEADER..at]], tag)?;
-        Ok(())
+        Ok(Verified { message: *self })
     }
 
-    /// The attributes that count, as types and values, in order.
-    pub fn attributes(&self) -> Attributes<'a> {
+    fn attributes(&self) -> Attributes<'a> {
         Attributes {
             data: &self.data[HEADER..self.covered],
         }
-    }
-
-    /// The types of the attributes that must be understood and are not (RFC 8489 §6.3): a request
-    /// with any is answered with error 420, and any other message is dropped.
-    pub fn unknown_required(&self) -> impl Iterator<Item = u16> + 'a {
-        self.attributes()
-            .map(|(kind, _)| kind)
-            .filter(|&kind| kind < 0x8000 && !attribute::UNDERSTOOD.contains(&kind))
     }
 
     fn find(&self, kind: u16) -> Option<&'a [u8]> {
@@ -295,25 +314,82 @@ impl<'a> Message<'a> {
             .find(|&(found, _)| found == kind)
             .map(|(_, value)| value)
     }
+}
 
-    pub fn username(&self) -> Option<&'a str> {
-        self.find(attribute::USERNAME).map(text)
+impl fmt::Debug for Message<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Message")
+            .field("class", &self.class)
+            .field("method", &self.method)
+            .field("length", &self.data.len())
+            .field("integrity", &self.integrity.is_some())
+            .field("fingerprinted", &self.fingerprinted)
+            .finish()
+    }
+}
+
+/// A message whose FINGERPRINT and MESSAGE-INTEGRITY matched, from [`Message::verify`].
+///
+/// Only the attributes before MESSAGE-INTEGRITY count: RFC 8489 §9 has the ones after it
+/// ignored, but for MESSAGE-INTEGRITY-SHA256 and FINGERPRINT, and this module does not read
+/// MESSAGE-INTEGRITY-SHA256. Of an attribute that appears twice, the first counts (RFC 8489
+/// §14).
+#[derive(Debug, Clone, Copy)]
+pub struct Verified<'a> {
+    message: Message<'a>,
+}
+
+impl<'a> Verified<'a> {
+    pub fn class(&self) -> Class {
+        self.message.class
     }
 
+    /// The method, 12 bits: [`BINDING`] for ICE.
+    pub fn method(&self) -> u16 {
+        self.message.method
+    }
+
+    pub fn transaction(&self) -> [u8; 12] {
+        self.message.transaction()
+    }
+
+    /// The attributes that count, as types and values, in order.
+    pub fn attributes(&self) -> Attributes<'a> {
+        self.message.attributes()
+    }
+
+    /// The types of the attributes that must be understood and are not (RFC 8489 §6.3), each
+    /// once, in order: a request with any is answered with error 420, listing them, and any
+    /// other message is dropped.
+    pub fn unknown_required(&self) -> Vec<u16> {
+        let mut unknown = Vec::new();
+        for (kind, _) in self.attributes() {
+            if kind < 0x8000 && !attribute::UNDERSTOOD.contains(&kind) && !unknown.contains(&kind) {
+                unknown.push(kind);
+            }
+        }
+        unknown
+    }
+
+    fn find(&self, kind: u16) -> Option<&'a [u8]> {
+        self.message.find(kind)
+    }
+
+    pub fn username(&self) -> Option<&'a str> {
+        self.message.username()
+    }
+
+    /// SOFTWARE, if it is UTF-8: it is for diagnostics only, so a malformed one does not cost
+    /// the message.
     pub fn software(&self) -> Option<&'a str> {
-        self.find(attribute::SOFTWARE).map(text)
+        std::str::from_utf8(self.find(attribute::SOFTWARE)?).ok()
     }
 
     /// XOR-MAPPED-ADDRESS: where the request that this responds to came from. None for a family
     /// other than IPv4 and IPv6, which RFC 8489 §6.3.3 has ignored.
     pub fn xor_mapped_address(&self) -> Option<SocketAddr> {
         let value = self.find(attribute::XOR_MAPPED_ADDRESS)?;
-        address(value, &self.data[4..HEADER])
-    }
-
-    /// MAPPED-ADDRESS, which only servers older than RFC 5389 send instead.
-    pub fn mapped_address(&self) -> Option<SocketAddr> {
-        address(self.find(attribute::MAPPED_ADDRESS)?, &[0; 16])
+        address(value, &self.message.data[4..HEADER])
     }
 
     /// PRIORITY: the priority of the peer-reflexive candidate a check may discover.
@@ -336,11 +412,15 @@ impl<'a> Message<'a> {
         self.find(attribute::ICE_CONTROLLED).map(u64_of)
     }
 
-    /// ERROR-CODE: the code, 300 to 699, and its reason.
-    pub fn error_code(&self) -> Option<(u16, &'a str)> {
+    /// ERROR-CODE's code, 300 to 699. Its reserved bits are ignored, as RFC 8489 §14.8 says.
+    pub fn error_code(&self) -> Option<u16> {
         let value = self.find(attribute::ERROR_CODE)?;
-        let code = u16::from(value[2] & 0x07) * 100 + u16::from(value[3]);
-        Some((code, text(&value[4..])))
+        Some(u16::from(value[2] & 0x07) * 100 + u16::from(value[3]))
+    }
+
+    /// ERROR-CODE's reason, if it is UTF-8: like SOFTWARE, it is for diagnostics only.
+    pub fn error_reason(&self) -> Option<&'a str> {
+        std::str::from_utf8(&self.find(attribute::ERROR_CODE)?[4..]).ok()
     }
 
     /// UNKNOWN-ATTRIBUTES: the types an error 420 says were not understood.
@@ -354,18 +434,6 @@ impl<'a> Message<'a> {
     }
 }
 
-impl fmt::Debug for Message<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Message")
-            .field("class", &self.class)
-            .field("method", &self.method)
-            .field("length", &self.data.len())
-            .field("integrity", &self.integrity.is_some())
-            .field("fingerprinted", &self.fingerprinted)
-            .finish()
-    }
-}
-
 /// Text that [`check`] found to be UTF-8.
 fn text(value: &[u8]) -> &str {
     std::str::from_utf8(value).unwrap_or_default()
@@ -375,7 +443,7 @@ fn u64_of(value: &[u8]) -> u64 {
     u64::from_be_bytes(value.try_into().unwrap_or_default())
 }
 
-/// Whether a value is in the form its type takes, for the types this module knows.
+/// Whether a value is in the form its type takes, for the types this module reads.
 fn check(kind: u16, value: &[u8]) -> Result<(), Error> {
     let fits = match kind {
         attribute::MAPPED_ADDRESS | attribute::XOR_MAPPED_ADDRESS => match value {
@@ -384,12 +452,9 @@ fn check(kind: u16, value: &[u8]) -> Result<(), Error> {
             // Another family: ignored when read (RFC 8489 §6.3.3).
             _ => value.len() >= 4,
         },
-        attribute::USERNAME | attribute::SOFTWARE => std::str::from_utf8(value).is_ok(),
+        attribute::USERNAME => std::str::from_utf8(value).is_ok(),
         attribute::ERROR_CODE => {
-            value.len() >= 4
-                && (3..=6).contains(&(value[2] & 0x07))
-                && value[3] < 100
-                && std::str::from_utf8(&value[4..]).is_ok()
+            value.len() >= 4 && (3..=6).contains(&(value[2] & 0x07)) && value[3] < 100
         }
         attribute::UNKNOWN_ATTRIBUTES => value.len().is_multiple_of(2),
         attribute::PRIORITY => value.len() == 4,
@@ -400,8 +465,8 @@ fn check(kind: u16, value: &[u8]) -> Result<(), Error> {
     if fits { Ok(()) } else { Err(Error::Attribute) }
 }
 
-/// A transport address from MAPPED-ADDRESS's form, XORed with `mask`: the magic cookie and
-/// transaction id for XOR-MAPPED-ADDRESS, zeros for MAPPED-ADDRESS.
+/// A transport address from XOR-MAPPED-ADDRESS, XORed with `mask`: the magic cookie and the
+/// transaction id.
 fn address(value: &[u8], mask: &[u8]) -> Option<SocketAddr> {
     let port = u16_at(value, 2) ^ u16_at(mask, 0);
     let ip = match value[1] {
@@ -424,7 +489,7 @@ fn address(value: &[u8], mask: &[u8]) -> Option<SocketAddr> {
     Some(SocketAddr::new(ip, port))
 }
 
-/// The attributes of a [`Message`], as types and values without padding.
+/// The attributes of a [`Verified`] message, as types and values without padding.
 #[derive(Debug, Clone)]
 pub struct Attributes<'a> {
     data: &'a [u8],
@@ -471,10 +536,11 @@ impl Writer {
         Ok(Self { data })
     }
 
-    /// Adds an attribute of any type but MESSAGE-INTEGRITY and FINGERPRINT, which
-    /// [`Writer::finish`] adds.
+    /// Adds an attribute of a type this module does not know. Those it knows have their own
+    /// methods, which keep their values in form, and [`Writer::finish`] adds MESSAGE-INTEGRITY
+    /// and FINGERPRINT.
     pub fn attribute(&mut self, kind: u16, value: &[u8]) -> Result<(), Error> {
-        if matches!(kind, attribute::MESSAGE_INTEGRITY | attribute::FINGERPRINT) {
+        if attribute::KNOWN.contains(&kind) {
             return Err(Error::Invalid);
         }
         self.push(kind, value)
@@ -509,8 +575,10 @@ impl Writer {
         self.push(attribute::SOFTWARE, software.as_bytes())
     }
 
-    /// XOR-MAPPED-ADDRESS: where the request came from.
+    /// XOR-MAPPED-ADDRESS: where the request came from. An IPv4 address that a dual-stack
+    /// socket reports as IPv4-mapped IPv6 goes out as IPv4, as it came.
     pub fn xor_mapped_address(&mut self, address: SocketAddr) -> Result<(), Error> {
+        let address = SocketAddr::new(address.ip().to_canonical(), address.port());
         let mut value = Vec::with_capacity(20);
         let mask = &self.data[4..HEADER];
         value.push(0);
@@ -557,7 +625,8 @@ impl Writer {
     }
 
     fn set_length(&mut self, end: usize) {
-        // push keeps every message within MAX_BODY.
+        // push keeps room for what finish adds, so every message stays within MAX_BODY.
+        debug_assert!(end - HEADER <= MAX_BODY);
         let length = (end - HEADER) as u16;
         self.data[2..4].copy_from_slice(&length.to_be_bytes());
     }

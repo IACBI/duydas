@@ -22,6 +22,14 @@ fn transaction() -> [u8; 12] {
     hex(TRANSACTION).try_into().expect("12 bytes")
 }
 
+/// Reads and verifies a message under [`PASSWORD`].
+fn read(data: &[u8]) -> Verified<'_> {
+    Message::parse(data)
+        .expect("a message")
+        .verify(&key(PASSWORD))
+        .expect("verified")
+}
+
 /// RFC 5769 §2.1: a Binding request with ICE's attributes. Its padding is spaces.
 fn sample_request() -> Vec<u8> {
     hex("00010058 2112a442 b7e7a701 bc34d686 fa87dfae
@@ -74,20 +82,24 @@ fn rfc_5769s_request_is_read_and_verified() {
     assert_eq!(message.class(), Class::Request);
     assert_eq!(message.method(), BINDING);
     assert_eq!(message.transaction(), transaction());
-    assert_eq!(message.software(), Some("STUN test client"));
-    assert_eq!(message.priority(), Some(0x6e00_01ff));
-    assert_eq!(message.ice_controlled(), Some(0x932f_f9b1_5126_3b36));
-    assert_eq!(message.ice_controlling(), None);
-    assert!(!message.use_candidate());
     assert_eq!(message.username(), Some("evtj:h6vY"));
     assert!(message.fingerprinted());
     assert!(message.has_integrity());
-    assert_eq!(message.verify(&key(PASSWORD)), Ok(()));
+    let verified = message.verify(&key(PASSWORD)).expect("verified");
+    assert_eq!(verified.class(), Class::Request);
+    assert_eq!(verified.method(), BINDING);
+    assert_eq!(verified.transaction(), transaction());
+    assert_eq!(verified.software(), Some("STUN test client"));
+    assert_eq!(verified.priority(), Some(0x6e00_01ff));
+    assert_eq!(verified.ice_controlled(), Some(0x932f_f9b1_5126_3b36));
+    assert_eq!(verified.ice_controlling(), None);
+    assert!(!verified.use_candidate());
+    assert_eq!(verified.username(), Some("evtj:h6vY"));
+    assert!(verified.unknown_required().is_empty());
     assert_eq!(
-        message.verify(&key("VOkJxbRl1RmTxUk/WvJxBu")),
-        Err(Error::Integrity)
+        message.verify(&key("VOkJxbRl1RmTxUk/WvJxBu")).err(),
+        Some(Error::Integrity)
     );
-    assert_eq!(message.unknown_required().count(), 0);
 }
 
 #[test]
@@ -99,28 +111,32 @@ fn rfc_5769s_responses_are_read_and_verified() {
     for (data, address) in [(sample_ipv4_response(), v4), (sample_ipv6_response(), v6)] {
         let message = Message::parse(&data).expect("a message");
         assert_eq!(message.class(), Class::Success);
-        assert_eq!(message.method(), BINDING);
-        assert_eq!(message.transaction(), transaction());
-        assert_eq!(message.software(), Some("test vector"));
-        assert_eq!(message.xor_mapped_address(), Some(address));
-        assert_eq!(message.mapped_address(), None);
         assert_eq!(message.username(), None);
-        assert!(message.fingerprinted());
-        assert_eq!(message.verify(&key(PASSWORD)), Ok(()));
-        assert_eq!(message.verify(&key("password")), Err(Error::Integrity));
+        let verified = message.verify(&key(PASSWORD)).expect("verified");
+        assert_eq!(verified.class(), Class::Success);
+        assert_eq!(verified.method(), BINDING);
+        assert_eq!(verified.transaction(), transaction());
+        assert_eq!(verified.software(), Some("test vector"));
+        assert_eq!(verified.xor_mapped_address(), Some(address));
+        assert_eq!(
+            message.verify(&key("password")).err(),
+            Some(Error::Integrity)
+        );
     }
 }
 
 #[test]
-fn rfc_5769s_long_term_request_is_read_but_not_understood() {
+fn rfc_5769s_long_term_request_is_read_but_not_verified() {
     let data = sample_long_term_request();
     let message = Message::parse(&data).expect("a message");
     assert_eq!(message.username(), Some("マトリックス"));
     assert!(!message.fingerprinted());
     assert!(message.has_integrity());
-    // NONCE and REALM must be understood, and are not: such a request is answered with 420.
-    let unknown: Vec<u16> = message.unknown_required().collect();
-    assert_eq!(unknown, [0x0015, 0x0014]);
+    // Without FINGERPRINT, ICE takes nothing, whatever the key.
+    assert_eq!(
+        message.verify(&key(PASSWORD)).err(),
+        Some(Error::Fingerprint)
+    );
 }
 
 /// Replaces the padding of `data`'s attributes with zeros, as a writer must send it.
@@ -134,12 +150,11 @@ fn zero_padding(data: &mut [u8]) {
     }
 }
 
-/// Where MESSAGE-INTEGRITY starts in `data`.
-fn integrity_at(data: &[u8]) -> usize {
+/// Where the first attribute of `kind` starts in `data`.
+fn attribute_at(data: &[u8], kind: u16) -> usize {
     let mut at = HEADER;
     loop {
-        let kind = u16::from_be_bytes([data[at], data[at + 1]]);
-        if kind == attribute::MESSAGE_INTEGRITY {
+        if u16::from_be_bytes([data[at], data[at + 1]]) == kind {
             return at;
         }
         let length = usize::from(u16::from_be_bytes([data[at + 2], data[at + 3]]));
@@ -181,11 +196,9 @@ fn the_writer_gives_rfc_5769s_messages_with_zeros_for_padding() {
     ] {
         zero_padding(&mut sample);
         assert_eq!(written.len(), sample.len());
-        let at = integrity_at(&sample);
+        let at = attribute_at(&sample, attribute::MESSAGE_INTEGRITY);
         assert_eq!(written[..at], sample[..at]);
-        let message = Message::parse(&written).expect("a message");
-        assert!(message.fingerprinted());
-        assert_eq!(message.verify(&key(PASSWORD)), Ok(()));
+        read(&written);
     }
 }
 
@@ -197,7 +210,7 @@ fn the_writer_tags_as_rfc_8489_says() {
     writer.username("abc:def").expect("fits");
     writer.use_candidate().expect("fits");
     let written = writer.finish(Some(&key(PASSWORD))).expect("a message");
-    let at = integrity_at(&written);
+    let at = attribute_at(&written, attribute::MESSAGE_INTEGRITY);
     let mut header = written[..HEADER].to_vec();
     header[2..4].copy_from_slice(&((at + 24 - HEADER) as u16).to_be_bytes());
     let tag = key(PASSWORD)
@@ -215,16 +228,6 @@ fn the_writer_tags_as_rfc_8489_says() {
     );
 }
 
-/// Reads a message as ICE does: it must carry FINGERPRINT (RFC 8445 §7.3) and verify.
-fn read_as_ice<'a>(data: &'a [u8], key: &HmacSha1) -> Result<Message<'a>, Error> {
-    let message = Message::parse(data)?;
-    if !message.fingerprinted() {
-        return Err(Error::Fingerprint);
-    }
-    message.verify(key)?;
-    Ok(message)
-}
-
 #[test]
 fn no_changed_bit_gets_through() {
     let key = key(PASSWORD);
@@ -236,20 +239,59 @@ fn no_changed_bit_gets_through() {
         for bit in 0..data.len() * 8 {
             let mut changed = data.clone();
             changed[bit / 8] ^= 1 << (bit % 8);
-            assert!(
-                read_as_ice(&changed, &key).is_err(),
-                "bit {bit} got through"
-            );
+            let read = Message::parse(&changed).and_then(|message| message.verify(&key));
+            assert!(read.is_err(), "bit {bit} got through");
         }
     }
     // A bit flipped in FINGERPRINT's type leaves an attribute after MESSAGE-INTEGRITY, which RFC
-    // 8489 has ignored: the message reads, without a fingerprint, which ICE refuses.
+    // 8489 has ignored: the message reads, without a fingerprint, and is not verified.
     let mut data = sample_request();
     let end = data.len();
     data[end - 7] ^= 0x01;
     let message = Message::parse(&data).expect("a message");
     assert!(!message.fingerprinted());
-    assert_eq!(message.verify(&key), Ok(()));
+    assert_eq!(message.verify(&key).err(), Some(Error::Fingerprint));
+}
+
+/// Sets FINGERPRINT, the last attribute of `data`, to match the rest, as anyone can.
+fn refingerprint(data: &mut [u8]) {
+    let end = data.len();
+    let crc = crc32(&data[..end - 8]) ^ 0x5354_554E;
+    data[end - 4..].copy_from_slice(&crc.to_be_bytes());
+}
+
+#[test]
+fn integrity_is_checked_on_its_own() {
+    // FINGERPRINT is no defence: anyone can recompute it. Every bit flipped before it, the tag's
+    // own included, with the fingerprint made to match again, must fail MESSAGE-INTEGRITY.
+    let key = key(PASSWORD);
+    for data in [
+        sample_request(),
+        sample_ipv4_response(),
+        sample_ipv6_response(),
+    ] {
+        let tag = attribute_at(&data, attribute::MESSAGE_INTEGRITY) + 4;
+        let mut fingerprinted = 0;
+        for bit in 0..(data.len() - 8) * 8 {
+            let mut changed = data.clone();
+            changed[bit / 8] ^= 1 << (bit % 8);
+            refingerprint(&mut changed);
+            let Ok(message) = Message::parse(&changed) else {
+                continue;
+            };
+            if !message.fingerprinted() {
+                continue;
+            }
+            fingerprinted += 1;
+            assert_eq!(
+                message.verify(&key).err(),
+                Some(Error::Integrity),
+                "bit {bit}"
+            );
+        }
+        // Every bit of the tag, and many before it, made it through to MESSAGE-INTEGRITY.
+        assert!(fingerprinted > (tag + 20 - HEADER) * 4, "{fingerprinted}");
+    }
 }
 
 #[test]
@@ -260,7 +302,7 @@ fn a_changed_fingerprint_is_refused_before_anything_else() {
     assert_eq!(Message::parse(&data).err(), Some(Error::Fingerprint));
     // A changed tag is caught by the fingerprint first, as it covers the tag.
     let mut data = sample_request();
-    let at = integrity_at(&data);
+    let at = attribute_at(&data, attribute::MESSAGE_INTEGRITY);
     data[at + 10] ^= 1;
     assert_eq!(Message::parse(&data).err(), Some(Error::Fingerprint));
 }
@@ -299,6 +341,13 @@ fn by_hand(attributes: &[(u16, &[u8])], fingerprint: bool) -> Vec<u8> {
     data
 }
 
+/// A request built by hand with `attributes`, then MESSAGE-INTEGRITY and FINGERPRINT.
+fn sealed(attributes: &[(u16, &[u8])]) -> Vec<u8> {
+    let mut all = attributes.to_vec();
+    all.push((attribute::MESSAGE_INTEGRITY, &[0; 20]));
+    by_hand(&all, true)
+}
+
 #[test]
 fn attributes_after_message_integrity_do_not_count() {
     let data = by_hand(
@@ -314,55 +363,77 @@ fn attributes_after_message_integrity_do_not_count() {
         ],
         true,
     );
-    let message = Message::parse(&data).expect("a message");
-    assert_eq!(message.verify(&key(PASSWORD)), Ok(()));
-    assert_eq!(message.username(), Some("a:b"));
-    assert_eq!(message.software(), None);
-    assert!(!message.use_candidate());
-    assert_eq!(message.unknown_required().count(), 0);
-    assert_eq!(message.attributes().count(), 1);
+    let verified = read(&data);
+    assert_eq!(verified.username(), Some("a:b"));
+    assert_eq!(verified.software(), None);
+    assert!(!verified.use_candidate());
+    assert!(verified.unknown_required().is_empty());
+    assert_eq!(verified.attributes().count(), 1);
 }
 
 #[test]
 fn the_first_of_an_attribute_counts() {
-    let data = by_hand(
-        &[
-            (attribute::PRIORITY, &[0, 0, 0, 1]),
-            (attribute::PRIORITY, &[0, 0, 0, 2]),
-            (attribute::USERNAME, b"first"),
-            (attribute::USERNAME, b"second"),
-        ],
-        true,
-    );
+    let attributes: [(u16, &[u8]); 4] = [
+        (attribute::PRIORITY, &[0, 0, 0, 1]),
+        (attribute::PRIORITY, &[0, 0, 0, 2]),
+        (attribute::USERNAME, b"first"),
+        (attribute::USERNAME, b"second"),
+    ];
+    let data = sealed(&attributes);
+    let verified = read(&data);
+    assert_eq!(verified.priority(), Some(1));
+    assert_eq!(verified.username(), Some("first"));
+    assert_eq!(verified.attributes().count(), 4);
+    // Without MESSAGE-INTEGRITY, nothing is verified.
+    let data = by_hand(&attributes, true);
     let message = Message::parse(&data).expect("a message");
-    assert_eq!(message.priority(), Some(1));
-    assert_eq!(message.username(), Some("first"));
-    assert_eq!(message.attributes().count(), 4);
     assert!(!message.has_integrity());
-    assert_eq!(message.verify(&key(PASSWORD)), Err(Error::Integrity));
+    assert_eq!(message.verify(&key(PASSWORD)).err(), Some(Error::Integrity));
 }
 
 #[test]
 fn attributes_not_understood_are_told_apart() {
-    let data = by_hand(
-        &[
-            (0x8123, b"optional"),
-            (0x0123, b"required"),
-            (attribute::USERNAME, b"a:b"),
-            (0x7FFF, b""),
-            (0xFFFF, b""),
-        ],
-        false,
+    let data = sealed(&[
+        (0x8123, b"optional"),
+        (0x0123, b"required"),
+        (attribute::USERNAME, b"a:b"),
+        (0x7FFF, b""),
+        (0x0123, b"again"),
+        (0x8000, b""),
+        (0xFFFF, b""),
+        // RFC 5769's long-term request carries these two, which TURN would need.
+        (0x0015, b"nonce"),
+        (0x0014, b"realm"),
+    ]);
+    let verified = read(&data);
+    // Each once, in order; those from 0x8000 up may be ignored.
+    assert_eq!(
+        verified.unknown_required(),
+        [0x0123, 0x7FFF, 0x0015, 0x0014]
     );
-    let message = Message::parse(&data).expect("a message");
-    assert!(!message.fingerprinted());
-    let unknown: Vec<u16> = message.unknown_required().collect();
-    assert_eq!(unknown, [0x0123, 0x7FFF]);
-    let kinds: Vec<u16> = message.attributes().map(|(kind, _)| kind).collect();
-    assert_eq!(kinds, [0x8123, 0x0123, attribute::USERNAME, 0x7FFF, 0xFFFF]);
-    let values: Vec<&[u8]> = message.attributes().map(|(_, value)| value).collect();
+    let kinds: Vec<u16> = verified.attributes().map(|(kind, _)| kind).collect();
+    assert_eq!(
+        kinds,
+        [
+            0x8123,
+            0x0123,
+            attribute::USERNAME,
+            0x7FFF,
+            0x0123,
+            0x8000,
+            0xFFFF,
+            0x0015,
+            0x0014
+        ]
+    );
+    let values: Vec<&[u8]> = verified.attributes().map(|(_, value)| value).collect();
     assert_eq!(values[0], b"optional");
     assert_eq!(values[2], b"a:b");
+    // MAPPED-ADDRESS is understood, though not read.
+    let data = sealed(&[(attribute::MAPPED_ADDRESS, &hex("0001 1234 c0000201"))]);
+    let verified = read(&data);
+    assert!(verified.unknown_required().is_empty());
+    assert_eq!(verified.xor_mapped_address(), None);
 }
 
 #[test]
@@ -383,12 +454,13 @@ fn every_class_and_method_goes_both_ways() {
         ] {
             let data = Writer::new(class, method, transaction())
                 .expect("a writer")
-                .finish(None)
+                .finish(Some(&key(PASSWORD)))
                 .expect("a message");
             assert_eq!(data[0] & 0xC0, 0);
             let message = Message::parse(&data).expect("a message");
             assert_eq!((message.class(), message.method()), (class, method));
-            assert!(message.fingerprinted());
+            let verified = read(&data);
+            assert_eq!((verified.class(), verified.method()), (class, method));
         }
     }
     assert!(Writer::new(Class::Request, 0x1000, transaction()).is_err());
@@ -404,34 +476,32 @@ fn addresses_go_both_ways() {
         let address = if round % 2 == 0 {
             SocketAddr::new(IpAddr::V4(Ipv4Addr::from(rng.next() as u32)), port)
         } else {
-            let ip = u128::from(rng.next()) << 64 | u128::from(rng.next());
+            // Not IPv4-mapped, which goes out as IPv4 (below).
+            let ip = u128::from(rng.next() | 1 << 63) << 64 | u128::from(rng.next());
             SocketAddr::new(IpAddr::V6(Ipv6Addr::from(ip)), port)
         };
         let mut writer = Writer::new(Class::Success, BINDING, id).expect("a writer");
         writer.xor_mapped_address(address).expect("fits");
-        let data = writer.finish(None).expect("a message");
-        let message = Message::parse(&data).expect("a message");
-        assert_eq!(message.xor_mapped_address(), Some(address));
-        assert_eq!(message.transaction(), id);
+        let data = writer.finish(Some(&key(PASSWORD))).expect("a message");
+        let verified = read(&data);
+        assert_eq!(verified.xor_mapped_address(), Some(address));
+        assert_eq!(verified.transaction(), id);
     }
-    // MAPPED-ADDRESS, as servers before RFC 5389 send it: not XORed.
-    let data = by_hand(
-        &[(attribute::MAPPED_ADDRESS, &hex("0001 1234 c0000201"))],
-        true,
-    );
-    let message = Message::parse(&data).expect("a message");
+    // An IPv4 peer as a dual-stack socket reports it goes out as IPv4.
+    let mut writer = Writer::new(Class::Success, BINDING, transaction()).expect("a writer");
+    writer
+        .xor_mapped_address("[::ffff:192.0.2.1]:32853".parse().expect("an address"))
+        .expect("fits");
+    let data = writer.finish(Some(&key(PASSWORD))).expect("a message");
+    let at = attribute_at(&data, attribute::XOR_MAPPED_ADDRESS);
+    assert_eq!(data[at + 2..at + 6], [0x00, 0x08, 0x00, 0x01]);
     assert_eq!(
-        message.mapped_address(),
-        Some("192.0.2.1:4660".parse().expect("an address"))
+        read(&data).xor_mapped_address(),
+        Some("192.0.2.1:32853".parse().expect("an address"))
     );
-    assert_eq!(message.xor_mapped_address(), None);
     // A family other than IPv4 and IPv6 is ignored.
-    let data = by_hand(
-        &[(attribute::XOR_MAPPED_ADDRESS, &hex("0003 1234 c0000201"))],
-        true,
-    );
-    let message = Message::parse(&data).expect("a message");
-    assert_eq!(message.xor_mapped_address(), None);
+    let data = sealed(&[(attribute::XOR_MAPPED_ADDRESS, &hex("0003 1234 c0000201"))]);
+    assert_eq!(read(&data).xor_mapped_address(), None);
 }
 
 #[test]
@@ -444,21 +514,24 @@ fn errors_go_both_ways() {
         .unknown_attributes(&[0x0015, 0x0014, 0x7001])
         .expect("fits");
     let data = writer.finish(Some(&key(PASSWORD))).expect("a message");
-    let message = Message::parse(&data).expect("a message");
-    assert_eq!(message.class(), Class::Error);
-    assert_eq!(message.error_code(), Some((420, "Unknown Attribute")));
-    let unknown: Vec<u16> = message.unknown_attributes().collect();
+    let verified = read(&data);
+    assert_eq!(verified.class(), Class::Error);
+    assert_eq!(verified.error_code(), Some(420));
+    assert_eq!(verified.error_reason(), Some("Unknown Attribute"));
+    let unknown: Vec<u16> = verified.unknown_attributes().collect();
     assert_eq!(unknown, [0x0015, 0x0014, 0x7001]);
-    assert_eq!(message.verify(&key(PASSWORD)), Ok(()));
     for code in [300, 399, 400, 487, 500, 699] {
         let mut writer = Writer::new(Class::Error, BINDING, transaction()).expect("a writer");
         writer.error_code(code, "").expect("fits");
-        let data = writer.finish(None).expect("a message");
-        assert_eq!(
-            Message::parse(&data).expect("a message").error_code(),
-            Some((code, ""))
-        );
+        let data = writer.finish(Some(&key(PASSWORD))).expect("a message");
+        assert_eq!(read(&data).error_code(), Some(code));
     }
+    // The reserved bits are ignored, and a reason that is not UTF-8 costs only the reason.
+    let data = sealed(&[(attribute::ERROR_CODE, &[0xFF, 0xFF, 0xFC, 20, 0xC3, 0x28])]);
+    let verified = read(&data);
+    assert_eq!(verified.error_code(), Some(420));
+    assert_eq!(verified.error_reason(), None);
+
     let mut writer = Writer::new(Class::Error, BINDING, transaction()).expect("a writer");
     assert_eq!(writer.error_code(299, ""), Err(Error::Invalid));
     assert_eq!(writer.error_code(700, ""), Err(Error::Invalid));
@@ -477,14 +550,23 @@ fn ice_attributes_go_both_ways() {
     writer.ice_controlling(u64::MAX - 1).expect("fits");
     writer.use_candidate().expect("fits");
     let data = writer.finish(Some(&key(PASSWORD))).expect("a message");
-    let message = Message::parse(&data).expect("a message");
-    assert_eq!(message.username(), Some("RFRAG:LFRAG"));
-    assert_eq!(message.priority(), Some(0x7E7F_00FF));
-    assert_eq!(message.ice_controlling(), Some(u64::MAX - 1));
-    assert_eq!(message.ice_controlled(), None);
-    assert!(message.use_candidate());
-    assert_eq!(message.verify(&key(PASSWORD)), Ok(()));
-    assert_eq!(message.bytes(), &data[..]);
+    let verified = read(&data);
+    assert_eq!(verified.username(), Some("RFRAG:LFRAG"));
+    assert_eq!(verified.priority(), Some(0x7E7F_00FF));
+    assert_eq!(verified.ice_controlling(), Some(u64::MAX - 1));
+    assert_eq!(verified.ice_controlled(), None);
+    assert!(verified.use_candidate());
+}
+
+#[test]
+fn software_not_utf8_costs_only_itself() {
+    let data = sealed(&[
+        (attribute::SOFTWARE, &[0xC3, 0x28]),
+        (attribute::PRIORITY, &[0, 0, 0, 7]),
+    ]);
+    let verified = read(&data);
+    assert_eq!(verified.software(), None);
+    assert_eq!(verified.priority(), Some(7));
 }
 
 #[test]
@@ -508,16 +590,19 @@ fn the_writer_refuses_what_a_message_cannot_hold() {
     let mut writer = Writer::new(Class::Request, BINDING, transaction()).expect("a writer");
     assert_eq!(writer.username(&"a".repeat(509)), Err(Error::Invalid));
     assert_eq!(writer.username(&"a".repeat(508)), Ok(()));
+    // Bytes, not characters: 254 of "ş" are 508 bytes, and 255 are too many.
+    assert_eq!(writer.username(&"ş".repeat(255)), Err(Error::Invalid));
+    assert_eq!(writer.username(&"ş".repeat(254)), Ok(()));
     assert_eq!(writer.software(&"ş".repeat(128)), Err(Error::Invalid));
     assert_eq!(writer.software(&"ş".repeat(127)), Ok(()));
-    assert_eq!(
-        writer.attribute(attribute::MESSAGE_INTEGRITY, &[0; 20]),
-        Err(Error::Invalid)
-    );
-    assert_eq!(
-        writer.attribute(attribute::FINGERPRINT, &[0; 4]),
-        Err(Error::Invalid)
-    );
+    // The types this module knows go through their own methods, which keep them in form.
+    for kind in attribute::KNOWN {
+        assert_eq!(
+            writer.attribute(kind, &[0; 3]),
+            Err(Error::Invalid),
+            "{kind:#06x}"
+        );
+    }
     assert_eq!(
         writer.attribute(0x8100, &vec![0; 65_536]),
         Err(Error::Invalid)
@@ -534,56 +619,46 @@ fn the_writer_refuses_what_a_message_cannot_hold() {
     assert_eq!(writer.priority(1), Err(Error::Invalid));
     let data = writer.finish(Some(&key(PASSWORD))).expect("a message");
     assert_eq!(data.len(), HEADER + MAX_BODY);
-    let message = Message::parse(&data).expect("a message");
-    assert_eq!(message.verify(&key(PASSWORD)), Ok(()));
+    read(&data);
 }
 
 #[test]
 fn malformed_messages_are_refused() {
     let good = sample_request();
     assert!(Message::parse(&good).is_ok());
-    let cases: [(&str, Vec<u8>, Error); 6] = [
-        ("empty", Vec::new(), Error::NotStun),
-        (
-            "shorter than the header",
-            good[..19].to_vec(),
-            Error::NotStun,
-        ),
-        (
-            "the first bit set",
-            {
-                let mut data = good.clone();
-                data[0] |= 0x80;
-                data
-            },
-            Error::NotStun,
-        ),
-        (
-            "another cookie",
-            {
-                let mut data = good.clone();
-                data[7] ^= 1;
-                data
-            },
-            Error::NotStun,
-        ),
-        (
-            "a length not in words",
-            {
-                let mut data = good.clone();
-                data[3] += 1;
-                data
-            },
-            Error::NotStun,
-        ),
-        (
-            "a length not the rest",
-            good[..good.len() - 4].to_vec(),
-            Error::NotStun,
-        ),
+    // A length that is not whole words, with the bytes to match it: the walk over attributes
+    // relies on its refusal, or it would index past the end.
+    let mut ragged = hex("0001 0002 2112a442");
+    ragged.extend_from_slice(&transaction());
+    ragged.extend_from_slice(&[0x80, 0x22]);
+    let cases: [(&str, Vec<u8>); 8] = [
+        ("empty", Vec::new()),
+        ("shorter than the header", good[..19].to_vec()),
+        ("the first bit set", {
+            let mut data = good.clone();
+            data[0] |= 0x80;
+            data
+        }),
+        ("the second bit set", {
+            let mut data = good.clone();
+            data[0] |= 0x40;
+            data
+        }),
+        ("another cookie", {
+            let mut data = good.clone();
+            data[7] ^= 1;
+            data
+        }),
+        ("a length not in words", {
+            let mut data = good.clone();
+            data[3] += 1;
+            data
+        }),
+        ("a length not in words, matching the bytes", ragged),
+        ("a length not the rest", good[..good.len() - 4].to_vec()),
     ];
-    for (name, data, error) in cases {
-        assert_eq!(Message::parse(&data).err(), Some(error), "{name}");
+    for (name, data) in cases {
+        assert_eq!(Message::parse(&data).err(), Some(Error::NotStun), "{name}");
     }
 
     let attribute_cases: [(&str, Vec<u8>); 15] = [
@@ -703,25 +778,30 @@ fn bytes_changed_at_random_never_panic() {
     ];
     for round in 0..20_000 {
         let data = rng.mutate(&samples[round % samples.len()]);
-        if let Ok(message) = Message::parse(&data) {
-            // Whatever was read, reading it again cannot fail or panic.
+        let Ok(message) = Message::parse(&data) else {
+            continue;
+        };
+        let _ = (
+            message.username(),
+            message.transaction(),
+            format!("{message:?}"),
+        );
+        if let Ok(verified) = message.verify(&key) {
+            // Only the samples themselves get through: a change is always caught.
+            assert!(samples.contains(&data), "round {round}");
             let _ = (
-                message.username(),
-                message.software(),
-                message.xor_mapped_address(),
-                message.mapped_address(),
-                message.priority(),
-                message.ice_controlling(),
-                message.ice_controlled(),
-                message.error_code(),
-                message.unknown_attributes().count(),
-                message.unknown_required().count(),
-                message.attributes().count(),
+                verified.username(),
+                verified.software(),
+                verified.xor_mapped_address(),
+                verified.priority(),
+                verified.ice_controlling(),
+                verified.ice_controlled(),
+                verified.error_code(),
+                verified.error_reason(),
+                verified.unknown_attributes().count(),
+                verified.unknown_required(),
+                verified.attributes().count(),
             );
-            if message.fingerprinted() && message.verify(&key).is_ok() {
-                // Only the samples themselves get through: a change is always caught.
-                assert!(samples.contains(&data), "round {round}");
-            }
         }
     }
 }
@@ -765,15 +845,19 @@ fn cost() {
         writer.use_candidate().expect("fits");
         let request = writer.finish(Some(&key)).expect("a message");
         let written = start.elapsed();
-        let message = read_as_ice(&request, &key).expect("a check");
+        let check = Message::parse(&request)
+            .and_then(|message| message.verify(&key))
+            .expect("a check");
         let mut writer =
-            Writer::new(Class::Success, BINDING, message.transaction()).expect("a writer");
+            Writer::new(Class::Success, BINDING, check.transaction()).expect("a writer");
         writer
             .xor_mapped_address("192.0.2.1:32853".parse().expect("an address"))
             .expect("fits");
         let response = writer.finish(Some(&key)).expect("a message");
         let answered = start.elapsed();
-        read_as_ice(&response, &key).expect("an answer");
+        Message::parse(&response)
+            .and_then(|message| message.verify(&key))
+            .expect("an answer");
         times.push((written, answered - written, start.elapsed() - answered));
     }
     let median = |mut values: Vec<std::time::Duration>| {
