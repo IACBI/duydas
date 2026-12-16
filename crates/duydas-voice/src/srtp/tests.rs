@@ -244,6 +244,34 @@ fn gcm_gives_rfc_7714s_packets() {
 }
 
 #[test]
+fn aes_256_gcm_derives_a_256_bit_key() {
+    // No vector covers AES-256-GCM's key derivation: its keys must be those of the AES-256 PRF
+    // (RFC 7714 §11), whose vector is above, all 32 bytes of the encryption key used.
+    let (key, salt) = master(Profile::AeadAes256Gcm, 5);
+    let keys = Keys::new(Profile::AeadAes256Gcm, &key, &salt).expect("keys");
+    let prf = AesCtr::new(&key).expect("a key");
+    for (transform, labels) in [(&keys.rtp, RTP_LABELS), (&keys.rtcp, RTCP_LABELS)] {
+        let mut encryption = [0; 32];
+        prf_into(&prf, &salt, labels, &mut encryption).expect("derived");
+        let mut session_salt = [0; 12];
+        prf_into(&prf, &salt, labels + 2, &mut session_salt).expect("derived");
+        let by_hand = Transform::Gcm {
+            cipher: AesGcm::new(&encryption).expect("a key"),
+            salt: Secret(session_salt),
+        };
+        let packet = rtp(9, 0x0bad_cafe, b"a payload to seal");
+        let (mut derived, mut expected) = (Vec::new(), Vec::new());
+        transform
+            .seal(Kind::Rtp, &packet, 28, 0x0bad_cafe, 9, &mut derived)
+            .expect("sealed");
+        by_hand
+            .seal(Kind::Rtp, &packet, 28, 0x0bad_cafe, 9, &mut expected)
+            .expect("sealed");
+        assert_eq!(derived, expected);
+    }
+}
+
+#[test]
 fn every_profile_carries_packets_of_every_length() {
     for (seed, profile) in Profile::ALL.into_iter().enumerate() {
         let (mut sender, mut receiver) = pair(profile, seed as u64);
@@ -272,6 +300,9 @@ fn every_profile_carries_packets_of_every_length() {
             let protected = protect_rtcp(&mut sender, &report);
             assert_eq!(protected.len(), report.len() + profile.rtcp_overhead());
             assert_eq!(protected[..8], report[..8]);
+            if length >= 8 {
+                assert_ne!(protected[8..report.len()], report[8..], "the rest is not");
+            }
             assert_eq!(unprotect_rtcp(&mut receiver, &protected), Ok(report));
         }
     }
@@ -303,6 +334,10 @@ fn no_changed_bit_gets_through() {
             );
         }
         assert_eq!(out, [0x42], "nothing written");
+        assert!(
+            receiver.rtp.is_empty() && receiver.rtcp.is_empty(),
+            "no source started"
+        );
         // None of them counted: the real packets still get through.
         assert_eq!(unprotect(&mut receiver, &protected), Ok(packet));
         assert_eq!(unprotect_rtcp(&mut receiver, &protected_report), Ok(report));
@@ -455,6 +490,25 @@ fn a_key_protects_no_more_than_it_may() {
     assert_eq!(window.estimate(0xffff), Ok(RTP_INDICES - 1));
     assert_eq!(window.estimate(0), Err(Error::KeyExhausted));
 
+    // Through the packets: the last index a key may protect, and then none.
+    for profile in Profile::ALL {
+        let (mut sender, mut receiver) = pair(profile, 1);
+        sender.rtp.insert(8, Window::new(RTP_INDICES - 2));
+        receiver.rtp.insert(8, Window::new(RTP_INDICES - 2));
+        let last = protect(&mut sender, &rtp(0xffff, 8, b"last"));
+        assert_eq!(unprotect(&mut receiver, &last).map(|_| ()), Ok(()));
+        let mut out = Vec::new();
+        assert_eq!(
+            sender.protect_rtp(&rtp(0, 8, b"over"), &mut out),
+            Err(Error::KeyExhausted)
+        );
+        assert_eq!(
+            receiver.unprotect_rtp(&last, &mut out),
+            Err(Error::Replayed)
+        );
+        assert!(out.is_empty());
+    }
+
     let (mut sender, _) = pair(Profile::AeadAes128Gcm, 1);
     sender.rtcp.insert(4, (RTCP_INDICES - 1) as u32);
     let last = protect_rtcp(&mut sender, &rtcp(4, b"last"));
@@ -465,6 +519,46 @@ fn a_key_protects_no_more_than_it_may() {
         Err(Error::KeyExhausted)
     );
     assert!(out.is_empty());
+}
+
+#[test]
+fn a_key_is_spent_after_its_profiles_lifetime() {
+    for (seed, profile) in Profile::ALL.into_iter().enumerate() {
+        let (rtp_lifetime, rtcp_lifetime) = profile.lifetime();
+        let (mut sender, mut receiver) = pair(profile, seed as u64);
+        // Counted over all sources, each kind apart, both ways.
+        sender.keys.rtp_packets = rtp_lifetime - 1;
+        sender.keys.rtcp_packets = rtcp_lifetime - 1;
+        receiver.keys.rtp_packets = rtp_lifetime - 1;
+        receiver.keys.rtcp_packets = rtcp_lifetime - 1;
+        let packet = protect(&mut sender, &rtp(1, 1, b"last"));
+        let report = protect_rtcp(&mut sender, &rtcp(2, b"last"));
+        let mut out = Vec::new();
+        assert_eq!(
+            sender.protect_rtp(&rtp(2, 3, b"over"), &mut out),
+            Err(Error::KeyExhausted)
+        );
+        assert_eq!(
+            sender.protect_rtcp(&rtcp(4, b"over"), &mut out),
+            Err(Error::KeyExhausted)
+        );
+        assert_eq!(unprotect(&mut receiver, &packet).map(|_| ()), Ok(()));
+        assert_eq!(unprotect_rtcp(&mut receiver, &report).map(|_| ()), Ok(()));
+        let (mut other, _) = pair(profile, seed as u64);
+        let packet = protect(&mut other, &rtp(5, 6, b"over"));
+        let report = protect_rtcp(&mut other, &rtcp(6, b"over"));
+        assert_eq!(
+            receiver.unprotect_rtp(&packet, &mut out),
+            Err(Error::KeyExhausted)
+        );
+        assert_eq!(
+            receiver.unprotect_rtcp(&report, &mut out),
+            Err(Error::KeyExhausted)
+        );
+        assert!(out.is_empty());
+    }
+    assert_eq!(Profile::Aes128CmHmacSha1_80.lifetime(), (1 << 31, 1 << 31));
+    assert_eq!(Profile::AeadAes128Gcm.lifetime(), (1 << 48, 1 << 31));
 }
 
 #[test]
@@ -496,7 +590,7 @@ fn sources_are_kept_apart() {
         let a = protect(&mut sender, &rtp(1, 10, &[0; 32]));
         let b = protect(&mut sender, &rtp(1, 11, &[0; 32]));
         // The same payload and sequence number, from two sources, under different key streams.
-        assert_ne!(a[16..48], b[16..48]);
+        assert_ne!(a[28..60], b[28..60]);
         assert!(unprotect(&mut receiver, &a).is_ok());
         assert!(unprotect(&mut receiver, &b).is_ok());
     }
@@ -592,6 +686,14 @@ fn malformed_packets_are_refused() {
             receiver.unprotect_rtcp(&report, &mut out),
             Err(Error::Malformed)
         );
+        // One byte short of the first header, the flag and index, and the tag.
+        let protected = protect_rtcp(&mut sender, &rtcp(1, b""));
+        let short = &protected[..8 + profile.rtcp_overhead() - 1];
+        assert_eq!(
+            receiver.unprotect_rtcp(short, &mut out),
+            Err(Error::Malformed)
+        );
+        assert_eq!(unprotect_rtcp(&mut receiver, &protected), Ok(rtcp(1, b"")));
         // Sent unencrypted, with the E flag clear: refused before its tag is looked at.
         let mut clear = protect_rtcp(&mut sender, &report);
         let at = match profile {
@@ -633,8 +735,10 @@ fn profiles_have_dtls_srtps_numbers() {
     assert_eq!(Profile::from_id(0x0001), Some(Profile::Aes128CmHmacSha1_80));
     assert_eq!(Profile::from_id(0x0007), Some(Profile::AeadAes128Gcm));
     assert_eq!(Profile::from_id(0x0008), Some(Profile::AeadAes256Gcm));
-    // The 32-bit tags and the null ciphers are not taken.
-    for id in [0x0000, 0x0002, 0x0005, 0x0006, 0x0009] {
+    // Only these three: not the 32-bit tags, the null ciphers, PERC's double encryption or ARIA.
+    for id in [
+        0x0000, 0x0002, 0x0005, 0x0006, 0x0009, 0x000a, 0x000b, 0x000f, 0x0010,
+    ] {
         assert_eq!(Profile::from_id(id), None);
     }
     for profile in Profile::ALL {
@@ -678,6 +782,11 @@ fn the_window_slides() {
     assert_eq!(window.estimate(0xff00), Ok(5 << 16 | 0xff00));
     let window = Window::new(5 << 16 | 0x0010);
     assert_eq!(window.estimate(0xfff0), Ok(4 << 16 | 0xfff0));
+    // Exactly half a round away, as RFC 3711's Appendix A takes it: ahead from the lower half
+    // of a round, behind from the upper.
+    assert_eq!(window.estimate(0x8010), Ok(5 << 16 | 0x8010));
+    let window = Window::new(5 << 16 | 0x9000);
+    assert_eq!(window.estimate(0x1000), Ok(5 << 16 | 0x1000));
     assert_eq!(Window::new(3).estimate(0xfff0), Err(Error::Replayed));
 }
 

@@ -3,10 +3,11 @@
 //! `duydas_sys::crypto` (ADR 0049).
 //!
 //! A master key protects one direction: [`Outbound`] protects what this side sends, and
-//! [`Inbound`] checks and opens what the other side sends. Each keeps, for every source, the
-//! highest packet index it has seen and which of the [`WINDOW`] before it, so that no index is
-//! protected twice, which would reuse a key stream, and none is accepted twice, which would let a
-//! replay through (RFC 3711 §3.3.2).
+//! [`Inbound`] checks and opens what the other side sends. For every RTP source each keeps the
+//! highest packet index it has seen and a window of the [`WINDOW`] indices ending at it, so that
+//! no index is protected twice, which would reuse a key stream, and none is accepted twice,
+//! which would let a replay through (RFC 3711 §3.3.2). For RTCP the receiver keeps the same, and
+//! the sender each source's next index.
 //!
 //! Keys are derived as DTLS-SRTP derives them: with the AES-CM PRF and a key derivation rate of
 //! zero (RFC 5764 §4.1.2), so once, when the context is made. RTP header extensions travel in the
@@ -21,7 +22,8 @@ use duydas_sys::crypto::{self, AesCtr, AesGcm, HmacSha1};
 #[cfg(test)]
 mod tests;
 
-/// How many packets before the highest one a context remembers. RFC 3711 asks for at least 64.
+/// How many indices a context remembers for each source, the highest among them. RFC 3711 asks
+/// for at least 64.
 pub const WINDOW: u64 = 128;
 
 /// The most sources a context keeps, for RTP and for RTCP each. Sources are never forgotten
@@ -29,7 +31,7 @@ pub const WINDOW: u64 = 128;
 /// sending, reuse its key stream.
 pub const MAX_STREAMS: usize = 1024;
 
-/// The longest packet taken, protected or not: the most a UDP datagram holds.
+/// The longest packet taken, protected or not: no UDP payload is longer.
 pub const MAX_PACKET: usize = 65_535;
 
 /// An SRTP packet index is 48 bits: the rollover counter, then the sequence number.
@@ -103,6 +105,16 @@ impl Profile {
         self.tag() + 4
     }
 
+    /// The most packets of each kind, RTP then RTCP, that one master key may protect or open,
+    /// whatever their sources: RFC 5764 §4.1.2 and §4.4 for AES-CM, RFC 7714 §12 for GCM. Past
+    /// them, a key MUST NOT be used either way.
+    pub fn lifetime(self) -> (u64, u64) {
+        match self {
+            Self::Aes128CmHmacSha1_80 => (1 << 31, 1 << 31),
+            Self::AeadAes128Gcm | Self::AeadAes256Gcm => (1 << 48, 1 << 31),
+        }
+    }
+
     fn tag(self) -> usize {
         match self {
             Self::Aes128CmHmacSha1_80 => 10,
@@ -116,17 +128,18 @@ impl Profile {
 pub enum Error {
     /// The master key or salt is not the length the profile takes.
     KeyLength,
-    /// Not a packet SRTP takes: shorter than its header (and tag), not version 2, or longer
-    /// than [`MAX_PACKET`]. Also an SRTCP packet sent unencrypted, which Duydaş's peers never
-    /// send.
+    /// Not a packet SRTP takes: shorter than its header (and tag), not version 2, longer than
+    /// [`MAX_PACKET`], or one that protecting would take past it. Also an SRTCP packet sent
+    /// unencrypted, which Duydaş's peers never send.
     Malformed,
     /// The tag does not match: the packet was changed, or protected under another key.
     Authentication,
     /// The packet's index was taken before, or is older than [`WINDOW`] allows. Received, it is
     /// a replay or a copy; sent, protecting it would reuse a key stream.
     Replayed,
-    /// 2^48 SRTP packets, or 2^31 SRTCP packets, of one source under one key: the key may
-    /// protect no more of them (RFC 3711 §3.3.1, §9.2).
+    /// The key has processed all the packets its profile allows ([`Profile::lifetime`]), or a
+    /// source's index would pass 2^48 for RTP or 2^31 for RTCP (RFC 3711 §3.3.1, §9.2): a new
+    /// key is needed.
     KeyExhausted,
     /// More sources than [`MAX_STREAMS`].
     TooManyStreams,
@@ -371,8 +384,8 @@ fn prf_into(prf: &AesCtr, salt: &[u8], label: u8, out: &mut [u8]) -> Result<(), 
     Ok(())
 }
 
-/// AES-CM's first counter block (RFC 3711 §4.1.1): the session salt, the SSRC and the index
-/// at 2^16, so that the low 16 bits count the packet's blocks.
+/// AES-CM's first counter block (RFC 3711 §4.1.1): the session salt at 2^16, XORed with the
+/// SSRC at 2^64 and the 48-bit index at 2^16, so that the low 16 bits count the packet's blocks.
 fn cm_counter(salt: &[u8; 14], ssrc: u32, index: u64) -> [u8; 16] {
     let mut block = [0; 16];
     block[..14].copy_from_slice(salt);
@@ -396,7 +409,8 @@ fn xor(into: &mut [u8], from: &[u8]) {
     }
 }
 
-/// A source's packets so far: the highest index, and which of the [`WINDOW`] before it.
+/// A source's packets so far: the highest index, and which of the [`WINDOW`] indices ending at
+/// it have been seen.
 #[derive(Debug, Clone, Copy)]
 struct Window {
     highest: u64,
@@ -413,14 +427,20 @@ impl Window {
     }
 
     /// RFC 3711 §3.3.1: the index whose sequence number is `sequence` and which is nearest the
-    /// highest, if it is one a key may protect. One before the first packet is not.
+    /// highest, if it is one a key may protect. None is below zero, which a sequence number just
+    /// under the first one's, across the wrap, would give.
     fn estimate(&self, sequence: u16) -> Result<u64, Error> {
         // As the low 16 bits of the highest index are its sequence number, the difference is
-        // the step to the nearest index, either way.
-        let step = sequence.wrapping_sub(self.highest as u16) as i16;
+        // the step to the nearest index, either way. Exactly 2^15 is either: Appendix A takes it
+        // as ahead while the highest is in the lower half of its round, and as behind after.
+        let highest = self.highest as u16;
+        let step = match sequence.wrapping_sub(highest) as i16 {
+            i16::MIN if highest < 0x8000 => 0x8000,
+            step => i64::from(step),
+        };
         let index = self
             .highest
-            .checked_add_signed(i64::from(step))
+            .checked_add_signed(step)
             .ok_or(Error::Replayed)?;
         if index >= RTP_INDICES {
             return Err(Error::KeyExhausted);
@@ -515,6 +535,9 @@ struct Keys {
     profile: Profile,
     rtp: Transform,
     rtcp: Transform,
+    /// The packets of each kind processed so far, against [`Profile::lifetime`].
+    rtp_packets: u64,
+    rtcp_packets: u64,
 }
 
 impl Keys {
@@ -526,7 +549,30 @@ impl Keys {
             profile,
             rtp: Transform::derive(profile, key, salt, RTP_LABELS)?,
             rtcp: Transform::derive(profile, key, salt, RTCP_LABELS)?,
+            rtp_packets: 0,
+            rtcp_packets: 0,
         })
+    }
+
+    /// Whether the key may process another packet of `kind`.
+    fn check_lifetime(&self, kind: Kind) -> Result<(), Error> {
+        let (rtp, rtcp) = self.profile.lifetime();
+        let spent = match kind {
+            Kind::Rtp => self.rtp_packets >= rtp,
+            Kind::Rtcp => self.rtcp_packets >= rtcp,
+        };
+        if spent {
+            return Err(Error::KeyExhausted);
+        }
+        Ok(())
+    }
+
+    /// Counts a packet of `kind` processed.
+    fn spend(&mut self, kind: Kind) {
+        match kind {
+            Kind::Rtp => self.rtp_packets += 1,
+            Kind::Rtcp => self.rtcp_packets += 1,
+        }
     }
 }
 
@@ -559,13 +605,14 @@ impl Outbound {
     ///
     /// Its index is reckoned from its sequence number, as the receiver will (RFC 3711 §3.3.1),
     /// so a source's sequence numbers must not jump by 2^15 or more. One already protected, or
-    /// further back than [`WINDOW`], is [`Error::Replayed`]: protecting it again would reuse its
-    /// key stream, which for GCM gives away the key's authentication too.
+    /// [`WINDOW`] or more behind the highest, is [`Error::Replayed`]: protecting it again would
+    /// reuse its key stream, which for GCM gives away the key's authentication too.
     pub fn protect_rtp(&mut self, packet: &[u8], out: &mut Vec<u8>) -> Result<(), Error> {
         let (header, sequence, ssrc) = rtp_header(packet)?;
         if packet.len() + self.keys.profile.rtp_overhead() > MAX_PACKET {
             return Err(Error::Malformed);
         }
+        self.keys.check_lifetime(Kind::Rtp)?;
         let index = rtp_index(&self.rtp, ssrc, sequence)?;
         let start = out.len();
         let sealed = self
@@ -577,6 +624,7 @@ impl Outbound {
             return Err(error);
         }
         record(&mut self.rtp, ssrc, index);
+        self.keys.spend(Kind::Rtp);
         Ok(())
     }
 
@@ -588,6 +636,7 @@ impl Outbound {
         if packet.len() + self.keys.profile.rtcp_overhead() > MAX_PACKET {
             return Err(Error::Malformed);
         }
+        self.keys.check_lifetime(Kind::Rtcp)?;
         let index = match self.rtcp.get(&ssrc) {
             Some(&next) => next,
             None if self.rtcp.len() >= MAX_STREAMS => return Err(Error::TooManyStreams),
@@ -606,6 +655,7 @@ impl Outbound {
             return Err(error);
         }
         self.rtcp.insert(ssrc, index + 1);
+        self.keys.spend(Kind::Rtcp);
         Ok(())
     }
 }
@@ -651,6 +701,7 @@ impl Inbound {
         if packet.len() < header + self.keys.profile.rtp_overhead() {
             return Err(Error::Malformed);
         }
+        self.keys.check_lifetime(Kind::Rtp)?;
         let index = rtp_index(&self.rtp, ssrc, sequence)?;
         let start = out.len();
         let opened = self
@@ -662,6 +713,7 @@ impl Inbound {
             return Err(error);
         }
         record(&mut self.rtp, ssrc, index);
+        self.keys.spend(Kind::Rtp);
         Ok(())
     }
 
@@ -683,6 +735,7 @@ impl Inbound {
             return Err(Error::Malformed);
         }
         let index = u64::from(word & !ENCRYPTED);
+        self.keys.check_lifetime(Kind::Rtcp)?;
         match self.rtcp.get(&ssrc) {
             Some(window) => window.check(index)?,
             None if self.rtcp.len() >= MAX_STREAMS => return Err(Error::TooManyStreams),
@@ -698,6 +751,7 @@ impl Inbound {
             return Err(error);
         }
         record(&mut self.rtcp, ssrc, index);
+        self.keys.spend(Kind::Rtcp);
         Ok(())
     }
 }
