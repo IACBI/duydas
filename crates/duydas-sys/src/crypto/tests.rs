@@ -366,33 +366,41 @@ fn aes_gcm_opens_nothing_that_was_changed() {
     assert!(opened.iter().all(|&b| b == 0));
 }
 
+/// A nonce for tests that any nonce serves.
+fn random_nonce() -> [u8; AesGcm::NONCE] {
+    let mut nonce = [0; AesGcm::NONCE];
+    fill_random(&mut nonce).expect("random bytes");
+    nonce
+}
+
 #[test]
 fn aes_gcm_wants_room_for_its_output() {
     let gcm = AesGcm::new(&[3; 16]).expect("a key");
+    let nonce = random_nonce();
     let plaintext = [9; 40];
     let mut short = [0; 40 + AesGcm::TAG - 1];
     assert_eq!(
-        gcm.seal(&[0; 12], b"", &plaintext, &mut short),
+        gcm.seal(&nonce, b"", &plaintext, &mut short),
         Err(Error::BufferTooSmall)
     );
     let mut sealed = [0; 40 + AesGcm::TAG];
-    gcm.seal(&[0; 12], b"", &plaintext, &mut sealed)
+    gcm.seal(&nonce, b"", &plaintext, &mut sealed)
         .expect("sealed");
     let mut short = [0; 39];
     assert_eq!(
-        gcm.open(&[0; 12], b"", &sealed, &mut short),
+        gcm.open(&nonce, b"", &sealed, &mut short),
         Err(Error::BufferTooSmall)
     );
     // Too short to hold a tag at all.
     let mut opened = [0; 16];
     assert!(
-        gcm.open(&[0; 12], b"", &sealed[..AesGcm::TAG - 1], &mut opened)
+        gcm.open(&nonce, b"", &sealed[..AesGcm::TAG - 1], &mut opened)
             .is_err()
     );
     // An empty plaintext still gets its tag.
     let mut tag = [0; AesGcm::TAG];
-    assert_eq!(gcm.seal(&[0; 12], b"aad", b"", &mut tag), Ok(AesGcm::TAG));
-    assert_eq!(gcm.open(&[0; 12], b"aad", &tag, &mut []), Ok(0));
+    assert_eq!(gcm.seal(&nonce, b"aad", b"", &mut tag), Ok(AesGcm::TAG));
+    assert_eq!(gcm.open(&nonce, b"aad", &tag, &mut []), Ok(0));
 }
 
 #[test]
@@ -492,8 +500,9 @@ fn cost() {
             .expect("a tag");
     });
     let mut sealed = [0u8; 160 + AesGcm::TAG];
+    let nonce = random_nonce();
     measure("AEAD-AES-128-GCM", &mut || {
-        gcm.seal(&[0; 12], &header, &payload, &mut sealed)
+        gcm.seal(&nonce, &header, &payload, &mut sealed)
             .expect("sealed");
     });
     let stun = [0x11u8; 100];
