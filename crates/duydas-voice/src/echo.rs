@@ -24,8 +24,9 @@
 //!   once, its estimate is not taken out until it does better.
 //!
 //! What the filters cannot model passes: echo later than [`TAIL`], and whatever the speakers
-//! or the room add that is not linear. A residual echo suppressor after them is to take that
-//! down.
+//! or the room add that is not linear. The noise suppressor takes that down too when given the
+//! canceller's estimate of the echo ([`EchoCanceller::process_with_estimate`] and
+//! [`NoiseSuppressor::process_with_echo`](crate::noise::NoiseSuppressor::process_with_echo)).
 //!
 //! The delay is found from the lag between the counts of hops played and captured, not from
 //! when the calls come, so the two may be called unevenly: played hops may run up to 500 ms
@@ -173,6 +174,8 @@ pub struct EchoCanceller {
     estimate: Vec<f32>,
     /// This hop as captured, and each filter's error on it.
     mic: Vec<f32>,
+    /// The foreground's estimate of the echo in the last hop captured.
+    reported: Vec<f32>,
     foreground_error: Vec<f32>,
     background_error: Vec<f32>,
     /// How unsure the foreground is of the echo path in each bin.
@@ -221,6 +224,7 @@ impl EchoCanceller {
             echo: vec![Complex::ZERO; BINS],
             estimate: vec![0.0; WINDOW],
             mic: vec![0.0; HOP],
+            reported: vec![0.0; HOP],
             foreground_error: vec![0.0; HOP],
             background_error: vec![0.0; HOP],
             uncertainty: vec![INITIAL_UNCERTAINTY; BINS],
@@ -260,6 +264,7 @@ impl EchoCanceller {
             echo,
             estimate,
             mic,
+            reported,
             foreground_error,
             background_error,
             uncertainty,
@@ -278,6 +283,7 @@ impl EchoCanceller {
             average_far,
             estimate,
             mic,
+            reported,
             foreground_error,
             background_error,
         ] {
@@ -331,6 +337,37 @@ impl EchoCanceller {
         }
     }
 
+    /// As [`EchoCanceller::process`], and writes into `echo` the canceller's estimate of the
+    /// echo in what was captured, for the residual echo suppressor after it
+    /// ([`NoiseSuppressor::process_with_echo`](crate::noise::NoiseSuppressor::process_with_echo)).
+    /// That is what was taken out of `samples`, except where taking it out would have made
+    /// them louder; zeros until the delay is found, and for muted or garbage hops.
+    ///
+    /// # Panics
+    ///
+    /// If `samples` is not a multiple of [`HOP`] long, or `echo` is not as long as it.
+    pub fn process_with_estimate(&mut self, samples: &mut [f32], echo: &mut [f32]) {
+        assert!(
+            samples.len().is_multiple_of(HOP),
+            "echo cancellation takes multiples of 10 ms, not {} samples",
+            samples.len()
+        );
+        assert_eq!(
+            echo.len(),
+            samples.len(),
+            "the echo estimate has to be as long as the samples"
+        );
+        for (hop, echo) in samples
+            .as_chunks_mut::<HOP>()
+            .0
+            .iter_mut()
+            .zip(echo.as_chunks_mut::<HOP>().0)
+        {
+            self.capture(hop);
+            echo.copy_from_slice(&self.reported);
+        }
+    }
+
     fn play(&mut self, samples: &[f32; HOP]) {
         let garbage = is_garbage(samples);
         let (previous, current) = self.frame.split_at_mut(HOP);
@@ -351,6 +388,7 @@ impl EchoCanceller {
     fn capture(&mut self, samples: &mut [f32; HOP]) {
         let t = self.hops;
         self.hops += 1;
+        self.reported.fill(0.0);
         let garbage = is_garbage(samples);
         for x in samples.iter_mut() {
             *x = clean(*x, garbage);
@@ -504,6 +542,7 @@ impl EchoCanceller {
 
         self.mic.copy_from_slice(samples);
         self.filter(&slots, Path::Foreground);
+        self.reported.copy_from_slice(&self.estimate[HOP..]);
         for ((error, x), y) in self
             .foreground_error
             .iter_mut()
