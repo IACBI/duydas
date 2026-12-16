@@ -127,7 +127,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - The build now fails on invalid FTL in any locale: syntax errors, duplicate ids, references to missing messages, terms or attributes, and reference cycles.
 - `duydas-sys::window`: `Event::RedrawRequested` now says which area the system exposed, so frames the app requested can present only their damage. `Event::Wheel` carries the pointer position, and its deltas are now `dx` and `dy`.
 - `duydas-voice` is built at `opt-level = 2` in the dev profile, as well as in release: unoptimized, echo cancellation takes longer than the audio it works on (ADR 0047).
-- `duydas-sys`'s build script is split into the compiler, libopus and Mbed TLS (`build/`), and the Opus workflow runs only when libopus's sources or its check change.
+- `duydas-sys`'s build script is split into the compiler, libopus and Mbed TLS (`build/`), and the Opus workflow runs on pull requests only when libopus's sources or its check change.
 
 ### Fixed
 

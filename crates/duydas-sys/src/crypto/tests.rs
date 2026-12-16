@@ -136,8 +136,12 @@ fn a_tag_verifies_for_its_message_and_key_alone() {
 }
 
 #[test]
-fn an_empty_hmac_key_is_refused() {
+fn hmac_keys_are_1_to_8191_bytes() {
     assert_eq!(HmacSha1::new(&[]).err(), Some(Error::InvalidArgument));
+    for length in [1, 64, 65, 8191] {
+        assert!(HmacSha1::new(&vec![9; length]).is_ok(), "{length} bytes");
+    }
+    assert!(HmacSha1::new(&vec![9; 8192]).is_err());
 }
 
 /// NIST SP 800-38A, F.5.1 and F.5.5: CTR-AES128 and CTR-AES256, four blocks from one counter.
@@ -354,11 +358,12 @@ fn aes_gcm_opens_nothing_that_was_changed() {
     }
     refused(&nonce_, &aad[1..], &sealed);
     let other = AesGcm::new(&[0; 16]).expect("a key");
-    let mut opened = vec![0; plaintext.len()];
+    let mut opened = vec![0xa5; plaintext.len()];
     assert_eq!(
         other.open(&nonce(&nonce_), &aad, &sealed, &mut opened),
         Err(Error::BadTag)
     );
+    assert!(opened.iter().all(|&b| b == 0));
 }
 
 #[test]
@@ -397,19 +402,20 @@ fn random_bytes_are_random() {
     fill_random(&mut a).expect("random bytes");
     fill_random(&mut b).expect("random bytes");
     assert_ne!(a, b);
-    // Each bit is set about half the time: 32768 bits, so 16384 ± 4 standard deviations (90).
+    // Each bit is set about half the time: 32768 bits, so 16384 ± 6 standard deviations (90.5),
+    // which chance alone misses once in 500 million runs.
     let ones: u32 = a.iter().map(|byte| byte.count_ones()).sum();
-    assert!((16_024..=16_744).contains(&ones), "{ones} bits set");
-    // Each byte value turns up; at 16 per value, missing one happens with p ≈ 256·e⁻¹⁶.
-    let mut seen = [false; 256];
-    for &byte in &a {
-        seen[byte as usize] = true;
-    }
-    assert!(seen.iter().all(|&s| s));
+    assert!((15_841..=16_927).contains(&ones), "{ones} bits set");
     // Longer than one request to the generator, and nothing at all.
     let mut long = vec![0u8; 1 << 20];
     fill_random(&mut long).expect("random bytes");
     assert!(long.chunks(4096).all(|chunk| chunk.iter().any(|&b| b != 0)));
+    // Each byte value turns up, 4096 times on average: missing one is beyond chance.
+    let mut seen = [false; 256];
+    for &byte in &long {
+        seen[byte as usize] = true;
+    }
+    assert!(seen.iter().all(|&s| s));
     fill_random(&mut []).expect("nothing");
 }
 
@@ -436,6 +442,8 @@ fn keys_are_used_from_many_threads_at_once() {
                         .expect("sealed");
                     assert_eq!(sealed, expected);
                     fill_random(&mut random).expect("random bytes");
+                    // Counted under the lock the other threads import and drop keys under.
+                    keys_in_use().expect("the count");
                 }
             })
         })

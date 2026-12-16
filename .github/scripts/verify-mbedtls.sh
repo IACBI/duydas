@@ -28,7 +28,7 @@ hashes() (
   find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sed 's/^\([0-9a-f]*\) [ *]/\1  /'
 )
 
-grep -q "^#define MBEDTLS_VERSION_STRING  *\"$version\"" "$vendor/include/mbedtls/build_info.h" ||
+grep -q "^#define MBEDTLS_VERSION_STRING  *\"${version//./\\.}\"" "$vendor/include/mbedtls/build_info.h" ||
   { echo "$vendor is not Mbed TLS $version; update this script with the vendored release" >&2; exit 1; }
 diff "$manifest" <(hashes "$vendor") ||
   { echo "$vendor does not match $manifest" >&2; exit 1; }

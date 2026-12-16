@@ -13,6 +13,22 @@
 #include <mbedtls/threading.h>
 #include <psa/crypto.h>
 
+/* Declares the library's own global locks. */
+#include "threading_internal.h"
+
+/* If the build named another configuration, or none, the release's own would build quietly: it
+ * has no threads, and enables nearly everything. */
+#if !defined(DUYDAS_CRYPTO_CONFIG_H) || !defined(DUYDAS_TLS_CONFIG_H)
+#error "the configuration in crates/duydas-sys/crypto is not the one being built"
+#endif
+#if !defined(MBEDTLS_THREADING_C)
+#error "the library must lock: it is called from several threads"
+#endif
+
+/* Rust holds key ids as u32. */
+_Static_assert(sizeof(psa_key_id_t) == sizeof(uint32_t), "a key id is 32 bits");
+_Static_assert(sizeof(mbedtls_svc_key_id_t) == sizeof(uint32_t), "a key id is 32 bits");
+
 #if defined(MBEDTLS_THREADING_ALT)
 #include <windows.h>
 
@@ -89,15 +105,21 @@ static int condition_wait(mbedtls_platform_condition_variable_t *variable,
 }
 #endif
 
-/* Called once, before anything else (Rust guards it with a OnceLock). The locks are never torn
- * down: the library lives as long as the process. */
-psa_status_t duydas_crypto_init(void)
+/* Called once, before anything else (Rust guards it). The locks are never torn down: the library
+ * lives as long as the process. */
+void duydas_threading_init(void)
 {
 #if defined(MBEDTLS_THREADING_ALT)
     mbedtls_threading_set_alt(mutex_init, mutex_destroy, mutex_lock, mutex_unlock,
                               condition_init, condition_destroy, condition_signal,
                               condition_broadcast, condition_wait);
 #endif
+}
+
+/* After duydas_threading_init, until it succeeds: a failure (no entropy yet, say) leaves the
+ * library as it was, and the next call starts again. */
+psa_status_t duydas_crypto_init(void)
+{
     return psa_crypto_init();
 }
 
@@ -106,11 +128,21 @@ const char *duydas_mbedtls_version(void)
     return MBEDTLS_VERSION_STRING_FULL;
 }
 
-size_t duydas_keys_in_use(void)
+/* mbedtls_psa_get_stats reads the key slots' states without locking, which the library allows
+ * only under its key-slot lock (threading_internal.h): other threads change them as they import
+ * and destroy keys. */
+psa_status_t duydas_keys_in_use(size_t *count)
 {
+    if (mbedtls_mutex_lock(&mbedtls_threading_key_slot_mutex) != 0) {
+        return PSA_ERROR_BAD_STATE;
+    }
     mbedtls_psa_stats_t stats;
     mbedtls_psa_get_stats(&stats);
-    return stats.MBEDTLS_PRIVATE(volatile_slots);
+    if (mbedtls_mutex_unlock(&mbedtls_threading_key_slot_mutex) != 0) {
+        return PSA_ERROR_BAD_STATE;
+    }
+    *count = stats.MBEDTLS_PRIVATE(volatile_slots);
+    return PSA_SUCCESS;
 }
 
 /* The shortest HMAC-SHA-1 tag a key accepts: SRTP's 32-bit tag (RFC 3711). */

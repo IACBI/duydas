@@ -4,12 +4,13 @@
 //! mode, AES-GCM, and random bytes. Keys live inside the library, which wipes them when the key
 //! is dropped; the library is thread-safe, so a key may be used from several threads at once.
 //!
-//! The library starts on first use. If the operating system gives it no entropy then, every call
-//! fails with [`Error::InsufficientEntropy`].
+//! The library starts on first use. If the operating system gives it no entropy then, the call
+//! fails with [`Error::InsufficientEntropy`], and the next one tries again.
 
 use std::ffi::CStr;
 use std::fmt;
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, PoisonError};
 
 #[cfg(test)]
 mod tests;
@@ -28,9 +29,10 @@ mod ffi {
 
     // crypto/glue.c, over the library's PSA API.
     unsafe extern "C" {
+        pub(super) fn duydas_threading_init();
         pub(super) fn duydas_crypto_init() -> i32;
         pub(super) safe fn duydas_mbedtls_version() -> *const c_char;
-        pub(super) safe fn duydas_keys_in_use() -> usize;
+        pub(super) fn duydas_keys_in_use(count: *mut usize) -> i32;
         pub(super) fn duydas_import_hmac_sha1(key: *const u8, length: usize, id: *mut KeyId)
         -> i32;
         pub(super) fn duydas_import_aes_ctr(key: *const u8, length: usize, id: *mut KeyId) -> i32;
@@ -147,13 +149,31 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-/// Starts the library once, on first use, from whichever thread gets there first.
+/// Starts the library on first use, from whichever thread gets there first; after a failure, on
+/// the next call.
 fn init() -> Result<(), Error> {
-    static INIT: OnceLock<i32> = OnceLock::new();
-    // SAFETY: OnceLock runs this once in the process, before any other call into the library,
-    // which every other function here makes only after init() returns Ok.
-    let status = *INIT.get_or_init(|| unsafe { ffi::duydas_crypto_init() });
-    Error::check(status)
+    static READY: AtomicBool = AtomicBool::new(false);
+    /// Whether the library's locks are set up, which happens once even if starting fails.
+    static LOCKS: Mutex<bool> = Mutex::new(false);
+    if READY.load(Ordering::Acquire) {
+        return Ok(());
+    }
+    let mut locks = LOCKS.lock().unwrap_or_else(PoisonError::into_inner);
+    if READY.load(Ordering::Acquire) {
+        return Ok(());
+    }
+    if !*locks {
+        // SAFETY: once in the process (the flag, under the lock), before any other call into the
+        // library: every other function here calls it only after init() returns Ok.
+        unsafe { ffi::duydas_threading_init() };
+        *locks = true;
+    }
+    // SAFETY: the locks are set up, and one thread at a time gets here; a failed start leaves the
+    // library as it was, so it may be called again.
+    let status = unsafe { ffi::duydas_crypto_init() };
+    Error::check(status)?;
+    READY.store(true, Ordering::Release);
+    Ok(())
 }
 
 /// Fills `output` with random bytes from the library's generator (CTR_DRBG with AES-256,
@@ -167,24 +187,38 @@ pub fn fill_random(output: &mut [u8]) -> Result<(), Error> {
 
 /// How many keys the library holds: one for each [`HmacSha1`], [`AesCtr`] and [`AesGcm`] alive,
 /// in the whole process. For diagnostics and tests.
-pub fn keys_in_use() -> usize {
-    if init().is_err() {
-        return 0;
-    }
-    ffi::duydas_keys_in_use()
+pub fn keys_in_use() -> Result<usize, Error> {
+    init()?;
+    let mut count = 0;
+    // SAFETY: the glue writes the count through a pointer to a local, and reads the key store
+    // under the library's own lock.
+    let status = unsafe { ffi::duydas_keys_in_use(&raw mut count) };
+    Error::check(status)?;
+    Ok(count)
+}
+
+/// What a key is for, which decides its type and the one algorithm it may be used with.
+#[derive(Clone, Copy)]
+enum Kind {
+    HmacSha1,
+    AesCtr,
+    AesGcm,
 }
 
 /// A key in the library's key store, destroyed (and wiped) when dropped.
 struct Key(ffi::KeyId);
 
 impl Key {
-    fn import(
-        key: &[u8],
-        import: unsafe extern "C" fn(*const u8, usize, *mut ffi::KeyId) -> i32,
-    ) -> Result<Self, Error> {
+    fn import(key: &[u8], kind: Kind) -> Result<Self, Error> {
         init()?;
+        let import = match kind {
+            Kind::HmacSha1 => ffi::duydas_import_hmac_sha1,
+            Kind::AesCtr => ffi::duydas_import_aes_ctr,
+            Kind::AesGcm => ffi::duydas_import_aes_gcm,
+        };
         let mut id: ffi::KeyId = 0;
-        // SAFETY: the glue reads the key's bytes, and writes the id through a pointer to a local.
+        // SAFETY: import is one of the glue's import functions, which read the key's length in
+        // bytes from its pointer, and write the id through a pointer to a local.
         let status = unsafe { import(key.as_ptr(), key.len(), &raw mut id) };
         Error::check(status)?;
         Ok(Self(id))
@@ -233,10 +267,10 @@ impl HmacSha1 {
     /// The shortest tag.
     pub const SHORTEST_TAG: usize = 4;
 
-    /// A key of any length but zero: one longer than 64 bytes is hashed first, as RFC 2104 says.
+    /// A key of 1 to 8191 bytes: one longer than 64 bytes is hashed first, as RFC 2104 says.
     pub fn new(key: &[u8]) -> Result<Self, Error> {
         Ok(Self {
-            key: Key::import(key, ffi::duydas_import_hmac_sha1)?,
+            key: Key::import(key, Kind::HmacSha1)?,
         })
     }
 
@@ -308,7 +342,7 @@ impl AesCtr {
     /// A key of 16, 24 or 32 bytes: AES-128, AES-192 or AES-256.
     pub fn new(key: &[u8]) -> Result<Self, Error> {
         Ok(Self {
-            key: Key::import(key, ffi::duydas_import_aes_ctr)?,
+            key: Key::import(key, Kind::AesCtr)?,
         })
     }
 
@@ -357,7 +391,7 @@ impl AesGcm {
     /// A key of 16, 24 or 32 bytes: AES-128, AES-192 or AES-256.
     pub fn new(key: &[u8]) -> Result<Self, Error> {
         Ok(Self {
-            key: Key::import(key, ffi::duydas_import_aes_gcm)?,
+            key: Key::import(key, Kind::AesGcm)?,
         })
     }
 
