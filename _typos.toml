@@ -19,7 +19,8 @@ extend-exclude = [
 [default]
 # Four-byte tags: OpenType script and language codes (b"vai ", b"GAE "), and CoreAudio's
 # selectors and errors (b"dev#", b"!siz"); not words. And cl's options, as "/Fo" (the object file).
-extend-ignore-re = ['b"[A-Za-z0-9 !#]{4}"', '"/Fo']
+# And test vectors written as 32-bit words of hex, as RFCs print them ("e382afe3").
+extend-ignore-re = ['b"[A-Za-z0-9 !#]{4}"', '"/Fo', '\b[0-9a-f]{8}\b']
 
 [default.extend-words]
 # The OpenType tracking table.
