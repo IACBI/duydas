@@ -462,6 +462,11 @@ impl Agent {
         })
     }
 
+    /// Which kind of agent this is, which fixes its role.
+    pub fn mode(&self) -> Mode {
+        self.mode
+    }
+
     /// The agent's own credentials, to signal to the peer.
     pub fn credentials(&self) -> &Credentials {
         &self.credentials
@@ -1203,10 +1208,10 @@ fn consent_interval() -> Option<Duration> {
     Some(CONSENT_LEAST + CONSENT_SPREAD.mul_f64(fraction))
 }
 
-/// An IPv4-mapped IPv6 address, as a dual-stack socket gives an IPv4 peer's, as IPv4.
-/// IPv4-mapped addresses as IPv4. Native IPv6 ones are kept whole: a link-local one needs its
-/// scope id to say which interface reaches it.
-fn canonical(address: SocketAddr) -> SocketAddr {
+/// An IPv4-mapped IPv6 address, as a dual-stack socket gives an IPv4 peer's, as IPv4. Native
+/// IPv6 ones are kept whole: a link-local one needs its scope id to say which interface reaches
+/// it.
+pub(crate) fn canonical(address: SocketAddr) -> SocketAddr {
     match address {
         SocketAddr::V6(v6) => match v6.ip().to_ipv4_mapped() {
             Some(ip) => SocketAddr::new(IpAddr::V4(ip), v6.port()),
