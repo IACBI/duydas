@@ -88,10 +88,12 @@ pub mod attribute {
     ];
 }
 
-/// Error codes that ICE sends or acts on (RFC 8489 §14.8, RFC 8445 §16.2).
+/// Error codes that ICE sends or acts on (RFC 8489 §14.8, RFC 8445 §16.2, RFC 7675 §5.2).
 pub mod code {
     pub const BAD_REQUEST: u16 = 400;
     pub const UNAUTHENTICATED: u16 = 401;
+    /// Revokes consent at once (RFC 7675 §5.2).
+    pub const FORBIDDEN: u16 = 403;
     pub const UNKNOWN_ATTRIBUTE: u16 = 420;
     pub const ROLE_CONFLICT: u16 = 487;
     pub const SERVER_ERROR: u16 = 500;

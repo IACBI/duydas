@@ -38,3 +38,5 @@ nd = "nd"
 loca = "loca"
 # A field of C's msghdr.
 controllen = "controllen"
+# STUN's retransmission timeout (RFC 8489 §6.2.1).
+rto = "rto"

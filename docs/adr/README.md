@@ -55,3 +55,4 @@ Each ADR records one decision: context, decision, consequences. Copy [`template.
 | [0049](0049-cryptography-library.md) | Cryptography: vendored Mbed TLS, configured down to what Duydaş calls | Accepted |
 | [0050](0050-srtp.md) | SRTP: AES-CM with HMAC-SHA-1 and AES-GCM, on the vendored library | Accepted |
 | [0051](0051-stun-messages.md) | STUN messages for ICE, with MESSAGE-INTEGRITY and FINGERPRINT | Accepted |
+| [0052](0052-ice-agent.md) | The ICE agent: a full controlling client and a lite SFU, with consent freshness | Accepted |
