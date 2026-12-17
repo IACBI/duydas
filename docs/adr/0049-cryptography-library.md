@@ -57,9 +57,9 @@ The release's own configuration enables nearly everything. Duydaş replaces it w
 - **AES-NI and the Armv8 cryptography extension,** where the processor has them.
 - **Threads.** Voice, the network and the interface each run on their own, and the library locks its key store and generator. It uses pthreads on Linux and macOS. Windows has none, so there `crypto/glue.c` gives the library slim reader/writer locks and condition variables through `MBEDTLS_THREADING_ALT`.
 - **Keys in memory only** (no persistent key storage), in a key store that grows with the number of sessions.
-- **One exception to the rule above: P-256 keys with ECDSA and ECDH,** which DTLS-SRTP needs next. The library does not compile with MSVC without a public-key type: `pk.h` then declares a zero-length array, which C forbids and only GCC and Clang accept. With public keys alone it compiles but does not link, because that code calls the key pairs' arithmetic.
+- **One exception to the rule above: P-256 keys with ECDSA and ECDH,** which DTLS-SRTP uses (ADR 0053). The library does not compile with MSVC without a public-key type: `pk.h` then declares a zero-length array, which C forbids and only GCC and Clang accept. With public keys alone it compiles but does not link, because that code calls the key pairs' arithmetic.
 
-Nothing of TLS, DTLS or X.509 is enabled yet. Those sources compile to nothing. The glue refuses to compile unless both headers are the ones in effect and the library locks, since the release's own configuration would otherwise build quietly, without threads.
+When this was decided, nothing of TLS, DTLS or X.509 was enabled, and those sources compiled to nothing. DTLS-SRTP has since enabled what it uses: DTLS 1.2, `use_srtp` and X.509 certificates (ADR 0053). The glue refuses to compile unless both headers are the ones in effect and the library locks, since the release's own configuration would otherwise build quietly, without threads.
 
 ### The build
 
@@ -76,6 +76,7 @@ PSA, the library's API, keeps key attributes and operations in structures whose 
 - `HmacSha1` takes keys of 1 to 8191 bytes. It tags a message that can come in up to eight parts, as SRTP tags a packet and then its rollover counter. Tags may be cut to 4 to 20 bytes, and are verified in constant time.
 - `AesCtr` applies the key stream from a 16-byte counter block. The block counts up as one big-endian 128-bit number. SRTP's block counts only in its last 16 bits, which gives the same blocks for any packet under 1 MiB.
 - `AesGcm` seals and opens with a 12-byte nonce and a 16-byte tag. A tag that does not match leaves nothing of the plaintext in the output.
+- `dtls` drives a DTLS-SRTP handshake, in `crypto/dtls.c` (added with ADR 0053).
 - `fill_random` gives random bytes. `wipe` zeroes a secret held in Rust's memory with the library's `mbedtls_platform_zeroize` (added with SRTP, ADR 0050). `keys_in_use` counts the keys the library holds, for diagnostics and tests. The library reads its key store unlocked for that count, so the glue takes the library's key-slot lock around it, as other threads import and drop keys.
 
 Keys are imported into the library, which keeps them and wipes them when the Rust value is dropped. Every key may be used from several threads at once. The library starts on first use, from whichever thread is first. If that fails, with no entropy from the system yet for instance, the call fails and the next one tries again.

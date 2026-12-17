@@ -33,6 +33,7 @@ pub(crate) fn build(mbedtls: &Path, ours: &Path, target: &Target, compiler: &Com
         sources.push(crypto.join(file));
     }
     sources.push(ours.join("glue.c"));
+    sources.push(ours.join("dtls.c"));
     let sources: Vec<Source> = sources
         .into_iter()
         .map(|path| Source { path, extra: &[] })

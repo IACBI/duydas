@@ -3,6 +3,7 @@
 //! What SRTP (RFC 3711, RFC 7714) and STUN (RFC 8489) take from it: HMAC-SHA-1, AES in counter
 //! mode, AES-GCM, and random bytes. Keys live inside the library, which wipes them when the key
 //! is dropped; the library is thread-safe, so a key may be used from several threads at once.
+//! [`dtls`] is the DTLS-SRTP handshake that keys SRTP (ADR 0053).
 //!
 //! The library starts on first use. If the operating system gives it no entropy then, the call
 //! fails with [`Error::InsufficientEntropy`], and the next one tries again.
@@ -11,6 +12,8 @@ use std::ffi::CStr;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
+
+pub mod dtls;
 
 #[cfg(test)]
 mod tests;
