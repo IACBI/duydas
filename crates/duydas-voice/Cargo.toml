@@ -1,6 +1,6 @@
 [package]
 name = "duydas-voice"
-description = "Duydaş voice: RTP, RTCP, SRTP, the jitter buffer, noise suppression, echo cancellation, STUN, ICE and DTLS-SRTP"
+description = "Duydaş voice: RTP, RTCP, SRTP, the jitter buffer, noise suppression, echo cancellation, STUN, ICE, DTLS-SRTP and the transport that carries them on one port"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
