@@ -793,6 +793,14 @@ fn unfingerprinted(data: &[u8]) -> Vec<u8> {
     data
 }
 
+/// A password that is not the agent's.
+fn another_password() -> String {
+    Credentials::generate()
+        .expect("credentials")
+        .password()
+        .to_owned()
+}
+
 fn lite() -> Agent {
     Agent::new(
         Mode::Lite,
@@ -891,7 +899,7 @@ fn requests_are_answered_as_rfc_8489_says() {
         ),
         (
             "the wrong password",
-            request_to(&sfu, "peer", Some("WrongPasswordWrongPass"), check),
+            request_to(&sfu, "peer", Some(&another_password()), check),
             (401, false),
         ),
         (
@@ -1133,7 +1141,7 @@ fn responses_are_checked() {
     let (mut client, check, password) = checking();
     let unanswered = client.poll_timeout();
     for (data, local) in [
-        (respond(&check, "WrongPasswordWrongPass", mapped), CLIENT_V4),
+        (respond(&check, &another_password(), mapped), CLIENT_V4),
         (
             {
                 let mut writer = Writer::new(Class::Success, BINDING, [9; 12]).expect("a writer");
@@ -1639,7 +1647,7 @@ fn the_sfu_can_revoke_consent() {
     );
     // Anyone else gets nothing: no 400 without integrity, no 401 under another password.
     let unsigned = request_to(&net.sfu, "peer", None, |_| {});
-    let other = request_to(&net.sfu, "peer", Some("WrongPasswordWrongPass"), |_| {});
+    let other = request_to(&net.sfu, "peer", Some(&another_password()), |_| {});
     for data in [unsigned, other] {
         assert!(answer(&mut net.sfu, SFU_V4, "203.0.113.66:2000", &data).is_empty());
     }
