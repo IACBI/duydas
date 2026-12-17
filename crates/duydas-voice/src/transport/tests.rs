@@ -962,6 +962,11 @@ fn closing_ends_the_call_at_both_ends() {
     assert_eq!(net.sfu.poll_event(), None);
     assert_eq!(net.client.poll_event(), None);
     assert_eq!(net.client.state(), State::Disconnected);
+    // A client that closes before it sent its first check sends nothing.
+    let mut net = Net::new();
+    net.client.close(net.now);
+    assert_eq!(net.client.state(), State::Disconnected);
+    assert!(net.client.poll_transmit().is_none());
 }
 
 #[test]

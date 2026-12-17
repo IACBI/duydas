@@ -58,7 +58,7 @@ RTCP's packet types are where RTP's marker bit and payload type are. RFC 5761 §
   - That does not prove the address (ADR 0052): a client that holds the password can nominate a victim's address, sending from it, and then send hellos from it too. Each hello with a new record number makes the session send its flight again, about 1 KiB, some six times what came. So a session answers at most 64 DTLS datagrams. A handshake needs well under 64: each end sends each of its flights seven times at most, and answers no more often than the other sends. Only datagrams that get an answer count: junk, which a session drops, cannot use the cap up and starve the handshake. A call can then make the SFU send a victim about 64 KiB, and its own retransmissions, once; another needs signalling again.
   - Voice that would open, from anywhere else, is dropped without being opened. So it costs no decryption, and it does not move SRTP's replay window.
 - **Before a datagram is taken, timers that fell due are handled**, as the agent does with its own packets. A datagram handed in after the peer's consent lapsed, before the timeout was handled, finds it lapsed.
-- **After the end,** connected or not, nothing is taken but STUN, and nothing goes but the agent's answers: a 403 to each check of a client whose consent the SFU revoked. Any failure revokes ICE's consent too, so neither end keeps checking or sending keepalives.
+- **After the end,** connected or not, nothing is taken but STUN, and nothing goes but the agent's answers: a 403 to each check of a client whose consent the SFU revoked. Datagrams queued before the end and not yet sent are dropped, as the agent drops its own, but for a fatal alert the session queued on a failure. Any failure revokes ICE's consent too, so neither end keeps checking or sending keepalives.
 
 ### The handshake's sessions
 
@@ -108,13 +108,13 @@ Seventeen unit tests. Fifteen run on a simulated network with 20 ms each way tha
 - **Consent.**
   - Cut after connecting, the client stops at 30.09 s and the SFU at 30.07 s: 30 s after the last answer and the last check.
   - A packet handed in after the lapse, before the timeout is handled, is not taken. Neither is the client's last flight sent again, which the SFU answered before the lapse.
-  - Closed by the SFU, the client stops at its next consent check.
+  - Closed by the SFU, the client stops at its next consent check. A client closed before its first check was sent sends nothing.
 - **A silent client.** One that sends nothing is let go by the SFU 123 s after it connected, and then stops at its next consent check. After a packet, the SFU waits 30 s from it. A client that sends RTCP every 5 s keeps the call for 200 s.
 - **Loss.** With 20% loss each way, all of 40 seeds connect, and with the loss lifted they carry voice.
 - **Changed datagrams.** In 100 calls, a fifth of the datagrams are changed at random. Nothing panics, and nothing opens that was not sent. At least 50 calls must still connect, and carry at least half the voice sent.
 - **Over real UDP.** A test of its own binds two sockets on the loopback interface and runs a call over them. It runs ICE, the handshake and SRTP for real, and 50 RTP packets each way arrive whole and in order.
 
-Of 55 deliberate breakages, each of these 49 fails a test:
+Of 57 deliberate breakages, each of these 50 fails a test:
 
 - **Telling datagrams apart:** each range of first bytes moved by one, at either end, or widened; RTCP's range of second bytes moved.
 - **Roles and signalling:**
@@ -128,14 +128,16 @@ Of 55 deliberate breakages, each of these 49 fails a test:
 - **Voice:** RTP opened as RTCP, or the kinds given back swapped; RTP or RTCP of the wrong kind sent; payload types 64 to 95 let through.
 - **Timers:** ICE's, DTLS's or the silence's left out of `poll_timeout`.
 - **A silent client:** 30 s before the first packet, or 123 s after it; the silence never ending the call, or a moment late; packets not counted as heard, or the time counted from before connecting; the client ending calls too.
+- **The end:** datagrams queued before it still sent.
 - **Events:** `Connected` or `Disconnected` not given, `NoPath` given as another reason, ICE not stopped on a failure, and `close` doing nothing.
 
-Six fail no test, and are kept for these reasons:
+Seven fail no test, and are kept for these reasons:
 
 - **It is the same.** The payload type check with the marker bit counted: with the marker set, those payload types make a second byte from 192 to 223, which is taken for RTCP and refused before.
 - **Nothing can reach it.**
   - A failure given or the session kept when the SFU's session fails or closes after connecting. Only the client, with the keys, could make it fail, and the client has dropped its own session; a fatal alert in the clear changes nothing, as a test shows. The branch keeps such a failure from ending a good call.
   - A failure or a disconnection given twice: once ended, the agent gives no more events, and `fail` drains those it gave.
+- **The simulation does not reach it.** Stale checks kept on a failure: in the simulated calls, what is queued is sent at once, so none is waiting when a handshake fails.
 - **Only memory shows it.** The keys kept after the end: no path is given then, so they are not reached; dropping them frees memory.
 
 ## Consequences

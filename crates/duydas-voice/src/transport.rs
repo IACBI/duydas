@@ -554,6 +554,10 @@ impl Transport {
         self.agent.revoke();
         // The agent's own Disconnected says nothing more.
         while self.agent.poll_event().is_some() {}
+        // Checks and answers not yet sent are stale, as the agent's own are once it ends. A
+        // fatal alert the session queued still goes.
+        self.out
+            .retain(|transmit| Protocol::of(&transmit.data) != Some(Protocol::Stun));
     }
 
     fn end(&mut self) {
@@ -564,6 +568,9 @@ impl Transport {
         self.session = None;
         self.outbound = None;
         self.inbound = None;
+        // Nothing queued before the end goes after it. The agent's answers from now on, a 403
+        // to each check, are queued after this.
+        self.out.clear();
     }
 }
 
