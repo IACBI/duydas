@@ -18,10 +18,9 @@
 #define PSA_WANT_KEY_TYPE_HMAC 1
 #define PSA_WANT_KEY_TYPE_AES 1
 
-/* Not used yet: P-256 keys with ECDSA and ECDH, which DTLS-SRTP needs next. The library needs a
- * public-key type to compile with MSVC (without one, pk.h declares a zero-length array, which C
- * forbids and only GCC and Clang accept), and with public keys alone it does not link: their
- * code calls the key pairs' arithmetic. */
+/* DTLS-SRTP (ADR 0053): P-256 keys, signing with ECDSA and agreeing with ECDH, SHA-256 for
+ * fingerprints, and TLS 1.2's PRF for the master secret and the exporter. Certificates are
+ * parsed and written in DER, through the PK and ASN.1 modules. */
 #define PSA_WANT_ECC_SECP_R1_256 1
 #define PSA_WANT_KEY_TYPE_ECC_PUBLIC_KEY 1
 #define PSA_WANT_KEY_TYPE_ECC_KEY_PAIR_BASIC 1
@@ -30,6 +29,14 @@
 #define PSA_WANT_KEY_TYPE_ECC_KEY_PAIR_GENERATE 1
 #define PSA_WANT_ALG_ECDSA 1
 #define PSA_WANT_ALG_ECDH 1
+#define PSA_WANT_ALG_TLS12_PRF 1
+#define PSA_WANT_KEY_TYPE_DERIVE 1
+#define MBEDTLS_MD_C
+#define MBEDTLS_PK_C
+#define MBEDTLS_PK_PARSE_C
+#define MBEDTLS_PK_WRITE_C
+#define MBEDTLS_ASN1_PARSE_C
+#define MBEDTLS_ASN1_WRITE_C
 
 /* The random generator: CTR_DRBG, which runs AES on single blocks, seeded from the operating
  * system (BCryptGenRandom, getrandom, /dev/random) through the entropy module, which mixes
