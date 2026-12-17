@@ -93,7 +93,7 @@ What passes gets a success response, with XOR-MAPPED-ADDRESS, MESSAGE-INTEGRITY 
 
 - **No SOFTWARE.** Neither kind of response carries SOFTWARE. RFC 8489 §16.1.2 notes that naming the version helps an attacker who knows its holes.
 - **Dropped without an answer:** indications (keepalives), responses to a lite agent, other methods, and packets to a socket that is not one of the agent's host candidates.
-- **IPv4-mapped addresses**, as a dual-stack socket reports them, are taken as IPv4.
+- **IPv4-mapped addresses**, as a dual-stack socket reports them, are taken as IPv4. Native IPv6 addresses are kept whole: a link-local one keeps the scope id that says which interface reaches it.
 
 ### The lite agent
 
@@ -107,6 +107,7 @@ What passes gets a success response, with XOR-MAPPED-ADDRESS, MESSAGE-INTEGRITY 
 - **Consent checks.** On its selected path, the full agent sends a consent check every 5 s, times a random factor from 0.8 to 1.2, each sent once (RFC 7675 §5.1).
 - **Consent lapses** 30 s after the last verified answer from that path. A verified 403 from it revokes it at once (RFC 7675 §5.2). An answer from anywhere else counts for nothing, and the check goes on waiting for the path's own.
 - **Keepalives.** When the agent itself has sent nothing on the selected path for 15 s, a Binding indication goes, with FINGERPRINT and nothing else (RFC 8445 §11). The full agent's consent checks, every 4 to 6 s, make it unneeded on the client. The SFU sends one only when its client has gone quiet. The agent does not see RTP, so a keepalive may go beside media; it is 28 bytes every 15 s.
+- **Late timers.** A packet is taken only after what was due before it, so if the caller's timer runs late, a packet that comes after consent has lapsed does not revive the path.
 - **Final states.** Failure and lost consent are final:
   - nothing more is sent, not even what was queued, but a revoking agent's 403s;
   - RFC 7675 §5.1 has the same credentials never used on that path again;
@@ -147,10 +148,12 @@ A simulated network carries the two agents' packets. It has a 20 ms delay each w
   - verified answers from another address count for nothing: successes do not keep consent, and a 403 sent ahead of the SFU's own success neither ends it nor stops that success from counting;
   - a lite agent whose client goes silent sends one keepalive 15 s after its last answer, and stops 30 s after the last check;
   - a replayed check, or a check from another address, does not keep the lite agent listening;
+  - a packet that comes after consent has lapsed, before the caller's timer has run, does not revive the path, on either side;
   - an SFU that revokes consent stops its client at the next consent check, and sends nothing but that 403: nothing to requests without integrity or under another password, and nothing from an agent that had already ended.
 - **Requests:** every answer above, its code, and whether it carries integrity. It is checked against requests built by hand: without integrity, username or FINGERPRINT, with another fragment or password, with an attribute to understand, with the wrong role, without PRIORITY or a role. Also:
   - the peer's fragment is bound once known;
-  - IPv4-mapped addresses are answered as IPv4.
+  - IPv4-mapped addresses are answered as IPv4;
+  - link-local addresses on two interfaces stay two hosts, by their scope ids.
 - **Responses:** dropped when under another password, for another transaction, to a socket that is not the agent's, or without FINGERPRINT. A pair fails on an answer from elsewhere or to another of its sockets, on an error or 487, without a mapped address, or with an attribute to understand.
 - **Credentials and candidates:**
   - RFC 8839's limits on both sides;
@@ -160,7 +163,7 @@ A simulated network carries the two agents' packets. It has a 20 ms delay each w
   - the pair limit, and duplicate candidates counted once.
 - **Random changes.** 20,000 messages from a real exchange, changed at random, never panic, and the connection holds.
 
-Each of these 64 deliberate breakages fails a test:
+Each of these 66 deliberate breakages fails a test:
 
 - **Priorities:**
   - the component term, the pair formula's tie bit, MIN and MAX swapped;
@@ -201,8 +204,9 @@ Each of these 64 deliberate breakages fails a test:
   - the peer's fragment not bound, an empty one taken;
   - a 401 signed;
   - other sockets answered, FINGERPRINT not required;
-  - mapped addresses not made IPv4.
+  - mapped addresses not made IPv4, or scope ids dropped.
 - **Elsewhere:**
+  - a packet taken before a late timer's work;
   - queued packets sent after the end;
   - credentials from 5 bits a character.
 

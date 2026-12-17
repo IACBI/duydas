@@ -1,3 +1,5 @@
+use std::net::SocketAddrV6;
+
 use super::*;
 use crate::testing::Rng;
 
@@ -1745,4 +1747,86 @@ fn the_nomination_repeats_the_check_that_found_the_pair() {
     });
     client.receive(start + TA, nomination.local, nomination.remote, &data);
     assert_eq!(client.selected(), Some(path(other, SFU_V4)));
+}
+
+#[test]
+fn a_late_packet_does_not_revive_a_lapsed_path() {
+    // The caller's timer is late: the packet comes in first, after consent has lapsed.
+    let mut net = Net::new(&[CLIENT_V4], &[SFU_V4], false);
+    net.signal();
+    net.run(SECOND);
+    net.to_client_down = true;
+    net.run(30 * SECOND);
+    assert_eq!(net.client.state(), State::Connected);
+    // The last consent check is still waiting for its answer, which comes after the lapse.
+    let (_, check, _) = net.requests(Side::Client).pop().expect("a consent check");
+    let data = respond(&check, net.sfu.credentials().password(), |writer| {
+        writer.xor_mapped_address(at(CLIENT_V4)).expect("fits");
+    });
+    let lapsed = net.start + Duration::from_millis(90) + CONSENT_LAPSE + Duration::from_millis(1);
+    net.client.receive(lapsed, check.local, check.remote, &data);
+    assert_eq!(net.client.state(), State::Disconnected);
+    // The same for the SFU and a check from its client.
+    let mut sfu = lite();
+    let password = sfu.credentials().password().to_owned();
+    let check = |nominate: bool| {
+        request_to(&sfu, "peer", Some(&password), |writer| {
+            writer.priority(100).expect("fits");
+            writer.ice_controlling(7).expect("fits");
+            if nominate {
+                writer.use_candidate().expect("fits");
+            }
+        })
+    };
+    let (nomination, later) = (check(true), check(false));
+    let start = Instant::now();
+    answer_at(&mut sfu, start, SFU_V4, CLIENT_V4, &nomination);
+    assert_eq!(sfu.state(), State::Connected);
+    let lapsed = start + CONSENT_LAPSE + Duration::from_millis(1);
+    assert!(answer_at(&mut sfu, lapsed, SFU_V4, CLIENT_V4, &later).is_empty());
+    assert_eq!(sfu.state(), State::Disconnected);
+}
+
+#[test]
+fn link_local_addresses_keep_their_interface() {
+    // Two interfaces' link-local addresses differ only by scope id: two hosts, and each
+    // answered from its own.
+    let on = |scope: u32| {
+        SocketAddr::V6(SocketAddrV6::new(
+            "fe80::2".parse().expect("an IP"),
+            5000,
+            0,
+            scope,
+        ))
+    };
+    let peer = SocketAddr::V6(SocketAddrV6::new(
+        "fe80::9".parse().expect("an IP"),
+        3478,
+        0,
+        3,
+    ));
+    let mut client = Agent::new(
+        Mode::Full,
+        Credentials::generate().expect("credentials"),
+        &[on(3), on(4)],
+        Config::default(),
+        Instant::now(),
+    )
+    .expect("two hosts");
+    assert_eq!(client.candidates()[0].address, on(3));
+    assert_eq!(client.candidates()[1].address, on(4));
+    let sfu = Agent::new(
+        Mode::Lite,
+        Credentials::generate().expect("credentials"),
+        &[peer],
+        Config::default(),
+        Instant::now(),
+    )
+    .expect("an SFU");
+    client
+        .set_remote(sfu.credentials(), sfu.candidates(), Instant::now())
+        .expect("set");
+    let check = client.poll_transmit().expect("a check");
+    assert_eq!(check.remote, peer);
+    assert!([on(3), on(4)].contains(&check.local));
 }

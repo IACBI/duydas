@@ -521,6 +521,9 @@ impl Agent {
     /// A STUN message that arrived on the socket at `local` from `remote`. Anything else, and
     /// what is not for this agent, is dropped, as STUN has it (RFC 8489 §6.3).
     pub fn receive(&mut self, now: Instant, local: SocketAddr, remote: SocketAddr, data: &[u8]) {
+        // What fell due before the packet came, as an expiry, happens first: a late timer
+        // must not let the packet revive what has lapsed.
+        self.drive(now);
         let (local, remote) = (canonical(local), canonical(remote));
         let ended = matches!(self.state, State::Failed | State::Disconnected);
         if (ended && !self.revoked) || self.hosts.iter().all(|host| host.address != local) {
@@ -1201,8 +1204,16 @@ fn consent_interval() -> Option<Duration> {
 }
 
 /// An IPv4-mapped IPv6 address, as a dual-stack socket gives an IPv4 peer's, as IPv4.
+/// IPv4-mapped addresses as IPv4. Native IPv6 ones are kept whole: a link-local one needs its
+/// scope id to say which interface reaches it.
 fn canonical(address: SocketAddr) -> SocketAddr {
-    SocketAddr::new(address.ip().to_canonical(), address.port())
+    match address {
+        SocketAddr::V6(v6) => match v6.ip().to_ipv4_mapped() {
+            Some(ip) => SocketAddr::new(IpAddr::V4(ip), v6.port()),
+            None => address,
+        },
+        SocketAddr::V4(_) => address,
+    }
 }
 
 fn link_local(address: SocketAddr) -> bool {
