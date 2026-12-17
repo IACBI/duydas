@@ -1,13 +1,14 @@
 //! Voice: how audio travels between the people in a call (ADR 0044, step 7 of ADR 0021), how
-//! it is protected on the way (SRTP, ADR 0050), the STUN messages ICE uses to find a path for it (ADR 0051),
-//! and what is done to it: noise suppression (ADR 0046), echo cancellation (ADR 0047) and
-//! residual echo suppression (ADR 0048).
+//! it is protected on the way (SRTP, ADR 0050), how ICE finds and keeps a path for it, with its
+//! STUN messages (ADR 0051, ADR 0052), and what is done to it: noise suppression (ADR 0046), echo
+//! cancellation (ADR 0047) and residual echo suppression (ADR 0048).
 //!
 //! The modules are sans-IO: they take bytes, samples and times, and give bytes, samples and
 //! decisions. Sockets, clocks and audio devices are the caller's.
 
 pub mod echo;
 mod fft;
+pub mod ice;
 pub mod jitter;
 pub mod noise;
 pub mod reception;
