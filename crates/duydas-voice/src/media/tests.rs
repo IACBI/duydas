@@ -689,7 +689,12 @@ fn a_new_source_takes_the_place_of_one_that_paused() {
     rtcp::write_goodbye(&mut goodbye, &[3], None).expect("a goodbye");
     listener.receive_rtcp(&goodbye, at);
     listener.receive_rtp(&packet_of(3, 3), at + GONE);
-    assert!(ssrcs(&listener).contains(&3));
+    assert!(ssrcs(&listener).contains(&3)); // A goodbye that overtakes a source's first packet holds too.
+    let mut goodbye = Vec::new();
+    rtcp::write_goodbye(&mut goodbye, &[200], None).expect("a goodbye");
+    listener.receive_rtcp(&goodbye, at + GONE);
+    listener.receive_rtp(&packet_of(200, 1), at + GONE + TICK);
+    assert!(!ssrcs(&listener).contains(&200));
 }
 
 #[test]
@@ -753,6 +758,41 @@ fn the_worst_loss_reported_counts() {
     let at = start + 2 * Duration::from_secs(1) + LOSS_WINDOW;
     assert_eq!(media.stats(at - TICK).fraction_lost, Some(20));
     assert_eq!(media.stats(at).fraction_lost, None);
+}
+
+#[test]
+fn opus_is_told_the_loss_until_the_reports_stop_counting() {
+    let start = Instant::now();
+    let mut media = media(start);
+    let told = |media: &Media| media.sender.encoder.packet_loss().expect("the loss");
+    let frame = |media: &mut Media, at: Instant| {
+        media.capture(&[0.0; HOP], at);
+        media.capture(&[0.0; HOP], at);
+    };
+    frame(&mut media, start);
+    assert_eq!(told(&media), 5);
+    let ssrc = media.ssrc();
+    let block = |fraction_lost| ReportBlock {
+        ssrc,
+        fraction_lost,
+        ..ReportBlock::default()
+    };
+    let mut report = Vec::new();
+    rtcp::write_receiver_report(&mut report, 1, &[block(128)]).expect("a report");
+    media.receive_rtcp(&report, start);
+    frame(&mut media, start);
+    assert_eq!(told(&media), 50);
+    // None lost is told as 1%.
+    let mut report = Vec::new();
+    rtcp::write_receiver_report(&mut report, 1, &[block(0)]).expect("a report");
+    media.receive_rtcp(&report, start);
+    frame(&mut media, start);
+    assert_eq!(told(&media), 1);
+    // With no report since, after 10 s it is back to 5%.
+    frame(&mut media, start + LOSS_WINDOW - TICK);
+    assert_eq!(told(&media), 1);
+    frame(&mut media, start + LOSS_WINDOW);
+    assert_eq!(told(&media), 5);
 }
 
 #[test]

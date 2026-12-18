@@ -28,7 +28,7 @@ Each 10 ms of the microphone goes through, in order:
 Two hops make a 20 ms frame, which Opus encodes into an RTP packet.
 
 - **Opus:** mono, tuned for speech (`VOIP`, voice signal), at 32 kb/s. That is within the 28 to 40 kb/s RFC 7587 §3.1.1 gives for fullband speech. libopus takes in-band forward error correction out of the same bitrate.
-  - **Forward error correction** is on. Opus sizes its redundancy for the loss it is told: 5% until a report comes, then the most that any report in the last 10 s says, at least 1%.
+  - **Forward error correction** is on. Opus sizes its redundancy for the loss it is told: the most that any report in the last 10 s says, at least 1%; 5% while none counts, before the first and once they stop. It is told at each frame, so a report stops counting when its 10 s are up, whether or not another comes.
   - **DTX is on**, so a pause costs a packet every 400 ms rather than 50 a second. A packet of two bytes or fewer stands for a pause and is not sent.
 - **RTP:** payload type 111, which browsers offer for Opus. It is dynamic, so the two ends agree on it (RFC 7587 §7). Timestamps count 960 a frame at 48 kHz (RFC 7587 §4.1), pauses included. The marker bit starts each talkspurt: the first packet, and the first after a pause or after being muted (RFC 3551 §4.1).
 - **Random identifiers:** the SSRC, the first sequence number and the first timestamp are random (RFC 3550 §5.1). So is the canonical name: 96 bits (RFC 7022 §5), written in Base64 as 16 characters (§4.2), and new for each call (§4.1). These identifiers do not link one call to another.
@@ -46,7 +46,7 @@ Each source the SFU forwards, told apart by its SSRC, has its own reception stat
   - packets of another payload type;
   - packets with the call's own SSRC;
   - empty payloads;
-  - packets of a source that said goodbye in the last 5 s, still on the way;
+  - packets of a source that said goodbye in the last 5 s, still on the way. A goodbye is remembered even for a source not playing: it may overtake the first packet, or come after the source gave up its place;
   - new sources while 16 are taken and none has paused for 2 s.
 - **At most 16 sources,** each with a decoder. When all are taken, a new source takes the place of the one whose voice paused longest, once that pause is 2 s. So a lively call where more than 16 speak within 30 s loses no one for long. And no one can hold the places with a packet now and then.
 - **A restart of a source's sequence numbers** starts its reception statistics over (RFC 3550 A.1). It leaves the jitter buffer as it is, which departs from ADR 0044's advice to reset it: the buffer follows the timestamps, a jump in them included (ADR 0044, Timing).
@@ -79,7 +79,7 @@ A compound RTCP packet goes about every four seconds:
 
 ## Tests
 
-Twenty-three unit tests, and a measurement. Ten of them run a call between two ends, in steps of 10 ms, over a link with a fixed delay and losses from a seeded generator. Each end's speakers ask for 20 ms every other step, before the microphone's 10 ms are taken.
+Twenty-four unit tests, and a measurement. Ten of them run a call between two ends, in steps of 10 ms, over a link with a fixed delay and losses from a seeded generator. Each end's speakers ask for 20 ms every other step, before the microphone's 10 ms are taken.
 
 - **Packets:**
   - every packet is Opus with payload type 111 and the call's SSRC, and decodes to 20 ms;
@@ -112,12 +112,13 @@ Twenty-three unit tests, and a measurement. Ten of them run a call between two e
   - with a tenth of one way's packets lost, the sender is told so, and the receiver recovers some frames from the redundancy;
   - receiver reports, from an end that is muted, give both too;
   - a block on another source says nothing of the stream;
-  - of two listeners' reports, the worse counts; a listener's later report replaces its own; each counts for 10 s.
+  - of two listeners' reports, the worse counts; a listener's later report replaces its own; each counts for 10 s;
+  - Opus is told 5% at first, then what is reported, 1% for no loss, and 5% again once no report has come for 10 s.
 - **Mixing:** two speakers are heard in the mix, each at its lag, and a voice not in it is not. A goodbye ends its source, and a source not heard from goes after 30 s.
 - **Bounds:**
   - sources past 16 that come at once are not taken;
   - a newcomer takes the place of the source whose voice paused for 2 s, not sooner;
-  - a goodbye frees a place at once, and the source's packets do not bring it back for 5 s;
+  - a goodbye frees a place at once, and the source's packets do not bring it back for 5 s, even when the goodbye came first;
   - packets with the call's own SSRC, another payload type, an empty payload, or that do not parse start no source.
 - **Echo:** in a call where one end's microphone hears its own speakers, half as loud and 50 ms later, the other end hears that echo over 30 dB down in the last 8 s of 20.
 - **Garbage:** 20,000 changed RTP packets and as many RTCP packets, with frames played in between, never panic. The output stays within full scale, and the sources stay bounded.
@@ -125,7 +126,7 @@ Twenty-three unit tests, and a measurement. Ten of them run a call between two e
 
 **The cost:** one stream sent and five played, with echo cancellation and noise suppression, take 3.0 to 3.4% of one core over three runs. The worst 10 ms step takes under 1.5 ms. The budget is 4% ([performance.md](../performance.md)). That was measured on the development machine (i5-11400H, release build) with `cargo test -p duydas-voice --release -- --ignored --nocapture media::`.
 
-Each of 61 deliberate breakages fails a test:
+Each of 65 deliberate breakages fails a test:
 
 - **Out:**
   - echo cancellation or noise suppression left out, or nothing told the canceller is played;
@@ -140,7 +141,7 @@ Each of 61 deliberate breakages fails a test:
   - sources without bound, or one short of it;
   - no place given up, a place given up at once, or the newest source giving up its place;
   - when a source was last heard not kept, so that it times out;
-  - a goodbye ignored, forgotten, or remembered forever;
+  - a goodbye ignored, forgotten, forgotten for a source not playing, or remembered forever;
   - sources that never time out;
   - the next packet decoded for a recovered frame;
   - frames not mixed, or not clipped.
@@ -158,7 +159,7 @@ Each of 61 deliberate breakages fails a test:
   - blocks on other sources taken;
   - the loss or the round trip not kept;
   - a listener's later report not replacing its own, the least loss taken, or a report counting for ever;
-  - Opus told no loss at all when none is reported.
+  - Opus told no loss at all when none is reported, nothing when no report counts, the loss never told, or what it was told not noted.
 
 Earlier runs found nine breakages that failed no test, and the tests above were added for them. One more, resetting the jitter buffer when a source's sequence numbers start over, showed that the reset was not needed: the buffer follows the timestamps. The reset was taken out.
 

@@ -51,8 +51,8 @@ pub const MAX_SOURCES: usize = 16;
 /// Opus's bitrate: within the 28 to 40 kb/s RFC 7587 §3.1.1 gives for fullband speech. libopus
 /// takes the redundancy for lost packets out of it.
 const BITRATE: u32 = 32_000;
-/// The share of packets taken to be lost before the others report: enough for Opus to send
-/// some redundancy from the start.
+/// The share of packets taken to be lost while no report counts: enough for Opus to send some
+/// redundancy from the start, and after the reports stop.
 const INITIAL_LOSS: u8 = 5;
 /// RTCP's least interval, halved for the first report (RFC 3550 §6.2).
 const REPORT_INTERVAL: Duration = Duration::from_secs(5);
@@ -159,6 +159,8 @@ struct Sender {
     muted: bool,
     /// The frame before was not encoded for being muted: what Opus holds of before is stale.
     resumed: bool,
+    /// The loss Opus was last told, in percent.
+    loss: u8,
     packets: u32,
     octets: u32,
     /// Whether a packet went since the last report, and in the interval before it: a sender
@@ -253,6 +255,7 @@ impl Media {
                 marker: true,
                 muted: false,
                 resumed: false,
+                loss: INITIAL_LOSS,
                 packets: 0,
                 octets: 0,
                 sent: false,
@@ -330,6 +333,11 @@ impl Media {
             sender.marker = true;
             sender.resumed = true;
             return None;
+        }
+        // Reports stop counting with time, not only when the next comes.
+        let loss = loss_percent(&self.losses, now);
+        if loss != sender.loss && sender.encoder.set_packet_loss(loss).is_ok() {
+            sender.loss = loss;
         }
         if sender.resumed {
             sender.resumed = false;
@@ -471,10 +479,11 @@ impl Media {
                 }
                 rtcp::Packet::Goodbye { sources, .. } => {
                     for ssrc in sources {
-                        let Some(index) = self.sources.iter().position(|s| s.ssrc == ssrc) else {
-                            continue;
-                        };
-                        self.sources.swap_remove(index);
+                        // Remembered whether or not it was playing: the goodbye may have come
+                        // before its first packet, or after it gave up its place.
+                        if let Some(index) = self.sources.iter().position(|s| s.ssrc == ssrc) {
+                            self.sources.swap_remove(index);
+                        }
                         let slot = self
                             .gone
                             .iter_mut()
@@ -510,21 +519,6 @@ impl Media {
                 .expect("slots"),
         };
         *slot = Some((reporter, block.fraction_lost, now));
-        let lost = self.fraction_lost(now).unwrap_or(0);
-        // Opus sizes its redundancy for the loss it is told; at least 1%, so that some goes
-        // even while none is lost.
-        let percent = (u32::from(lost) * 100).div_ceil(256).max(1);
-        let _ = self.sender.encoder.set_packet_loss(percent as u8);
-    }
-
-    /// The most that a report in the last 10 s said was lost of this stream.
-    fn fraction_lost(&self, now: Instant) -> Option<u8> {
-        self.losses
-            .iter()
-            .flatten()
-            .filter(|(.., at)| now.saturating_duration_since(*at) < LOSS_WINDOW)
-            .map(|&(_, lost, _)| lost)
-            .max()
     }
 
     /// Gives the next 20 ms for the speakers: every source's frame, mixed. To be called each
@@ -588,7 +582,7 @@ impl Media {
             packets: self.sender.packets,
             octets: self.sender.octets,
             round_trip: self.round_trip,
-            fraction_lost: self.fraction_lost(now),
+            fraction_lost: worst_loss(&self.losses, now),
         }
     }
 
@@ -656,6 +650,24 @@ impl Media {
     fn ntp(&self, now: Instant) -> NtpTime {
         NtpTime::from_unix(self.unix + now.saturating_duration_since(self.anchor))
     }
+}
+
+/// The most that a report in the last 10 s said was lost of the stream, in 1/256.
+fn worst_loss(losses: &[Option<(u32, u8, Instant)>], now: Instant) -> Option<u8> {
+    losses
+        .iter()
+        .flatten()
+        .filter(|(.., at)| now.saturating_duration_since(*at) < LOSS_WINDOW)
+        .map(|&(_, lost, _)| lost)
+        .max()
+}
+
+/// The loss Opus is to size its redundancy for, in percent: the worst reported, and at least
+/// 1% so that some goes even while none is lost; while no report counts, 5%.
+fn loss_percent(losses: &[Option<(u32, u8, Instant)>], now: Instant) -> u8 {
+    worst_loss(losses, now).map_or(INITIAL_LOSS, |lost| {
+        (u16::from(lost) * 100).div_ceil(256).max(1) as u8
+    })
 }
 
 /// `bytes` in Base64, with padding (RFC 4648 §4).
