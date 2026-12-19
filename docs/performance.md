@@ -230,3 +230,14 @@ In processor time, with five speaking, a call takes:
 | The five and this end without a pause (`--speakers 5 --cost`) | 3.6 to 4.7% | 5.2 to 6.2% | 4% |
 
 So the budget is missed when everybody speaks at once. A conversation lies between the two rows, and has not been measured. Details: [ADR 0056](adr/0056-call-engine.md).
+
+## Baseline: waiting on sockets (2026-12-19)
+
+`cargo run --release -p duydas-sys --example poll` times an echo of 64 bytes over one connection, and a wake from another thread, while other connections idle. Same machine as above, the median of 20,000 echoes and 1,000 wakes:
+
+| | Echo, none idle | Echo, 10,000 idle | Wake, none idle | Wake, 10,000 idle |
+|---|---|---|---|---|
+| Windows 11 | 26 µs | 26 µs | 11 µs | 10 µs |
+| Linux container | 48 µs | 48 µs | 28 µs | 29 µs |
+
+The server's budget, 10,000 idle connections on 2 vCPUs and 4 GB, is for the whole server, and is still to be measured. Details: [ADR 0057](adr/0057-event-loop.md).
