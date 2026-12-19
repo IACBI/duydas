@@ -10,13 +10,14 @@ This document is the map. Decisions and their reasoning live in [`adr/`](adr/REA
 │        ▲                     │               duydas-i18n (own FTL + CLDR data) │
 │        │ messages            │ commands                                        │
 │  ┌─────┴─────────────────────▼──────┐   ┌───────────────────────────────────┐  │
-│  │ duydas-client (headless)         │   │ duydas-voice (audio threads,      │  │
-│  │ gateway state machine, outbox,   │   │ Opus, NS/AEC, WebRTC transport)   │  │
-│  │ REST, local cache, keychain      │   └───────────────┬───────────────────┘  │
-│  └───────────┬──────────────────────┘                   │                      │
-└──────────────┼──────────────────────────────────────────┼──────────────────────┘
-               │ WSS (protobuf events) + HTTPS            │ DTLS-SRTP over UDP / ICE-TCP
-┌──────────────▼──────────────────────────────────────────▼──────────────────────┐
+│  │ duydas-client (headless)         │   │ duydas-voice (sans-IO: Opus,      │  │
+│  │ gateway state machine, outbox,   ├───▶ NS/AEC, RTP, ICE, DTLS-SRTP)      │  │
+│  │ REST, local cache, keychain,     │   └───────────────────────────────────┘  │
+│  │ call engine (devices, sockets)   │                                          │
+│  └───────────┬────────────────────┬─┘                                          │
+└──────────────┼────────────────────┼────────────────────────────────────────────┘
+               │ WSS + HTTPS        │ DTLS-SRTP over UDP / ICE-TCP
+┌──────────────▼────────────────────▼────────────────────────────────────────────┐
 │ duydas-server: auth · gateway · rest · sfu · media           PostgreSQL        │
 └────────────────────────────────────────────────────────────────────────────────┘
 ```
@@ -31,8 +32,8 @@ This is the planned shape: application boundaries and protocols, not current beh
 | `duydas-proto` | Protobuf schema (`proto/`) and generated types. | Protocol version constant and a `Hello` schema stub; generated types planned |
 | `duydas-i18n` | FTL parser and resolver, typed keys, negotiation, number/date/case formatting. No third-party crates (ADR 0022). | **Complete for Phase 0** |
 | `duydas-sys` | Hand-written OS bindings, the Opus codec from vendored libopus, and cryptography from vendored Mbed TLS; the only crate allowed `unsafe` (ADR 0021). | System UI languages; window, input, IME, clipboard and presentation on Windows (ADR 0023), Linux (ADR 0035, ADR 0036) and macOS (ADR 0037); finding and mapping fonts (ADR 0039); the system's light or dark setting (ADR 0040); audio I/O (ADR 0043); Opus (ADR 0045); HMAC-SHA-1, AES in counter mode, AES-GCM and random bytes (ADR 0049); DTLS 1.2 and P-256 certificates (ADR 0053) |
-| `duydas-client` | Headless SDK: connection, outbox, cache, sync. | Documentation stub; Phase 1 |
-| `duydas-voice` | Audio pipeline and WebRTC transport. | RTP, RTCP, reception statistics and the jitter buffer (ADR 0044); noise suppression (ADR 0046); echo cancellation (ADR 0047) and residual echo suppression (ADR 0048); SRTP (ADR 0050); STUN messages (ADR 0051); the ICE agent (ADR 0052); the DTLS-SRTP handshake (ADR 0053); the transport that carries STUN, DTLS and SRTP on one port (ADR 0054); a call's media at the client, from the microphone to RTP and back (ADR 0055); the audio spike (ADR 0019) next, voice in Phase 4 |
+| `duydas-client` | Headless SDK: voice calls; connection, outbox, cache, sync. | The call engine: devices, sockets and the voice thread (ADR 0056); the rest in Phase 1 |
+| `duydas-voice` | Audio pipeline and WebRTC transport. | RTP, RTCP, reception statistics and the jitter buffer (ADR 0044); noise suppression (ADR 0046); echo cancellation (ADR 0047) and residual echo suppression (ADR 0048); SRTP (ADR 0050); STUN messages (ADR 0051); the ICE agent (ADR 0052); the DTLS-SRTP handshake (ADR 0053); the transport that carries STUN, DTLS and SRTP on one port (ADR 0054); a call's media at the client, from the microphone to RTP and back (ADR 0055); voice in the app in Phase 4 |
 | `duydas-render` | CPU renderer: canvas, display list, rasterizers, damage tracking and scroll blitting. No runtime dependencies, no `unsafe` (ADR 0024). | Step 3 done, exercised by the `scroll` example (which uses `duydas-sys` as a dev-dependency) |
 | `duydas-text` | Text stack: Unicode segmentation (grapheme clusters, words, line breaking with Japanese rules), OpenType parsing and glyph rasterization, shaping (GSUB, GPOS, legacy `kern`) and font fallback, bidirectional text (UAX #9), paragraph layout with the caret, hit testing and selection, and a glyph cache. No dependencies, no `unsafe` (ADR 0025 to 0030 and 0038). | Segmentation and bidirectional levels (Unicode 18.0), fonts (TrueType and CFF outlines, variable fonts, coverage masks), shaping that matches HarfBuzz in both directions for scripts without a script-specific shaper, Hebrew included, apart from documented exceptions (ADR 0028), paragraph layout and the glyph cache |
 | `duydas-toolkit` | In-house UI toolkit: Elm-style apps, layout, widgets, event routing and focus, and the update loop on `duydas-sys`, `duydas-render` and `duydas-text`. No `unsafe` (ADR 0031 to 0034). | Core and basic widgets (text, container, row, column, space, rule, button, scrollable), text editing, pop-ups and the virtual list, headless and in a window on Windows, Linux and macOS, with the system's fonts (ADR 0039) and color scheme (ADR 0040) |
@@ -43,13 +44,13 @@ This is the planned shape: application boundaries and protocols, not current beh
 
 ## Key invariants
 
-These are design requirements. The current shell already keeps the UI a function of state; client I/O, durable delivery, authorization and real-time audio arrive with the phases below.
+These are design requirements. The current shell already keeps the UI a function of state; the call engine does real-time audio (ADR 0056). The rest of client I/O, durable delivery and authorization arrive with the phases below.
 
-- **The UI is a function of state.** All I/O happens in `duydas-client` and `duydas-voice`; the UI receives events through bounded channels and sends commands back.
+- **The UI is a function of state.** All I/O happens in `duydas-client`; `duydas-voice` does none itself. The UI receives events through bounded channels and sends commands back.
 - **Message delivery is durable.** The server writes each message and its event-log entry in one transaction and assigns a per-channel sequence number. In-process broadcast only wakes up connections; clients resume from their last sequence, and a connection that falls behind gets an explicit resync. Clients deduplicate with client-generated send ids.
 - **Authorization has one entry point.** Every REST and gateway handler calls `authorize(resource, action)`; permission-sensitive writes re-check inside the transaction, and revocation closes affected live subscriptions and voice sessions.
 - **No hardcoded UI strings.** The build generates `Key` from the English FTL files, and `cargo xtask i18n-check` checks locale coverage and flags literals passed to UI calls.
-- **Audio callbacks never allocate or lock.** Real-time threads exchange data with the rest of the app through lock-free ring buffers.
+- **Audio callbacks never allocate or lock.** Real-time threads exchange data with the rest of the app through lock-free ring buffers (ADR 0056).
 
 ## Version skew
 

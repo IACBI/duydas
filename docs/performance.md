@@ -210,3 +210,23 @@ The machine was busier than for the baselines above. Builds of `main` and of thi
 | Frames over 50 ms | 0 | 0 |
 
 The criterion is p99 at most 16.7 ms and no frame over 50 ms (ADR 0018). Details: [ADR 0034](adr/0034-virtual-list.md).
+
+## Baseline: a voice call (2026-12-19)
+
+`cargo run --release -p duydas-client --example mouth_to_ear` runs two calls on this machine's audio devices, through a stand-in for the SFU with 20 ms each way and 1% loss, and times chirps that the second brings back. Same machine as above, in Linux containers whose sound server plays into a null sink, ten calls of four chirps each:
+
+| Devices | p50 | p95 | Budget (p95) |
+|---|---|---|---|
+| PulseAudio 17.0 | 116 ms | 117 ms | 150 ms |
+| PipeWire 1.4.2 | 121 ms | 121 ms | 150 ms |
+
+The budget is for a physical loopback, through the air, which has not been measured yet. Neither have Windows and macOS.
+
+In processor time, with five speaking, a call takes:
+
+| | Voice thread | With the devices' and the socket's threads | Budget |
+|---|---|---|---|
+| One chirp of 60 ms a second, this end muted (`--speakers 5`) | 2.2 to 2.7% | 3.6 to 4.2% | 4% |
+| The five and this end without a pause (`--speakers 5 --cost`) | 3.6 to 4.7% | 5.2 to 6.2% | 4% |
+
+So the budget is missed when everybody speaks at once. A conversation lies between the two rows, and has not been measured. Details: [ADR 0056](adr/0056-call-engine.md).

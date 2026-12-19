@@ -617,6 +617,33 @@ fn sources_are_mixed() {
 }
 
 #[test]
+fn the_volume_applies_to_what_is_played() {
+    let start = Instant::now();
+    let packets = sent(&speech(2.0, 4), start);
+    let play = |volume: Option<f32>| {
+        let mut to = media(start);
+        if let Some(volume) = volume {
+            to.set_volume(volume);
+        }
+        let mut played = Vec::new();
+        for (step, packet) in packets.iter().enumerate() {
+            let now = start + 2 * TICK * step as u32;
+            to.receive_rtp(packet, now);
+            played.extend_from_slice(to.play(now));
+        }
+        played
+    };
+    let whole = play(None);
+    assert!(testing::rms(&whole) > 0.001);
+    let half: Vec<f32> = whole.iter().map(|sample| sample * 0.5).collect();
+    assert_eq!(play(Some(0.5)), half);
+    assert_eq!(play(Some(7.0)), whole);
+    for none in [0.0, -1.0, f32::NAN] {
+        assert!(play(Some(none)).iter().all(|&sample| sample == 0.0));
+    }
+}
+
+#[test]
 fn only_so_many_sources_are_taken() {
     let start = Instant::now();
     let mut listener = media(start);
@@ -902,16 +929,17 @@ fn packets_that_are_not_others_voice_are_dropped() {
     assert_eq!(listener.sources().count(), 0);
 }
 
-#[test]
-fn echo_is_taken_out() {
-    // A speaks; B's microphone hears B's speakers, half as loud and 50 ms later, and
-    // nothing else.
+/// How far down A hears the echo of its voice, in dB, in the seconds of 20 that `over` says,
+/// with B's volume set by the second. A speaks; B's microphone hears B's speakers, half as
+/// loud and 50 ms later, and nothing else.
+fn echo_reduction(over: std::ops::Range<usize>, volume: impl Fn(usize) -> f32) -> f32 {
     let mut call = steady(20);
     let input = speech(20.0, 13);
     let echo_delay = 50 * 48;
     let mut echo = Vec::new();
     for hop in input.as_chunks::<HOP>().0 {
         let at = call.step as usize * HOP;
+        call.b.set_volume(volume(at / SECOND));
         let mut b_mic = [0.0; HOP];
         for (i, sample) in b_mic.iter_mut().enumerate() {
             let played = (at + i)
@@ -922,11 +950,24 @@ fn echo_is_taken_out() {
         echo.extend_from_slice(&b_mic);
         call.tick(hop, &b_mic);
     }
+    let over = over.start * SECOND..over.end * SECOND;
+    let heard = testing::power(&call.a_played[over.clone()]);
+    testing::db(testing::power(&echo[over]) / heard.max(1e-12))
+}
+
+#[test]
+fn echo_is_taken_out() {
     // Over the last 8 s, once the canceller has settled, what A hears of it is a whisper.
-    let tail = 8 * SECOND;
-    let heard = testing::power(&call.a_played[call.a_played.len() - tail..]);
-    let echoed = testing::power(&echo[echo.len() - tail..]);
-    let reduction = testing::db(echoed / heard.max(1e-12));
+    let reduction = echo_reduction(12..20, |_| 1.0);
+    assert!(reduction > 30.0, "{reduction} dB");
+}
+
+#[test]
+fn a_change_of_the_volume_lets_no_echo_through() {
+    let reduction = echo_reduction(
+        16..18,
+        |second| if (12..16).contains(&second) { 0.1 } else { 1.0 },
+    );
     assert!(reduction > 30.0, "{reduction} dB");
 }
 

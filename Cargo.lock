@@ -5,6 +5,10 @@ version = 4
 [[package]]
 name = "duydas-client"
 version = "0.0.1"
+dependencies = [
+ "duydas-sys",
+ "duydas-voice",
+]
 
 [[package]]
 name = "duydas-core"

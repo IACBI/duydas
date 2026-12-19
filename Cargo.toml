@@ -34,6 +34,7 @@ duydas-sys = { path = "crates/duydas-sys" }
 duydas-render = { path = "crates/duydas-render" }
 duydas-text = { path = "crates/duydas-text" }
 duydas-toolkit = { path = "crates/duydas-toolkit" }
+duydas-voice = { path = "crates/duydas-voice" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
