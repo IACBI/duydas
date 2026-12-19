@@ -88,7 +88,9 @@ That is processor time, from `/proc/<pid>/task/*/schedstat`. The example itself 
 
 Without a pause, about 2.9% of a core by the clock goes to the microphone's side: echo cancellation, noise suppression and Opus. The media pipeline alone takes 2.5 to 3.4% in its own benchmark (ADR 0055), where nothing sleeps between its steps. Opus at complexity 5 instead of its default of 9 took about 0.5% off that benchmark. What it costs in quality has not been measured, so the default stays.
 
-All but the runners' figures was measured in containers on the development machine (i5-11400H, Linux in a virtual machine under Windows 11).
+**A first run through the air,** on the development machine under Windows 11, from its own speakers to its own microphone (Realtek), gave 170 to 177 ms at the median in three calls of five, over the budget. The devices alone took 74 to 80 ms. It is not a result yet: the speakers were at a quarter of their volume, the chirps came back 33 dB down, and in the other two calls the program found nothing, or noise. It showed that the example needed more for a room. It now looks for the call's chirps no sooner than a call can bring them, rejects the echo of the room dying away, names the devices it uses, and says when the chirps come too faintly.
+
+All but the runners' figures and this run was measured in containers on the development machine (i5-11400H, Linux in a virtual machine under Windows 11).
 
 ## Verification
 
@@ -108,7 +110,7 @@ Of 51 deliberate breakages, 50 fail a test, 5 of them by hanging one. They cover
 - **The audio spike** (ADR 0019) has its answer: the latency is within the budget on Linux with virtual devices, and over it on a Windows runner through a virtual cable that is slow by itself; the processor time is over its budget at the worst. The way through the air is still to be tried, as no virtual device has speakers, a room and a microphone. The example does that too, on a machine whose microphone hears its speakers.
 - **`duydas-client` has its first part.** What Phase 4 still needs of the client for voice is signalling, choosing devices in the UI, and TURN. The app does not use the engine yet.
 - **Open:**
-  - The latency on Windows with a real device.
+  - The latency on Windows with a real device: a run with the speakers up, and what can be taken off the devices' 80 ms.
   - The processor time when everybody speaks at once.
   - The voice thread runs at normal priority. A busy machine shows as the speakers running dry, and the margin answers that with latency.
   - The margin does not come down again in a call.

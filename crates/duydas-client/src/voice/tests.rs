@@ -140,6 +140,8 @@ fn shared() -> Arc<Shared> {
     })
 }
 
+/// Too soon for any call with 20 ms on the network.
+const LEAST: Duration = Duration::from_millis(60);
 const SOON: Duration = Duration::from_secs(10);
 
 #[test]
@@ -162,7 +164,7 @@ fn chirps_are_found_and_timed() {
     assert!(heard.starts()[0].abs_diff(48_336 - 2880) <= 4);
     let level = heard.level().expect("chirps");
     assert!((level - 0.25).abs() < 0.01, "{level}");
-    let latencies = heard.latencies();
+    let latencies = heard.latencies(LEAST);
     assert!(latencies.len() >= 4, "{latencies:?}");
     for latency in latencies {
         let ms = latency.expect("heard again").as_secs_f64() * 1000.0;
@@ -175,13 +177,66 @@ fn chirps_are_found_and_timed() {
     assert_eq!(unbroken[..2880], straight[48_336 - 2880..][..2880]);
     // Nothing is found where there is nothing.
     assert!(Heard::new(&[0.0; 48_000]).level().is_none());
-    let once = Heard::new(&straight).latencies();
+    let once = Heard::new(&straight).latencies(LEAST);
     // Of 6 s, those with 760 ms after them, wherever the first is.
     assert_eq!(Heard::new(&straight).expected(), 5);
     assert!(
         once.len() >= 4 && once.iter().all(Option::is_none),
         "{once:?}"
     );
+}
+
+#[test]
+fn the_echo_of_a_room_is_not_taken_for_the_call() {
+    let mut chirps = Chirps::new(0.25);
+    let mut straight = vec![0.0; 6 * 48_000];
+    chirps.add_to(&mut straight);
+    // A reflection every 7 ms, 3 dB down each, and the call after 150 ms.
+    let heard = |call: f32| -> Vec<f32> {
+        let mut heard = straight.clone();
+        for (after, gain) in (1..60)
+            .map(|n| (n * 7, 0.7f32.powi(n)))
+            .chain([(150, call)])
+        {
+            for i in after as usize * 48..heard.len() {
+                heard[i] += gain * straight[i - after as usize * 48];
+            }
+        }
+        heard
+    };
+    let with = Heard::new(&heard(0.1)).latencies(LEAST);
+    assert!(with.len() >= 4);
+    for latency in with {
+        let ms = latency.expect("the call").as_secs_f64() * 1000.0;
+        assert!((ms - 150.0).abs() < 0.5, "{ms}");
+    }
+    let without = Heard::new(&heard(0.0)).latencies(LEAST);
+    assert!(without.iter().all(Option::is_none), "{without:?}");
+}
+
+#[test]
+fn faint_chirps_are_found_in_noise() {
+    // As through a room, from quiet speakers: no louder than the noise, and the call's 10 dB
+    // fainter.
+    let mut chirps = Chirps::new(0.01);
+    let mut straight = vec![0.0; 6 * 48_000];
+    chirps.add_to(&mut straight);
+    let mut noise = 1u32;
+    let later = 180 * 48;
+    let heard: Vec<f32> = (0..straight.len())
+        .map(|i| {
+            noise = noise.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let noise = 0.02 * (noise as f32 / u32::MAX as f32 - 0.5);
+            let again = i.checked_sub(later).map_or(0.0, |i| straight[i]);
+            straight[i] + 0.3 * again + noise
+        })
+        .collect();
+    let latencies = Heard::new(&heard).latencies(LEAST);
+    assert!(latencies.len() >= 4, "{latencies:?}");
+    for latency in latencies {
+        let ms = latency.expect("heard again").as_secs_f64() * 1000.0;
+        assert!((ms - 180.0).abs() < 0.5, "{ms}");
+    }
 }
 
 #[test]
@@ -196,7 +251,7 @@ fn chirps_are_found_again_after_a_gap() {
     // 25 ms go missing, and later a whole chirp.
     heard.drain(3 * 48_000..3 * 48_000 + 25 * 48);
     heard[6 * 48_336 - 1200..][..2880].fill(0.0);
-    let latencies = Heard::new(&heard).latencies();
+    let latencies = Heard::new(&heard).latencies(LEAST);
     assert_eq!(latencies.len(), 11, "{latencies:?}");
     let right = latencies.iter().flatten().filter(|latency| {
         let ms = latency.as_secs_f64() * 1000.0;
@@ -601,7 +656,7 @@ fn a_call_carries_sound_from_one_machine_to_another() {
     thread::sleep(Duration::from_secs(1));
     heard.lock().expect("heard").clear();
     thread::sleep(Duration::from_secs(7));
-    let latencies = Heard::new(&heard.lock().expect("heard")).latencies();
+    let latencies = Heard::new(&heard.lock().expect("heard")).latencies(LEAST);
     let mut came: Vec<u128> = latencies
         .iter()
         .flatten()

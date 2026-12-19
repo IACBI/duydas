@@ -27,6 +27,15 @@ use relay::{Network, Relay};
 mod chirp;
 mod relay;
 
+/// No call is faster than this, the network aside: it fills a frame of 20 ms, holds back 10 to
+/// suppress noise, and has a frame waiting to be played.
+const SOONEST: Duration = Duration::from_millis(50);
+/// How loud the chirps are played: what the call brings of them adds to that.
+const LEVEL: f32 = 0.5;
+/// Chirps that come back this much quieter, 20 dB, are too faint: the call's come quieter by as
+/// much again.
+const FAINT: f32 = 0.1;
+
 const HELP: &str = "\
 Measures the mouth-to-ear latency of a call on this machine's audio devices. It plays chirps
 for as long as it runs, and the input device has to hear the output device: turn the speakers
@@ -148,6 +157,11 @@ fn list() -> Result<(), String> {
 
 fn measure(options: &Options) -> Result<(), String> {
     println!(
+        "from {} to {}",
+        name(Direction::Output, options.output.as_ref()),
+        name(Direction::Input, options.input.as_ref())
+    );
+    println!(
         "{} ms each way, {} % lost, {} speaking",
         options.delay, options.loss, options.speakers
     );
@@ -189,6 +203,35 @@ fn measure(options: &Options) -> Result<(), String> {
 fn percentile(sorted: &[f64], percent: usize) -> Option<f64> {
     let rank = (sorted.len() * percent).div_ceil(100).max(1);
     sorted.get(rank - 1).copied()
+}
+
+/// Why the chirps may not have been heard, by how loud the input device was.
+fn not_heard(samples: &[f32]) -> String {
+    let power = samples.iter().map(|sample| sample * sample).sum::<f32>();
+    let level = 10.0 * (power / samples.len().max(1) as f32).log10();
+    let why = if samples.is_empty() {
+        "The input device gave nothing.".to_owned()
+    } else if power == 0.0 {
+        "The input device gave only silence: is it muted, or kept from programs?".to_owned()
+    } else {
+        format!(
+            "The input device gave {level:.0} dB on average. Are the speakers loud enough, and the \
+             microphone near them? Headphones cannot be heard, and a microphone with noise removal \
+             takes the chirps out."
+        )
+    };
+    format!(
+        "the chirps were not heard.\n{why}\n--list shows the devices; --output and --input choose them."
+    )
+}
+
+/// The name of the device that `id` names, or of the default one.
+fn name(direction: Direction, id: Option<&String>) -> String {
+    audio::devices(direction)
+        .unwrap_or_default()
+        .into_iter()
+        .find(|device| id.map_or(device.default, |id| device.id == *id))
+        .map_or_else(|| "the default device".to_owned(), |device| device.name)
 }
 
 /// What was heard, and when: the callbacks share it, and neither allocates.
@@ -288,9 +331,9 @@ fn run(options: &Options) -> Result<(usize, Vec<f64>), String> {
     })
     .map_err(|error| error.to_string())?;
     let mut chirps = if options.cost {
-        Chirps::unbroken(0.25)
+        Chirps::unbroken(LEVEL)
     } else {
-        Chirps::new(0.25)
+        Chirps::new(LEVEL)
     };
     let player = audio::play(&stream(&options.output), {
         let recording = Arc::clone(&recording);
@@ -326,11 +369,9 @@ fn run(options: &Options) -> Result<(usize, Vec<f64>), String> {
         return Ok((0, Vec::new()));
     }
     let heard = Heard::new(&recording.samples);
-    let level = heard.level().ok_or(
-        "The chirps were not heard. Is the output device loud enough, and the input device near?",
-    )?;
+    let level = heard.level().ok_or_else(|| not_heard(&recording.samples))?;
     let mut came: Vec<f64> = heard
-        .latencies()
+        .latencies(Duration::from_millis(u64::from(options.delay)) + SOONEST)
         .iter()
         .flatten()
         .map(|latency| latency.as_secs_f64() * 1000.0)
@@ -343,6 +384,12 @@ fn run(options: &Options) -> Result<(usize, Vec<f64>), String> {
         recording.straight(&heard.starts()).unwrap_or(f64::NAN),
         20.0 * level.log10(),
     );
+    if level < FAINT * LEVEL {
+        println!(
+            "  the chirps came faintly: the call's may be missed, or noise taken for them. Turn the \
+             output device up, and try --volume 0.8."
+        );
+    }
     troubles(&sent, &after, gaps);
     Ok((heard.expected(), came))
 }

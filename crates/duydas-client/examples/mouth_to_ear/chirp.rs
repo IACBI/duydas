@@ -17,8 +17,12 @@ const STEP: usize = 4;
 const EVERY: usize = PERIOD / STEP;
 const MS: usize = RATE / STEP / 1000;
 const LATEST: usize = 700 * MS;
-/// A chirp is taken for heard where the sound is this much like it, from 0 to 1.
-const LIKENESS: f32 = 0.5;
+/// A chirp is heard where the sound is this many times more like it than it is on average
+/// around. Noise alone comes to 4 or 5 times among this many places.
+const CLEAR: f32 = 6.0;
+/// One that the call brought is at least this loud against the one before it: less is what a
+/// chirp has in common with itself a little later.
+const LEAST: f32 = 0.003;
 
 /// 60 ms from 500 Hz to 3 kHz, which speech and the codec have in common, fading in and out.
 fn chirp() -> Vec<f32> {
@@ -102,21 +106,28 @@ impl Heard {
         }
     }
 
-    /// The loudest chirp that starts in `range`, if there is one.
-    fn find(&self, range: Range<usize>) -> Option<Found> {
+    /// The loudest chirp that starts in `range`, if one stands out, and by how many times.
+    fn best(&self, range: Range<usize>) -> Option<(Found, f32)> {
         let last = (self.sound.len() + 1).checked_sub(self.chirp.len())?;
-        let best = (range.start..range.end.min(last))
+        let alike: Vec<f32> = (range.start..range.end.min(last))
             .map(|at| {
                 let pairs = self.sound[at..].iter().zip(&self.chirp);
-                (at, pairs.map(|(a, b)| a * b).sum::<f32>().abs())
+                pairs.map(|(a, b)| a * b).sum::<f32>().abs()
             })
-            .max_by(|a, b| a.1.total_cmp(&b.1))?;
-        let piece = &self.sound[best.0..best.0 + self.chirp.len()];
-        let energy: f32 = piece.iter().map(|sample| sample * sample).sum();
-        (best.1 > LIKENESS * (energy * self.energy).sqrt()).then(|| Found {
-            at: best.0,
-            level: best.1 / self.energy,
-        })
+            .collect();
+        let (at, most) = alike.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1))?;
+        let average = (alike.iter().map(|x| x * x).sum::<f32>() / alike.len() as f32).sqrt();
+        let found = Found {
+            at: range.start + at,
+            level: most / self.energy,
+        };
+        (average > 0.0).then(|| (found, most / average))
+    }
+
+    fn find(&self, range: Range<usize>) -> Option<Found> {
+        self.best(range)
+            .filter(|(_, clear)| *clear > CLEAR)
+            .map(|(found, _)| found)
     }
 
     /// Where each chirp was heard first, which is where it is loudest: one that came through a
@@ -148,14 +159,22 @@ impl Heard {
             .then(|| found.iter().map(|chirp| chirp.level).sum::<f32>() / found.len() as f32)
     }
 
-    /// How long after each chirp the call brought it again, from 30 to 700 ms, or `None` for
-    /// one it did not bring.
-    pub(crate) fn latencies(&self) -> Vec<Option<Duration>> {
+    /// How long after each chirp the call brought it again, from `least` to 700 ms, or `None`
+    /// for one it did not bring.
+    ///
+    /// A room echoes each chirp, less and less. What is loudest before `least` is that echo, and
+    /// not the call: `least` has to be too soon for any call. One that came fainter than that echo
+    /// is missed.
+    pub(crate) fn latencies(&self, least: Duration) -> Vec<Option<Duration>> {
+        let least = least.as_millis() as usize * MS;
         self.first()
             .iter()
             .filter(|chirp| chirp.at + LATEST + self.chirp.len() < self.sound.len())
             .map(|direct| {
-                let again = self.find(direct.at + 30 * MS..direct.at + LATEST)?;
+                let again = self
+                    .find(direct.at + least - 10 * MS..direct.at + LATEST)
+                    .filter(|again| again.at >= direct.at + least)
+                    .filter(|again| again.level > LEAST * direct.level)?;
                 let steps = (again.at - direct.at) as f64;
                 Some(Duration::from_secs_f64(steps * STEP as f64 / RATE as f64))
             })
