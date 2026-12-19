@@ -74,7 +74,7 @@ On CI's runners, two runs of five calls each, with the Windows streams as ADR 00
 | Linux, PipeWire | 124 and 114 ms | 130 and 128 ms | 21 to 27 ms |
 | Linux, PulseAudio (one run) | 116 ms | 116 ms | |
 
-- **Windows is over the budget there.** The devices alone took about 75 ms more than on the other systems. WASAPI's buffers held 22 ms each way, so they cannot be all of it, and the rest is in the cable or in the system's mixing. Which has not been found out. With the streams as they are now, one run gave 173 ms at p50. What a real device takes is below.
+- **Windows is over the budget there.** The devices alone took about 75 ms more than on the other systems. WASAPI's buffers held 22 ms each way, so they cannot be all of it, and the rest is in the cable or in the system's mixing. Which has not been found out. With the streams as they are now, two runs gave 173 and 190 ms at p50, and 78 to 122 ms for the devices alone. What a real device takes is below.
 - **The macOS runners stall,** which shows as speakers that ran dry up to 14 times in a call and as gaps in the devices' streams. The slow calls are those.
 
 **The cost,** with five speaking, all with the same voice, over 10 s of a call:
