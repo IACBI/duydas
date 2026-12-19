@@ -12,7 +12,8 @@
 //! lock.
 //!
 //! The voice thread keeps as little ahead of the speakers as it can: one of the device's
-//! pieces. Each time the speakers run dry it goes 5 ms further ahead, up to 100 ms.
+//! pieces. Each time the speakers run dry in a connected call, it goes 5 ms further ahead, up
+//! to 100 ms.
 
 use std::fmt;
 use std::io;
@@ -167,7 +168,7 @@ pub struct Stats {
     pub microphone: DeviceStats,
     /// The speakers.
     pub speakers: DeviceStats,
-    /// Times the speakers ran dry.
+    /// Times the speakers ran dry, before the call connected too.
     pub underruns: u32,
     /// How far ahead of the speakers the call plays, beyond a piece of the device's.
     pub margin: Duration,
@@ -838,8 +839,7 @@ impl Engine {
         while let Some(event) = self.transport.poll_event() {
             let end = match event {
                 transport::Event::Connected => {
-                    self.connected = true;
-                    let _ = self.events.try_send(Event::Connected);
+                    self.begin();
                     continue;
                 }
                 transport::Event::Failed(failure) => Event::Failed(failure),
@@ -849,6 +849,16 @@ impl Engine {
             // Not when the call was dropped, which disconnects it too.
             self.end.get_or_insert(End::Told(end));
         }
+    }
+
+    /// The call is connected, and has something to play from here on.
+    fn begin(&mut self) {
+        self.connected = true;
+        // The DTLS handshake holds this thread up, for 14 to 20 ms where it was measured. If the
+        // speakers ran dry over that, it was silence that broke off, and will not happen again.
+        self.underruns = self.shared.underruns.load(Ordering::Relaxed);
+        self.margin = 0;
+        let _ = self.events.try_send(Event::Connected);
     }
 
     fn stats(&self, now: Instant, devices: &impl Devices) -> Stats {

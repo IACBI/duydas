@@ -455,6 +455,25 @@ fn the_call_plays_no_further_ahead_than_it_must() {
 }
 
 #[test]
+fn speakers_that_ran_dry_before_the_call_connected_cost_it_nothing() {
+    let (mut engine, Around { events, .. }) = engine();
+    let now = Instant::now();
+    engine.shared.underruns.store(1, Ordering::Relaxed);
+    engine.play(now);
+    assert_eq!(engine.margin, MARGIN_STEP);
+    // Once more, in the turn that connects it.
+    engine.shared.underruns.store(2, Ordering::Relaxed);
+    engine.begin();
+    engine.play(now);
+    assert_eq!(engine.margin, 0);
+    assert!(engine.connected);
+    assert!(matches!(events.try_recv(), Ok(Event::Connected)));
+    engine.shared.underruns.store(3, Ordering::Relaxed);
+    engine.play(now);
+    assert_eq!(engine.margin, MARGIN_STEP, "after that it counts");
+}
+
+#[test]
 fn the_volume_set_is_the_one_played() {
     let start = Instant::now();
     let mut speaker = Media::new(start, Duration::ZERO).expect("media");
