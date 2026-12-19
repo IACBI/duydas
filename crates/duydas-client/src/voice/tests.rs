@@ -147,7 +147,7 @@ fn chirps_are_found_and_timed() {
     // Heard straight, and again 123 ms later, quieter and upside down, in some noise.
     let mut chirps = Chirps::new(0.25);
     let mut straight = vec![0.0; 6 * 48_000];
-    chirps.add_to(&mut straight);
+    assert!(chirps.add_to(&mut straight));
     let mut noise = 1u32;
     let later = 123 * 48;
     let heard: Vec<f32> = (0..straight.len())
@@ -159,6 +159,7 @@ fn chirps_are_found_and_timed() {
         })
         .collect();
     let heard = Heard::new(&heard);
+    assert!(heard.starts()[0].abs_diff(48_336 - 2880) <= 4);
     let level = heard.level().expect("chirps");
     assert!((level - 0.25).abs() < 0.01, "{level}");
     let latencies = heard.latencies();
@@ -576,7 +577,9 @@ fn a_call_carries_sound_from_one_machine_to_another() {
         })),
         Some(Box::new({
             let mut chirps = Chirps::new(0.25);
-            move |out| chirps.add_to(out)
+            move |out| {
+                chirps.add_to(out);
+            }
         })),
     );
     let (a, b) = (cable.call(false), cable.call(true));

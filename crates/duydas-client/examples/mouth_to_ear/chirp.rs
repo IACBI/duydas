@@ -59,12 +59,15 @@ impl Chirps {
         }
     }
 
-    /// Adds the next of them to `out`.
-    pub(crate) fn add_to(&mut self, out: &mut [f32]) {
+    /// Adds the next of them to `out`, and says whether one starts in it.
+    pub(crate) fn add_to(&mut self, out: &mut [f32]) -> bool {
+        let mut starts = false;
         for sample in out {
+            starts |= self.at == 0;
             *sample += self.chirp.get(self.at).copied().unwrap_or(0.0);
             self.at = (self.at + 1) % self.period;
         }
+        starts
     }
 }
 
@@ -131,6 +134,11 @@ impl Heard {
             }
         }
         found
+    }
+
+    /// The samples at which the chirps were first heard.
+    pub(crate) fn starts(&self) -> Vec<usize> {
+        self.first().iter().map(|chirp| chirp.at * STEP).collect()
     }
 
     /// How loud the chirps came, on average.

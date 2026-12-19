@@ -14,9 +14,9 @@
 
 use std::net::Ipv4Addr;
 use std::process::ExitCode;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use duydas_client::voice::{Call, Config, DeviceStats, Event, Stats};
 use duydas_sys::audio::{self, Direction};
@@ -163,7 +163,7 @@ fn measure(options: &Options) -> Result<(), String> {
     }
     came.sort_by(f64::total_cmp);
     println!(
-        "chirps to hear {expected}, through the calls {}",
+        "chirps to hear at least {expected}, through the calls {}",
         came.len()
     );
     if let (Some(p50), Some(p95), Some(least), Some(most)) = (
@@ -189,6 +189,51 @@ fn measure(options: &Options) -> Result<(), String> {
 fn percentile(sorted: &[f64], percent: usize) -> Option<f64> {
     let rank = (sorted.len() * percent).div_ceil(100).max(1);
     sorted.get(rank - 1).copied()
+}
+
+/// What was heard, and when: the callbacks share it, and neither allocates.
+struct Recording {
+    samples: Vec<f32>,
+    /// How many samples there were after each piece, and when it came.
+    pieces: Vec<(usize, Instant)>,
+    /// When each chirp was handed to the device.
+    played: Vec<Instant>,
+}
+
+impl Recording {
+    fn hear(&mut self, samples: &[f32]) {
+        let room = self.samples.capacity() - self.samples.len();
+        self.samples
+            .extend_from_slice(&samples[..samples.len().min(room)]);
+        if self.pieces.len() < self.pieces.capacity() {
+            self.pieces.push((self.samples.len(), Instant::now()));
+        }
+    }
+
+    fn play(&mut self) {
+        if self.played.len() < self.played.capacity() {
+            self.played.push(Instant::now());
+        }
+    }
+
+    /// How long the devices alone take, in ms: from handing a chirp to the output device to
+    /// getting it from the input device. Both their buffers are in it, and the way between.
+    fn straight(&self, starts: &[usize]) -> Option<f64> {
+        let mut took: Vec<f64> = starts
+            .iter()
+            .filter_map(|start| {
+                let (_, heard) = self.pieces.iter().find(|(end, _)| end > start)?;
+                let played = self.played.iter().rfind(|played| *played <= heard)?;
+                Some((*heard - *played).as_secs_f64() * 1000.0)
+            })
+            .collect();
+        took.sort_by(f64::total_cmp);
+        percentile(&took, 50)
+    }
+}
+
+fn lock(recording: &Mutex<Recording>) -> MutexGuard<'_, Recording> {
+    recording.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Makes one call, and gives how many chirps there were to be heard again, and how long those
@@ -232,15 +277,14 @@ fn run(options: &Options) -> Result<(usize, Vec<f64>), String> {
         channels: 1,
     };
     let seconds = options.seconds as usize;
-    let heard = Arc::new(Mutex::new(Vec::with_capacity((seconds + 10) * 48_000)));
+    let recording = Arc::new(Mutex::new(Recording {
+        samples: Vec::with_capacity((seconds + 10) * 48_000),
+        pieces: Vec::with_capacity((seconds + 10) * 1000),
+        played: Vec::with_capacity(seconds + 10),
+    }));
     let listener = audio::capture(&stream(&options.input), {
-        let heard = Arc::clone(&heard);
-        move |samples| {
-            let mut heard = heard.lock().unwrap_or_else(PoisonError::into_inner);
-            // It must not allocate here.
-            let room = heard.capacity() - heard.len();
-            heard.extend_from_slice(&samples[..samples.len().min(room)]);
-        }
+        let recording = Arc::clone(&recording);
+        move |samples| lock(&recording).hear(samples)
     })
     .map_err(|error| error.to_string())?;
     let mut chirps = if options.cost {
@@ -248,12 +292,23 @@ fn run(options: &Options) -> Result<(usize, Vec<f64>), String> {
     } else {
         Chirps::new(0.25)
     };
-    let player = audio::play(&stream(&options.output), move |out| chirps.add_to(out))
-        .map_err(|error| error.to_string())?;
+    let player = audio::play(&stream(&options.output), {
+        let recording = Arc::clone(&recording);
+        move |out| {
+            if chirps.add_to(out) {
+                lock(&recording).play();
+            }
+        }
+    })
+    .map_err(|error| error.to_string())?;
 
     // Until the streams have settled and the jitter buffer has come down.
     thread::sleep(Duration::from_secs(3));
-    heard.lock().unwrap_or_else(PoisonError::into_inner).clear();
+    {
+        let mut recording = lock(&recording);
+        recording.samples.clear();
+        recording.pieces.clear();
+    }
     let before = ear.stats().ok_or("the call ended")?;
     thread::sleep(Duration::from_secs(options.seconds.into()));
     let after = ear.stats().ok_or("the call ended")?;
@@ -262,7 +317,7 @@ fn run(options: &Options) -> Result<(usize, Vec<f64>), String> {
     drop((listener, player));
     drop((mouth, ear));
 
-    let samples = std::mem::take(&mut *heard.lock().unwrap_or_else(PoisonError::into_inner));
+    let recording = lock(&recording);
     let busy = after.busy.saturating_sub(before.busy).as_secs_f64();
     let cost = 100.0 * busy / f64::from(options.seconds);
     if options.cost {
@@ -270,7 +325,7 @@ fn run(options: &Options) -> Result<(usize, Vec<f64>), String> {
         troubles(&sent, &after, gaps);
         return Ok((0, Vec::new()));
     }
-    let heard = Heard::new(&samples);
+    let heard = Heard::new(&recording.samples);
     let level = heard.level().ok_or(
         "The chirps were not heard. Is the output device loud enough, and the input device near?",
     )?;
@@ -282,10 +337,10 @@ fn run(options: &Options) -> Result<(usize, Vec<f64>), String> {
         .collect();
     came.sort_by(f64::total_cmp);
     println!(
-        "{} of {} chirps, p50 {:.1} ms, heard first at {:.1} dB; voice thread {cost:.2} %",
+        "{} chirps, p50 {:.1} ms ({:.0} ms straight), at {:.1} dB; voice thread {cost:.2} %",
         came.len(),
-        heard.expected(),
         percentile(&came, 50).unwrap_or(f64::NAN),
+        recording.straight(&heard.starts()).unwrap_or(f64::NAN),
         20.0 * level.log10(),
     );
     troubles(&sent, &after, gaps);
