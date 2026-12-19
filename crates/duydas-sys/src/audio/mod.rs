@@ -186,7 +186,8 @@ pub struct Stats {
     pub gaps: u64,
     /// Times the stream moved to another device.
     pub moves: u32,
-    /// How much audio the system's buffer for the stream holds: the most a piece waits there.
+    /// The most audio that waits in the system's buffer for the stream. On Windows it grows
+    /// when playback first runs dry.
     pub buffer: Duration,
 }
 

@@ -220,7 +220,7 @@ The criterion is p99 at most 16.7 ms and no frame over 50 ms (ADR 0018). Details
 | PulseAudio 17.0 | 116 ms | 117 ms | 150 ms |
 | PipeWire 1.4.2 | 121 ms | 121 ms | 150 ms |
 
-The budget is for a physical loopback, through the air, which has not been measured properly yet: a first run on Windows, with the speakers too quiet to trust it, pointed to 170 to 177 ms. Through virtual devices on CI's runners, the median is 121 to 142 ms on macOS, and 200 to 208 ms on Windows, over the budget: the devices alone take about 100 ms there, against 21 to 27 ms elsewhere.
+The budget is for a physical loopback, through the air. On Windows 11, from the same machine's own speakers to its own microphone, ten calls of five chirps gave 177 ms at p50 and 189 ms at p95, over the budget. The devices alone took 77 to 79 ms of that. Since then capture leaves out the device's effects and playback queues less, which brought them to 31 to 38 ms in short calls; a whole call has not been measured again yet. Through virtual devices on CI's runners, the median is 121 to 142 ms on macOS. On Windows it was 200 to 208 ms before that change, over the budget: the devices alone took about 100 ms there, against 21 to 27 ms elsewhere.
 
 In processor time, with five speaking, a call takes:
 
