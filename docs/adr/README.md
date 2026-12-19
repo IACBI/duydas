@@ -58,3 +58,4 @@ Each ADR records one decision: context, decision, consequences. Copy [`template.
 | [0052](0052-ice-agent.md) | The ICE agent: a full controlling client and a lite SFU, with consent freshness | Accepted |
 | [0053](0053-dtls-srtp.md) | DTLS-SRTP: the handshake that authenticates the ends of a call and keys SRTP | Accepted |
 | [0054](0054-transport.md) | The transport: STUN, DTLS and SRTP on one port, for one peer | Accepted |
+| [0055](0055-media-pipeline.md) | The media pipeline: from the microphone to RTP, and from RTP to the speakers | Accepted |
