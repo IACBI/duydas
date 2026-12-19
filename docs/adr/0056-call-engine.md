@@ -34,7 +34,7 @@ A ring has one writer and one reader. Its samples are `AtomicU32`s that hold eac
 - **The microphone's** holds a third of a second. Samples that do not fit are lost, and as much silence takes their place once there is room, up to the ring's length. The echo canceller counts what is captured, and so stays lined up (ADR 0047); after a longer loss it has to line up again. Audio the device itself lost between two pieces is not made up: the audio layer says how often that happened, not how much was lost.
 - **The speakers'** is kept as empty as it can be, as all in it is latency. The voice thread fills it, 20 ms at a time, until it holds at least one piece of the device's and a margin.
   - **A piece** is what the device takes at once, 10 ms at least and 100 ms at most. The PulseAudio backend hands over a larger piece in several calls of 10 ms, one right after the other, so calls within 2 ms of each other count as one piece. The larger of the last two counts. The device's first one, which fills its whole buffer, does not.
-  - **The margin** starts at nothing. When the speakers ran dry since the voice thread last looked, it grows by 5 ms, up to 100 ms, and it does not come down again in the same call.
+  - **The margin** starts at nothing. When the speakers ran dry since the voice thread last looked, it grows by 5 ms, up to 100 ms, and it does not come down again in the same call. Only what happens once the call is connected counts: the DTLS handshake holds the voice thread up for 14 to 20 ms, while there is nothing to hear yet, and will not do so again.
 
 The volume is set in the media pipeline, before the echo canceller is told what is played. Set after it, every change of the volume would be a change of the echo's way, to be learned again: in the test below, the echo was then only 9 dB down in the two seconds after the volume went from a tenth back to whole, instead of over 30 dB.
 
@@ -74,7 +74,7 @@ On CI's runners, two runs of five calls each, with the Windows streams as ADR 00
 | Linux, PipeWire | 124 and 114 ms | 130 and 128 ms | 21 to 27 ms |
 | Linux, PulseAudio (one run) | 116 ms | 116 ms | |
 
-- **Windows is over the budget there.** The devices alone took about 75 ms more than on the other systems. WASAPI's buffers held 22 ms each way, so they cannot be all of it, and the rest is in the cable or in the system's mixing. Which has not been found out. What a real device takes is below.
+- **Windows is over the budget there.** The devices alone took about 75 ms more than on the other systems. WASAPI's buffers held 22 ms each way, so they cannot be all of it, and the rest is in the cable or in the system's mixing. Which has not been found out. With the streams as they are now, one run gave 173 ms at p50. What a real device takes is below.
 - **The macOS runners stall,** which shows as speakers that ran dry up to 14 times in a call and as gaps in the devices' streams. The slow calls are those.
 
 **The cost,** with five speaking, all with the same voice, over 10 s of a call:
@@ -88,13 +88,15 @@ That is processor time, from `/proc/<pid>/task/*/schedstat`. The example itself 
 
 Without a pause, about 2.9% of a core by the clock goes to the microphone's side: echo cancellation, noise suppression and Opus. The media pipeline alone takes 2.5 to 3.4% in its own benchmark (ADR 0055), where nothing sleeps between its steps. Opus at complexity 5 instead of its default of 9 took about 0.5% off that benchmark. What it costs in quality has not been measured, so the default stays.
 
-**Through the air,** on the development machine under Windows 11, from its own speakers to its own microphone (Realtek), ten calls of five chirps:
+**Through the air,** on the development machine under Windows 11, from its own speakers to its own microphone (Realtek), ten calls of four or five chirps in each run:
 
 | | p50 | p95 | Range | The devices alone |
 |---|---|---|---|---|
 | Streams as ADR 0043 first had them | 177 ms | 189 ms | 159 to 190 ms | 77 to 79 ms |
+| Raw capture, and 11 ms queued for playback | 140 ms | 153 ms | 120 to 156 ms | 32 to 36 ms |
+| The handshake no longer counted as well | 140 ms | 141 ms | 123 to 141 ms | 33 to 36 ms |
 
-All chirps came through, at 21 to 22 dB down. That is **over the budget of 150 ms.** The speakers ran dry once in each of three calls, the microphone lost audio six times in the first, and the voice thread took 1.4 to 1.5% of one core by the clock.
+The last run is **within the budget of 150 ms**; the second was 3 ms over it, and the first 39. Each row is one run, and calls differ by how the devices' pieces meet the call's frames, so not all of the last 11 ms need be the handshake's: it cost 5 ms in half of the calls. The chirps came back 18 to 22 dB down. 50 of 50 came through in the first run, 40 of at least 40 in the second and 37 of at least 40 in the last: one call brought 1 of 4, and why is not known. The voice thread took 0.9 to 1.7% of one core by the clock. The microphone lost audio 6 to 14 times in the first call of each run, and 3 times in the second call of the second run. One more run, between the first two, is left out, because the speakers were turned up only halfway through it; its four loud calls gave 120 to 140 ms at the median.
 
 So the devices' part was looked into, with one short call each and the speakers turned down. A few ms between rows mean little:
 
@@ -106,7 +108,9 @@ So the devices' part was looked into, with one short call each and the speakers 
 | 11 ms queued for playback rather than 22 | 61 ms |
 | Both raw, and 11 ms queued | 37 ms |
 
-The driver offers no period shorter than 10 ms, raw or not. Capture is now raw, and playback keeps a period queued (ADR 0043). Three short calls since then gave 31 to 38 ms for the devices alone. They do not say yet what a whole call takes: the speakers were turned down, the chirps came back 34 to 35 dB down, and only 9 of at least 12 were heard again, between 123 and 580 ms, some of them likely noise. The medians of the three calls were 147, 134 and 389 ms, the last not plausible. A run with the speakers up is still to be made.
+The driver offers no period shorter than 10 ms, raw or not. Capture is now raw, and playback keeps 11 ms queued (ADR 0043).
+
+In the second run of ten calls the speakers had run dry once in five of them, always once, which cost each of those calls 5 ms. It was the handshake: in silent calls with a log, they ran dry 88 to 130 ms after the start, before the call was connected. In the last run they still did in five calls, and it cost them nothing.
 
 All but the runners' figures and the runs through the air was measured in containers on the development machine (i5-11400H, Linux in a virtual machine under Windows 11).
 
@@ -114,7 +118,7 @@ All but the runners' figures and the runs through the air was measured in contai
 
 - **The ring:** samples come out as they went in, around its end and when the counts wrap; no more are taken than fit; a million pass between two threads in order.
 - **The callbacks:** lost microphone audio is counted and made up with as much silence, which nothing overtakes; the speakers run dry only once the call has played; a piece is what a burst of calls takes, and the first one does not count; both callbacks wake the voice thread.
-- **Playback** keeps a piece of the device's ahead, to the next whole frame; more for a device that takes more at a time; 5 ms more when it ran dry, to 100 ms at most; never past the ring.
+- **Playback** keeps a piece of the device's ahead, to the next whole frame; more for a device that takes more at a time; 5 ms more when it ran dry, to 100 ms at most, and nothing for what ran dry before the call connected; never past the ring.
 - **The volume** is the one set. An echo stays over 30 dB down when it goes from a tenth back to whole.
 - **The network:** a flood does not hold the audio up, and datagrams past the queue are dropped and counted. An IPv4 address written as an IPv6 one is taken for what it is.
 - **A whole call** on a virtual sound card, over UDP on the loopback interface: two calls connect and their reports answer each other. Chirps come through, with a median from 70 to 250 ms; on the development machine it was 76 to 106 ms, with 20 ms on the network. Nothing from before the call connected is made into packets. Muted, a call sends no more voice. Junk on its port, of each kind the transport tells apart, changes nothing. Dropping a call releases its devices, and the other end hears its goodbye.
@@ -125,10 +129,10 @@ Of 51 deliberate breakages, 50 fail a test, 5 of them by hanging one. They cover
 
 ## Consequences
 
-- **The audio spike** (ADR 0019) has its answer: the latency is within the budget on Linux with virtual devices, and over it on a Windows runner through a virtual cable that is slow by itself; the processor time is over its budget at the worst. Through the air on Windows it was over the budget too, and the streams have been changed since.
+- **The audio spike** (ADR 0019) has its answer: the latency is within the budget on Linux with virtual devices, and over it on a Windows runner through a virtual cable that is slow by itself; the processor time is over its budget at the worst. Through the air on Windows it is within the budget, since the streams were changed and the handshake no longer counts against the margin.
 - **`duydas-client` has its first part.** What Phase 4 still needs of the client for voice is signalling, choosing devices in the UI, and TURN. The app does not use the engine yet.
 - **Open:**
-  - The latency on Windows with a real device since the streams changed: a run with the speakers up.
+  - The latency through the air on macOS and Linux, and on other machines with Windows.
   - The processor time when everybody speaks at once.
   - The voice thread runs at normal priority. A busy machine shows as the speakers running dry, and the margin answers that with latency.
   - The margin does not come down again in a call.
