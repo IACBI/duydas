@@ -1,0 +1,657 @@
+use super::*;
+use std::sync::Mutex;
+
+#[path = "../../examples/mouth_to_ear/chirp.rs"]
+mod chirp;
+#[path = "../../examples/mouth_to_ear/relay.rs"]
+mod relay;
+
+use chirp::{Chirps, Heard};
+use relay::{Network, Relay};
+
+type Plays = Box<dyn FnMut(&mut [f32]) + Send>;
+type Hears = Box<dyn FnMut(&[f32]) + Send>;
+
+/// A virtual sound card: every 10 ms, what all players give is mixed, and every listener hears
+/// the mix at once.
+#[derive(Clone, Default)]
+struct Cable(Arc<Mutex<Ends>>);
+
+#[derive(Default)]
+struct Ends {
+    next: u32,
+    players: Vec<(u32, Plays)>,
+    listeners: Vec<(u32, Hears)>,
+    stop: bool,
+}
+
+impl Cable {
+    fn start() -> (Self, JoinHandle<()>) {
+        let cable = Self::default();
+        let thread = thread::spawn({
+            let cable = cable.clone();
+            move || {
+                let mut next = Instant::now();
+                loop {
+                    let mut ends = cable.0.lock().expect("the cable");
+                    if ends.stop {
+                        return;
+                    }
+                    let mut mix = [0.0; HOP];
+                    for (_, plays) in &mut ends.players {
+                        let mut piece = [0.0; HOP];
+                        plays(&mut piece);
+                        for (sum, sample) in mix.iter_mut().zip(piece) {
+                            *sum += sample;
+                        }
+                    }
+                    for (_, hears) in &mut ends.listeners {
+                        hears(&mix);
+                    }
+                    drop(ends);
+                    next += Duration::from_millis(10);
+                    thread::sleep(next.saturating_duration_since(Instant::now()));
+                }
+            }
+        });
+        (cable, thread)
+    }
+
+    fn plug(&self, hears: Option<Hears>, plays: Option<Plays>) -> Plug {
+        let mut ends = self.0.lock().expect("the cable");
+        ends.next += 1;
+        let id = ends.next;
+        ends.listeners.extend(hears.map(|hears| (id, hears)));
+        ends.players.extend(plays.map(|plays| (id, plays)));
+        Plug {
+            cable: self.clone(),
+            id,
+        }
+    }
+
+    fn call(&self, muted: bool) -> Call {
+        let cable = self.clone();
+        Call::start_with(&local(muted), move |mut from, mut to| {
+            Ok(cable.plug(
+                Some(Box::new(move |samples| from.give(samples))),
+                Some(Box::new(move |out| to.fill(out, Instant::now()))),
+            ))
+        })
+        .expect("a call")
+    }
+
+    fn plugs(&self) -> usize {
+        self.0.lock().expect("the cable").players.len()
+    }
+}
+
+struct Plug {
+    cable: Cable,
+    id: u32,
+}
+
+impl Drop for Plug {
+    fn drop(&mut self) {
+        let mut ends = self.cable.0.lock().expect("the cable");
+        ends.players.retain(|(id, _)| *id != self.id);
+        ends.listeners.retain(|(id, _)| *id != self.id);
+    }
+}
+
+impl Devices for Plug {
+    fn microphone(&self) -> DeviceStats {
+        DeviceStats::default()
+    }
+
+    fn speakers(&self) -> DeviceStats {
+        DeviceStats::default()
+    }
+}
+
+struct NoDevices;
+
+impl Devices for NoDevices {
+    fn microphone(&self) -> DeviceStats {
+        DeviceStats::default()
+    }
+
+    fn speakers(&self) -> DeviceStats {
+        DeviceStats::default()
+    }
+}
+
+fn local(muted: bool) -> Config {
+    Config {
+        server: vec![Ipv4Addr::LOCALHOST.into()],
+        muted,
+        ..Config::default()
+    }
+}
+
+fn shared() -> Arc<Shared> {
+    Arc::new(Shared {
+        muted: AtomicBool::new(false),
+        volume: AtomicU32::new(1.0f32.to_bits()),
+        piece: AtomicUsize::new(0),
+        underruns: AtomicU32::new(0),
+        lost: AtomicU64::new(0),
+        dropped: AtomicU64::new(0),
+        stop: AtomicBool::new(false),
+    })
+}
+
+const SOON: Duration = Duration::from_secs(10);
+
+#[test]
+fn chirps_are_found_and_timed() {
+    // Heard straight, and again 123 ms later, quieter and upside down, in some noise.
+    let mut chirps = Chirps::new(0.25);
+    let mut straight = vec![0.0; 6 * 48_000];
+    assert!(chirps.add_to(&mut straight));
+    let mut noise = 1u32;
+    let later = 123 * 48;
+    let heard: Vec<f32> = (0..straight.len())
+        .map(|i| {
+            noise = noise.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let noise = 0.01 * (noise as f32 / u32::MAX as f32 - 0.5);
+            let again = i.checked_sub(later).map_or(0.0, |i| straight[i]);
+            straight[i] - 0.3 * again + noise
+        })
+        .collect();
+    let heard = Heard::new(&heard);
+    assert!(heard.starts()[0].abs_diff(48_336 - 2880) <= 4);
+    let level = heard.level().expect("chirps");
+    assert!((level - 0.25).abs() < 0.01, "{level}");
+    let latencies = heard.latencies();
+    assert!(latencies.len() >= 4, "{latencies:?}");
+    for latency in latencies {
+        let ms = latency.expect("heard again").as_secs_f64() * 1000.0;
+        assert!((ms - 123.0).abs() < 0.2, "{ms}");
+    }
+    // Unbroken ones follow each other at once.
+    let mut unbroken = vec![0.0; 2 * 2880];
+    Chirps::unbroken(0.25).add_to(&mut unbroken);
+    assert_eq!(unbroken[..2880], unbroken[2880..]);
+    assert_eq!(unbroken[..2880], straight[48_336 - 2880..][..2880]);
+    // Nothing is found where there is nothing.
+    assert!(Heard::new(&[0.0; 48_000]).level().is_none());
+    let once = Heard::new(&straight).latencies();
+    // Of 6 s, those with 760 ms after them, wherever the first is.
+    assert_eq!(Heard::new(&straight).expected(), 5);
+    assert!(
+        once.len() >= 4 && once.iter().all(Option::is_none),
+        "{once:?}"
+    );
+}
+
+#[test]
+fn chirps_are_found_again_after_a_gap() {
+    let mut chirps = Chirps::new(0.25);
+    let mut straight = vec![0.0; 12 * 48_000];
+    chirps.add_to(&mut straight);
+    let later = 120 * 48;
+    let mut heard: Vec<f32> = (0..straight.len())
+        .map(|i| straight[i] + i.checked_sub(later).map_or(0.0, |i| 0.5 * straight[i]))
+        .collect();
+    // 25 ms go missing, and later a whole chirp.
+    heard.drain(3 * 48_000..3 * 48_000 + 25 * 48);
+    heard[6 * 48_336 - 1200..][..2880].fill(0.0);
+    let latencies = Heard::new(&heard).latencies();
+    assert_eq!(latencies.len(), 11, "{latencies:?}");
+    let right = latencies.iter().flatten().filter(|latency| {
+        let ms = latency.as_secs_f64() * 1000.0;
+        (ms - 120.0).abs() < 0.2
+    });
+    assert!(right.count() >= 9, "{latencies:?}");
+}
+
+#[test]
+fn lost_microphone_audio_is_made_up_with_silence() {
+    let (to, mut from) = ring(MICROPHONE_RING);
+    let shared = shared();
+    let mut microphone = FromMicrophone::new(to, &shared);
+    let piece = [0.5; 4096];
+    for _ in 0..4 {
+        microphone.give(&piece);
+    }
+    assert_eq!(shared.lost.load(Ordering::Relaxed), 0);
+    // The voice thread is behind: this is lost.
+    microphone.give(&piece[..1000]);
+    assert_eq!(shared.lost.load(Ordering::Relaxed), 1000);
+    let mut out = vec![9.0; MICROPHONE_RING];
+    assert_eq!(from.pop(&mut out), MICROPHONE_RING);
+    // As much silence comes in its place, so that the count stays right.
+    microphone.give(&piece[..10]);
+    assert_eq!(from.pop(&mut out), 1010);
+    assert!(out[..1000].iter().all(|&sample| sample == 0.0));
+    assert!(out[1000..1010].iter().all(|&sample| sample == 0.5));
+    assert_eq!(shared.lost.load(Ordering::Relaxed), 1000);
+    // Nothing overtakes the silence: while it has no room, what comes is lost too.
+    for _ in 0..4 {
+        microphone.give(&piece);
+    }
+    microphone.give(&piece[..1000]);
+    assert_eq!(from.pop(&mut out[..600]), 600);
+    microphone.give(&piece[..10]);
+    assert_eq!(shared.lost.load(Ordering::Relaxed), 2010);
+    assert_eq!(from.pop(&mut out), MICROPHONE_RING);
+    assert!(out[MICROPHONE_RING - 600..].iter().all(|&s| s == 0.0));
+    microphone.give(&piece[..10]);
+    assert_eq!(from.pop(&mut out), 420);
+}
+
+#[test]
+fn the_callbacks_wake_the_voice_thread() {
+    let shared = shared();
+    let mut microphone = FromMicrophone::new(ring(16).0, &shared);
+    let mut speakers = ToSpeakers::new(ring(16).1, &shared);
+    let woken = |call: &mut dyn FnMut()| {
+        // Whatever came before is used up.
+        thread::park_timeout(Duration::ZERO);
+        call();
+        let start = Instant::now();
+        thread::park_timeout(SOON);
+        start.elapsed() < SOON / 2
+    };
+    assert!(woken(&mut || microphone.give(&[0.0])));
+    assert!(woken(&mut || speakers.fill(&mut [0.0], Instant::now())));
+}
+
+#[test]
+fn the_speakers_run_dry_only_once_the_call_played() {
+    let (mut to, from) = ring(SPEAKERS_RING);
+    let shared = shared();
+    let mut speakers = ToSpeakers::new(from, &shared);
+    let underruns = || shared.underruns.load(Ordering::Relaxed);
+    let now = Instant::now();
+    let mut out = [9.0; 1056];
+    speakers.fill(&mut out, now);
+    assert_eq!(out, [0.0; 1056]);
+    assert_eq!(underruns(), 0);
+    to.push(&[0.5; 500]);
+    speakers.fill(&mut out[..480], now);
+    assert_eq!(out[..480], [0.5; 480]);
+    assert_eq!(underruns(), 0);
+    speakers.fill(&mut out[..480], now);
+    assert_eq!(out[..20], [0.5; 20]);
+    assert_eq!(out[20..480], [0.0; 460]);
+    assert_eq!(underruns(), 1);
+}
+
+#[test]
+fn a_piece_is_what_a_burst_of_calls_takes() {
+    let shared = shared();
+    let mut speakers = ToSpeakers::new(ring(16).1, &shared);
+    let start = Instant::now();
+    let mut take = |ms, count| {
+        speakers.fill(&mut vec![0.0; count], start + Duration::from_millis(ms));
+        shared.piece.load(Ordering::Relaxed)
+    };
+    // The device's whole buffer, at first, tells nothing.
+    assert_eq!(take(0, 1056), 0);
+    assert_eq!(take(1, 1056), 0);
+    // What comes in several calls counts as one, and the one before counts until this is whole.
+    assert_eq!(take(20, 480), 480);
+    assert_eq!(take(20, 480), 960);
+    assert_eq!(take(21, 64), 1024);
+    assert_eq!(take(41, 480), 1024);
+    assert_eq!(take(61, 480), 480);
+}
+
+/// The far ends of an engine's rings and channels.
+struct Around {
+    feed: Producer,
+    drain: Consumer,
+    events: Receiver<Event>,
+    commands: Sender<Command>,
+    queue: SyncSender<Datagram>,
+}
+
+/// An engine without threads.
+fn engine() -> (Engine, Around) {
+    let now = Instant::now();
+    let host = SocketAddr::from((Ipv4Addr::LOCALHOST, 9));
+    let credentials = Credentials::generate().expect("credentials");
+    let agent = Agent::new(
+        Mode::Full,
+        credentials,
+        &[host],
+        ice::Config::default(),
+        now,
+    )
+    .expect("an agent");
+    let certificate = Arc::new(Certificate::generate().expect("a certificate"));
+    let (feed, microphone) = ring(MICROPHONE_RING);
+    let (speakers, drain) = ring(SPEAKERS_RING);
+    let (commands, commanded) = channel();
+    let (tell, events) = sync_channel(2);
+    let (queue, datagrams) = sync_channel(QUEUE);
+    let engine = Engine {
+        transport: Transport::new(agent, certificate),
+        media: Media::new(now, Duration::ZERO).expect("media"),
+        sockets: Vec::new(),
+        microphone,
+        speakers,
+        margin: 0,
+        underruns: 0,
+        connected: false,
+        end: None,
+        busy: Duration::ZERO,
+        packet: Vec::new(),
+        report: Vec::new(),
+        commands: commanded,
+        datagrams,
+        events: tell,
+        shared: shared(),
+    };
+    let around = Around {
+        feed,
+        drain,
+        events,
+        commands,
+        queue,
+    };
+    (engine, around)
+}
+
+#[test]
+fn the_call_plays_no_further_ahead_than_it_must() {
+    let (mut engine, Around { mut drain, .. }) = engine();
+    let now = Instant::now();
+    let mut out = vec![0.0; SPEAKERS_RING];
+    // A piece ahead, in frames.
+    engine.play(now);
+    assert_eq!(drain.len(), FRAME);
+    drain.pop(&mut out[..HOP]);
+    engine.play(now);
+    assert_eq!(drain.len(), HOP, "a piece is enough");
+    drain.pop(&mut out[..1]);
+    engine.play(now);
+    assert_eq!(drain.len(), HOP - 1 + FRAME);
+    // A device that takes more at a time has more ready.
+    engine.shared.piece.store(2000, Ordering::Relaxed);
+    engine.play(now);
+    assert!((2000..2000 + FRAME).contains(&drain.len()));
+    engine.shared.piece.store(HOP, Ordering::Relaxed);
+    // Each time it ran dry, 5 ms more, however many pieces came short.
+    engine.shared.underruns.store(3, Ordering::Relaxed);
+    engine.play(now);
+    engine.play(now);
+    assert_eq!(engine.margin, MARGIN_STEP);
+    while drain.len() >= HOP + MARGIN_STEP {
+        drain.pop(&mut out[..1]);
+    }
+    engine.play(now);
+    assert_eq!(drain.len(), HOP + MARGIN_STEP - 1 + FRAME);
+    // Up to 100 ms, and whatever a device says it takes, the ring holds.
+    engine.shared.piece.store(usize::MAX, Ordering::Relaxed);
+    for underruns in 4..60 {
+        engine.shared.underruns.store(underruns, Ordering::Relaxed);
+        engine.play(now);
+    }
+    assert_eq!(engine.margin, MOST_MARGIN);
+    let most = MOST_PIECE + MOST_MARGIN;
+    assert!((most..most + FRAME).contains(&drain.len()));
+}
+
+#[test]
+fn the_volume_set_is_the_one_played() {
+    let start = Instant::now();
+    let mut speaker = Media::new(start, Duration::ZERO).expect("media");
+    let mut chirps = Chirps::unbroken(0.5);
+    let (mut engine, Around { mut drain, .. }) = engine();
+    let mut loudest = |volume: f32, from: u32, engine: &mut Engine| {
+        engine
+            .shared
+            .volume
+            .store(volume.to_bits(), Ordering::Relaxed);
+        let mut loudest = 0.0f32;
+        for step in from..from + 50 {
+            let now = start + Duration::from_millis(10) * step;
+            let mut hop = [0.0; HOP];
+            chirps.add_to(&mut hop);
+            if let Some(packet) = speaker.capture(&hop, now) {
+                engine.media.receive_rtp(packet, now);
+            }
+            engine.play(now);
+            drain.pop(&mut hop);
+            loudest = hop
+                .iter()
+                .fold(loudest, |most, sample| most.max(sample.abs()));
+        }
+        loudest
+    };
+    assert!(loudest(1.0, 0, &mut engine) > 0.1);
+    // What was ahead of the speakers is out after a frame or two.
+    loudest(0.0, 50, &mut engine);
+    assert!(loudest(0.0, 100, &mut engine) == 0.0);
+}
+
+#[test]
+fn a_flood_does_not_hold_the_audio_up() {
+    let (mut engine, around) = engine();
+    let at = SocketAddr::from((Ipv4Addr::LOCALHOST, 9));
+    for _ in 0..BATCH + 1 {
+        let junk = Datagram {
+            local: at,
+            from: at,
+            data: vec![0; 20],
+        };
+        around.queue.try_send(junk).expect("room");
+    }
+    let now = Instant::now();
+    // It comes back for the rest at once, and then has nothing more to do.
+    assert_eq!(engine.turn(now, &NoDevices), Some(now));
+    assert_ne!(engine.turn(now, &NoDevices), Some(now));
+    assert!(engine.datagrams.try_recv().is_err());
+    assert_eq!(around.drain.len(), FRAME);
+}
+
+#[test]
+fn datagrams_past_the_queue_are_dropped_and_counted() {
+    let (local, socket) = open_socket(Ipv4Addr::LOCALHOST.into()).expect("a socket");
+    let shared = shared();
+    let (datagrams, listeners) =
+        listen(&vec![(local, Arc::new(socket))], &shared).expect("threads");
+    let from = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("a socket");
+    let deadline = Instant::now() + SOON;
+    while shared.dropped.load(Ordering::Relaxed) == 0 {
+        assert!(Instant::now() < deadline, "none dropped");
+        from.send_to(&[7], local).expect("sent");
+        thread::yield_now();
+    }
+    drop(listeners);
+    assert_eq!(datagrams.try_iter().count(), QUEUE);
+}
+
+#[test]
+fn the_voice_thread_wakes_for_the_transports_timers() {
+    let (mut engine, around) = engine();
+    let now = Instant::now();
+    assert_eq!(engine.turn(now, &NoDevices), None);
+    let server = Description {
+        credentials: Credentials::generate().expect("credentials"),
+        candidates: vec![Candidate {
+            kind: ice::Kind::Host,
+            address: SocketAddr::from((Ipv4Addr::LOCALHOST, 9)),
+            priority: 1,
+            foundation: "1".into(),
+        }],
+        fingerprint: [0; FINGERPRINT],
+    };
+    around
+        .commands
+        .send(Command::Connect(Box::new(server)))
+        .expect("sent");
+    let wake = engine.turn(now, &NoDevices);
+    assert!(wake.is_some_and(|at| at > now), "{wake:?}");
+    assert_eq!(wake, engine.transport.poll_timeout());
+}
+
+#[test]
+fn leaving_closes_the_transport() {
+    let (mut engine, around) = engine();
+    around.commands.send(Command::Leave).expect("sent");
+    engine.turn(Instant::now(), &NoDevices);
+    assert!(matches!(engine.end, Some(End::Left)));
+    assert_eq!(engine.transport.state(), transport::State::Disconnected);
+    assert!(around.events.try_recv().is_err());
+}
+
+#[test]
+fn nothing_said_before_the_call_connects_is_made_into_packets() {
+    let (mut engine, mut around) = engine();
+    let mut chirps = Chirps::unbroken(0.5);
+    let now = Instant::now();
+    for _ in 0..50 {
+        let mut hop = [0.0; HOP];
+        chirps.add_to(&mut hop);
+        around.feed.push(&hop);
+        engine.turn(now, &NoDevices);
+    }
+    assert_eq!(engine.media.stats(now).packets, 0);
+    assert_eq!(engine.microphone.len(), 0);
+}
+
+#[test]
+fn how_a_call_ended_is_told_once_its_devices_are_released() {
+    let description = |candidates| Description {
+        credentials: Credentials::generate().expect("credentials"),
+        candidates,
+        fingerprint: [0; FINGERPRINT],
+    };
+    let unusable = Candidate {
+        kind: ice::Kind::Host,
+        address: SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)),
+        priority: 1,
+        foundation: "1".into(),
+    };
+    let refused = transport::Error::Ice(ice::Error::Candidate);
+    let (cable, card) = Cable::start();
+    for (candidates, end) in [
+        (vec![unusable], Event::Refused(refused)),
+        (Vec::new(), Event::Failed(Failure::NoPath)),
+    ] {
+        let call = cable.call(false);
+        assert_eq!(cable.plugs(), 1);
+        call.connect(description(candidates));
+        assert_eq!(call.events().recv_timeout(Duration::from_secs(60)), Ok(end));
+        assert_eq!(cable.plugs(), 0);
+        assert!(call.events().recv().is_err(), "the channel closes");
+        assert_eq!(call.stats(), None);
+        call.set_muted(true);
+    }
+    cable.0.lock().expect("the cable").stop = true;
+    card.join().expect("the cable");
+}
+
+#[test]
+fn the_address_is_the_one_that_reaches_the_server() {
+    let loopback = IpAddr::from(Ipv4Addr::LOCALHOST);
+    let mapped = Ipv4Addr::LOCALHOST.to_ipv6_mapped().into();
+    assert_eq!(routes(&[mapped]), [loopback]);
+    assert_eq!(routes(&[loopback, mapped]), [loopback]);
+    let nowhere = Call::start_with(&Config::default(), |_, _| Ok(NoDevices));
+    assert!(matches!(nowhere, Err(Error::NoRoute)));
+}
+
+#[test]
+fn a_device_that_does_not_open_is_told() {
+    let refused = Call::start_with(&local(false), |_, _| {
+        Err::<NoDevices, _>(Error::Microphone(audio::Error::Denied))
+    });
+    assert!(matches!(
+        refused,
+        Err(Error::Microphone(audio::Error::Denied))
+    ));
+}
+
+#[test]
+fn a_call_carries_sound_from_one_machine_to_another() {
+    let (cable, card) = Cable::start();
+    let heard = Arc::new(Mutex::new(Vec::new()));
+    let probe = cable.plug(
+        Some(Box::new({
+            let heard = Arc::clone(&heard);
+            move |samples| heard.lock().expect("heard").extend_from_slice(samples)
+        })),
+        Some(Box::new({
+            let mut chirps = Chirps::new(0.25);
+            move |out| {
+                chirps.add_to(out);
+            }
+        })),
+    );
+    let (a, b) = (cable.call(false), cable.call(true));
+    // So that a chirp that comes around again dies down.
+    b.set_volume(0.4);
+    let network = Network {
+        delay: Duration::from_millis(20),
+        loss: 0.0,
+        speakers: 1,
+    };
+    let (relay, servers) = Relay::start(&[a.local(), b.local()], network);
+    let [for_a, for_b] = <[Description; 2]>::try_from(servers).expect("two");
+    a.connect(for_a.clone());
+    a.connect(for_a);
+    b.connect(for_b);
+    for call in [&a, &b] {
+        assert_eq!(call.events().recv_timeout(SOON), Ok(Event::Connected));
+    }
+    thread::sleep(Duration::from_secs(1));
+    heard.lock().expect("heard").clear();
+    thread::sleep(Duration::from_secs(7));
+    let latencies = Heard::new(&heard.lock().expect("heard")).latencies();
+    let mut came: Vec<u128> = latencies
+        .iter()
+        .flatten()
+        .map(Duration::as_millis)
+        .collect();
+    came.sort_unstable();
+    eprintln!("{came:?} ms, of {}", latencies.len());
+    assert!(
+        came.len() * 4 >= latencies.len() * 3 && came.len() >= 4,
+        "{latencies:?}"
+    );
+    // 20 ms on the network and 57 in the media; a busy machine adds to it.
+    let median = came[came.len() / 2];
+    assert!((70..250).contains(&median), "{median} ms");
+
+    let (at_a, at_b) = (a.stats().expect("stats"), b.stats().expect("stats"));
+    assert!(at_a.sent.packets > 10 && at_b.sent.packets == 0);
+    assert!(at_a.busy > Duration::ZERO);
+    assert_eq!((at_a.dropped, at_b.dropped), (0, 0));
+    assert_eq!(at_b.sources.len(), 1);
+    // B's reports reach a, and answer a's.
+    let deadline = Instant::now() + SOON;
+    while a.stats().expect("stats").sent.round_trip.is_none() {
+        assert!(Instant::now() < deadline, "no reports");
+        thread::sleep(Duration::from_millis(10));
+    }
+    // Muted, a sends no more voice.
+    a.set_muted(true);
+    thread::sleep(Duration::from_millis(100));
+    let muted = a.stats().expect("stats").sent.packets;
+    thread::sleep(Duration::from_millis(1500));
+    assert_eq!(a.stats().expect("stats").sent.packets, muted);
+    // Junk changes nothing.
+    let junk = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("a socket");
+    // Its first byte says what each claims to be: STUN, DTLS, RTP and others.
+    for i in 0..1024u32 {
+        let data = vec![i as u8; 1 + i as usize * 7 % 1400];
+        let _ = junk.send_to(&data, b.local().candidates[0].address);
+    }
+    // Leaving releases the devices and says goodbye.
+    drop(a);
+    assert_eq!(cable.plugs(), 2);
+    let deadline = Instant::now() + SOON;
+    while !b.stats().expect("b goes on").sources.is_empty() {
+        assert!(Instant::now() < deadline, "no goodbye");
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert!(b.events().try_recv().is_err());
+    drop((b, probe, relay));
+    assert_eq!(cable.plugs(), 0);
+    cable.0.lock().expect("the cable").stop = true;
+    card.join().expect("the cable");
+}

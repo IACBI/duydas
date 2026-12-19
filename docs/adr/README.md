@@ -22,7 +22,7 @@ Each ADR records one decision: context, decision, consequences. Copy [`template.
 | [0016](0016-spike-accessibility.md) | Spike: screen-reader support | Superseded by 0042 |
 | [0017](0017-spike-renderer-baseline.md) | Spike: renderer, startup and memory baseline | Measured on Windows; superseded by 0024 and 0041 |
 | [0018](0018-spike-virtual-list.md) | Spike: virtualized message list | Measured on Windows; superseded by 0034 |
-| [0019](0019-spike-audio-pipeline.md) | Spike: audio pipeline | Pending |
+| [0019](0019-spike-audio-pipeline.md) | Spike: audio pipeline | Accepted (processor time over budget at the worst; real devices pending) |
 | [0020](0020-spike-update-trust.md) | Spike: Velopack + update metadata verification | Pending |
 | [0021](0021-in-house-implementation.md) | Write the stack in-house; libraries only for Opus and cryptography | Accepted |
 | [0022](0022-in-house-localization.md) | In-house FTL parser, resolver and locale data | Accepted |
@@ -59,3 +59,4 @@ Each ADR records one decision: context, decision, consequences. Copy [`template.
 | [0053](0053-dtls-srtp.md) | DTLS-SRTP: the handshake that authenticates the ends of a call and keys SRTP | Accepted |
 | [0054](0054-transport.md) | The transport: STUN, DTLS and SRTP on one port, for one peer | Accepted |
 | [0055](0055-media-pipeline.md) | The media pipeline: from the microphone to RTP, and from RTP to the speakers | Accepted |
+| [0056](0056-call-engine.md) | The call engine: devices, sockets and one voice thread | Accepted |

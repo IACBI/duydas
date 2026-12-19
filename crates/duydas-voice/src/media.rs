@@ -193,6 +193,7 @@ pub struct Media {
     sources: Vec<Source>,
     mix: [f32; FRAME],
     decoded: [f32; FRAME],
+    volume: f32,
     /// The wall clock at an instant, for RTCP's NTP times.
     anchor: Instant,
     unix: Duration,
@@ -267,6 +268,7 @@ impl Media {
             sources: Vec::new(),
             mix: [0.0; FRAME],
             decoded: [0.0; FRAME],
+            volume: 1.0,
             anchor: now,
             unix,
             next_report: now,
@@ -300,6 +302,16 @@ impl Media {
     /// Whether voice is not sent.
     pub fn muted(&self) -> bool {
         self.sender.muted
+    }
+
+    /// Sets how loud the others are played, from 0 for silence to 1 for as they come. Anything
+    /// beyond is taken for the nearer of the two, and NaN for silence.
+    pub fn set_volume(&mut self, volume: f32) {
+        self.volume = if volume.is_nan() {
+            0.0
+        } else {
+            volume.clamp(0.0, 1.0)
+        };
     }
 
     /// Takes 10 ms the microphone captured, and gives the RTP packet to send, unprotected, once
@@ -546,8 +558,9 @@ impl Media {
             }
         }
         for sample in &mut self.mix {
-            *sample = sample.clamp(-1.0, 1.0);
+            *sample = sample.clamp(-1.0, 1.0) * self.volume;
         }
+        // At the volume played: a change of it is then no change of the echo's way.
         self.sender.echo.render(&self.mix);
         &self.mix
     }

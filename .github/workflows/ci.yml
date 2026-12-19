@@ -238,6 +238,16 @@ jobs:
         run: bash .github/scripts/install-blackhole.sh
       - if: runner.os != 'Linux'
         run: cargo nextest run --workspace --locked
+      # A call from the virtual device to itself, timed (ADR 0056). The limit only tells a broken
+      # call from a working one: a runner is not a machine to measure on.
+      - name: Mouth-to-ear latency
+        if: runner.os != 'Linux'
+        shell: bash
+        run: |
+          device="${{ runner.os == 'Windows' && 'VB-Audio Virtual Cable' || 'BlackHole 2ch' }}"
+          cargo run -p duydas-client --example mouth_to_ear --locked -- \
+            --output "$device" --input "$device" --calls 5 --limit 250
+        timeout-minutes: 10
       - run: cargo test --workspace --doc --locked
 
   # Objective-C calls differ on Intel Macs; the audio tests run there too, on the other ABI.
@@ -260,6 +270,11 @@ jobs:
       - run: cargo test -p duydas-sys --test crypto_keys --locked
       # The audio tests share the devices, and one moves the default between them.
       - run: cargo test -p duydas-sys --lib --locked 'audio::' -- --test-threads=1
+        timeout-minutes: 10
+      - name: Mouth-to-ear latency
+        run: |
+          cargo run -p duydas-client --example mouth_to_ear --locked -- \
+            --output "BlackHole 2ch" --input "BlackHole 2ch" --calls 5 --limit 250
         timeout-minutes: 10
 
   # The audio tests on Linux against both servers that speak the PulseAudio protocol: PulseAudio
@@ -290,6 +305,11 @@ jobs:
           sudo apt-get update && sudo apt-get install -y --no-install-recommends $packages
       # The audio tests share the server, and some move its defaults.
       - run: bash .github/scripts/linux-audio.sh "$SERVER" cargo test -p duydas-sys --lib --locked 'audio::' -- --test-threads=1
+        timeout-minutes: 10
+      - name: Mouth-to-ear latency
+        run: |
+          bash .github/scripts/linux-audio.sh "$SERVER" \
+            cargo run -p duydas-client --example mouth_to_ear --locked -- --calls 5 --limit 250
         timeout-minutes: 10
 
   deny:
