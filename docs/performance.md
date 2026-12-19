@@ -220,7 +220,7 @@ The criterion is p99 at most 16.7 ms and no frame over 50 ms (ADR 0018). Details
 | PulseAudio 17.0 | 116 ms | 117 ms | 150 ms |
 | PipeWire 1.4.2 | 121 ms | 121 ms | 150 ms |
 
-The budget is for a physical loopback, through the air, which has not been measured yet. Neither have Windows and macOS.
+The budget is for a physical loopback, through the air, which has not been measured yet. Through virtual devices on CI's runners, the median is 121 to 142 ms on macOS, and 200 to 208 ms on Windows, over the budget: the devices alone take about 100 ms there, against 21 to 27 ms elsewhere.
 
 In processor time, with five speaking, a call takes:
 

@@ -53,7 +53,7 @@ The sockets are bound to those addresses, where RFC 8828 §6.1 suggests the wild
 
 ## Measured
 
-`cargo run --release -p duydas-client --example mouth_to_ear` runs two calls on this machine's devices, through a stand-in for the SFU that ends ICE, DTLS and SRTP as the SFU will, and delays and loses voice and reports. Chirps are played on the output device. The input device hears each one straight, and again once the call has carried it. The time between the two is what the call adds between a mouth and an ear: the capture buffer, the media, the network and the playback buffer, with the way from the output device to the input device once. The delays of the streams that play the chirps and hear them are in both, and so fall out.
+`cargo run --release -p duydas-client --example mouth_to_ear` runs two calls on this machine's devices, through a stand-in for the SFU that ends ICE, DTLS and SRTP as the SFU will, and delays and loses voice and reports. Chirps are played on the output device. The input device hears each one straight, and again once the call has carried it. The time between the two is what the call adds between a mouth and an ear: the capture buffer, the media, the network and the playback buffer, with the way from the output device to the input device once. The delays of the streams that play the chirps and hear them are in both, and so fall out. The example also times the devices alone, from handing a chirp to the output device to getting it from the input device.
 
 **The latency,** with 20 ms each way and 1% of the packets lost, over ten calls of four chirps each:
 
@@ -63,6 +63,19 @@ The sockets are bound to those addresses, where RFC 8828 §6.1 suggests the wild
 | PipeWire 1.4.2, null sink | 121 ms | 121 ms | 106 to 121 ms |
 
 All chirps came through, and nothing ran dry. The budget is 150 ms at p95. The latency hardly varies within a call, where one clock paces a null sink's both ends. Between calls it does, by how the devices' pieces happen to meet the call's frames.
+
+On CI's runners, two runs of five calls each:
+
+| Devices | p50 | p95 | The devices alone |
+|---|---|---|---|
+| Windows, VB-CABLE | 200 and 208 ms | 211 and 213 ms | 97 to 107 ms |
+| macOS on Apple silicon, BlackHole | 121 and 138 ms | 279 and 174 ms | 21 ms |
+| macOS on Intel, BlackHole | 142 and 135 ms | 142 and 168 ms | 21 ms |
+| Linux, PipeWire | 124 and 114 ms | 130 and 128 ms | 21 to 27 ms |
+| Linux, PulseAudio (one run) | 116 ms | 116 ms | |
+
+- **Windows is over the budget there.** The devices alone take about 75 ms more than on the other systems. WASAPI's buffers hold 22 ms each way, as ADR 0043 has it, so they cannot be all of it, and the rest is in the cable or in the system's mixing. Which, and what a real device takes, has not been found out.
+- **The macOS runners stall,** which shows as speakers that ran dry up to 14 times in a call and as gaps in the devices' streams. The slow calls are those.
 
 **The cost,** with five speaking, all with the same voice, over 10 s of a call:
 
@@ -75,7 +88,7 @@ That is processor time, from `/proc/<pid>/task/*/schedstat`. The example itself 
 
 Without a pause, about 2.9% of a core by the clock goes to the microphone's side: echo cancellation, noise suppression and Opus. The media pipeline alone takes 2.5 to 3.4% in its own benchmark (ADR 0055), where nothing sleeps between its steps. Opus at complexity 5 instead of its default of 9 took about 0.5% off that benchmark. What it costs in quality has not been measured, so the default stays.
 
-All of this was measured in containers on the development machine (i5-11400H, Linux in a virtual machine under Windows 11).
+All but the runners' figures was measured in containers on the development machine (i5-11400H, Linux in a virtual machine under Windows 11).
 
 ## Verification
 
@@ -92,9 +105,10 @@ Of 51 deliberate breakages, 50 fail a test, 5 of them by hanging one. They cover
 
 ## Consequences
 
-- **The audio spike** (ADR 0019) has its answer: the latency is within the budget where it was measured, on Linux with virtual devices, and the processor time is over it at the worst. The way through the air is still to be tried, as no virtual device has speakers, a room and a microphone. The example does that too, on a machine whose microphone hears its speakers.
+- **The audio spike** (ADR 0019) has its answer: the latency is within the budget on Linux with virtual devices, and over it on a Windows runner through a virtual cable that is slow by itself; the processor time is over its budget at the worst. The way through the air is still to be tried, as no virtual device has speakers, a room and a microphone. The example does that too, on a machine whose microphone hears its speakers.
 - **`duydas-client` has its first part.** What Phase 4 still needs of the client for voice is signalling, choosing devices in the UI, and TURN. The app does not use the engine yet.
 - **Open:**
+  - The latency on Windows with a real device.
   - The processor time when everybody speaks at once.
   - The voice thread runs at normal priority. A busy machine shows as the speakers running dry, and the margin answers that with latency.
   - The margin does not come down again in a call.
