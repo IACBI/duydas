@@ -22,7 +22,7 @@ The call engine that runs it stays as part of the client: [ADR 0056](0056-call-e
 
 ## Not verified
 
-- The way through the air, with real speakers, a room and a microphone. `cargo run --release -p duydas-client --example mouth_to_ear` measures it on a machine whose microphone hears its speakers.
+- The way through the air, with real speakers, a room and a microphone. A first run on Windows, with the speakers too quiet to trust it, pointed to 170 to 177 ms, over the budget (ADR 0056). `cargo run --release -p duydas-client --example mouth_to_ear` measures it on a machine whose microphone hears its speakers.
 - Latency with real devices on Windows and macOS, and processor time on both. CI checks there that a call through a virtual device brings more than half of the chirps within 250 ms.
 
 ## Consequences
