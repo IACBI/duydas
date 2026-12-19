@@ -98,9 +98,14 @@ fn main() -> Result<(), Box<dyn Error>> {
         let mut took = Vec::new();
         for _ in 0..1_000 {
             next.send(())?;
-            poller.wait(&mut events, None)?;
-            let now = Instant::now();
-            let sent = times.try_recv().map_err(|_| "woken by nobody")?;
+            // A wait may return early.
+            let (sent, now) = loop {
+                poller.wait(&mut events, None)?;
+                let now = Instant::now();
+                if let Ok(sent) = times.try_recv() {
+                    break (sent, now);
+                }
+            };
             took.push(now.duration_since(sent));
         }
         drop(next);

@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::{Event, Events, Interest, Poller};
+use super::{Event, Events, Interest, Poller, millis};
 
 const LONG: Duration = Duration::from_secs(10);
 /// Long enough for an event that should not come to have come.
@@ -56,14 +56,16 @@ fn fill(mut socket: &TcpStream) {
     let start = Instant::now();
     let mut full: Option<Instant> = None;
     // Loopback moves what was written on, and makes room again for a while.
-    while full.is_none_or(|since| since.elapsed() < SHORT) {
+    loop {
         assert!(start.elapsed() < LONG, "never full");
         match socket.write(&[0; 65_536]) {
             Ok(1..) => full = None,
             Ok(0) => panic!("wrote nothing"),
             Err(error) => {
                 assert_eq!(error.kind(), ErrorKind::WouldBlock);
-                full.get_or_insert_with(Instant::now);
+                if full.get_or_insert_with(Instant::now).elapsed() > SHORT {
+                    return;
+                }
                 thread::sleep(Duration::from_millis(1));
             }
         }
@@ -74,14 +76,19 @@ fn drain(mut socket: &TcpStream) {
     let mut buffer = [0; 65_536];
     let start = Instant::now();
     let mut last = Instant::now();
-    while last.elapsed() < SHORT {
+    loop {
         assert!(start.elapsed() < LONG, "never empty");
         match socket.read(&mut buffer) {
             Ok(count) => {
                 assert_ne!(count, 0);
                 last = Instant::now();
             }
-            Err(error) => assert_eq!(error.kind(), ErrorKind::WouldBlock),
+            Err(error) => {
+                assert_eq!(error.kind(), ErrorKind::WouldBlock);
+                if last.elapsed() > SHORT {
+                    return;
+                }
+            }
         }
     }
 }
@@ -227,6 +234,8 @@ fn a_peer_that_stopped_sending_does_not_wake_who_only_writes() {
     fill(&near);
     poller.add(&near, 1, Interest::WRITE).expect("add");
     far.shutdown(Shutdown::Write).expect("shut down");
+    // What tells so may make room too, as on macOS.
+    fill(&near);
     assert_eq!(settled(&poller), []);
     sleeps(&poller);
 }
@@ -258,14 +267,55 @@ fn a_connection_that_was_reset_is_reported_to_who_reads_and_who_writes() {
 }
 
 #[test]
-fn a_failed_socket_that_waits_for_nothing_keeps_nobody_awake() {
+fn a_socket_that_waits_for_nothing_wakes_nobody_until_it_waits_again() {
+    for reset in [false, true] {
+        let poller = Poller::new().expect("poller");
+        let (near, far) = pair();
+        if reset {
+            fill(&near);
+        }
+        poller.add(&near, 1, Interest::NONE).expect("add");
+        if reset {
+            drop(far);
+        } else {
+            far.shutdown(Shutdown::Write).expect("shut down");
+        }
+        sleeps(&poller);
+        // As a loop does that sets it after every event.
+        for _ in 0..3 {
+            poller.modify(&near, 1, Interest::NONE).expect("modify");
+            sleeps(&poller);
+        }
+        poller.modify(&near, 1, Interest::READ).expect("modify");
+        assert!(until(&poller, |found| !found.is_empty())[0].readable);
+        poller.modify(&near, 1, Interest::NONE).expect("modify");
+        assert_eq!(settled(&poller), []);
+        sleeps(&poller);
+    }
+}
+
+#[test]
+fn a_refused_datagram_is_told_once_and_the_socket_goes_on() {
     let poller = Poller::new().expect("poller");
-    let (near, far) = pair();
-    fill(&near);
-    poller.add(&near, 1, Interest::NONE).expect("add");
+    let near = UdpSocket::bind("127.0.0.1:0").expect("bind");
+    let far = UdpSocket::bind("127.0.0.1:0").expect("bind");
+    let address = far.local_addr().expect("address");
+    near.connect(address).expect("connect");
+    near.set_nonblocking(true).expect("non-blocking");
+    poller.add(&near, 1, Interest::READ).expect("add");
     drop(far);
+    near.send(b"hello").expect("send");
+    assert!(until(&poller, |found| !found.is_empty())[0].readable);
+    let error = near.recv(&mut [0; 16]).expect_err("refused");
+    assert_ne!(error.kind(), ErrorKind::WouldBlock);
     assert_eq!(settled(&poller), []);
     sleeps(&poller);
+
+    let far = UdpSocket::bind(address).expect("bind again");
+    far.send_to(b"hello", near.local_addr().expect("address"))
+        .expect("send");
+    assert!(until(&poller, |found| !found.is_empty())[0].readable);
+    assert_eq!(near.recv(&mut [0; 16]).expect("receive"), 5);
 }
 
 #[test]
@@ -305,12 +355,13 @@ fn a_wait_forgets_what_the_one_before_found() {
         assert!(start.elapsed() < LONG, "{events:?}");
         poller.wait(&mut events, Some(LONG)).expect("wait");
     }
-    for (key, (_, far)) in pairs.iter().enumerate() {
+    // The last one first: what is found then is shorter, and begins otherwise.
+    for (key, (_, far)) in pairs.iter().enumerate().rev() {
         drain(far);
         for _ in 0..3 {
             poller.wait(&mut events, Some(SHORT)).expect("wait");
         }
-        assert!(events.iter().all(|event| event.key > key), "{events:?}");
+        assert!(events.iter().all(|event| event.key < key), "{events:?}");
     }
 }
 
@@ -342,14 +393,29 @@ fn a_wait_ends_on_time_and_not_before() {
 }
 
 #[test]
+fn a_timeout_is_rounded_up_and_cut() {
+    for (timeout, expected) in [
+        (Duration::ZERO, 0),
+        (Duration::from_nanos(1), 1),
+        (Duration::from_millis(1), 1),
+        (Duration::from_micros(1500), 2),
+        (Duration::MAX, i32::MAX),
+    ] {
+        assert_eq!(millis(Some(timeout)), Some(expected));
+    }
+    assert_eq!(millis(None), None);
+}
+
+#[test]
 fn a_wake_ends_the_wait_under_way_or_the_next_one() {
     let poller = Poller::new().expect("poller");
     let mut events = Events::with_capacity(4);
     for _ in 0..100 {
         poller.wake().expect("wake");
     }
-    poller.wait(&mut events, None).expect("wait");
-    assert!(events.is_empty());
+    let start = Instant::now();
+    poller.wait(&mut events, Some(LONG)).expect("wait");
+    assert!(events.is_empty() && start.elapsed() < LONG / 2);
     // They were one.
     sleeps(&poller);
 
@@ -358,9 +424,18 @@ fn a_wake_ends_the_wait_under_way_or_the_next_one() {
             thread::sleep(SHORT);
             poller.wake().expect("wake");
         });
+        let start = Instant::now();
+        poller.wait(&mut events, Some(LONG)).expect("wait");
+        assert!(events.is_empty() && start.elapsed() < LONG / 2);
+    });
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            thread::sleep(SHORT);
+            poller.wake().expect("wake");
+        });
+        // For as long as it takes.
         poller.wait(&mut events, None).expect("wait");
     });
-    assert!(events.is_empty());
 }
 
 #[test]

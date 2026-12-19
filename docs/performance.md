@@ -233,11 +233,11 @@ So the budget is missed when everybody speaks at once. A conversation lies betwe
 
 ## Baseline: waiting on sockets (2026-12-19)
 
-`cargo run --release -p duydas-sys --example poll` times an echo of 64 bytes over one connection, and a wake from another thread, while other connections idle. Same machine as above, the median of 20,000 echoes and 1,000 wakes:
+`cargo run --release -p duydas-sys --example poll` times an echo of 64 bytes over one connection, and a wake from another thread, while other connections idle: 10,000, or as many as its argument says. Same machine as above, the medians of 20,000 echoes and 1,000 wakes in five runs each:
 
 | | Echo, none idle | Echo, 10,000 idle | Wake, none idle | Wake, 10,000 idle |
 |---|---|---|---|---|
-| Windows 11 | 26 µs | 26 µs | 11 µs | 10 µs |
-| Linux container | 48 µs | 48 µs | 28 µs | 29 µs |
+| Windows 11 | 25–26 µs | 25–26 µs | 10 µs | 9–11 µs |
+| Linux container | 48–51 µs | 48–50 µs | 28–30 µs | 26–29 µs |
 
 The server's budget, 10,000 idle connections on 2 vCPUs and 4 GB, is for the whole server, and is still to be measured. Details: [ADR 0057](adr/0057-event-loop.md).

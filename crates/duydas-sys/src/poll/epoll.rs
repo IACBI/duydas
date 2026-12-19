@@ -26,6 +26,8 @@ const EPOLL_CTL_ADD: c_int = 1;
 const EPOLL_CTL_DEL: c_int = 2;
 const EPOLL_CTL_MOD: c_int = 3;
 
+const ENOENT: i32 = 2;
+
 /// `O_CLOEXEC` and `O_NONBLOCK`, as the architectures Duydaş is built for have them.
 const CLOEXEC: c_int = 0o2_000_000;
 const NONBLOCK: c_int = 0o4_000;
@@ -86,15 +88,28 @@ impl Poller {
     }
 
     pub(super) fn add(&self, socket: &impl AsFd, key: usize, wait: Interest) -> io::Result<()> {
+        if wait == Interest::NONE {
+            return Ok(());
+        }
         self.control(EPOLL_CTL_ADD, socket, key, flags(wait))
     }
 
     pub(super) fn modify(&self, socket: &impl AsFd, key: usize, wait: Interest) -> io::Result<()> {
-        self.control(EPOLL_CTL_MOD, socket, key, flags(wait))
+        if wait == Interest::NONE {
+            // epoll reports failures of whatever it has, asked or not, so it may not have this.
+            return self.remove(socket);
+        }
+        match self.control(EPOLL_CTL_MOD, socket, key, flags(wait)) {
+            Err(error) if error.raw_os_error() == Some(ENOENT) => self.add(socket, key, wait),
+            result => result,
+        }
     }
 
     pub(super) fn remove(&self, socket: &impl AsFd) -> io::Result<()> {
-        self.control(EPOLL_CTL_DEL, socket, 0, 0)
+        match self.control(EPOLL_CTL_DEL, socket, 0, 0) {
+            Err(error) if error.raw_os_error() != Some(ENOENT) => Err(error),
+            _ => Ok(()),
+        }
     }
 
     fn control(&self, op: c_int, fd: &impl AsFd, key: usize, events: u32) -> io::Result<()> {
@@ -129,13 +144,14 @@ impl Poller {
 }
 
 fn flags(wait: Interest) -> u32 {
-    match (wait.readable, wait.writable) {
-        // A failure is reported whatever is asked: edge-triggered, only once.
-        (false, false) => EPOLLET,
-        (true, false) => EPOLLIN,
-        (false, true) => EPOLLOUT,
-        (true, true) => EPOLLIN | EPOLLOUT,
+    let mut flags = 0;
+    if wait.readable {
+        flags |= EPOLLIN;
     }
+    if wait.writable {
+        flags |= EPOLLOUT;
+    }
+    flags
 }
 
 fn check(result: c_int) -> io::Result<c_int> {

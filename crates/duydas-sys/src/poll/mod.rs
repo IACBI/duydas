@@ -45,8 +45,7 @@ pub struct Interest {
 }
 
 impl Interest {
-    /// Nothing for now. A socket that fails, or whose peer stops sending, may still be
-    /// reported, once.
+    /// Nothing for now, not even that it failed: that is reported once it waits again.
     pub const NONE: Self = Self::new(false, false);
     /// Something to read, or to accept.
     pub const READ: Self = Self::new(true, false);
@@ -62,8 +61,13 @@ impl Interest {
 
 /// A socket that is ready.
 ///
-/// One that failed is reported as both readable and writable, whatever was asked: reading or
-/// writing then gives the error. One whose peer stopped sending is readable, and reads nothing.
+/// A connection that failed is reported as both readable and writable, whichever of the two was
+/// asked for: reading or writing then gives the error. One whose peer stopped sending is
+/// readable, and reads nothing once the rest is read. That this end shut it down itself is not
+/// an event on every system.
+///
+/// A UDP socket is readable when a datagram it sent was refused. Receiving then gives an error
+/// that is about that datagram: the socket goes on working.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Event {
     /// The key the socket was added with.
@@ -127,7 +131,9 @@ impl Poller {
     /// Waits on this socket too, and reports it by `key`.
     ///
     /// Each socket is added once, to one poller. Dropping it removes it, but an event found
-    /// before may still come: give each socket a key that no earlier one had.
+    /// before may still come: give each socket a key that no earlier one had. Of one that was
+    /// cloned (`try_clone`), add only one, and remove that one before dropping it: the clones
+    /// would keep it there.
     ///
     /// # Errors
     /// [`io::ErrorKind::InvalidInput`] for the key `usize::MAX`, and the system's.
@@ -176,7 +182,7 @@ impl Poller {
     /// before a wait may end only one.
     ///
     /// # Errors
-    /// The system's.
+    /// The system's. Wakes from other threads at the same moment may then be lost too.
     pub fn wake(&self) -> io::Result<()> {
         if self.woken.swap(true, Ordering::AcqRel) {
             return Ok(());

@@ -39,9 +39,9 @@ const EVENT_HANGUP: u16 = 0x04;
 const EVENT_ERR: u16 = 0x40;
 
 const OP_ENABLE: u8 = 0x01;
+const OP_DISABLE: u8 = 0x02;
 const OP_REMOVE: u8 = 0x04;
 
-const TRIGGER_ONESHOT: u8 = 0x01;
 const TRIGGER_PERSISTENT: u8 = 0x02;
 const TRIGGER_LEVEL: u8 = 0x04;
 
@@ -157,12 +157,10 @@ impl Poller {
         if wait.writable {
             filter |= EVENT_OUT;
         }
-        let mut trigger = TRIGGER_LEVEL | TRIGGER_PERSISTENT;
         if filter == 0 {
-            // It has to wait for something: the end of what the peer sends, once.
-            filter = EVENT_HANGUP;
-            trigger = TRIGGER_LEVEL | TRIGGER_ONESHOT;
+            return self.register(socket, key, 0, OP_DISABLE, 0);
         }
+        let trigger = TRIGGER_LEVEL | TRIGGER_PERSISTENT;
         self.register(socket, key, filter, OP_ENABLE, trigger)
     }
 
