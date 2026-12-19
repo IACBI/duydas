@@ -35,3 +35,8 @@ test-group = 'audio-devices'
 [[profile.default.overrides]]
 filter = 'package(duydas-desktop) & binary(start)'
 threads-required = 'num-test-threads'
+
+# It times a whole call: other tests at the same time make the runner late, and the call with it.
+[[profile.default.overrides]]
+filter = 'package(duydas-client) & test(a_call_carries_sound_from_one_machine_to_another)'
+threads-required = 'num-test-threads'
