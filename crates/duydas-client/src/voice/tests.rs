@@ -22,6 +22,8 @@ struct Ends {
     next: u32,
     players: Vec<(u32, Plays)>,
     listeners: Vec<(u32, Hears)>,
+    /// The most it was late by: the machine did not let it run.
+    late: Duration,
     stop: bool,
 }
 
@@ -37,6 +39,7 @@ impl Cable {
                     if ends.stop {
                         return;
                     }
+                    ends.late = ends.late.max(next.elapsed());
                     let mut mix = [0.0; HOP];
                     for (_, plays) in &mut ends.players {
                         let mut piece = [0.0; HOP];
@@ -140,6 +143,8 @@ fn shared() -> Arc<Shared> {
     })
 }
 
+/// Later than a machine that has time for it wakes a thread.
+const STALL: Duration = Duration::from_millis(30);
 /// Too soon for any call with 20 ms on the network.
 const LEAST: Duration = Duration::from_millis(60);
 const SOON: Duration = Duration::from_secs(10);
@@ -637,40 +642,59 @@ fn a_call_carries_sound_from_one_machine_to_another() {
             }
         })),
     );
-    let (a, b) = (cable.call(false), cable.call(true));
-    // So that a chirp that comes around again dies down.
-    b.set_volume(0.4);
-    let network = Network {
-        delay: Duration::from_millis(20),
-        loss: 0.0,
-        speakers: 1,
+    let mut tries = 0;
+    let (a, b, relay) = loop {
+        tries += 1;
+        cable.0.lock().expect("the cable").late = Duration::ZERO;
+        let (a, b) = (cable.call(false), cable.call(true));
+        // So that a chirp that comes around again dies down.
+        b.set_volume(0.4);
+        let network = Network {
+            delay: Duration::from_millis(20),
+            loss: 0.0,
+            speakers: 1,
+        };
+        let (relay, servers) = Relay::start(&[a.local(), b.local()], network);
+        let [for_a, for_b] = <[Description; 2]>::try_from(servers).expect("two");
+        a.connect(for_a.clone());
+        a.connect(for_a);
+        b.connect(for_b);
+        for call in [&a, &b] {
+            assert_eq!(call.events().recv_timeout(SOON), Ok(Event::Connected));
+        }
+        thread::sleep(Duration::from_secs(1));
+        heard.lock().expect("heard").clear();
+        thread::sleep(Duration::from_secs(7));
+        let late = cable.0.lock().expect("the cable").late;
+        // Taken out, so that the cable does not wait while they are looked for.
+        let samples = std::mem::take(&mut *heard.lock().expect("heard"));
+        let latencies = Heard::new(&samples).latencies(LEAST);
+        let mut came: Vec<u128> = latencies
+            .iter()
+            .flatten()
+            .map(Duration::as_millis)
+            .collect();
+        came.sort_unstable();
+        let played = b.stats().expect("stats");
+        eprintln!(
+            "{came:?} ms, of {}; the cable was late by up to {late:?}; the speakers ran dry {} \
+             times, and play {:?} ahead",
+            latencies.len(),
+            played.underruns,
+            played.margin
+        );
+        // 20 ms on the network and 57 in the media; a busy machine adds to it.
+        let in_time = came.len() * 4 >= latencies.len() * 3
+            && came.len() >= 4
+            && (70..250).contains(&came[came.len() / 2]);
+        if in_time {
+            break (a, b, relay);
+        }
+        // A call makes room for each stall, and keeps it. One made while the machine stood
+        // still says nothing about a call, so another is made; any other has to be in time.
+        assert!(late > STALL && tries < 3, "{latencies:?}, late by {late:?}");
+        drop((a, b, relay));
     };
-    let (relay, servers) = Relay::start(&[a.local(), b.local()], network);
-    let [for_a, for_b] = <[Description; 2]>::try_from(servers).expect("two");
-    a.connect(for_a.clone());
-    a.connect(for_a);
-    b.connect(for_b);
-    for call in [&a, &b] {
-        assert_eq!(call.events().recv_timeout(SOON), Ok(Event::Connected));
-    }
-    thread::sleep(Duration::from_secs(1));
-    heard.lock().expect("heard").clear();
-    thread::sleep(Duration::from_secs(7));
-    let latencies = Heard::new(&heard.lock().expect("heard")).latencies(LEAST);
-    let mut came: Vec<u128> = latencies
-        .iter()
-        .flatten()
-        .map(Duration::as_millis)
-        .collect();
-    came.sort_unstable();
-    eprintln!("{came:?} ms, of {}", latencies.len());
-    assert!(
-        came.len() * 4 >= latencies.len() * 3 && came.len() >= 4,
-        "{latencies:?}"
-    );
-    // 20 ms on the network and 57 in the media; a busy machine adds to it.
-    let median = came[came.len() / 2];
-    assert!((70..250).contains(&median), "{median} ms");
 
     let (at_a, at_b) = (a.stats().expect("stats"), b.stats().expect("stats"));
     assert!(at_a.sent.packets > 10 && at_b.sent.packets == 0);
