@@ -476,3 +476,39 @@ fn the_key_of_wakes_is_refused() {
         assert_eq!(result.expect_err("refused").kind(), ErrorKind::InvalidInput);
     }
 }
+
+#[cfg(target_os = "macos")]
+#[test]
+fn diagnostic_half_close() {
+    for shut in [false, true] {
+        for refill in [false, true] {
+            let poller = Poller::new().expect("poller");
+            let (near, far) = pair();
+            fill(&near);
+            poller.add(&near, 1, Interest::WRITE).expect("add");
+            if shut {
+                far.shutdown(Shutdown::Write).expect("shut down");
+            }
+            if refill {
+                fill(&near);
+            }
+            eprintln!("DIAG shut {shut} refill {refill}");
+            let start = Instant::now();
+            for _ in 0..8 {
+                let mut events = Events::with_capacity(2);
+                poller.wait(&mut events, Some(SHORT)).expect("wait");
+                let waited = start.elapsed();
+                let raw = format!("{:?}", events.buffer);
+                let wrote = (&near).write(&[0; 65_536]).map_err(|error| error.kind());
+                let small = (&near).write(&[0; 1]).map_err(|error| error.kind());
+                eprintln!(
+                    "DIAG {waited:?} {} raw {} wrote {wrote:?} then {small:?} error {:?}",
+                    events.found.len(),
+                    raw.replace('\n', " "),
+                    near.take_error()
+                );
+            }
+        }
+    }
+    panic!("a diagnostic");
+}
