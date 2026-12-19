@@ -234,10 +234,22 @@ fn a_peer_that_stopped_sending_does_not_wake_who_only_writes() {
     fill(&near);
     poller.add(&near, 1, Interest::WRITE).expect("add");
     far.shutdown(Shutdown::Write).expect("shut down");
-    // What tells so may make room too, as on macOS.
-    fill(&near);
-    assert_eq!(settled(&poller), []);
-    sleeps(&poller);
+    // macOS acknowledges a little more about 100 ms after it: there is room then, once.
+    let quiet = Duration::from_millis(400);
+    let mut events = Events::with_capacity(16);
+    let start = Instant::now();
+    loop {
+        assert!(start.elapsed() < LONG, "woken again and again");
+        let wait = Instant::now();
+        poller.wait(&mut events, Some(quiet)).expect("wait");
+        if events.is_empty() {
+            assert!(wait.elapsed() > quiet / 2, "woken for nothing");
+            break;
+        }
+        assert!(events.iter().all(|event| !event.readable), "{events:?}");
+        let mut near = &near;
+        assert_ne!(near.write(&[0; 65_536]).expect("there is room"), 0);
+    }
 }
 
 #[test]
@@ -475,40 +487,4 @@ fn the_key_of_wakes_is_refused() {
     ] {
         assert_eq!(result.expect_err("refused").kind(), ErrorKind::InvalidInput);
     }
-}
-
-#[cfg(target_os = "macos")]
-#[test]
-fn diagnostic_half_close() {
-    for shut in [false, true] {
-        for refill in [false, true] {
-            let poller = Poller::new().expect("poller");
-            let (near, far) = pair();
-            fill(&near);
-            poller.add(&near, 1, Interest::WRITE).expect("add");
-            if shut {
-                far.shutdown(Shutdown::Write).expect("shut down");
-            }
-            if refill {
-                fill(&near);
-            }
-            eprintln!("DIAG shut {shut} refill {refill}");
-            let start = Instant::now();
-            for _ in 0..8 {
-                let mut events = Events::with_capacity(2);
-                poller.wait(&mut events, Some(SHORT)).expect("wait");
-                let waited = start.elapsed();
-                let raw = format!("{:?}", events.buffer);
-                let wrote = (&near).write(&[0; 65_536]).map_err(|error| error.kind());
-                let small = (&near).write(&[0; 1]).map_err(|error| error.kind());
-                eprintln!(
-                    "DIAG {waited:?} {} raw {} wrote {wrote:?} then {small:?} error {:?}",
-                    events.found.len(),
-                    raw.replace('\n', " "),
-                    near.take_error()
-                );
-            }
-        }
-    }
-    panic!("a diagnostic");
 }
