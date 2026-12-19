@@ -19,15 +19,16 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use self::ffi::{
-    Api, BUFFERFLAGS_DATA_DISCONTINUITY, BUFFERFLAGS_SILENT, CAPTURE, CLSCTX_ALL, CLSID_ENUMERATOR,
-    COINIT_MULTITHREADED, COMMUNICATIONS, Capture, Client, CloseHandle, Collection, CreateEventW,
-    DEVICE_STATE_ACTIVE, E_DEVICE_IN_USE, E_DEVICE_INVALIDATED, E_NOTFOUND, E_SERVICE_NOT_RUNNING,
-    Enumerator, FRIENDLY_NAME, GetLastError, IID_CAPTURE, IID_CLIENT, IID_ENUMERATOR,
-    IID_NOTIFICATION, IID_RENDER, MmDevice, Notification, PropVariant, PropertyKey, PropertyStore,
-    RENDER, Render, SHAREMODE_SHARED, STGM_READ, STREAMFLAGS_AUTOCONVERTPCM,
-    STREAMFLAGS_EVENTCALLBACK, STREAMFLAGS_LOOPBACK, STREAMFLAGS_SRC_DEFAULT_QUALITY, SetEvent,
-    VT_LPWSTR, WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT, WaitForMultipleObjects,
-    WaitForSingleObject, WaveFormat,
+    Api, BUFFERFLAGS_DATA_DISCONTINUITY, BUFFERFLAGS_SILENT, CAPTURE, CATEGORY_OTHER, CLSCTX_ALL,
+    CLSID_ENUMERATOR, COINIT_MULTITHREADED, COMMUNICATIONS, Capture, Client, Client2,
+    ClientProperties, CloseHandle, Collection, CreateEventW, DEVICE_STATE_ACTIVE, E_DEVICE_IN_USE,
+    E_DEVICE_INVALIDATED, E_NOTFOUND, E_SERVICE_NOT_RUNNING, Enumerator, FRIENDLY_NAME,
+    GetLastError, IID_CAPTURE, IID_CLIENT, IID_CLIENT2, IID_ENUMERATOR, IID_NOTIFICATION,
+    IID_RENDER, MmDevice, Notification, PropVariant, PropertyKey, PropertyStore, RENDER,
+    ReferenceTime, Render, SHAREMODE_SHARED, STGM_READ, STREAMFLAGS_AUTOCONVERTPCM,
+    STREAMFLAGS_EVENTCALLBACK, STREAMFLAGS_LOOPBACK, STREAMFLAGS_SRC_DEFAULT_QUALITY,
+    STREAMOPTIONS_RAW, SetEvent, VT_LPWSTR, WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    WaitForMultipleObjects, WaitForSingleObject, WaveFormat,
 };
 use super::{Config, Device, Direction, Error, OnInput, OnOutput, RATE, Status};
 use crate::com::{
@@ -35,8 +36,8 @@ use crate::com::{
     S_FALSE, S_OK, This, Unknown,
 };
 
-/// How much audio the engine holds for a stream, in 100-nanosecond units: two of its usual
-/// 10 ms periods, so one late wake is not yet a gap.
+/// How much audio the engine can hold for a stream, in 100-nanosecond units: two of its usual
+/// 10 ms periods. Playback fills only a part of it until it has run dry once (`queue`).
 const BUFFER: i64 = 200_000;
 
 /// How long the stream's thread sleeps at most when nothing signals: long enough to cost
@@ -651,6 +652,59 @@ enum Io {
     Render(Com<Render>),
 }
 
+/// Asks for what the microphone hears without the device's effects; false where that cannot be
+/// had. They take time, 36 ms on the development machine, for what a call does itself: echo
+/// cancellation and noise suppression.
+fn set_raw(client: &Com<Client>) -> bool {
+    let mut out = ptr::null_mut();
+    // SAFETY: the identifier is a static; `out` receives the interface.
+    let code = unsafe { (client.methods().unknown.query)(client.this(), &IID_CLIENT2, &mut out) };
+    // SAFETY: what QueryInterface wrote, for that interface.
+    let Ok(client) = (unsafe { given::<Client2>("QueryInterface", code, out) }) else {
+        return false;
+    };
+    let properties = ClientProperties {
+        size: size_of::<ClientProperties>() as u32,
+        offload: 0,
+        category: CATEGORY_OTHER,
+        options: STREAMOPTIONS_RAW,
+    };
+    // SAFETY: the properties outlive the call, which copies them.
+    let code = unsafe { (client.methods().set_properties)(client.this(), &properties) };
+    code >= 0
+}
+
+fn initialize(client: &Com<Client>, config: &Config, kind: Kind) -> Result<(), Error> {
+    let format = WaveFormat::float(RATE, config.channels);
+    let mut flags =
+        STREAMFLAGS_EVENTCALLBACK | STREAMFLAGS_AUTOCONVERTPCM | STREAMFLAGS_SRC_DEFAULT_QUALITY;
+    if kind == Kind::Loopback {
+        flags |= STREAMFLAGS_LOOPBACK;
+    }
+    // SAFETY: the format outlives the call, which copies it; no session.
+    let code = unsafe {
+        (client.methods().initialize)(
+            client.this(),
+            SHAREMODE_SHARED,
+            flags,
+            BUFFER,
+            0,
+            &format,
+            ptr::null(),
+        )
+    };
+    check("IAudioClient::Initialize", code)
+}
+
+/// Frames to keep queued for playback, of the `buffer` the engine holds: what it takes each
+/// `period` and a tenth more, as it may take a little more when it converts the rate.
+fn queue(buffer: u32, period: ReferenceTime) -> u32 {
+    let period = u32::try_from(period * i64::from(RATE) / 10_000_000).unwrap_or(buffer);
+    period
+        .saturating_add(period / 10)
+        .clamp(buffer.div_ceil(2), buffer)
+}
+
 /// A device's stream, started.
 struct Endpoint {
     // Dropped in this order: the client lets go of its event before the event closes.
@@ -663,10 +717,22 @@ struct Endpoint {
     pieces: Pieces,
 }
 
+/// How long this many frames last.
+///
+/// What GetStreamLatency reports leaves out the buffer, and shared streams that the engine
+/// converts report 0: the buffer is what is known.
+fn length(frames: u32) -> Duration {
+    Duration::from_micros(u64::from(frames) * 1_000_000 / u64::from(RATE))
+}
+
 /// How pieces of audio pass between the engine and the callback.
 struct Pieces {
     /// Frames the engine's buffer holds.
     buffer: u32,
+    /// How many of them playback keeps filled: less until it runs dry, then all.
+    ahead: u32,
+    /// Playback ran dry where only the next pass can do something about it.
+    late: bool,
     channels: usize,
     /// Where samples go when the engine's own buffer cannot be used as it is.
     scratch: Vec<f32>,
@@ -685,27 +751,15 @@ impl Endpoint {
         stop: &Event,
     ) -> Result<Self, Error> {
         let ready = Event::new()?;
-        let client = device.client()?;
-        let format = WaveFormat::float(RATE, config.channels);
-        let mut flags = STREAMFLAGS_EVENTCALLBACK
-            | STREAMFLAGS_AUTOCONVERTPCM
-            | STREAMFLAGS_SRC_DEFAULT_QUALITY;
-        if kind == Kind::Loopback {
-            flags |= STREAMFLAGS_LOOPBACK;
+        let mut client = device.client()?;
+        let raw = kind == Kind::Capture && set_raw(&client);
+        let mut initialized = initialize(&client, config, kind);
+        if raw && initialized.is_err() {
+            // A client initializes only once, so another tries it with the effects.
+            client = device.client()?;
+            initialized = initialize(&client, config, kind);
         }
-        // SAFETY: the format outlives the call, which copies it; no session.
-        let code = unsafe {
-            (client.methods().initialize)(
-                client.this(),
-                SHAREMODE_SHARED,
-                flags,
-                BUFFER,
-                0,
-                &format,
-                ptr::null(),
-            )
-        };
-        check("IAudioClient::Initialize", code)?;
+        initialized?;
         // SAFETY: the event outlives the client, as `Endpoint`'s field order and the early
         // returns below (`client` declared after `ready`) make sure.
         check("SetEventHandle", unsafe {
@@ -716,11 +770,18 @@ impl Endpoint {
         check("GetBufferSize", unsafe {
             (client.methods().buffer_size)(client.this(), &mut buffer)
         })?;
-        // What GetStreamLatency reports leaves out the buffer, and shared streams that the engine
-        // converts report 0: the buffer is what is known.
-        status.set_buffer(Duration::from_micros(
-            u64::from(buffer) * 1_000_000 / u64::from(RATE),
-        ));
+        let ahead = match kind {
+            Kind::Play => {
+                let mut period = 0;
+                // SAFETY: `period` receives the engine's period; the shortest is not asked for.
+                check("GetDevicePeriod", unsafe {
+                    (client.methods().period)(client.this(), &mut period, ptr::null_mut())
+                })?;
+                queue(buffer, period)
+            }
+            Kind::Capture | Kind::Loopback => buffer,
+        };
+        status.set_buffer(length(ahead));
         let io = match kind {
             Kind::Capture | Kind::Loopback => Io::Capture(service(&client, &IID_CAPTURE)?),
             Kind::Play => Io::Render(service(&client, &IID_RENDER)?),
@@ -732,12 +793,14 @@ impl Endpoint {
             id,
             pieces: Pieces {
                 buffer,
+                ahead,
+                late: false,
                 channels: usize::from(config.channels),
                 scratch: Vec::new(),
                 started: false,
             },
         };
-        // A stream that plays starts with its buffer full, rather than with a gap.
+        // A stream that plays starts with what it keeps queued, rather than with a gap.
         if let (Io::Render(render), Callback::Output(on_output)) = (&endpoint.io, callback) {
             endpoint
                 .pieces
@@ -898,7 +961,24 @@ impl Pieces {
         check("GetCurrentPadding", code)?;
         // Nothing left to play: the engine ran dry before this wake.
         let mut dry = padding == 0 && self.started;
-        let frames = self.buffer.saturating_sub(padding);
+        if (dry || self.late) && self.ahead < self.buffer {
+            // Too little for this machine. Silence makes up the difference, next to the gap or,
+            // if that came while the callback ran, a piece after it.
+            let more = (self.buffer - self.ahead).min(self.buffer - padding);
+            let mut data = ptr::null_mut();
+            // SAFETY: asks for no more than the room left; `data` receives the buffer.
+            let code = unsafe { (render.methods().buffer)(render.this(), more, &mut data) };
+            check("IAudioRenderClient::GetBuffer", code)?;
+            // SAFETY: gives back what GetBuffer lent, marked silent and so not read.
+            check("IAudioRenderClient::ReleaseBuffer", unsafe {
+                (render.methods().release)(render.this(), more, BUFFERFLAGS_SILENT)
+            })?;
+            padding += more;
+            self.ahead = self.buffer;
+            status.set_buffer(length(self.ahead));
+        }
+        self.late = false;
+        let frames = self.ahead.saturating_sub(padding);
         if frames == 0 {
             return Ok(());
         }
@@ -937,7 +1017,8 @@ impl Pieces {
             let mut left = 0;
             // SAFETY: `left` receives the frames still queued, which leaves out the lent ones.
             let code = unsafe { (client.methods().padding)(client.this(), &mut left) };
-            dry |= code >= 0 && left == 0;
+            self.late = code >= 0 && left == 0;
+            dry |= self.late;
         }
         if dry {
             status.add_gap();

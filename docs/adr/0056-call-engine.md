@@ -64,7 +64,7 @@ The sockets are bound to those addresses, where RFC 8828 §6.1 suggests the wild
 
 All chirps came through, and nothing ran dry. The budget is 150 ms at p95. The latency hardly varies within a call, where one clock paces a null sink's both ends. Between calls it does, by how the devices' pieces happen to meet the call's frames.
 
-On CI's runners, two runs of five calls each:
+On CI's runners, two runs of five calls each, with the Windows streams as ADR 0043 first had them:
 
 | Devices | p50 | p95 | The devices alone |
 |---|---|---|---|
@@ -74,7 +74,7 @@ On CI's runners, two runs of five calls each:
 | Linux, PipeWire | 124 and 114 ms | 130 and 128 ms | 21 to 27 ms |
 | Linux, PulseAudio (one run) | 116 ms | 116 ms | |
 
-- **Windows is over the budget there.** The devices alone take about 75 ms more than on the other systems. WASAPI's buffers hold 22 ms each way, as ADR 0043 has it, so they cannot be all of it, and the rest is in the cable or in the system's mixing. Which, and what a real device takes, has not been found out.
+- **Windows is over the budget there.** The devices alone took about 75 ms more than on the other systems. WASAPI's buffers held 22 ms each way, so they cannot be all of it, and the rest is in the cable or in the system's mixing. Which has not been found out. What a real device takes is below.
 - **The macOS runners stall,** which shows as speakers that ran dry up to 14 times in a call and as gaps in the devices' streams. The slow calls are those.
 
 **The cost,** with five speaking, all with the same voice, over 10 s of a call:
@@ -88,9 +88,27 @@ That is processor time, from `/proc/<pid>/task/*/schedstat`. The example itself 
 
 Without a pause, about 2.9% of a core by the clock goes to the microphone's side: echo cancellation, noise suppression and Opus. The media pipeline alone takes 2.5 to 3.4% in its own benchmark (ADR 0055), where nothing sleeps between its steps. Opus at complexity 5 instead of its default of 9 took about 0.5% off that benchmark. What it costs in quality has not been measured, so the default stays.
 
-**A first run through the air,** on the development machine under Windows 11, from its own speakers to its own microphone (Realtek), gave 170 to 177 ms at the median in three calls of five, over the budget. The devices alone took 74 to 80 ms. It is not a result yet: the speakers were at a quarter of their volume, the chirps came back 33 dB down, and in the other two calls the program found nothing, or noise. It showed that the example needed more for a room. It now looks for the call's chirps no sooner than a call can bring them, rejects the echo of the room dying away, names the devices it uses, and says when the chirps come too faintly.
+**Through the air,** on the development machine under Windows 11, from its own speakers to its own microphone (Realtek), ten calls of five chirps:
 
-All but the runners' figures and this run was measured in containers on the development machine (i5-11400H, Linux in a virtual machine under Windows 11).
+| | p50 | p95 | Range | The devices alone |
+|---|---|---|---|---|
+| Streams as ADR 0043 first had them | 177 ms | 189 ms | 159 to 190 ms | 77 to 79 ms |
+
+All chirps came through, at 21 to 22 dB down. That is **over the budget of 150 ms.** The speakers ran dry once in each of three calls, the microphone lost audio six times in the first, and the voice thread took 1.4 to 1.5% of one core by the clock.
+
+So the devices' part was looked into, with one short call each and the speakers turned down. A few ms between rows mean little:
+
+| | The devices alone |
+|---|---|
+| As above | 79 ms |
+| Raw playback | 81 ms |
+| Raw capture | 43 ms |
+| 11 ms queued for playback rather than 22 | 61 ms |
+| Both raw, and 11 ms queued | 37 ms |
+
+The driver offers no period shorter than 10 ms, raw or not. Capture is now raw, and playback keeps a period queued (ADR 0043). Three short calls since then gave 31 to 38 ms for the devices alone. They do not say yet what a whole call takes: the speakers were turned down, the chirps came back 34 to 35 dB down, and only 9 of at least 12 were heard again, between 123 and 580 ms, some of them likely noise. The medians of the three calls were 147, 134 and 389 ms, the last not plausible. A run with the speakers up is still to be made.
+
+All but the runners' figures and the runs through the air was measured in containers on the development machine (i5-11400H, Linux in a virtual machine under Windows 11).
 
 ## Verification
 
@@ -107,10 +125,10 @@ Of 51 deliberate breakages, 50 fail a test, 5 of them by hanging one. They cover
 
 ## Consequences
 
-- **The audio spike** (ADR 0019) has its answer: the latency is within the budget on Linux with virtual devices, and over it on a Windows runner through a virtual cable that is slow by itself; the processor time is over its budget at the worst. The way through the air is still to be tried, as no virtual device has speakers, a room and a microphone. The example does that too, on a machine whose microphone hears its speakers.
+- **The audio spike** (ADR 0019) has its answer: the latency is within the budget on Linux with virtual devices, and over it on a Windows runner through a virtual cable that is slow by itself; the processor time is over its budget at the worst. Through the air on Windows it was over the budget too, and the streams have been changed since.
 - **`duydas-client` has its first part.** What Phase 4 still needs of the client for voice is signalling, choosing devices in the UI, and TURN. The app does not use the engine yet.
 - **Open:**
-  - The latency on Windows with a real device: a run with the speakers up, and what can be taken off the devices' 80 ms.
+  - The latency on Windows with a real device since the streams changed: a run with the speakers up.
   - The processor time when everybody speaks at once.
   - The voice thread runs at normal priority. A busy machine shows as the speakers running dry, and the margin answers that with latency.
   - The margin does not come down again in a call.

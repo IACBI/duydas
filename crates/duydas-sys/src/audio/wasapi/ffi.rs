@@ -13,6 +13,7 @@ use crate::com::{Guid, Handle, Hresult, Interface, This, Unknown, functions, gui
 pub(super) const CLSID_ENUMERATOR: Guid = guid(0xbcde0395_e52f_467c_8e3d_c4579291692e);
 pub(super) const IID_ENUMERATOR: Guid = guid(0xa95664d2_9614_4f35_a746_de8db63617e6);
 pub(super) const IID_CLIENT: Guid = guid(0x1cb9ad4c_dbfa_4c32_b178_c2f568a703b2);
+pub(super) const IID_CLIENT2: Guid = guid(0x726778cd_f60a_4eda_82de_e47610cd78aa);
 pub(super) const IID_RENDER: Guid = guid(0xf294acfc_3146_4483_a7bf_addca7c260e2);
 pub(super) const IID_CAPTURE: Guid = guid(0xc8adbd64_e71e_48a0_a4de_185c395cd317);
 pub(super) const IID_NOTIFICATION: Guid = guid(0x7991eec9_7e89_4d85_8390_6c703cec60c0);
@@ -40,6 +41,9 @@ pub(super) const STREAMFLAGS_LOOPBACK: u32 = 0x0002_0000;
 pub(super) const STREAMFLAGS_EVENTCALLBACK: u32 = 0x0004_0000;
 pub(super) const STREAMFLAGS_SRC_DEFAULT_QUALITY: u32 = 0x0800_0000;
 pub(super) const STREAMFLAGS_AUTOCONVERTPCM: u32 = 0x8000_0000;
+/// AudioCategory_Other, which is what a stream has that does not say.
+pub(super) const CATEGORY_OTHER: u32 = 0;
+pub(super) const STREAMOPTIONS_RAW: u32 = 1;
 pub(super) const BUFFERFLAGS_DATA_DISCONTINUITY: u32 = 1;
 pub(super) const BUFFERFLAGS_SILENT: u32 = 2;
 
@@ -205,6 +209,31 @@ pub(super) struct Client {
     pub(super) service: unsafe extern "system" fn(This, *const Guid, *mut This) -> Hresult,
 }
 
+/// IAudioClient2.
+#[repr(C)]
+pub(super) struct Client2 {
+    pub(super) client: Client,
+    pub(super) offload_capable: unsafe extern "system" fn(This, u32, *mut i32) -> Hresult,
+    pub(super) set_properties: unsafe extern "system" fn(This, *const ClientProperties) -> Hresult,
+    pub(super) buffer_limits: unsafe extern "system" fn(
+        This,
+        *const WaveFormat,
+        i32,
+        *mut ReferenceTime,
+        *mut ReferenceTime,
+    ) -> Hresult,
+}
+
+/// AudioClientProperties.
+#[repr(C)]
+#[derive(Debug)]
+pub(super) struct ClientProperties {
+    pub(super) size: u32,
+    pub(super) offload: i32,
+    pub(super) category: u32,
+    pub(super) options: u32,
+}
+
 /// IAudioRenderClient.
 #[repr(C)]
 pub(super) struct Render {
@@ -251,6 +280,8 @@ unsafe impl Interface for MmDevice {}
 unsafe impl Interface for PropertyStore {}
 // SAFETY: as above.
 unsafe impl Interface for Client {}
+// SAFETY: as above.
+unsafe impl Interface for Client2 {}
 // SAFETY: as above.
 unsafe impl Interface for Render {}
 // SAFETY: as above.

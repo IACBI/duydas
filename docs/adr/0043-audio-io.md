@@ -1,7 +1,7 @@
 # 0043. Audio I/O: one stream API, WASAPI on Windows, CoreAudio on macOS and the PulseAudio protocol on Linux
 
 - Status: Accepted
-- Date: 2026-12-11
+- Date: 2026-12-11, revised 2026-12-19
 
 ## Context
 
@@ -26,7 +26,7 @@ Like the window layer (ADR 0023), this was done system by system, Windows first.
 - **Always 48 kHz (`RATE`), mono or stereo.** The callback never sees the device's own format.
 - **`Config::device` is a `Device::id` from `devices(direction)`, or `None` for the default device for calls.** A stream on the default follows it: it moves when the user picks another default and when the device goes. A stream on a named device that goes reports `Error::Lost` and stays stopped.
 - **A `Stream` stops when dropped.** `drop` returns once the callback has returned for the last time, so state the callback borrows can go right after it. A callback may drop its own stream; the stream then ends when the callback returns.
-- **`Stream::stats()` and `Stream::failed()`** say how the stream is doing: frames passed, gaps (audio lost because the callback fell behind the device), moves to another device, the size of the system's buffer, and why it is not running now, if it is not.
+- **`Stream::stats()` and `Stream::failed()`** say how the stream is doing: frames passed, gaps (audio lost because the callback fell behind the device), moves to another device, the most audio that waits in the system's buffer, and why it is not running now, if it is not.
 - **A callback that panics stops its stream** with `Error::Panicked`. The panic never crosses into the system, and a buffer the engine lent is given back before the stream closes. Release builds of the app abort on a panic (`panic = "abort"`), so there the process ends instead. That is the app's choice for every panic, not this API's.
 - **Other systems return `Error::Unsupported`** until their backend lands.
 
@@ -35,11 +35,13 @@ The callback runs on the stream's own thread, where being late is heard. It shou
 ### Windows: WASAPI in shared mode
 
 - **Shared mode, with the engine doing the conversion.** The stream asks for 48 kHz float with `AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY`. The audio engine resamples and remaps channels to the device's mix format, so every device looks the same and no resampler is needed in this step. Exclusive mode would take the device away from every other program, which is wrong for a chat app.
-- **Event-driven, with a 20 ms buffer.** That is two of the engine's usual 10 ms periods, so one late wake is not yet a gap. The engine reports 1,056 frames (22 ms) for it on the development machine. A playback stream fills its buffer through the callback before it starts, so it never starts with a gap.
+- **Event-driven, with a 20 ms buffer.** That is two of the engine's usual 10 ms periods. The engine reports 1,056 frames (22 ms) for it on the development machine. A playback stream fills what it keeps queued through the callback before it starts, so it never starts with a gap.
+- **Playback keeps only a period queued, until that is too little.** It queues what the engine takes in a period and a tenth more, 11 ms, rather than the whole buffer, which would only wait there. The first time the engine runs dry, the stream queues silence, at once or after the piece it was giving, and keeps the whole buffer filled from then on, so one late wake is no longer a gap. It starts short again when it opens another device.
+- **Capture is raw where the device offers it.** Before it initializes, the client asks for `AUDCLNT_STREAMOPTIONS_RAW` through `IAudioClient2::SetClientProperties`, which leaves out the effects that the driver and Windows put on a microphone, except those that are always on. They took 36 ms on the development machine (ADR 0056), and echo cancellation and noise suppression are our own (ADR 0046, ADR 0047). A device that refuses, as NVIDIA Broadcast's virtual microphone does, is opened with its effects. So is one that accepts and then does not initialize. Playback stays as it is: raw took nothing off it there, and a speaker's effects are tuned for that speaker.
 - **One thread per stream.** The thread joins COM's multithreaded apartment and asks the multimedia class scheduler for the "Pro Audio" task (`AvSetMmThreadCharacteristicsW`; without avrt.dll it runs at normal priority). It waits on stop, on default changed (for a stream that follows the default), and on the ready event of the client it has open. Stop wins when several are set. Each client gets a fresh event, so a signal one left behind cannot wake the next.
 - **A stream that goes quiet is checked.** An event-driven stream is woken every period, so a second without a wake means something is wrong. The engine does not always say so: a change of the device's format or a restart of the audio service can end a stream without a default-device change. The thread then asks the client for its padding, and an error there counts as losing the device. A stream that has lost its default device looks for one again at the same pace.
 - **Capture** drains the packets waiting each time it wakes, up to a buffer's worth (always at least one packet). It then waits again, with its own event set, so a callback slower than the device cannot keep stop from being seen. Between packets it checks stop too, so a callback that dropped its own stream is not called again. A silent packet reaches the callback as zeros, and a discontinuity after the first packet counts as a gap. A buffer that is not 4-byte aligned is copied rather than read in place.
-- **Playback** fills the room the engine has each time it wakes. The engine's buffer is zeroed before the callback sees it. If the engine has nothing queued, before the callback or after it, it ran dry, and that counts as a gap.
+- **Playback** fills up to what it keeps queued each time it wakes. The engine's buffer is zeroed before the callback sees it. If the engine has nothing queued, before the callback or after it, it ran dry, and that counts as a gap.
 - **The default device for calls** is `eCommunications`, the one Windows' Sound settings call "Default Communication Device". An `IMMNotificationClient` of ours, implemented as a COM object by hand like the UI Automation providers (ADR 0042), signals the stream's thread when that default changes for the stream's direction. `AUDCLNT_E_DEVICE_INVALIDATED` also sends a stream that follows the default to the new one. A change that leaves the stream where it was, such as A to B and back to A before the thread looks, reopens nothing, and only a stream that ends up on another device counts a move.
 - **`devices()` runs on a short-lived thread of its own,** so it does not matter what the caller's thread did with COM.
 - **Errors:** `AUDCLNT_E_DEVICE_INVALIDATED` is `Lost`, `AUDCLNT_E_DEVICE_IN_USE` is `Busy`, and `E_NOTFOUND` or `AUDCLNT_E_SERVICE_NOT_RUNNING` is `NoDevice`. `E_ACCESSDENIED` is `Denied`: Windows' privacy settings can keep desktop programs from the microphone, and the app will have to tell the user where to change that. Anything else is `Os`, with the call and its code.
@@ -93,6 +95,8 @@ On Windows:
   - a callback can drop its own stream;
   - a callback slower than the device loses audio, which both directions count as gaps, and its stream still stops at once;
   - a callback that panics at the start or later stops its stream with `Panicked`;
+  - playback queues a period and a tenth, within its buffer;
+  - a stream whose callback oversleeps counts a gap, keeps the whole buffer filled from then on, and goes on playing;
   - an unknown device id is `NoDevice`;
   - more than two channels are refused.
 
@@ -128,7 +132,9 @@ CI runs them twice on Ubuntu, against PulseAudio and against PipeWire with pipew
 ## Consequences
 
 - The voice pipeline gets 48 kHz float on every system and never deals with device formats. The cost on Windows is the engine's resampler where the device runs at another rate. That runs in the audio service, not in our process.
-- Each direction adds a 20 ms buffer plus the engine's period, about 30 ms. That leaves most of the 150 ms budget for the network and the jitter buffer. Mouth-to-ear has not been measured with a physical loopback yet; that waits for the full voice pipeline (issue #13).
+- On Windows, playback adds the 11 ms it keeps queued (22 ms once it has run dry), and each direction adds the engine's period and what the device takes. The capture buffer is emptied at every wake, so it adds to the latency only when the callback falls behind. Mouth-to-ear is measured in ADR 0056.
+- When playback first runs dry on Windows, its path gets 11 ms longer for good. The echo canceller is not told, and has to find the echo's new place, which lets some echo through meanwhile (ADR 0047). That happens at most once for each device opened.
+- Raw capture leaves out what a driver does for its own microphone, such as joining an array of several. Microsoft advises against raw streams unless what that means is understood, and warns that such a signal may come in a format the program does not understand; the engine converts ours. Any automatic gain of the driver's goes too, and the voice pipeline has none of its own. On the development machine's microphone, in two short recordings each way, the noise was as loud as before overall (within 2 dB), but about 22 dB louder below 125 Hz and 8 dB louder from there to 250 Hz. The noise suppressor always turns down what is below 75 Hz (ADR 0046); above that it has to learn the noise like any other. Other microphones have not been tried, nor has anyone compared how a voice sounds.
 - Streams do not declare themselves as communications (`AudioCategory_Communications` through `IAudioClient2::SetClientProperties`). They do open the default device for calls, though, and Windows may count that as communication activity and lower other programs' audio, as the user's Sound settings say. Echo cancellation is our own (ADR 0047), not the system's. Declaring the category is how the system's would be asked for, and it is there only where the device's audio effects offer it.
 - Not tested yet: Bluetooth hands-free devices, which switch profile when a communications stream opens; a device unplugged during a test run; and CPU use on Windows and macOS (on Linux it is in ADR 0056).
 - macOS runs no resampler of ours for playback, and capture uses the system's AudioConverter, so this step still needs no resampler written in-house.
