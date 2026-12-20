@@ -527,10 +527,12 @@ fn reports_give_the_round_trip_and_the_loss() {
         Link::new(Duration::from_millis(10), 0.0, 8),
     );
     let input = speech(40.0, 9);
+    let mut b_lost = Vec::new();
     for (i, hop) in input.as_chunks::<HOP>().0.iter().enumerate() {
         // B speaks too, so that its reports are sender reports that A's echo.
         let b = input.as_chunks::<HOP>().0[(i + 300) % (input.len() / HOP)];
         call.tick(hop, &b);
+        b_lost.extend(call.b.stats(call.now()).fraction_lost);
     }
     let a = call.a.stats(call.now());
     let round_trip = a.round_trip.expect("a round trip").as_secs_f64();
@@ -541,7 +543,9 @@ fn reports_give_the_round_trip_and_the_loss() {
     // About 26 in 256, over a report's few seconds of packets.
     let lost = a.fraction_lost.expect("a loss");
     assert!((8..=50).contains(&lost), "{lost}");
-    assert_eq!(b.fraction_lost, Some(0));
+    // A's reports are lost too, so at any one time there may be none from the last 10 s.
+    assert!(!b_lost.is_empty());
+    assert!(b_lost.iter().all(|lost| *lost == 0), "{b_lost:?}");
     let source = call.b.sources().next().expect("a source");
     assert!(source.lost > 50, "{}", source.lost);
     // Some of the frames lost came back from the next packet's redundancy.
