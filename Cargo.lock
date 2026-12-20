@@ -34,6 +34,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "duydas-net"
+version = "0.0.1"
+dependencies = [
+ "duydas-sys",
+]
+
+[[package]]
 name = "duydas-proto"
 version = "0.0.1"
 
