@@ -240,4 +240,15 @@ So the budget is missed when everybody speaks at once. A conversation lies betwe
 | Windows 11 | 25–26 µs | 25–26 µs | 10 µs | 9–11 µs |
 | Linux container | 48–51 µs | 48–50 µs | 28–30 µs | 26–29 µs |
 
-The server's budget, 10,000 idle connections on 2 vCPUs and 4 GB, is for the whole server, and is still to be measured. Details: [ADR 0057](adr/0057-event-loop.md).
+Details: [ADR 0057](adr/0057-event-loop.md).
+
+## Baseline: the server's event loop (2026-12-20)
+
+`cargo run --release -p duydas-net --example server` times an echo of 64 bytes while 10,000 other connections idle, each with a timer, and messages of 256 bytes to 1,000 of them, from the thread that sends one to the last receipt. Same machine as above, in use at the time: the median of three runs on Windows and four on Linux, and their range.
+
+| | Echo p50 | Echo p99 | Last of 1,000, p50 | Last of 1,000, p99 |
+|---|---|---|---|---|
+| Windows 11 | 57 µs (38–62) | 121 µs (116–122) | 24 ms (23–35) | 41 ms (38–142) |
+| Linux container | 64 µs (58–78) | 128 µs (116–253) | 5 ms (5–6) | 13 ms (12–15) |
+
+Without the idle connections, an echo takes 38 µs at the median on Windows and 65 µs on Linux. The budgets, 10,000 idle connections on 2 vCPUs and 4 GB and 50 ms at p99 for a channel of 1,000, are for the whole server, TLS and WebSocket included, and are still to be measured. On Linux, an idle connection takes about a third of a KiB of the process's memory, not counting what the system keeps for it. Details: [ADR 0058](adr/0058-server-loop.md).

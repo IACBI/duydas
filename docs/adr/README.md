@@ -61,3 +61,4 @@ Each ADR records one decision: context, decision, consequences. Copy [`template.
 | [0055](0055-media-pipeline.md) | The media pipeline: from the microphone to RTP, and from RTP to the speakers | Accepted |
 | [0056](0056-call-engine.md) | The call engine: devices, sockets and one voice thread | Accepted |
 | [0057](0057-event-loop.md) | Waiting on sockets: one readiness interface over epoll, kqueue and IOCP | Accepted |
+| [0058](0058-server-loop.md) | The server's event loop: one thread, readiness and bounded queues | Accepted |

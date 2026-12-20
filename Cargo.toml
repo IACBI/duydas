@@ -6,6 +6,7 @@ members = [
     "crates/duydas-i18n",
     "crates/duydas-client",
     "crates/duydas-voice",
+    "crates/duydas-net",
     "crates/duydas-ui",
     "crates/duydas-sys",
     "crates/duydas-render",
