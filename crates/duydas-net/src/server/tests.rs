@@ -721,10 +721,14 @@ fn nothing_is_left_of_a_connection_that_is_gone() {
         let Some(slot) = server.slots.get(&id) else {
             break;
         };
-        let guard = slot.io.guard.expect("output waits");
+        let guard = slot.io.guard;
         server.core.now = Instant::now();
         server.core.turn += 1;
-        server.time(guard, id, Kind::Guard);
+        match guard {
+            Some(guard) => server.time(guard, id, Kind::Guard),
+            // The system took all there was, and the service has not been asked for more yet.
+            None => server.settle(id),
+        }
     }
     assert!(server.slots.is_empty());
     assert_eq!(server.core.timers.next(), None);
