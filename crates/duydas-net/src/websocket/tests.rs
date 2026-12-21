@@ -437,23 +437,25 @@ fn a_silent_peer_is_pinged_and_then_dropped() {
 fn what_people_write_is_not_told() {
     let now = Instant::now();
     let mut connection = Connection::new(limits(), now);
-    let input = masked(0x01, b"secret");
+    let input = masked(0x01, b"wrote");
     connection.receive(&input, now, &mut Vec::new()).expect("");
-    let secrets = [
+    let outputs = [
         format!("{connection:?}"),
-        format!("{:?}", text_event("secret")),
-        format!("{:?}", Event::Binary(b"secret".to_vec())),
+        format!("{:?}", text_event("wrote")),
+        format!("{:?}", Event::Binary(b"wrote".to_vec())),
         format!(
             "{:?}",
             Event::Close {
                 code: None,
-                reason: "secret".to_owned()
+                reason: "wrote".to_owned()
             }
         ),
     ];
-    for told in secrets {
-        assert!(!told.contains("secret") && !told.contains("115"), "{told}");
-        assert!(told.contains('6'), "{told}");
+    for output in outputs {
+        // As text, or as bytes.
+        let told = output.contains("wrote") || output.contains("119, 114");
+        assert!(!told, "{output}");
+        assert!(output.contains("5 bytes") || output.contains("message: 5"));
     }
 }
 
