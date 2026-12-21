@@ -238,6 +238,18 @@ psa_status_t duydas_hmac_sha1_verify(psa_key_id_t id, const uint8_t *const *part
     return status;
 }
 
+/* The message's SHA-1 hash, of 20 bytes. */
+psa_status_t duydas_sha1(const uint8_t *message, size_t length, uint8_t *hash, size_t hash_size)
+{
+    size_t written = 0;
+    psa_status_t status =
+        psa_hash_compute(PSA_ALG_SHA_1, message, length, hash, hash_size, &written);
+    if (status == PSA_SUCCESS && written != hash_size) {
+        status = PSA_ERROR_CORRUPTION_DETECTED;
+    }
+    return status;
+}
+
 /* AES in counter mode from a 16-byte initial counter block, which counts up as one big-endian
  * 128-bit number: the input and output are as long as each other. */
 psa_status_t duydas_aes_ctr(psa_key_id_t id, const uint8_t *iv, const uint8_t *input,

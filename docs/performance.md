@@ -263,3 +263,18 @@ Without the idle connections, an echo takes 38 µs at the median on Windows and 
 | Linux container | 2.4–2.5 µs | 67–76 µs | 154–185 µs | 30,000–34,000 a second |
 
 Details: [ADR 0059](adr/0059-http.md).
+
+## Baseline: WebSocket (2026-12-22)
+
+`cargo run --release -p duydas-net --example websocket` reads messages and writes them back, first without sockets and then over the event loop, and sends messages to 1,000 peers, from the thread that sends one to the last receipt. Same machine as above, with little else to do, three runs on Windows and six on Linux:
+
+| | Windows 11 | Linux container |
+|---|---|---|
+| Read and answered without sockets, 256 bytes | 73–75 ns | 40–52 ns |
+| The same, 64 KiB | 4 µs, or 20 µs in two of the runs | 4 µs |
+| An echo of 256 bytes, p50 | 25–26 µs | 46–48 µs |
+| An echo of 256 bytes, p99 | 46–51 µs | 84–95 µs |
+| 256 bytes to 1,000 peers, until the last, p50 | 14 ms | 3–4 ms |
+| 256 bytes to 1,000 peers, until the last, p99 | 24–27 ms | 8–11 ms |
+
+The budget of 50 ms at p99 for a channel of 1,000 is for the whole server. With other programs taking much of the processor, some runs took up to 102 ms on Windows, which is over that budget, and 22 ms on Linux. Details: [ADR 0060](adr/0060-websocket.md).

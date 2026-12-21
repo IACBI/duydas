@@ -1,6 +1,6 @@
 [package]
 name = "duydas-net"
-description = "Duydaş networking: the server's event loop and HTTP/1.1; later WebSocket and TLS"
+description = "Duydaş networking: the server's event loop, HTTP/1.1 and WebSocket; later TLS"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -12,9 +12,13 @@ publish.workspace = true
 [dependencies]
 duydas-sys.workspace = true
 
-# Its tests run HTTP over real sockets.
+# Their tests run HTTP and WebSocket over real sockets.
 [[example]]
 name = "http"
+test = true
+
+[[example]]
+name = "websocket"
 test = true
 
 [lints]

@@ -563,6 +563,12 @@ impl Connection {
         }
     }
 
+    /// The connection closes after the response to this request, which says so if it was not begun
+    /// yet.
+    pub fn close_after_response(&mut self) {
+        self.last = true;
+    }
+
     /// Writes some of the response's body.
     ///
     /// # Errors

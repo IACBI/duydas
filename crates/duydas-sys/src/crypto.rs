@@ -1,8 +1,10 @@
 //! Cryptography from Mbed TLS and TF-PSA-Crypto, built from their vendored sources (ADR 0049).
 //!
 //! What SRTP (RFC 3711, RFC 7714) and STUN (RFC 8489) take from it: HMAC-SHA-1, AES in counter
-//! mode, AES-GCM, and random bytes. Keys live inside the library, which wipes them when the key
-//! is dropped; the library is thread-safe, so a key may be used from several threads at once.
+//! mode, AES-GCM, and random bytes. WebSocket's handshake (RFC 6455) takes SHA-1.
+//!
+//! Keys live inside the library, which wipes them when the key is dropped; the library is
+//! thread-safe, so a key may be used from several threads at once.
 //! [`dtls`] is the DTLS-SRTP handshake that keys SRTP (ADR 0053).
 //!
 //! The library starts on first use. If the operating system gives it no entropy then, the call
@@ -42,6 +44,12 @@ mod ffi {
         pub(super) fn duydas_import_aes_gcm(key: *const u8, length: usize, id: *mut KeyId) -> i32;
         pub(super) fn duydas_destroy_key(id: KeyId) -> i32;
         pub(super) fn duydas_random(output: *mut u8, length: usize) -> i32;
+        pub(super) fn duydas_sha1(
+            message: *const u8,
+            length: usize,
+            hash: *mut u8,
+            hash_size: usize,
+        ) -> i32;
         // platform/platform_util.c, which zeroes in a way the C compiler keeps.
         pub(super) fn mbedtls_platform_zeroize(buffer: *mut c_void, length: usize);
         pub(super) fn duydas_hmac_sha1_sign(
@@ -200,6 +208,25 @@ pub fn fill_random(output: &mut [u8]) -> Result<(), Error> {
     // SAFETY: the pointer and length are the slice's own, writable for the whole call.
     let status = unsafe { ffi::duydas_random(output.as_mut_ptr(), output.len()) };
     Error::check(status)
+}
+
+/// The message's SHA-1 hash, which WebSocket's handshake takes (RFC 6455 §4.2.2). Whoever wants to
+/// can find two messages with the same hash, so nothing may rest on it that has to be secure.
+pub fn sha1(message: &[u8]) -> Result<[u8; 20], Error> {
+    init()?;
+    let mut hash = [0; 20];
+    // SAFETY: the message's pointer and length are the slice's own, and the hash is a local that
+    // is writable for its length.
+    let status = unsafe {
+        ffi::duydas_sha1(
+            message.as_ptr(),
+            message.len(),
+            hash.as_mut_ptr(),
+            hash.len(),
+        )
+    };
+    Error::check(status)?;
+    Ok(hash)
 }
 
 /// How many keys the library holds: one for each [`HmacSha1`], [`AesCtr`] and [`AesGcm`] alive,

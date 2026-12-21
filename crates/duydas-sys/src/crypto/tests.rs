@@ -15,6 +15,24 @@ fn the_library_is_the_vendored_release() {
     assert_eq!(version(), "Mbed TLS 4.1.2");
 }
 
+#[test]
+fn sha1_hashes_as_the_standard_does() {
+    // RFC 3174, section 7.3, and the hash of nothing.
+    let block = "0123456701234567012345670123456701234567012345670123456701234567".repeat(10);
+    for (message, hash) in [
+        ("", "da39a3ee5e6b4b0d3255bfef95601890afd80709"),
+        ("abc", "a9993e364706816aba3e25717850c26c9cd0d89d"),
+        (
+            "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq",
+            "84983e441c3bd26ebaae4aa1f95129e5e54670f1",
+        ),
+        (&block, "dea356a2cddd90c7a7ecedc5ebb563934f460452"),
+    ] {
+        let expected = hex(hash);
+        assert_eq!(sha1(message.as_bytes()).expect("a hash")[..], expected[..]);
+    }
+}
+
 /// RFC 2202, section 3: key, data, digest.
 fn rfc_2202() -> Vec<(Vec<u8>, Vec<u8>, Vec<u8>)> {
     [
