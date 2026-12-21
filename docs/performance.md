@@ -252,3 +252,14 @@ Details: [ADR 0057](adr/0057-event-loop.md).
 | Linux container | 64 µs (58–78) | 128 µs (116–253) | 5 ms (5–6) | 13 ms (12–15) |
 
 Without the idle connections, an echo takes 38 µs at the median on Windows and 65 µs on Linux. The budgets, 10,000 idle connections on 2 vCPUs and 4 GB and 50 ms at p99 for a channel of 1,000, are for the whole server, TLS and WebSocket included, and are still to be measured. On Linux, an idle connection takes about a third of a KiB of the process's memory, not counting what the system keeps for it. Details: [ADR 0058](adr/0058-server-loop.md).
+
+## Baseline: HTTP/1.1 (2026-12-22)
+
+`cargo run --release -p duydas-net --example http` reads a request of 492 bytes, like a browser's, and writes a short answer: first without sockets, then over the event loop, one after the other and from 64 connections at once. Same machine as above, four runs on Windows and three on Linux:
+
+| | Without sockets | One after the other, p50 | p99 | From 64 connections |
+|---|---|---|---|---|
+| Windows 11 | 2.4–2.6 µs | 30–35 µs | 57–91 µs | 45,000–51,000 a second |
+| Linux container | 2.4–2.5 µs | 67–76 µs | 154–185 µs | 30,000–34,000 a second |
+
+Details: [ADR 0059](adr/0059-http.md).
