@@ -10,7 +10,8 @@
 
 #define TF_PSA_CRYPTO_CONFIG_VERSION 0x01000000
 
-/* SRTP (RFC 3711, RFC 7714) and STUN (RFC 8489): HMAC-SHA-1, AES in counter mode, AES-GCM. */
+/* SRTP (RFC 3711, RFC 7714) and STUN (RFC 8489): HMAC-SHA-1, AES in counter mode, AES-GCM.
+ * WebSocket's handshake (RFC 6455) takes SHA-1 by itself. */
 #define PSA_WANT_ALG_SHA_1 1
 #define PSA_WANT_ALG_HMAC 1
 #define PSA_WANT_ALG_CTR 1

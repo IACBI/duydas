@@ -110,6 +110,19 @@ fn some_responses_have_no_body() {
 }
 
 #[test]
+fn the_server_closes_after_a_response() {
+    let mut connection = asked(&get(""));
+    connection.close_after_response();
+    assert!(connection.waits());
+    let mut out = Vec::new();
+    connection
+        .respond(&mut out, date(), Status::OK, &[], b"")
+        .expect("a response");
+    assert!(text(&out).contains("\nConnection: close\n"));
+    assert!(connection.closes());
+}
+
+#[test]
 fn it_says_whether_a_body_is_wanted() {
     let get = get("");
     for (request, length, wanted) in [
