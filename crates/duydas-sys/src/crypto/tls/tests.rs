@@ -1008,14 +1008,13 @@ mod judged {
             assert_eq!(state, expected, "{host} at {now}");
         }
         let name = "chat.example.com";
-        // The system on its own, without what `tls.c` looks at as well. Windows has one word for
+        // The system on its own, without what `tls.c` looks at as well. Both have one word for
         // too early and too late.
-        let early = if cfg!(windows) { 3 } else { 4 };
         for (host, now, verdict) in [
             (Some(name), NOW, 0),
             (None, NOW, 0),
             (Some("example.com"), NOW, 2),
-            (Some(name), from - 1, early),
+            (Some(name), from - 1, 3),
             (Some(name), until + 1, 3),
         ] {
             let judged = judge(&root.certificate, &whole, host, now);
