@@ -26,6 +26,8 @@ typos
 
 Install [cargo-nextest](https://nexte.st) and [typos](https://github.com/crate-ci/typos) (`cargo install cargo-nextest typos-cli`) to run them locally. CI also runs `cargo deny --locked check` ([cargo-deny](https://github.com/EmbarkStudios/cargo-deny)) for licenses, advisories, bans and sources, builds rustdoc with warnings denied, and checks Rust 1.98.
 
+The tests of `duydas-postgres` that need a database pass without doing anything if there is none. On Linux with Docker, `bash .github/scripts/postgres.sh` runs them against the oldest and the newest supported version, as CI does.
+
 If you change the Unicode version or the table generator, run `cargo xtask unicode-gen` and commit the tables and conformance data it writes. The first run downloads the Unicode Character Database with `curl`. In the same way, `cargo xtask wayland-gen` writes the Wayland protocol tables.
 
 ## Ground rules

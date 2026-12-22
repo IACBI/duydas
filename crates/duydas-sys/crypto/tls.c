@@ -79,7 +79,8 @@ static const uint16_t SIGNATURES[] = {
 /* Signatures with SHA-2, RSA from 2048 bits. */
 #define PROFILE (&mbedtls_x509_crt_profile_default)
 
-static const char *const PROTOCOLS[] = {"http/1.1", NULL};
+static const char *const HTTP[] = {"http/1.1", NULL};
+static const char *const POSTGRESQL[] = {"postgresql", NULL};
 
 /* Asks the operating system whether it trusts a server: its certificates in DER, its own first, the
  * name they have to be for, or none if that is not asked, and the time in seconds since 1970.
@@ -172,7 +173,7 @@ static int new_config(int server, duydas_tls_config **out)
         mbedtls_ssl_conf_cert_profile(conf, PROFILE);
         mbedtls_ssl_conf_authmode(conf, server ? MBEDTLS_SSL_VERIFY_NONE
                                                : MBEDTLS_SSL_VERIFY_REQUIRED);
-        ret = mbedtls_ssl_conf_alpn_protocols(conf, PROTOCOLS);
+        ret = mbedtls_ssl_conf_alpn_protocols(conf, HTTP);
     }
     if (ret != 0) {
         duydas_tls_config_free(config);
@@ -180,6 +181,12 @@ static int new_config(int server, duydas_tls_config **out)
     }
     *out = config;
     return 0;
+}
+
+/* Has a client's sessions name PostgreSQL's protocol. No session may use the configuration yet. */
+int duydas_tls_speak_postgresql(duydas_tls_config *config)
+{
+    return mbedtls_ssl_conf_alpn_protocols(&config->conf, POSTGRESQL);
 }
 
 /* The key has to be one a server can sign with here: ECDSA on P-256 or P-384. */

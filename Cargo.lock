@@ -41,6 +41,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "duydas-postgres"
+version = "0.0.1"
+dependencies = [
+ "duydas-net",
+ "duydas-sys",
+]
+
+[[package]]
 name = "duydas-proto"
 version = "0.0.1"
 

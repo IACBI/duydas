@@ -2,4 +2,6 @@
 
 Not available yet. The server arrives in Phase 1. This guide will cover the supported topology (one `duydas-server` binary + PostgreSQL behind a TLS-terminating reverse proxy, or with TLS of its own), ports, certificates, backup and restore, upgrades with migration rollback policy, and version skew between clients and servers.
 
+The database will have to be PostgreSQL 15 or later, with UTF-8 as its encoding and the password stored as SCRAM-SHA-256, which has been the default since version 14 (ADR 0064). A password that an older version stored as MD5 has to be set again. It has to be ASCII, and should be long and random. If the server is to reach the database with TLS, the database has to offer TLS 1.3 and have a certificate for its name.
+
 On Windows, the server will need Windows 11 or Windows Server 2022, or later (ADR 0057).

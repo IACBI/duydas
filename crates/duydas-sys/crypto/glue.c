@@ -168,6 +168,12 @@ psa_status_t duydas_import_hmac_sha1(const uint8_t *key, size_t key_length, psa_
                   PSA_KEY_USAGE_SIGN_MESSAGE | PSA_KEY_USAGE_VERIFY_MESSAGE, key, key_length, id);
 }
 
+psa_status_t duydas_import_hmac_sha256(const uint8_t *key, size_t key_length, psa_key_id_t *id)
+{
+    return import(PSA_KEY_TYPE_HMAC, PSA_ALG_HMAC(PSA_ALG_SHA_256),
+                  PSA_KEY_USAGE_SIGN_MESSAGE | PSA_KEY_USAGE_VERIFY_MESSAGE, key, key_length, id);
+}
+
 psa_status_t duydas_import_aes_ctr(const uint8_t *key, size_t key_length, psa_key_id_t *id)
 {
     return import(PSA_KEY_TYPE_AES, PSA_ALG_CTR, PSA_KEY_USAGE_ENCRYPT, key, key_length, id);
@@ -200,12 +206,11 @@ static psa_algorithm_t hmac_sha1(size_t tag_length)
 }
 
 /* The tag of the parts, one after the other, as though they were one message. */
-psa_status_t duydas_hmac_sha1_sign(psa_key_id_t id, const uint8_t *const *parts,
-                                   const size_t *lengths, size_t count, uint8_t *tag,
-                                   size_t tag_length)
+static psa_status_t sign(psa_key_id_t id, psa_algorithm_t algorithm, const uint8_t *const *parts,
+                         const size_t *lengths, size_t count, uint8_t *tag, size_t tag_length)
 {
     psa_mac_operation_t operation = PSA_MAC_OPERATION_INIT;
-    psa_status_t status = psa_mac_sign_setup(&operation, id, hmac_sha1(tag_length));
+    psa_status_t status = psa_mac_sign_setup(&operation, id, algorithm);
     for (size_t i = 0; status == PSA_SUCCESS && i < count; i++) {
         status = psa_mac_update(&operation, parts[i], lengths[i]);
     }
@@ -222,12 +227,12 @@ psa_status_t duydas_hmac_sha1_sign(psa_key_id_t id, const uint8_t *const *parts,
 
 /* PSA_SUCCESS if the tag is the parts' tag, compared in constant time; PSA_ERROR_INVALID_SIGNATURE
  * if not. */
-psa_status_t duydas_hmac_sha1_verify(psa_key_id_t id, const uint8_t *const *parts,
-                                     const size_t *lengths, size_t count, const uint8_t *tag,
-                                     size_t tag_length)
+static psa_status_t verify(psa_key_id_t id, psa_algorithm_t algorithm, const uint8_t *const *parts,
+                           const size_t *lengths, size_t count, const uint8_t *tag,
+                           size_t tag_length)
 {
     psa_mac_operation_t operation = PSA_MAC_OPERATION_INIT;
-    psa_status_t status = psa_mac_verify_setup(&operation, id, hmac_sha1(tag_length));
+    psa_status_t status = psa_mac_verify_setup(&operation, id, algorithm);
     for (size_t i = 0; status == PSA_SUCCESS && i < count; i++) {
         status = psa_mac_update(&operation, parts[i], lengths[i]);
     }
@@ -238,15 +243,82 @@ psa_status_t duydas_hmac_sha1_verify(psa_key_id_t id, const uint8_t *const *part
     return status;
 }
 
-/* The message's SHA-1 hash, of 20 bytes. */
-psa_status_t duydas_sha1(const uint8_t *message, size_t length, uint8_t *hash, size_t hash_size)
+psa_status_t duydas_hmac_sha1_sign(psa_key_id_t id, const uint8_t *const *parts,
+                                   const size_t *lengths, size_t count, uint8_t *tag,
+                                   size_t tag_length)
+{
+    return sign(id, hmac_sha1(tag_length), parts, lengths, count, tag, tag_length);
+}
+
+psa_status_t duydas_hmac_sha1_verify(psa_key_id_t id, const uint8_t *const *parts,
+                                     const size_t *lengths, size_t count, const uint8_t *tag,
+                                     size_t tag_length)
+{
+    return verify(id, hmac_sha1(tag_length), parts, lengths, count, tag, tag_length);
+}
+
+/* Whole tags only, of 32 bytes. */
+psa_status_t duydas_hmac_sha256_sign(psa_key_id_t id, const uint8_t *const *parts,
+                                     const size_t *lengths, size_t count, uint8_t *tag,
+                                     size_t tag_length)
+{
+    return sign(id, PSA_ALG_HMAC(PSA_ALG_SHA_256), parts, lengths, count, tag, tag_length);
+}
+
+psa_status_t duydas_hmac_sha256_verify(psa_key_id_t id, const uint8_t *const *parts,
+                                       const size_t *lengths, size_t count, const uint8_t *tag,
+                                       size_t tag_length)
+{
+    return verify(id, PSA_ALG_HMAC(PSA_ALG_SHA_256), parts, lengths, count, tag, tag_length);
+}
+
+static psa_status_t hash_of(psa_algorithm_t algorithm, const uint8_t *message, size_t length,
+                            uint8_t *hash, size_t hash_size)
 {
     size_t written = 0;
-    psa_status_t status =
-        psa_hash_compute(PSA_ALG_SHA_1, message, length, hash, hash_size, &written);
+    psa_status_t status = psa_hash_compute(algorithm, message, length, hash, hash_size, &written);
     if (status == PSA_SUCCESS && written != hash_size) {
         status = PSA_ERROR_CORRUPTION_DETECTED;
     }
+    return status;
+}
+
+/* The message's SHA-1 hash, of 20 bytes. */
+psa_status_t duydas_sha1(const uint8_t *message, size_t length, uint8_t *hash, size_t hash_size)
+{
+    return hash_of(PSA_ALG_SHA_1, message, length, hash, hash_size);
+}
+
+/* The message's SHA-256 hash, of 32 bytes. */
+psa_status_t duydas_sha256(const uint8_t *message, size_t length, uint8_t *hash, size_t hash_size)
+{
+    return hash_of(PSA_ALG_SHA_256, message, length, hash, hash_size);
+}
+
+/* PBKDF2 with HMAC-SHA-256 (RFC 8018 section 5.2). */
+psa_status_t duydas_pbkdf2_sha256(const uint8_t *password, size_t password_length,
+                                  const uint8_t *salt, size_t salt_length, uint32_t iterations,
+                                  uint8_t *output, size_t output_length)
+{
+    psa_key_derivation_operation_t operation = PSA_KEY_DERIVATION_OPERATION_INIT;
+    psa_status_t status =
+        psa_key_derivation_setup(&operation, PSA_ALG_PBKDF2_HMAC(PSA_ALG_SHA_256));
+    if (status == PSA_SUCCESS) {
+        status = psa_key_derivation_input_integer(&operation, PSA_KEY_DERIVATION_INPUT_COST,
+                                                  iterations);
+    }
+    if (status == PSA_SUCCESS) {
+        status = psa_key_derivation_input_bytes(&operation, PSA_KEY_DERIVATION_INPUT_SALT, salt,
+                                                salt_length);
+    }
+    if (status == PSA_SUCCESS) {
+        status = psa_key_derivation_input_bytes(&operation, PSA_KEY_DERIVATION_INPUT_PASSWORD,
+                                                password, password_length);
+    }
+    if (status == PSA_SUCCESS) {
+        status = psa_key_derivation_output_bytes(&operation, output, output_length);
+    }
+    psa_key_derivation_abort(&operation);
     return status;
 }
 

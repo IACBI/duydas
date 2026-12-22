@@ -7,6 +7,7 @@ members = [
     "crates/duydas-client",
     "crates/duydas-voice",
     "crates/duydas-net",
+    "crates/duydas-postgres",
     "crates/duydas-ui",
     "crates/duydas-sys",
     "crates/duydas-render",
@@ -28,6 +29,7 @@ repository = "https://github.com/IACBI/duydas"
 publish = false
 
 [workspace.dependencies]
+duydas-net = { path = "crates/duydas-net" }
 duydas-proto = { path = "crates/duydas-proto" }
 duydas-i18n = { path = "crates/duydas-i18n" }
 duydas-ui = { path = "crates/duydas-ui" }

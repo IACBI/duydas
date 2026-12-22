@@ -53,6 +53,7 @@ To update, change the version and the SHA-256 in the script. Then replace the ve
 The release's own configuration enables nearly everything. Duydaş replaces it with two headers of its own in `crates/duydas-sys/crypto`, named to the library by `TF_PSA_CRYPTO_CONFIG_FILE` and `MBEDTLS_CONFIG_FILE`. **An option is enabled by the change that first uses it, with its tests.** Today that is:
 
 - **HMAC with SHA-1, AES in counter mode, and AES-GCM,** for SRTP and STUN.
+- **HMAC with SHA-256 and PBKDF2,** for signing in to PostgreSQL (ADR 0064).
 - **The random generator.** CTR_DRBG with AES-256, seeded and reseeded from the operating system: `BCryptGenRandom` on Windows, `getrandom` on Linux, and `/dev/random` on macOS. The entropy module mixes what it gathers with SHA-256, so SHA-256 is enabled too, and so are single AES blocks.
 - **AES-NI and the Armv8 cryptography extension,** where the processor has them.
 - **Threads.** Voice, the network and the interface each run on their own, and the library locks its key store and generator. It uses pthreads on Linux and macOS. Windows has none, so there `crypto/glue.c` gives the library slim reader/writer locks and condition variables through `MBEDTLS_THREADING_ALT`.

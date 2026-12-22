@@ -706,6 +706,28 @@ fn the_hello_says_what_is_offered() {
 }
 
 #[test]
+fn a_client_can_speak_postgresql() {
+    let root = authority();
+    let config = ClientConfig::new(root.certificate.as_bytes()).expect("authorities");
+    assert!(!config.is_for_postgresql());
+    let config = config.for_postgresql().expect("a protocol");
+    assert!(config.is_for_postgresql());
+    let mut client = Tls::client(&Arc::new(config), "localhost", at(NOW)).expect("a client");
+    let mut hello = Vec::new();
+    client.receive(&[], &mut Vec::new(), &mut hello);
+    let names = b"\0\x10\0\x0D\0\x0B\x0Apostgresql";
+    assert!(hello.windows(names.len()).any(|bytes| bytes == names));
+    assert!(!hello.windows(4).any(|bytes| bytes == b"http"));
+
+    // A server of HTTP does not take it for one of its own.
+    let own = issue(&Request::default(), Some(&root)).expect("a certificate");
+    let server = server_config(&own.certificate, &own.key);
+    let mut server = Tls::server(&server).expect("a server");
+    assert_eq!(opened(&mut server, &hello), b"");
+    assert!(matches!(server.state(), State::Failed(_)), "{server:?}");
+}
+
+#[test]
 fn a_key_is_not_used_for_too_long() {
     let mut pair = Pair::connected();
     // SAFETY: the session is alive and this value's alone.
@@ -909,6 +931,7 @@ fn what_the_system_says_counts() {
         let config = unsafe { Config::asking(answer, ptr::from_ref(&asked).cast()) };
         let config = Arc::new(ClientConfig {
             config: config.expect("a client's side"),
+            postgresql: false,
             skipped: 0,
             #[cfg(any(windows, target_os = "macos"))]
             _anchors: None,

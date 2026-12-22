@@ -294,3 +294,16 @@ The same example does its runs over TLS too, and times handshakes and sealing wi
 | The same with TLS | 38–94 ms | 11–18 ms |
 
 A session takes about 28 KiB on a server. Three of the five runs on Windows were over the budget of 50 ms at p99 with TLS, and one without it. Details: [ADR 0061](adr/0061-tls.md).
+
+## Baseline: PostgreSQL (2026-12-22)
+
+The `postgres` example of `duydas-postgres` writes a message, its entry in the event log and the channel's new number in one transaction, with a database in Docker on the same machine. Two runs each, 4 s for each row:
+
+| | Windows 11 | Linux container |
+|---|---|---|
+| 1 connection, p50 | 5.0–5.5 ms | 2.7–2.8 ms |
+| 1 connection, p99 | 9–16 ms | 4 ms |
+| 16 connections, p50 | 7.0–8.0 ms | 4.7–4.8 ms |
+| 16 connections, p99 | 11–28 ms | 6–16 ms |
+
+Details: [ADR 0064](adr/0064-postgresql.md).

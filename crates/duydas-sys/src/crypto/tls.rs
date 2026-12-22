@@ -71,6 +71,7 @@ mod ffi {
             context: *const c_void,
             out: *mut *mut Config,
         ) -> i32;
+        pub(super) fn duydas_tls_speak_postgresql(config: *mut Config) -> i32;
         pub(super) fn duydas_tls_config_free(config: *mut Config);
         pub(super) fn duydas_tls_new(
             config: *const Config,
@@ -263,6 +264,7 @@ impl fmt::Debug for ServerConfig {
 /// What a client's sessions share.
 pub struct ClientConfig {
     config: Config,
+    postgresql: bool,
     skipped: usize,
     /// Kept for the glue, which hands them back to the judge.
     #[cfg(any(windows, target_os = "macos"))]
@@ -295,6 +297,7 @@ impl ClientConfig {
         let raw = NonNull::new(raw).ok_or(Error::InsufficientMemory)?;
         Ok(Self {
             config: Config(raw),
+            postgresql: false,
             skipped: usize::try_from(skipped).unwrap_or(0),
             #[cfg(any(windows, target_os = "macos"))]
             _anchors: None,
@@ -335,9 +338,30 @@ impl ClientConfig {
         let config = unsafe { Config::asking(system::judge, context) }?;
         Ok(Self {
             config,
+            postgresql: false,
             skipped: 0,
             _anchors: anchors,
         })
+    }
+
+    /// Has the sessions say that they speak PostgreSQL's protocol, where they say HTTP/1.1
+    /// otherwise. A database refuses a session that names another one, since PostgreSQL 17.
+    ///
+    /// # Errors
+    ///
+    /// If the library refuses it.
+    pub fn for_postgresql(mut self) -> Result<Self, Error> {
+        // SAFETY: the configuration is alive, and as it is not shared yet, no session uses it.
+        let status = unsafe { ffi::duydas_tls_speak_postgresql(self.config.0.as_ptr()) };
+        Error::check(status)?;
+        self.postgresql = true;
+        Ok(self)
+    }
+
+    /// Whether it is [for PostgreSQL](Self::for_postgresql).
+    #[must_use]
+    pub fn is_for_postgresql(&self) -> bool {
+        self.postgresql
     }
 
     /// How many of the certificates could not be read, as those with a kind of key that is not
