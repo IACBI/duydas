@@ -20,6 +20,9 @@ hashes() (
   find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sed 's/^\([0-9a-f]*\) [ *]/\1  /'
 )
 
+# A link would not be in the manifest, but the compiler would follow it.
+links=$(find "$vendor" ! -type f ! -type d)
+[ -z "$links" ] || { echo "$vendor has what is neither a file nor a folder: $links" >&2; exit 1; }
 diff "$manifest" <(hashes "$vendor") ||
   { echo "$vendor does not match $manifest" >&2; exit 1; }
 if [ "${1:-}" = --offline ]; then

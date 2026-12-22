@@ -21,11 +21,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         (65536, 2),
         (65536, 3),
     ] {
-        let stored = hash(b"a password", Cost { memory_kib, passes })?;
+        let cost = Cost { memory_kib, passes };
+        let stored = hash(b"a password", cost)?;
         let mut times: Vec<_> = (0..21)
             .map(|_| {
                 let start = Instant::now();
-                assert_eq!(verify(&stored, b"another"), Ok(false));
+                assert_eq!(verify(&stored, b"another", cost), Ok(false));
                 start.elapsed()
             })
             .collect();

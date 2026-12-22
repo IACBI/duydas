@@ -1,6 +1,7 @@
 //! The part of libsodium that is Argon2id (ADR 0068), from its vendored sources, with the glue
 //! that `duydas_sys::crypto::password` calls through.
 
+use std::env;
 use std::path::Path;
 
 use crate::compiler::{self, Compiler, Flags, Source, Target};
@@ -29,16 +30,22 @@ const SOURCES: [&str; 18] = [
 /// Builds it from `libsodium`, the vendored tree, and `ours`, the folder with the glue.
 pub(crate) fn build(libsodium: &Path, ours: &Path, target: &Target, compiler: &Compiler) {
     let root = libsodium.join("src/libsodium");
+    // As its configure script has it: BLAKE2b's state is reached through a pointer of another type.
+    let extra: &'static [&'static str] = if compiler.msvc {
+        &[]
+    } else {
+        &["-fno-strict-aliasing", "-fno-strict-overflow"]
+    };
     let mut sources: Vec<Source> = SOURCES
         .iter()
         .map(|file| Source {
             path: root.join(file),
-            extra: &[],
+            extra,
         })
         .collect();
     sources.push(Source {
         path: ours.join("argon2.c"),
-        extra: &[],
+        extra,
     });
 
     // What libsodium's configure script finds out. A processor's extensions are used only if it
@@ -59,7 +66,13 @@ pub(crate) fn build(libsodium: &Path, ours: &Path, target: &Target, compiler: &C
             defines.extend(["HAVE_CPUID=1", "HAVE_AVX_ASM=1"]);
         }
     }
-    if matches!(target.arch.as_str(), "x86_64" | "aarch64") {
+    // So that Argon2's memory goes back to the system after each password. What `free` keeps would
+    // stay readable in the process, and make guessing cheaper. Windows gives back blocks of this
+    // size by itself.
+    if target.os != "windows" {
+        defines.extend(["HAVE_SYS_MMAN_H=1", "HAVE_MMAP=1"]);
+    }
+    if env::var("CARGO_CFG_TARGET_ENDIAN").is_ok_and(|endian| endian == "little") {
         defines.push("NATIVE_LITTLE_ENDIAN=1");
     }
     let flags = Flags {

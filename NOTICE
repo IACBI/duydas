@@ -21,5 +21,6 @@ the Apache License, Version 2.0.
 
 crates/duydas-sys/vendor/libsodium contains the part of libsodium that hashes passwords,
 Copyright 2013-2026 Frank Denis, used under the ISC License (see
-crates/duydas-sys/vendor/libsodium/LICENSE). In it, the Argon2 code by Daniel Dinu and
-Dmitry Khovratovich and the BLAKE2 code by Samuel Neves are in the public domain (CC0 1.0).
+crates/duydas-sys/vendor/libsodium/LICENSE). In it, the Argon2 code by Daniel Dinu,
+Dmitry Khovratovich and Thomas Pornin and the BLAKE2 code by Samuel Neves are in the public
+domain (CC0 1.0).

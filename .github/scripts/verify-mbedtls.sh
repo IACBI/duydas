@@ -30,6 +30,9 @@ hashes() (
 
 grep -q "^#define MBEDTLS_VERSION_STRING  *\"${version//./\\.}\"" "$vendor/include/mbedtls/build_info.h" ||
   { echo "$vendor is not Mbed TLS $version; update this script with the vendored release" >&2; exit 1; }
+# A link would not be in the manifest, but the compiler would follow it.
+links=$(find "$vendor" ! -type f ! -type d)
+[ -z "$links" ] || { echo "$vendor has what is neither a file nor a folder: $links" >&2; exit 1; }
 diff "$manifest" <(hashes "$vendor") ||
   { echo "$vendor does not match $manifest" >&2; exit 1; }
 if [ "${1:-}" = --offline ]; then

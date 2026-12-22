@@ -50,6 +50,19 @@ impl Cost {
         let Self { memory_kib, passes } = self;
         format!("$argon2id$v=19$m={memory_kib},t={passes},p=1$")
     }
+
+    /// The cost in a text that [`hash`] made.
+    fn of(stored: &str) -> Option<Self> {
+        let numbers = stored.strip_prefix("$argon2id$v=19$m=")?;
+        let (memory_kib, rest) = numbers.split_once(",t=")?;
+        let (passes, _) = rest.split_once(",p=1$")?;
+        let cost = Self {
+            memory_kib: memory_kib.parse().ok()?,
+            passes: passes.parse().ok()?,
+        };
+        // Numbers can be written in more ways than one.
+        stored.starts_with(&cost.prefix()).then_some(cost)
+    }
 }
 
 /// The text to store for `password`, with a salt of its own.
@@ -59,8 +72,9 @@ impl Cost {
 ///
 /// # Errors
 ///
-/// [`Error::InvalidArgument`] if the cost is out of range, and [`Error::InsufficientMemory`] if
-/// there is less memory than it asks for.
+/// [`Error::InvalidArgument`] if the cost is out of range or the password has more than 4 GiB, and
+/// [`Error::InsufficientMemory`] if the system does not give the memory. Linux may give it and end
+/// the process later, when it is used.
 pub fn hash(password: &[u8], cost: Cost) -> Result<String, Error> {
     let mut salt = [0; SALT];
     fill_random(&mut salt)?;
@@ -90,14 +104,19 @@ fn hash_with(password: &[u8], salt: &[u8], cost: Cost) -> Result<String, Error> 
     Ok(String::from_utf8_lossy(text).into_owned())
 }
 
-/// Whether `password` is the one that `stored` was made from. It takes what [`hash`] took then.
+/// Whether `password` is the one that `stored` was made from. It takes what [`hash`] took then,
+/// but no more than `most`: a damaged text must not take all the memory, or hours.
 ///
 /// # Errors
 ///
-/// [`Error::InvalidArgument`] if `stored` is not a text from [`hash`], and
-/// [`Error::InsufficientMemory`] if there is less memory than it asks for. Neither says anything
-/// about the password.
-pub fn verify(stored: &str, password: &[u8]) -> Result<bool, Error> {
+/// [`Error::InvalidArgument`] if `stored` is not a text from [`hash`], if it asks for more memory
+/// or more passes than `most`, or if the password has more than 4 GiB. For
+/// [`Error::InsufficientMemory`], see [`hash`]. Neither says anything about the password.
+pub fn verify(stored: &str, password: &[u8], most: Cost) -> Result<bool, Error> {
+    let cost = Cost::of(stored).ok_or(Error::InvalidArgument)?;
+    if cost.memory_kib > most.memory_kib || cost.passes > most.passes {
+        return Err(Error::InvalidArgument);
+    }
     start()?;
     let stored = CString::new(stored).map_err(|_| Error::InvalidArgument)?;
     // SAFETY: the text ends with a NUL and lives until the call returns, and the password's
@@ -114,7 +133,7 @@ pub fn verify(stored: &str, password: &[u8]) -> Result<bool, Error> {
 /// password is there.
 #[must_use]
 pub fn is_made_with(stored: &str, cost: Cost) -> bool {
-    stored.starts_with(&cost.prefix())
+    Cost::of(stored) == Some(cost)
 }
 
 fn start() -> Result<(), Error> {
@@ -144,7 +163,7 @@ mod tests {
     };
 
     /// The test vectors of the reference implementation (`src/test.c`, version 0x13), but for the
-    /// one with two lanes, which this does not make.
+    /// one with two lanes, which this does not take, and the one with 256 MiB.
     #[test]
     fn it_hashes_as_the_reference_does() {
         for (passes, memory_kib, password, salt, end) in [
@@ -194,27 +213,26 @@ mod tests {
             let cost = Cost { memory_kib, passes };
             let text = hash_with(password.as_bytes(), salt.as_bytes(), cost).expect("a hash");
             assert_eq!(text, cost.prefix() + end);
-            assert_eq!(verify(&text, password.as_bytes()), Ok(true));
+            assert_eq!(verify(&text, password.as_bytes(), cost), Ok(true));
         }
-        // Two lanes can still be read.
-        let two =
-            "$argon2id$v=19$m=256,t=2,p=2$c29tZXNhbHQ$bQk8UB/VmZZF4Oo79iDXuL5/0ttZwg2f/5U52iv1cDc";
-        assert_eq!(verify(two, b"password"), Ok(true));
-        assert_eq!(verify(two, b"Password"), Ok(false));
     }
 
     #[test]
     fn only_the_password_itself_fits() {
         let stored = hash("şifre 🔑".as_bytes(), SMALL).expect("a hash");
-        assert_eq!(verify(&stored, "şifre 🔑".as_bytes()), Ok(true));
+        assert_eq!(verify(&stored, "şifre 🔑".as_bytes(), SMALL), Ok(true));
         for other in ["", "şifre", "şifre 🔑 ", "Şifre 🔑", "şifre 🔑\0"] {
-            assert_eq!(verify(&stored, other.as_bytes()), Ok(false), "{other:?}");
+            assert_eq!(
+                verify(&stored, other.as_bytes(), SMALL),
+                Ok(false),
+                "{other:?}"
+            );
         }
         // What comes after a NUL counts, and nothing and much are passwords too.
         for password in [&b"a\0b"[..], b"", &[0xff; 100_000]] {
             let stored = hash(password, SMALL).expect("a hash");
-            assert_eq!(verify(&stored, password), Ok(true));
-            assert_eq!(verify(&stored, b"a\0c"), Ok(false));
+            assert_eq!(verify(&stored, password, SMALL), Ok(true));
+            assert_eq!(verify(&stored, b"a\0c", SMALL), Ok(false));
         }
     }
 
@@ -253,6 +271,9 @@ mod tests {
             cut,
             &good.replace("argon2id", "argon2i"),
             &good.replace("v=19", "v=16"),
+            &good.replace("p=1", "p=2"),
+            &good.replace("m=256", "m=0256"),
+            &good.replace("m=256", "m=+256"),
             &good.replace("m=256", "m=0"),
             &good.replace("m=256", "m=99999999999"),
             &good.replace("t=2", "t=0"),
@@ -260,11 +281,26 @@ mod tests {
             &format!("{good}\0"),
         ] {
             assert_eq!(
-                verify(stored, b"x"),
+                verify(stored, b"x", SMALL),
                 Err(Error::InvalidArgument),
                 "{stored:?}"
             );
         }
+        // What asks for more is refused before it takes anything.
+        for more in [
+            "m=257,t=2",
+            "m=4294967295,t=2",
+            "m=256,t=3",
+            "m=8,t=4294967295",
+        ] {
+            let stored = good.replace("m=256,t=2", more);
+            assert_eq!(verify(&stored, b"x", SMALL), Err(Error::InvalidArgument));
+        }
+        let more = Cost {
+            memory_kib: 257,
+            passes: 3,
+        };
+        assert_eq!(verify(&good, b"x", more), Ok(true));
         for (memory_kib, passes) in [(7, 1), (0, 1), (8, 0)] {
             let cost = Cost { memory_kib, passes };
             assert_eq!(hash(b"x", cost), Err(Error::InvalidArgument), "{cost:?}");
@@ -283,8 +319,8 @@ mod tests {
                 scope.spawn(move || {
                     for _ in 0..20 {
                         let stored = hash(&[n], SMALL).expect("a hash");
-                        assert_eq!(verify(&stored, &[n]), Ok(true));
-                        assert_eq!(verify(&stored, &[n + 1]), Ok(false));
+                        assert_eq!(verify(&stored, &[n], SMALL), Ok(true));
+                        assert_eq!(verify(&stored, &[n + 1], SMALL), Ok(false));
                     }
                 });
             }

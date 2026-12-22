@@ -15,7 +15,8 @@
 /* glue.c: TF-PSA-Crypto's generator. */
 int32_t duydas_random(uint8_t *output, size_t length);
 
-/* libsodium has no way to report that there is no randomness, and ends the process too. */
+/* libsodium has no way to report that there is no randomness, and ends the process too. hash()
+ * draws its salt itself, and reports it. */
 void randombytes_buf(void *const buf, const size_t size)
 {
     if (duydas_random(buf, size) != 0) {
