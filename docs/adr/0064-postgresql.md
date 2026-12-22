@@ -87,7 +87,7 @@ With other programs busy on half of the processors, the p99 of a message went up
 
 The server's budget of 50 ms (p99) for a message to 1,000 receivers begins with the commit, so most of this time comes before it.
 
-Not tried: a database on another machine, hosted ones, days of running, and PgBouncer. By its documentation, PgBouncer refuses the time limits that this client sets when it connects, unless `ignore_startup_parameters` names them, and then nothing sets them.
+Not tried: a database on another machine, hosted ones, days of running, and PgBouncer. By its documentation, PgBouncer refuses the time limits and the schema that this client sets when it connects, unless `ignore_startup_parameters` names them, and then nothing sets them.
 
 ## Consequences
 

@@ -25,7 +25,7 @@ pub enum Refused {
     Full,
     /// It had to wait too long for its turn.
     Late,
-    /// The database cannot be reached. The pool goes on trying.
+    /// No connection can be made. The pool goes on trying.
     Down,
     /// The pool was dropped.
     Closed,
@@ -71,9 +71,9 @@ pub struct Options {
     /// How long a job may wait for a connection. One that waited longer is refused when its turn
     /// comes, and not before.
     pub wait_within: Duration,
-    /// After how long without a job a connection is tried. That finds one that was lost without a
-    /// word before a job does, and keeps routers on the way from forgetting it. It is not done
-    /// more often than every 0.1 seconds.
+    /// After how long without a job a connection is tried. That usually finds one that was lost
+    /// without a word before a job does, and keeps routers on the way from forgetting it. It is not
+    /// done more often than every 0.1 seconds.
     pub try_after: Duration,
 }
 
@@ -113,7 +113,7 @@ impl Default for Options {
 /// ```
 ///
 /// Dropping it refuses the jobs that wait, for which it calls them on the thread that drops it, and
-/// then waits for those that run.
+/// then waits for those that run, and for threads that are connecting.
 pub struct Pool {
     shared: Arc<Shared>,
     threads: Vec<JoinHandle<()>>,
@@ -122,7 +122,8 @@ pub struct Pool {
 impl Pool {
     /// Starts the threads, which connect by themselves, and again whenever a connection is lost.
     /// Jobs can be given at once. Whether the database can be reached is told to `tell`, on one of
-    /// the threads. It must not drop the pool, which would wait for that thread's own news.
+    /// the threads. It has to return quickly, as threads that connect wait for it, and must not
+    /// drop the pool, which would wait for that thread's own news.
     ///
     /// # Errors
     ///
@@ -166,7 +167,7 @@ impl Pool {
     /// loop can call it.
     ///
     /// The job is called exactly once, on another thread, with a connection or with why there is
-    /// none. Only [`Refused::Closed`] it hears on the thread that drops the pool. Jobs are taken in
+    /// none. It hears [`Refused::Closed`] on the thread that drops the pool. Jobs are taken in
     /// the order in which they were given, but run side by side: what has to
     /// come after something else is given once that is done.
     ///
@@ -176,7 +177,7 @@ impl Pool {
     ///
     /// # Errors
     ///
-    /// See [`Refused`]. The job is dropped then, and not called.
+    /// [`Refused::Full`] or [`Refused::Down`]. The job is dropped then, and not called.
     pub fn run(
         &self,
         job: impl FnOnce(Result<&mut Connection, Refused>) + Send + 'static,

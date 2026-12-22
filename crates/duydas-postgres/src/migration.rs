@@ -15,7 +15,8 @@ pub struct Migration {
     pub name: &'static str,
     /// Its statements, with `;` between them. They run as one transaction, so what PostgreSQL
     /// refuses to do in one, such as `CREATE INDEX CONCURRENTLY`, cannot be among them. Neither can
-    /// `BEGIN` or `COMMIT`: it is an error, but the database has kept what came before by then.
+    /// `BEGIN` or `COMMIT`, which are errors. After a `COMMIT`, the database has kept the change by
+    /// then, but not the note that it was made.
     /// Names without a schema are in `public`, and what is `SET` holds for this change only.
     pub sql: &'static str,
 }
@@ -24,8 +25,9 @@ pub struct Migration {
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum MigrationError {
-    /// It failed, at this version if it was one of them, of which nothing was kept then. If the
-    /// connection was lost it may have been, and the next try finds out.
+    /// A statement or the connection failed. The number is the version that was being made, or none
+    /// if it failed before that. Nothing of that version was kept, unless there was a `COMMIT` in
+    /// it. If the connection was lost, all of it may have been, and the next try finds out.
     Failed(Option<usize>, Error),
     /// This version is another one than the database got, or the note that it got it is missing.
     Changed(usize),
@@ -72,7 +74,8 @@ impl From<Error> for MigrationError {
 /// end, and those that a database may have stay as they are.
 ///
 /// Several programs can do it at once: each change is made by one of them, while the others wait.
-/// It begins with the settings that the connection had when it was opened, and leaves them so.
+/// It begins with the settings that the connection had when it was opened, and leaves them so
+/// if it succeeds. After an error, the connection should not be used for anything else.
 /// Changes may take long, so the connection should be one of its own, with more time for
 /// [statements](crate::Config::statement_within) and [locks](crate::Config::lock_within) than
 /// usual.
@@ -105,7 +108,8 @@ fn version(
     transaction: &mut Transaction<'_>,
     migrations: &[Migration],
 ) -> Result<usize, MigrationError> {
-    // What the change before has set, or the caller, must not decide where this one makes its tables.
+    // What the change before has set, or the caller, must not decide where this one makes its
+    // tables.
     transaction.batch("RESET ALL; RESET ROLE")?;
     transaction.query("SELECT pg_advisory_xact_lock($1)", &[LOCK.into()])?;
     transaction.batch(

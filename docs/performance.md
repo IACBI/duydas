@@ -308,4 +308,14 @@ The `postgres` example of `duydas-postgres` writes a message, its entry in the e
 
 With other programs busy on half of the processors, the p99 went up to 54 ms on Windows and 25 ms on Linux. Details: [ADR 0064](adr/0064-postgresql.md).
 
-Through a pool of 16 connections, 16 who ask at once get about the same: 2,200 to 2,300 messages a second on Windows and 3,500 to 3,600 on Linux. With 64 who ask, a message takes 27–28 ms on Windows and 18 ms on Linux at p50, as it waits for its turn, and 41–47 ms and 22–41 ms at p99. Details: [ADR 0065](adr/0065-pool-and-migrations.md).
+Through a pool of 16 connections, in two runs on Windows and three on Linux:
+
+| | Windows 11 | Linux container |
+|---|---|---|
+| 16 threads ask, a second | 2,206–2,288 | 3,472–3,586 |
+| 16 threads ask, p50 | 6.7–6.9 ms | 4.4 ms |
+| 16 threads ask, p99 | 10 ms | 5–7 ms |
+| 64 threads ask, p50 | 27–28 ms | 18 ms |
+| 64 threads ask, p99 | 41–47 ms | 22–41 ms |
+
+Three earlier runs were slower, with a p99 of up to 460 ms, and the cause is not known. Details: [ADR 0065](adr/0065-pool-and-migrations.md).
