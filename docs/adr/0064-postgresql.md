@@ -15,7 +15,7 @@ A crate of its own, `duydas-postgres`, on `duydas-net` for TLS and `duydas-sys` 
 
 ### Connections
 
-**They block.** A connection belongs to a thread, and that thread waits. The server's event loop may not wait (ADR 0058), so the database gets threads of its own, and hands the results over. The number of connections is small, as each is a process on the other side. How the threads share the work is for the next step.
+**They block.** A connection belongs to a thread, and that thread waits. The server's event loop may not wait (ADR 0058), so the database gets threads of its own, and hands the results over. The number of connections is small, as each is a process on the other side. How the threads share the work is in ADR 0065.
 
 **TLS is on or off, and nothing in between.** If it is on and the database has none, that is an error. libpq's default, to try TLS and go on without it, protects from nobody who can change what is on the way. After the database's one byte that says yes, everything that follows is the handshake's, so bytes that someone puts behind it cannot pass for the database's (CVE-2021-23222). As for everything else over TCP it is TLS 1.3 (ADR 0061), which PostgreSQL has if it was built with OpenSSL 1.1.1 or later. A TLS configuration names its protocol in the handshake, and the names were always HTTP's until now. PostgreSQL refuses that name since version 17, and did not look at it before. So there is a configuration for PostgreSQL, and any other is refused before a byte is sent.
 
@@ -93,4 +93,4 @@ Not tried: a database on another machine, hosted ones, days of running, and PgBo
 
 - The server can use its database, with statements that are checked by the database and not by the compiler. A wrong statement is found by a test that runs it, so each needs one.
 - Self-hosting needs PostgreSQL 15 or later, in UTF-8. If the database asks for a password, that has to be stored as SCRAM-SHA-256, and with TLS it needs TLS 1.3 and a certificate for its name.
-- Next: threads that share the connections, and changes to the tables with each version.
+- Threads that share the connections, and changes to the tables with each version, are in ADR 0065.

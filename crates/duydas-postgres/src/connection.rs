@@ -237,6 +237,11 @@ impl Connection {
         !self.broken
     }
 
+    /// Whether someone else can go on with it: it is open, and not within a transaction.
+    pub(crate) fn is_free(&self) -> bool {
+        !self.broken && !self.open
+    }
+
     /// Looks whether the database has closed the connection, without asking it, and says whether
     /// statements can be run, as far as this end knows. That is for a connection that was not used
     /// for a while. One that was lost without a word is only noticed by the next statement.

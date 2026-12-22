@@ -17,7 +17,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use duydas_net::base64;
 use duydas_net::tls::ClientConfig;
-use duydas_postgres::{Config, Connection, Error, Host, Isolation, Param, Password};
+use duydas_postgres::{
+    Config, Connection, Error, Host, Isolation, Migration, MigrationError, Options, Param,
+    Password, Pool, Refused, migrate,
+};
 use duydas_sys::crypto;
 
 fn config() -> Option<Config> {
@@ -664,4 +667,221 @@ fn many_connections_work_side_by_side() {
     connection
         .batch("DROP TABLE duydas_order, duydas_log")
         .expect("no tables");
+}
+
+/// Has a schema of its own, in which the connections of a test bring the tables up to date.
+fn in_schema(make: &'static str, enter: &'static str, test: impl FnOnce(&dyn Fn() -> Connection)) {
+    with(|connection, config| {
+        connection.batch(make).expect("a schema");
+        test(&|| {
+            let mut connection = open(config);
+            connection.batch(enter).expect("the schema");
+            connection
+        });
+    });
+}
+
+const FIRST: Migration = Migration {
+    name: "people",
+    sql: "CREATE TABLE people (id bigint PRIMARY KEY);
+        INSERT INTO people VALUES (1), (2);",
+};
+const SECOND: Migration = Migration {
+    name: "names",
+    sql: "ALTER TABLE people ADD name text NOT NULL DEFAULT 'biri'",
+};
+
+#[test]
+fn tables_are_brought_up_to_date() {
+    let make = "DROP SCHEMA IF EXISTS m_up CASCADE; CREATE SCHEMA m_up";
+    in_schema(make, "SET search_path TO m_up", |open| {
+        let mut connection = open();
+        assert!(matches!(migrate(&mut connection, &[]), Ok(0)));
+        assert!(matches!(migrate(&mut connection, &[FIRST]), Ok(1)));
+        assert!(matches!(migrate(&mut connection, &[FIRST]), Ok(0)));
+        assert!(matches!(migrate(&mut open(), &[FIRST, SECOND]), Ok(1)));
+        assert!(matches!(migrate(&mut connection, &[FIRST, SECOND]), Ok(0)));
+        let people = "SELECT count(*) FROM people WHERE name = 'biri'";
+        assert_eq!(one!(connection, people, [], i64), 2);
+        let names = "SELECT string_agg(version || ' ' || name, ', ' ORDER BY version)
+            FROM duydas_migrations";
+        let names = one!(connection, names, [], String);
+        assert_eq!(names, "1 people, 2 names");
+        // Another name changes nothing, and other statements do.
+        let renamed = Migration {
+            name: "persons",
+            ..FIRST
+        };
+        let same = migrate(&mut connection, &[renamed, SECOND]);
+        assert!(matches!(same, Ok(0)), "{same:?}");
+        let other = Migration {
+            sql: "CREATE TABLE people (id bigint)",
+            ..FIRST
+        };
+        let changed = migrate(&mut connection, &[other, SECOND]);
+        assert!(matches!(changed, Err(MigrationError::Changed(1))));
+        let changed = migrate(&mut connection, &[FIRST, other]);
+        assert!(matches!(changed, Err(MigrationError::Changed(2))));
+        // A program that is older than the tables.
+        let newer = migrate(&mut connection, &[FIRST]);
+        assert!(matches!(newer, Err(MigrationError::Newer(2))));
+        // One that is missing in the middle.
+        connection
+            .execute("DELETE FROM duydas_migrations WHERE version = 1", &[])
+            .expect("deleted");
+        let missing = migrate(&mut connection, &[FIRST, SECOND]);
+        assert!(matches!(missing, Err(MigrationError::Changed(1))));
+        // Also if the two do the same.
+        let missing = migrate(&mut connection, &[SECOND, SECOND]);
+        assert!(matches!(missing, Err(MigrationError::Changed(1))));
+        assert!(connection.is_open());
+    });
+}
+
+#[test]
+fn a_change_that_fails_leaves_nothing() {
+    let make = "DROP SCHEMA IF EXISTS m_fail CASCADE; CREATE SCHEMA m_fail";
+    in_schema(make, "SET search_path TO m_fail", |open| {
+        let mut connection = open();
+        let wrong = Migration {
+            name: "wrong",
+            sql: "CREATE TABLE half (id bigint); INSERT INTO people VALUES (1)",
+        };
+        let failed = migrate(&mut connection, &[FIRST, wrong]);
+        let Err(MigrationError::Failed(Some(2), error)) = failed else {
+            panic!("{failed:?}");
+        };
+        assert_eq!(code(Err::<(), _>(error)), "23505");
+        let half = "SELECT to_regclass('half') IS NULL";
+        assert!(one!(connection, half, [], bool));
+        // The first one stays, and the second can be put right.
+        assert!(matches!(migrate(&mut connection, &[FIRST, SECOND]), Ok(1)));
+        // One that ends the transaction by itself would escape from it.
+        let escape = Migration {
+            name: "escape",
+            sql: "CREATE TABLE stays (id bigint); COMMIT",
+        };
+        let failed = migrate(&mut connection, &[FIRST, SECOND, escape]);
+        assert!(
+            matches!(
+                failed,
+                Err(MigrationError::Failed(Some(3), Error::Unsupported(_)))
+            ),
+            "{failed:?}"
+        );
+        assert!(!connection.is_open());
+    });
+}
+
+/// Several servers that start at once make each change only once.
+#[test]
+fn only_one_makes_each_change() {
+    let make = "DROP SCHEMA IF EXISTS m_race CASCADE; CREATE SCHEMA m_race";
+    in_schema(make, "SET search_path TO m_race", |open| {
+        let slow = Migration {
+            name: "slow",
+            sql: "CREATE TABLE once (id bigint); SELECT pg_sleep(0.1)",
+        };
+        let connections: Vec<_> = (0..6).map(|_| open()).collect();
+        let made: usize = thread::scope(|scope| {
+            let threads: Vec<_> = connections
+                .into_iter()
+                .map(|mut connection| {
+                    scope.spawn(move || migrate(&mut connection, &[slow, FIRST, SECOND]))
+                })
+                .collect();
+            let made = |thread: thread::ScopedJoinHandle<'_, _>| thread.join().expect("no panic");
+            threads
+                .into_iter()
+                .map(|thread| made(thread).expect("up to date"))
+                .sum()
+        });
+        assert_eq!(made, 3);
+        let mut connection = open();
+        assert_eq!(one!(connection, "SELECT count(*) FROM people", [], i64), 2);
+    });
+}
+
+/// Whoever holds the lock is waited for, but not for ever.
+#[test]
+fn the_wait_for_another_program_has_a_limit() {
+    let make = "DROP SCHEMA IF EXISTS m_wait CASCADE; CREATE SCHEMA m_wait";
+    in_schema(make, "SET search_path TO m_wait", |open| {
+        let mut other = open();
+        let mut transaction = other.begin(Isolation::ReadCommitted).expect("one");
+        // It keeps this table's lock instead of the one of all programs, which the other tests need.
+        transaction
+            .batch("CREATE TABLE duydas_migrations (version bigint PRIMARY KEY)")
+            .expect("a table");
+        let mut connection = open();
+        connection
+            .batch("SET lock_timeout TO 300")
+            .expect("a limit");
+        let failed = migrate(&mut connection, &[FIRST]);
+        let Err(MigrationError::Failed(None, error)) = failed else {
+            panic!("{failed:?}");
+        };
+        assert_eq!(code(Err::<(), _>(error)), "55P03");
+        transaction.rollback().expect("undone");
+        // The other tests may hold the lock of all programs for longer than that.
+        assert!(matches!(migrate(&mut open(), &[FIRST]), Ok(1)));
+    });
+}
+
+/// Jobs go on while the database ends the connections under them.
+#[test]
+fn a_pool_outlives_its_connections() {
+    let Some(mut config) = config() else { return };
+    config.application = "duydas-pool-test".to_owned();
+    open(&config)
+        .batch(
+            "DROP TABLE IF EXISTS pooled;
+             CREATE TABLE pooled (id bigint PRIMARY KEY, times bigint NOT NULL);
+             INSERT INTO pooled VALUES (1, 0)",
+        )
+        .expect("a table");
+    let options = Options {
+        connections: 4,
+        ..Options::default()
+    };
+    let pool = Pool::new(config.clone(), options, |_| {}).expect("threads");
+    config.application = "duydas-pool-test-end".to_owned();
+    let mut other = open(&config);
+    let (tell, told) = std::sync::mpsc::channel();
+    let add = "UPDATE pooled SET times = times + 1 WHERE id = 1";
+    let mut refusals = Vec::new();
+    for round in 0..5 {
+        for _ in 0..40 {
+            let tell = tell.clone();
+            pool.run(move |connection| {
+                let done = connection.map(|connection| connection.execute(add, &[]).is_ok());
+                tell.send(done).expect("someone");
+            })
+            .unwrap_or_else(|refused| refusals.push(refused));
+        }
+        if round < 4 {
+            other
+                .query(
+                    "SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+                     WHERE application_name = 'duydas-pool-test'",
+                    &[],
+                )
+                .expect("ended");
+        }
+    }
+    let answers: Vec<Result<bool, Refused>> = (refusals.len()..200)
+        .map(|_| told.recv_timeout(Duration::from_secs(20)).expect("one"))
+        .collect();
+    // Each end catches at most one job on each of the four connections. Such a statement may have
+    // been carried out, though nobody could say so any more.
+    let sure = answers.iter().filter(|done| **done == Ok(true)).count();
+    let unsure = answers.iter().filter(|done| **done == Ok(false)).count();
+    assert!(unsure <= 4 * 4, "{unsure}");
+    // If all four were caught while they signed in, jobs are refused, and not carried out.
+    refusals.extend(answers.iter().filter_map(|done| done.err()));
+    assert!(refusals.iter().all(|refused| *refused == Refused::Down));
+    let times = one!(other, "SELECT times FROM pooled", [], i64);
+    let count = |jobs: usize| i64::try_from(jobs).expect("few");
+    let possible = count(sure)..=count(sure + unsure);
+    assert!(possible.contains(&times), "{times} of {possible:?}");
 }

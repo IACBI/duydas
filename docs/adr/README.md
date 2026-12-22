@@ -68,3 +68,4 @@ Each ADR records one decision: context, decision, consequences. Copy [`template.
 | [0062](0062-system-trust.md) | The system's trust: Windows and macOS judge a server, Linux gives its authorities | Accepted |
 | [0063](0063-net-client.md) | The client's end of HTTP and WebSocket: as strict as the server's, and without a socket | Accepted |
 | [0064](0064-postgresql.md) | A PostgreSQL client of our own: blocking, strict and small | Accepted |
+| [0065](0065-pool-and-migrations.md) | A pool of threads for the database, and tables that change with the program | Accepted |
