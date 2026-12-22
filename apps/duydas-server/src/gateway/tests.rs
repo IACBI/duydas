@@ -45,6 +45,8 @@ struct World {
     random: Random,
     logs: BTreeMap<i64, Vec<Event>>,
     members: BTreeSet<(i64, i64)>,
+    /// Those who left a channel, and how long its log was when the gateway was told.
+    left: BTreeMap<(i64, i64), i64>,
     /// The user of each session that goes on.
     sessions: BTreeMap<u8, i64>,
     clients: BTreeMap<u32, Client>,
@@ -76,6 +78,7 @@ impl World {
             random: Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1),
             logs: (1..=3).map(|channel| (channel, Vec::new())).collect(),
             members: BTreeSet::new(),
+            left: BTreeMap::new(),
             sessions: BTreeMap::new(),
             clients: BTreeMap::new(),
             lagging: BTreeSet::new(),
@@ -217,6 +220,8 @@ impl World {
                 *at += 1;
                 assert_eq!(event.sequence.cast_signed(), *at, "a gap, or one twice");
                 assert_eq!(event, self.logs[&channel][*at as usize - 1]);
+                let left = self.left.get(&(channel, client.user));
+                assert!(left.is_none_or(|last| *at <= *last), "they left before");
             }
             ServerFrameKind::Resync(resync) => {
                 assert!(client.greeted);
@@ -452,6 +457,14 @@ impl World {
         self.say(connection, ClientFrameKind::SendMessage(message));
     }
 
+    /// Someone is taken out of a channel, and the gateway is told.
+    fn leave(&mut self, member: (i64, i64)) {
+        assert!(self.members.remove(&member));
+        self.left.insert(member, self.logs[&member.0].len() as i64);
+        self.gateway.changed(member.1);
+        self.follow();
+    }
+
     fn someone(&mut self, greeted: bool) -> Option<u32> {
         let clients = self.clients.iter();
         let some = clients.filter(|(_, client)| client.open && client.greeted == greeted);
@@ -497,11 +510,14 @@ impl World {
                     1 + self.random.below(3) as i64,
                     1 + self.random.below(4) as i64,
                 );
-                if !self.members.remove(&member) {
+                if self.members.contains(&member) {
+                    self.leave(member);
+                } else {
                     self.members.insert(member);
+                    self.left.remove(&member);
+                    self.gateway.changed(member.1);
+                    self.follow();
                 }
-                self.gateway.changed(member.1);
-                self.follow();
             }
             94 => {
                 let session = self.random.below(12) as u8;
@@ -1583,4 +1599,45 @@ fn a_client_that_waits_begins_anew() {
         world.now += EACH * BURST;
     }
     assert_eq!(world.closed, None);
+}
+
+/// What is written after someone left does not reach them, however long the database takes to
+/// say that they did.
+#[test]
+fn nothing_new_comes_while_it_is_looked_up_who_may_read() {
+    let (mut world, all) = World::with(&[(1, 2), (2, 2), (1, 3), (2, 3)], &[1, 2]);
+    world.leave((1, 2));
+    let list = mem::take(&mut world.jobs);
+    world.aside = list.len();
+    world.send(all[1], 1);
+    world.send(all[1], 2);
+    world.settle();
+    assert_eq!(world.clients[&all[1]].has, BTreeMap::from([(1, 1), (2, 1)]));
+    assert_eq!(world.clients[&all[0]].has, BTreeMap::from([(1, 0), (2, 0)]));
+    // It changes once more while the list from before is on its way.
+    world.gateway.changed(2);
+    world.follow();
+    world.aside = 0;
+    world.jobs = list;
+    world.work();
+    world.answer();
+    world.send(all[1], 2);
+    let write = world
+        .jobs
+        .iter()
+        .position(|job| matches!(job, Job::Write(_)));
+    let others = world.jobs.split_off(write.expect("a write") + 1);
+    let write = world.jobs.pop().expect("a write");
+    let others: Vec<_> = world.jobs.drain(..).chain(others).collect();
+    world.aside = others.len();
+    world.jobs = vec![write];
+    world.work();
+    world.answer();
+    assert_eq!(world.clients[&all[0]].has, BTreeMap::from([(2, 0)]));
+    // What they may still read comes afterwards.
+    world.aside = 0;
+    world.jobs = others;
+    world.settle();
+    assert_eq!(world.clients[&all[0]].has, BTreeMap::from([(2, 2)]));
+    world.check();
 }

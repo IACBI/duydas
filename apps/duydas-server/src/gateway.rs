@@ -277,6 +277,9 @@ struct Peer {
     queued: bool,
     /// Its channels have to be read.
     wants_list: bool,
+    /// They were not read yet since they may have changed. It gets no events until they are, or it
+    /// would be sent what it may not read any more.
+    unsure: bool,
     renewal: Option<Token>,
     /// For each channel, the lane of its messages that are not written yet, and how many they
     /// are. The next one goes the same way, so that it does not overtake them.
@@ -287,6 +290,12 @@ struct Peer {
 }
 
 impl Peer {
+    /// What it may read has to be looked up, and until then it gets nothing new.
+    fn look_again(&mut self) {
+        self.wants_list = true;
+        self.unsure = true;
+    }
+
     fn wants(&self) -> bool {
         self.renewal.is_some() || self.wants_list || (!self.lagging && !self.behind.is_empty())
     }
@@ -475,7 +484,7 @@ impl<C: Copy + Eq + Hash> Gateway<C> {
                 // Whoever has not said hello yet has them read then.
                 && peer.hello_until.is_none()
             {
-                peer.wants_list = true;
+                peer.look_again();
                 self.want(connection);
             }
         }
@@ -550,7 +559,7 @@ impl<C: Copy + Eq + Hash> Gateway<C> {
             )
         });
         peer.positions = Some(positions.collect());
-        peer.wants_list = true;
+        peer.look_again();
         let ready = Ready {
             protocol_version: hello.newest_version.min(PROTOCOL_VERSION),
             server_version: env!("CARGO_PKG_VERSION").to_owned(),
@@ -868,6 +877,7 @@ impl<C: Copy + Eq + Hash> Gateway<C> {
                 reading: false,
                 queued: false,
                 wants_list: false,
+                unsure: false,
                 renewal: None,
                 lanes: HashMap::new(),
                 unanswered: 0,
@@ -886,7 +896,7 @@ impl<C: Copy + Eq + Hash> Gateway<C> {
             Ok(Some(access)) if access.user == peer.user => {
                 peer.until = now + access.holds_for;
                 // In case nobody told that something changed.
-                peer.wants_list = true;
+                peer.look_again();
             }
             // It was replaced already, by the one that comes next.
             Ok(_) if peer.renewal.is_some() => {}
@@ -928,6 +938,10 @@ impl<C: Copy + Eq + Hash> Gateway<C> {
         }
         for (channel, last) in list {
             self.reads(connection, channel, last, positions.get(&channel).copied());
+        }
+        if let Some(peer) = self.peers.get_mut(&connection) {
+            // If something changed while they were read, they are read once more.
+            peer.unsure = peer.wants_list;
         }
         self.want(connection);
     }
@@ -1133,7 +1147,7 @@ impl<C: Copy + Eq + Hash> Gateway<C> {
                     && let Some(peer) = self.peers.get_mut(&connection)
                     && peer.at.contains_key(&channel)
                 {
-                    peer.wants_list = true;
+                    peer.look_again();
                     self.want(connection);
                 }
                 return;
@@ -1191,7 +1205,7 @@ impl<C: Copy + Eq + Hash> Gateway<C> {
             if *at >= sequence {
                 continue;
             }
-            if *at + 1 == sequence && !peer.lagging {
+            if *at + 1 == sequence && !peer.lagging && !peer.unsure {
                 *at = sequence;
                 to.push(*connection);
             } else {
