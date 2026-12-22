@@ -133,6 +133,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - `duydas-sys::crypto::sha1`, for WebSocket's handshake.
 - `duydas-net::tls` and `duydas-sys::crypto::tls`: TLS 1.3 on the vendored Mbed TLS (ADR 0061), both ends. A stream goes under HTTP and WebSocket, with TLS or without, for a server behind a reverse proxy. A client checks that the server's certificate comes from an authority it was given, is for the host it wanted, and holds at the time. It works with OpenSSL, curl, Node, Python and nginx, and with servers on the internet.
 - A TLS client can trust whom the operating system trusts, authorities that the user added included (ADR 0062). Windows and macOS judge each server themselves, and refuse a certificate if they find out that it was revoked. Neither connects to an address that an untrusted certificate names. On Linux, the distribution's file is read, or the one that `SSL_CERT_FILE` names.
+- The client's end of HTTP/1.1 (`duydas-net::http::client`) and of WebSocket (ADR 0063). A response that can be read in more than one way is an error, and so is one that nobody asked for, or that was cut off, as far as TLS can tell. The error tells whether anything came back, so that a harmless request can be sent again. Each WebSocket frame is masked with a new random key. It works with nginx, Node, Python and servers on the internet, and passes the Autobahn test suite, except for compression. The `client` example fetches an address or talks over a WebSocket.
 
 ### Changed
 

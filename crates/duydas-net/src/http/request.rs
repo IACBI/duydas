@@ -2,9 +2,9 @@
 
 use std::fmt;
 
-use super::{Error, Limits};
+use super::Error;
 
-/// The version of HTTP a request came in.
+/// The version of HTTP that a message came in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Version {
     Http10,
@@ -12,7 +12,7 @@ pub enum Version {
     Http11,
 }
 
-/// What a request's head says of its body.
+/// What a message's head says of its body.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Body {
     /// There is none.
@@ -21,6 +21,8 @@ pub enum Body {
     Length(u64),
     /// Its length is not known yet.
     Chunked,
+    /// It ends with the connection. Only a response's can.
+    UntilClose,
 }
 
 /// A request's head.
@@ -73,7 +75,7 @@ impl fmt::Debug for Request<'_> {
     }
 }
 
-/// The fields of a request's head.
+/// The fields of a message's head.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Fields<'a> {
     /// Lines that were looked at, each with its end.
@@ -137,27 +139,13 @@ pub(super) struct Wishes {
 }
 
 /// Reads a head, which ends with its empty line.
-pub(super) fn parse<'a>(head: &'a [u8], limits: &Limits) -> Result<(Request<'a>, Wishes), Error> {
-    let end = head
-        .windows(2)
-        .position(|end| end == b"\r\n")
-        .ok_or(Error::Malformed("no request line"))?;
-    let (method, target, version) = request_line(&head[..end])?;
-    let fields = Fields {
-        lines: &head[end + 2..head.len() - 2],
-    };
+pub(super) fn parse<'a>(head: &'a [u8], most: usize) -> Result<(Request<'a>, Wishes), Error> {
+    let (line, fields) = first_line(head)?;
+    let (method, target, version) = request_line(line)?;
 
-    let mut count = 0;
     let mut host = None;
-    let mut length = None;
-    let mut coded = false;
     let mut upgrade = false;
-    for line in lines(fields.lines) {
-        count += 1;
-        if count > limits.fields {
-            return Err(Error::FieldsTooLarge);
-        }
-        let (name, value) = field(line)?;
+    let framing = framing(&fields, most, |name, value| {
         if name.eq_ignore_ascii_case("host") {
             let value = Some(value).filter(|value| is_host(value));
             let value = value.and_then(|value| std::str::from_utf8(value).ok());
@@ -165,34 +153,16 @@ pub(super) fn parse<'a>(head: &'a [u8], limits: &Limits) -> Result<(Request<'a>,
             if host.replace(value).is_some() {
                 return Err(Error::Malformed("more than one host"));
             }
-        } else if name.eq_ignore_ascii_case("content-length") {
-            if length.replace(decimal(value)?).is_some() {
-                return Err(Error::Malformed("more than one length"));
-            }
-        } else if name.eq_ignore_ascii_case("transfer-encoding") {
-            coded = true;
-        } else if name.eq_ignore_ascii_case("upgrade") {
-            upgrade = true;
         }
-    }
+        upgrade |= name.eq_ignore_ascii_case("upgrade");
+        Ok(())
+    })?;
     if version == Version::Http11 && host.is_none() {
         return Err(Error::Malformed("no host"));
     }
-
-    let body = if coded {
-        if version == Version::Http10 {
-            return Err(Error::Malformed("a transfer coding in HTTP/1.0"));
-        }
-        if length.is_some() {
-            return Err(Error::Malformed("both a length and a transfer coding"));
-        }
-        chunked(&fields)?;
-        Body::Chunked
-    } else {
-        match length {
-            None | Some(0) => Body::None,
-            Some(length) => Body::Length(length),
-        }
+    let body = match framing.length(&fields, version)? {
+        None | Some(Body::Length(0)) => Body::None,
+        Some(body) => body,
     };
 
     let mut proceed = false;
@@ -222,6 +192,70 @@ pub(super) fn parse<'a>(head: &'a [u8], limits: &Limits) -> Result<(Request<'a>,
         upgrade: upgrade && body == Body::None,
     };
     Ok((request, wishes))
+}
+
+/// A head's first line, and its fields.
+pub(super) fn first_line(head: &[u8]) -> Result<(&[u8], Fields<'_>), Error> {
+    const WRONG: Error = Error::Malformed("no first line");
+    let end = head.windows(2).position(|end| end == b"\r\n");
+    let end = end.ok_or(WRONG)?;
+    // An empty line alone is no head.
+    let lines = head.get(end + 2..head.len() - 2).ok_or(WRONG)?;
+    Ok((&head[..end], Fields { lines }))
+}
+
+/// What a head's fields say of where the body ends.
+pub(super) struct Framing {
+    length: Option<u64>,
+    coded: bool,
+}
+
+/// Looks at every field of a head, and shows each to `also`.
+pub(super) fn framing<'a>(
+    fields: &Fields<'a>,
+    most: usize,
+    mut also: impl FnMut(&'a str, &'a [u8]) -> Result<(), Error>,
+) -> Result<Framing, Error> {
+    let mut count = 0;
+    let mut length = None;
+    let mut coded = false;
+    for line in lines(fields.lines) {
+        count += 1;
+        if count > most {
+            return Err(Error::FieldsTooLarge);
+        }
+        let (name, value) = field(line)?;
+        if name.eq_ignore_ascii_case("content-length") {
+            if length.replace(decimal(value)?).is_some() {
+                return Err(Error::Malformed("more than one length"));
+            }
+        } else if name.eq_ignore_ascii_case("transfer-encoding") {
+            coded = true;
+        }
+        also(name, value)?;
+    }
+    Ok(Framing { length, coded })
+}
+
+impl Framing {
+    /// How the body is framed, if the fields say so.
+    pub(super) fn length(
+        &self,
+        fields: &Fields<'_>,
+        version: Version,
+    ) -> Result<Option<Body>, Error> {
+        if !self.coded {
+            return Ok(self.length.map(Body::Length));
+        }
+        if version == Version::Http10 {
+            return Err(Error::Malformed("a transfer coding in HTTP/1.0"));
+        }
+        if self.length.is_some() {
+            return Err(Error::Malformed("both a length and a transfer coding"));
+        }
+        chunked(fields)?;
+        Ok(Some(Body::Chunked))
+    }
 }
 
 /// Whether the body is only chunked, which is the one transfer coding known here.
@@ -255,17 +289,22 @@ fn request_line(line: &[u8]) -> Result<(&str, &str, Version), Error> {
     if !is_token(method.as_bytes()) {
         return Err(Error::Malformed("a method that is none"));
     }
-    let version = match version.as_bytes() {
-        b"HTTP/1.0" => Version::Http10,
-        [b'H', b'T', b'T', b'P', b'/', b'1', b'.', b'1'..=b'9'] => Version::Http11,
+    let version = self::version(version.as_bytes())?.ok_or(WRONG)?;
+    Ok((method, target, version))
+}
+
+/// The version that is written so. `None` if it is none.
+pub(super) fn version(version: &[u8]) -> Result<Option<Version>, Error> {
+    match version {
+        b"HTTP/1.0" => Ok(Some(Version::Http10)),
+        [b'H', b'T', b'T', b'P', b'/', b'1', b'.', b'1'..=b'9'] => Ok(Some(Version::Http11)),
         [b'H', b'T', b'T', b'P', b'/', major, b'.', minor]
             if major.is_ascii_digit() && minor.is_ascii_digit() =>
         {
-            return Err(Error::Version);
+            Err(Error::Version)
         }
-        _ => return Err(WRONG),
-    };
-    Ok((method, target, version))
+        _ => Ok(None),
+    }
 }
 
 struct Target<'a> {
@@ -353,6 +392,16 @@ fn trim(mut value: &[u8]) -> &[u8] {
         value = rest;
     }
     value
+}
+
+/// Whether a client may ask for this at this host.
+pub(super) fn is_askable(method: &str, host: &str, target: &str) -> bool {
+    is_token(method.as_bytes())
+        && !host.is_empty()
+        && !host.starts_with(':')
+        && is_host(host.as_bytes())
+        && (target.starts_with('/') || target == "*")
+        && self::target(method, target).is_ok()
 }
 
 /// Digits and nothing else: no sign, and no list of lengths that are the same.

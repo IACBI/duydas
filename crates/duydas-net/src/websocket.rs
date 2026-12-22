@@ -1,11 +1,14 @@
-//! A server's end of a WebSocket (RFC 6455; ADR 0060).
+//! Both ends of a WebSocket (RFC 6455; ADR 0060, ADR 0063).
 //!
-//! It begins as an HTTP request: [`accept`] looks at that, and [`Accept::switch`] answers it on
-//! the [HTTP connection](crate::http::Connection). From then on [`Connection`] takes the bytes
-//! that came and gives [`Event`]s. Like the HTTP connection, it knows neither sockets nor clocks.
+//! It begins as an HTTP request. At the server, [`accept`] looks at that, and [`Accept::switch`]
+//! answers it on the [HTTP connection](crate::http::Connection). A client writes it with an
+//! [`Offer`], which also looks at the answer. From then on [`Connection`] takes the bytes that
+//! came and gives [`Event`]s. Like the HTTP connection, it knows neither sockets nor clocks.
 //!
 //! What a server sends is the same for every peer, so a message for many is written once, with
-//! [`text`] or [`binary`], and sent to each whose connection [is open](Connection::is_open).
+//! [`text`] or [`binary`], and sent to each whose connection [is open](Connection::is_open). What
+//! a client sends is masked with a new random key each time, so it writes with
+//! [`Connection::send_text`] and [`Connection::send_binary`].
 //!
 //! Extensions, such as compression, and subprotocols are not offered.
 
@@ -13,7 +16,9 @@ use std::fmt;
 use std::mem;
 use std::time::{Duration, Instant};
 
-pub use handshake::{Accept, Refusal, accept};
+use duydas_sys::crypto;
+
+pub use handshake::{Accept, Offer, Refusal, Rejection, accept};
 
 mod handshake;
 #[cfg(test)]
@@ -25,6 +30,9 @@ const BINARY: u8 = 0x2;
 const CLOSE: u8 = 0x8;
 const PING: u8 = 0x9;
 const PONG: u8 = 0xA;
+
+/// The bit that says that a frame is masked.
+const MASKED: u8 = 0x80;
 
 /// The most that a ping, a pong or a close may carry.
 const CONTROL: usize = 125;
@@ -68,7 +76,7 @@ pub struct Limits {
     pub ping_after: Duration,
     /// How long after a ping something has to come.
     pub answer_within: Duration,
-    /// How long after the server's close the peer's has to come.
+    /// How long after a close the peer's has to come.
     pub close_within: Duration,
 }
 
@@ -144,34 +152,55 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-/// Writes a message of text. It may be sent on connections that [are open](Connection::is_open).
+/// A message that cannot be sent: one end has begun to close the WebSocket, or there were no random
+/// bytes for a client's mask.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NotOpen;
+
+impl fmt::Display for NotOpen {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("the WebSocket is not open")
+    }
+}
+
+impl std::error::Error for NotOpen {}
+
+/// Writes a message of text as a server sends it, to connections that
+/// [are open](Connection::is_open).
 pub fn text(out: &mut Vec<u8>, text: &str) {
-    frame(out, TEXT, &[text.as_bytes()]);
+    frame(out, TEXT, &[text.as_bytes()], None);
 }
 
-/// Writes a message of bytes. It may be sent on connections that [are open](Connection::is_open).
+/// Writes a message of bytes as a server sends it, to connections that
+/// [are open](Connection::is_open).
 pub fn binary(out: &mut Vec<u8>, bytes: &[u8]) {
-    frame(out, BINARY, &[bytes]);
+    frame(out, BINARY, &[bytes], None);
 }
 
-/// Writes a frame that is a whole message, or a ping, a pong or a close.
-fn frame(out: &mut Vec<u8>, kind: u8, parts: &[&[u8]]) {
+/// Writes a frame that is a whole message, or a ping, a pong or a close. With a key, it is masked.
+fn frame(out: &mut Vec<u8>, kind: u8, parts: &[&[u8]], key: Option<[u8; 4]>) {
     let length: usize = parts.iter().map(|part| part.len()).sum();
-    out.reserve(length + 10);
+    out.reserve(length + 14);
     out.push(0x80 | kind);
+    let masked = if key.is_some() { MASKED } else { 0 };
     match (u8::try_from(length), u16::try_from(length)) {
-        (Ok(length @ ..=125), _) => out.push(length),
+        (Ok(length @ ..=125), _) => out.push(masked | length),
         (_, Ok(length)) => {
-            out.push(126);
+            out.push(masked | 126);
             out.extend_from_slice(&length.to_be_bytes());
         }
         _ => {
-            out.push(127);
+            out.push(masked | 127);
             out.extend_from_slice(&(length as u64).to_be_bytes());
         }
     }
+    out.extend_from_slice(key.as_ref().map_or(&[], |key| &key[..]));
+    let from = out.len();
     for part in parts {
         out.extend_from_slice(part);
+    }
+    if let Some(mut key) = key {
+        unmask(&mut out[from..], &mut key);
     }
 }
 
@@ -182,6 +211,7 @@ struct Head {
     last: bool,
     kind: u8,
     length: u64,
+    /// All zeros if the frame is not masked.
     key: [u8; 4],
 }
 
@@ -191,7 +221,7 @@ impl Head {
     }
 
     /// Reads it, if all of it is there. Says how long it is.
-    fn read(input: &[u8]) -> Result<Option<(usize, Self)>, Error> {
+    fn read(input: &[u8], side: Side) -> Result<Option<(usize, Self)>, Error> {
         let [first, second, rest @ ..] = input else {
             return Ok(None);
         };
@@ -203,10 +233,14 @@ impl Head {
         if !matches!(kind, CONTINUATION | TEXT | BINARY | CLOSE | PING | PONG) {
             return Err(Error::Protocol("a frame of an unknown kind"));
         }
-        if second & 0x80 == 0 {
-            return Err(Error::Protocol("a frame without a mask"));
+        // RFC 6455 §5.1: a client masks every frame, and a server none.
+        let masked = second & MASKED != 0;
+        match (side, masked) {
+            (Side::Server, false) => return Err(Error::Protocol("a frame without a mask")),
+            (Side::Client, true) => return Err(Error::Protocol("a server's frame with a mask")),
+            _ => {}
         }
-        let short = second & 0x7F;
+        let short = second & !MASKED;
         if kind >= CLOSE && (!last || usize::from(short) > CONTROL) {
             return Err(Error::Protocol(
                 "a ping, pong or close in parts or too long",
@@ -231,14 +265,19 @@ impl Head {
             short => (Some(u64::from(short)), rest),
         };
         let length = length.ok_or(Error::Protocol("a length in more bytes than it takes"))?;
-        let Some((key, rest)) = rest.split_first_chunk() else {
-            return Ok(None);
+        let (key, rest) = if masked {
+            let Some((key, rest)) = rest.split_first_chunk() else {
+                return Ok(None);
+            };
+            (*key, rest)
+        } else {
+            ([0; 4], rest)
         };
         let head = Self {
             last,
             kind,
             length,
-            key: *key,
+            key,
         };
         Ok(Some((input.len() - rest.len(), head)))
     }
@@ -259,22 +298,30 @@ fn unmask(bytes: &mut [u8], key: &mut [u8; 4]) {
     key.rotate_left(length % 4);
 }
 
+/// Which end a connection is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Side {
+    Server,
+    Client,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum State {
     Open,
     /// The peer was pinged, and nothing came since.
     Pinged,
-    /// The server sent its close, and waits for the peer's.
+    /// This end sent its close, and waits for the peer's.
     Closing,
     Closed,
 }
 
-/// A server's end of a WebSocket.
+/// One end of a WebSocket.
 ///
 /// Whoever runs it gives it what came, with [`receive`](Self::receive), and hands on what that and
 /// the other methods write: it answers pings and closes by itself. When [`closes`](Self::closes)
 /// says so, the connection below is to be closed after that.
 pub struct Connection {
+    side: Side,
     limits: Limits,
     state: State,
     /// The frame that is being read, whose length is what is missing of it.
@@ -291,6 +338,7 @@ impl fmt::Debug for Connection {
     /// Without what people wrote.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Connection")
+            .field("side", &self.side)
             .field("state", &self.state)
             .field("message", &self.message.len())
             .field("until", &self.until)
@@ -299,10 +347,21 @@ impl fmt::Debug for Connection {
 }
 
 impl Connection {
-    /// A WebSocket that was just accepted.
+    /// A server's end of a WebSocket that was just accepted.
     #[must_use]
     pub fn new(limits: Limits, now: Instant) -> Self {
+        Self::with(Side::Server, limits, now)
+    }
+
+    /// A client's end of a WebSocket that the server just [accepted](Offer::check).
+    #[must_use]
+    pub fn client(limits: Limits, now: Instant) -> Self {
+        Self::with(Side::Client, limits, now)
+    }
+
+    fn with(side: Side, limits: Limits, now: Instant) -> Self {
         let mut connection = Self {
+            side,
             limits,
             state: State::Open,
             frame: None,
@@ -319,8 +378,8 @@ impl Connection {
     /// before more input comes: what was not used, a few bytes at most, is to be given again, in
     /// front of what comes next.
     ///
-    /// Answers to the peer go into `out`: a pong for each ping, which is shorter than that, and one
-    /// close.
+    /// Answers to the peer go into `out`: a pong for each ping, which is as long but for the mask,
+    /// and one close.
     ///
     /// # Errors
     ///
@@ -337,7 +396,7 @@ impl Connection {
         let received = self.read(input, out);
         if let Err(error) = received {
             if self.is_open() {
-                close(out, Some(error.code()), "");
+                self.write_close(out, Some(error.code()), "");
             }
             self.shut();
         }
@@ -352,7 +411,7 @@ impl Connection {
             }
             let rest = &input[used..];
             let Some(mut head) = self.frame else {
-                let Some((length, head)) = Head::read(rest)? else {
+                let Some((length, head)) = Head::read(rest, self.side)? else {
                     return Ok((used, None));
                 };
                 self.begin(head)?;
@@ -400,7 +459,7 @@ impl Connection {
             (kind, None) => self.kind = Some(kind),
         }
         let room = self.limits.message.saturating_sub(self.message.len());
-        // Of what comes after the server's close, nothing is kept.
+        // Of what comes after this end's close, nothing is kept.
         if self.state != State::Closing && head.length > room as u64 {
             return Err(Error::TooBig);
         }
@@ -412,13 +471,13 @@ impl Connection {
         match head.kind {
             PING => {
                 let ping = mem::take(&mut self.control);
-                frame(out, PONG, &[&ping]);
+                self.write(out, PONG, &[&ping]);
             }
             PONG => self.control = Vec::new(),
             CLOSE => {
                 let (code, reason) = closing(&self.control)?;
                 if self.is_open() {
-                    close(out, code, "");
+                    self.write_close(out, code, "");
                 }
                 self.shut();
                 return Ok(Some(Event::Close { code, reason }));
@@ -446,6 +505,59 @@ impl Connection {
         matches!(self.state, State::Open | State::Pinged)
     }
 
+    /// Sends a message of text.
+    ///
+    /// # Errors
+    ///
+    /// If the WebSocket [is not open](Self::is_open).
+    pub fn send_text(&mut self, out: &mut Vec<u8>, text: &str) -> Result<(), NotOpen> {
+        self.send(out, TEXT, text.as_bytes())
+    }
+
+    /// Sends a message of bytes.
+    ///
+    /// # Errors
+    ///
+    /// If the WebSocket [is not open](Self::is_open).
+    pub fn send_binary(&mut self, out: &mut Vec<u8>, bytes: &[u8]) -> Result<(), NotOpen> {
+        self.send(out, BINARY, bytes)
+    }
+
+    fn send(&mut self, out: &mut Vec<u8>, kind: u8, message: &[u8]) -> Result<(), NotOpen> {
+        if self.is_open() && self.write(out, kind, &[message]) {
+            Ok(())
+        } else {
+            Err(NotOpen)
+        }
+    }
+
+    /// Writes a frame as this end has to. A client's needs a key that nobody can foresee: with one
+    /// that is known, a web page could write what a proxy takes for something else (RFC 6455
+    /// §10.3). So if there is none, nothing is written and the connection closes.
+    fn write(&mut self, out: &mut Vec<u8>, kind: u8, parts: &[&[u8]]) -> bool {
+        let key = match self.side {
+            Side::Server => None,
+            Side::Client => {
+                let mut key = [0; 4];
+                if crypto::fill_random(&mut key).is_err() {
+                    self.shut();
+                    return false;
+                }
+                Some(key)
+            }
+        };
+        frame(out, kind, parts, key);
+        true
+    }
+
+    fn write_close(&mut self, out: &mut Vec<u8>, code: Option<Code>, reason: &str) -> bool {
+        let Some(code) = code else {
+            return self.write(out, CLOSE, &[]);
+        };
+        let reason = &reason[..reason.floor_char_boundary(CONTROL - 2)];
+        self.write(out, CLOSE, &[&code.0.to_be_bytes(), reason.as_bytes()])
+    }
+
     /// Closes the WebSocket, if it is open. The peer is to answer, which is the last
     /// [`Event::Close`]; its messages are thrown away until then.
     ///
@@ -459,7 +571,9 @@ impl Connection {
         } else {
             Code::INTERNAL_ERROR
         };
-        close(out, Some(code), reason);
+        if !self.write_close(out, Some(code), reason) {
+            return;
+        }
         self.state = State::Closing;
         self.message = Vec::new();
         self.until = now.checked_add(self.limits.close_within);
@@ -480,9 +594,10 @@ impl Connection {
     /// time. Whether it takes anything at all is up to whoever sends.
     pub fn time_out(&mut self, out: &mut Vec<u8>, now: Instant) {
         if self.state == State::Open {
-            frame(out, PING, &[]);
-            self.state = State::Pinged;
-            self.until = now.checked_add(self.limits.answer_within);
+            if self.write(out, PING, &[]) {
+                self.state = State::Pinged;
+                self.until = now.checked_add(self.limits.answer_within);
+            }
         } else {
             self.shut();
         }
@@ -509,16 +624,6 @@ impl Connection {
         self.control = Vec::new();
         self.until = None;
     }
-}
-
-/// Writes a close.
-fn close(out: &mut Vec<u8>, code: Option<Code>, reason: &str) {
-    let Some(code) = code else {
-        frame(out, CLOSE, &[]);
-        return;
-    };
-    let reason = &reason[..reason.floor_char_boundary(CONTROL - 2)];
-    frame(out, CLOSE, &[&code.0.to_be_bytes(), reason.as_bytes()]);
 }
 
 /// What the peer's close says.

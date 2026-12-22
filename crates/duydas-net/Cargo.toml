@@ -14,6 +14,10 @@ duydas-sys.workspace = true
 
 # Their tests run HTTP and WebSocket over real sockets.
 [[example]]
+name = "client"
+test = true
+
+[[example]]
 name = "http"
 test = true
 

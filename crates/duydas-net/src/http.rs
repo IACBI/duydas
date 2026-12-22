@@ -1,20 +1,24 @@
-//! A server's end of an HTTP/1.1 connection (RFC 9110, RFC 9112; ADR 0059).
+//! Both ends of an HTTP/1.1 connection (RFC 9110, RFC 9112; ADR 0059, ADR 0063).
 //!
-//! [`Connection`] takes the bytes that came and gives [`Event`]s, and writes responses as bytes.
-//! It knows neither sockets nor clocks, so it runs over the [event loop](crate::server), with or
-//! without TLS in between, and in tests without either.
+//! [`Connection`] is the server's: it takes the bytes that came and gives [`Event`]s, and writes
+//! responses as bytes. It knows neither sockets nor clocks, so it runs over the
+//! [event loop](crate::server), with or without TLS in between, and in tests without either.
+//! [`client`] has the other end, which is made the same way.
 //!
 //! It is strict. Request smuggling lives on two programs that read the same bytes as different
 //! requests. So what others may read in another way is refused where the standard allows it, and
 //! the connection closed: both a length and a transfer coding, a length given twice, lines that
-//! end in a bare line feed, folded lines.
+//! end in a bare line feed, folded lines. A client refuses the same of a response, and there more
+//! than the standard does (ADR 0063).
 
 use std::fmt;
 use std::time::Duration;
 
-pub use connection::{Connection, Event, Misuse};
+pub use connection::{Connection, Event};
 pub use request::{Body, Fields, Request, Version};
 
+mod body;
+pub mod client;
 mod connection;
 mod date;
 mod request;
@@ -83,7 +87,7 @@ impl Status {
     }
 }
 
-/// Why a request was refused. The connection cannot go on after it.
+/// Why a message was refused. The connection cannot go on after it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
     /// It is not HTTP, or can be read in more than one way. Says what is wrong.
@@ -103,7 +107,7 @@ pub enum Error {
 }
 
 impl Error {
-    /// The status to answer it with.
+    /// The status to answer a request with. For a response, it means nothing.
     #[must_use]
     pub fn status(self) -> Status {
         match self {
@@ -121,10 +125,10 @@ impl Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Malformed(what) => write!(f, "a malformed request: {what}"),
+            Self::Malformed(what) => write!(f, "malformed HTTP: {what}"),
             Self::TargetTooLong => f.write_str("the request's target is too long"),
-            Self::FieldsTooLarge => f.write_str("the request's fields are too large"),
-            Self::BodyTooLarge => f.write_str("the request's body is too large"),
+            Self::FieldsTooLarge => f.write_str("the fields are too large"),
+            Self::BodyTooLarge => f.write_str("the body is too large"),
             Self::Expectation => f.write_str("an expectation other than 100-continue"),
             Self::NotImplemented => f.write_str("a tunnel, or an unknown transfer coding"),
             Self::Version => f.write_str("a version of HTTP other than 1.1 and 1.0"),
@@ -133,6 +137,37 @@ impl fmt::Display for Error {
 }
 
 impl std::error::Error for Error {}
+
+/// A message that cannot be written. The call wrote nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Misuse {
+    /// For a server, there is no request to answer, or it was answered. For a client, the one
+    /// before is not done, none was begun, or the connection takes no more.
+    NoRequest,
+    /// The status is none of a final response, or the peer did not offer the protocol.
+    Status,
+    /// The method, the host or the target cannot be asked for.
+    Target,
+    /// A field's name or value has characters it may not have, such as the end of a line, or it
+    /// is one that the connection writes itself or does not support.
+    Field,
+    /// The body is longer or shorter than was said, or may not be there.
+    Length,
+}
+
+impl fmt::Display for Misuse {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::NoRequest => "there is no request to answer or to go on with, or another waits",
+            Self::Status => "this status or protocol cannot answer the request",
+            Self::Target => "a method, host or target that cannot be asked for",
+            Self::Field => "a field that a message may not have",
+            Self::Length => "the body does not have the length that was said",
+        })
+    }
+}
+
+impl std::error::Error for Misuse {}
 
 /// What a [`Connection`] takes from its peer.
 #[derive(Debug, Clone)]
@@ -163,5 +198,34 @@ impl Default for Limits {
             body_within: Duration::from_secs(30),
             idle: Duration::from_secs(75),
         }
+    }
+}
+
+fn is(name: &str, other: &str) -> bool {
+    name.eq_ignore_ascii_case(other)
+}
+
+fn put(out: &mut Vec<u8>, name: &str, value: &str) {
+    for part in [name, ": ", value, "\r\n"] {
+        out.extend_from_slice(part.as_bytes());
+    }
+}
+
+/// Whether these can be a message's fields, `own` being those that the connection writes.
+fn check(fields: &[(&str, &str)], own: &[&str]) -> Result<(), Misuse> {
+    let right = fields.iter().all(|(name, value)| {
+        request::is_token(name.as_bytes())
+            && request::is_value(value.as_bytes())
+            && !own.iter().any(|own| is(name, own))
+    });
+    if right { Ok(()) } else { Err(Misuse::Field) }
+}
+
+/// Writes some of a chunked body. An empty chunk would be the last, so nothing is written then.
+fn chunk(out: &mut Vec<u8>, piece: &[u8]) {
+    if !piece.is_empty() {
+        out.extend_from_slice(format!("{:x}\r\n", piece.len()).as_bytes());
+        out.extend_from_slice(piece);
+        out.extend_from_slice(b"\r\n");
     }
 }

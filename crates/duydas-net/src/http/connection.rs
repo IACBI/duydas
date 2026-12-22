@@ -3,15 +3,12 @@
 use std::fmt;
 use std::io::Write;
 use std::mem;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Instant, SystemTime};
 
-use super::request::{self, Body, Request, Version};
-use super::{Error, Limits, Status, date};
-
-/// Bytes of a body that renew its time.
-pub(super) const WINDOW: usize = 16 * 1024;
-/// The most digits of a chunk's size. No `u64` has more, and leading zeros are of no use.
-const DIGITS: usize = 16;
+use super::Misuse;
+use super::body::{Incoming, Piece, Scan};
+use super::request::{self, Request, Version};
+use super::{Error, Limits, Status, check, chunk, date, is, put};
 
 /// What came from the peer.
 ///
@@ -39,46 +36,11 @@ impl fmt::Debug for Event<'_> {
     }
 }
 
-/// A response that cannot be written. The call wrote nothing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Misuse {
-    /// There is no request to answer, or it was answered.
-    NoRequest,
-    /// The status is none of a final response, or the peer did not offer the protocol.
-    Status,
-    /// A field's name or value has characters it may not have, such as the end of a line, or it
-    /// is one that the connection writes itself.
-    Field,
-    /// The body is longer or shorter than was said, or may not be there.
-    Length,
-}
-
-impl fmt::Display for Misuse {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::NoRequest => "there is no request to answer",
-            Self::Status => "this status or protocol cannot answer the request",
-            Self::Field => "a field that a response may not have",
-            Self::Length => "the body does not have the length that was said",
-        })
-    }
-}
-
-impl std::error::Error for Misuse {}
-
 /// What is read next.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Reading {
     Head,
-    /// So much of a body, whose length the head said.
-    Length(u64),
-    /// The line with a chunk's size.
-    Size,
-    /// So much of a chunk.
-    Chunk(u64),
-    /// The end of the line after a chunk.
-    ChunkEnd,
-    Trailers,
+    Body,
     /// The request is complete. The next one waits for the response.
     Done,
     /// Nothing more: what comes is thrown away.
@@ -101,41 +63,8 @@ enum Writing {
     Unsent,
 }
 
-/// Looks for the ends of lines, once at each byte, however few come at a time.
-#[derive(Debug, Clone, Copy, Default)]
-struct Scan {
-    /// Where the line begins that is looked at.
-    line: usize,
-    looked: usize,
-}
-
-impl Scan {
-    /// The next line, without its end, and where the one after begins.
-    fn line<'a>(&mut self, input: &'a [u8]) -> Result<Option<(&'a [u8], usize)>, Error> {
-        let new = &input[self.looked..];
-        let Some(feed) = new.iter().position(|byte| *byte == b'\n') else {
-            self.looked = input.len();
-            return Ok(None);
-        };
-        let feed = self.looked + feed;
-        let line = input[self.line..feed]
-            .strip_suffix(b"\r")
-            .ok_or(Error::Malformed("a line that ends in a bare line feed"))?;
-        self.line = feed + 1;
-        self.looked = feed + 1;
-        Ok(Some((line, feed + 1)))
-    }
-
-    /// Where a section of lines ends, with the empty line.
-    fn section(&mut self, input: &[u8]) -> Result<Option<usize>, Error> {
-        while let Some((line, next)) = self.line(input)? {
-            if line.is_empty() {
-                return Ok(Some(next));
-            }
-        }
-        Ok(None)
-    }
-}
+/// Fields that the connection writes itself.
+const OWN: [&str; 4] = ["connection", "content-length", "date", "transfer-encoding"];
 
 /// A server's end of a connection.
 ///
@@ -149,6 +78,7 @@ pub struct Connection {
     reading: Reading,
     writing: Writing,
     scan: Scan,
+    body: Incoming,
     /// An empty line came before the request.
     skipped: bool,
     /// Something of the next request came.
@@ -168,12 +98,6 @@ pub struct Connection {
     offered: String,
     /// Why the request was refused.
     failed: Option<Error>,
-    /// What the body may still have.
-    body: u64,
-    /// What chunks' extensions and trailers may still have.
-    extra: usize,
-    /// What came of the body since its time was renewed.
-    window: usize,
     /// When the peer has to have sent what is waited for.
     until: Option<Instant>,
 }
@@ -183,8 +107,9 @@ impl Connection {
     #[must_use]
     pub fn new(limits: Limits) -> Self {
         Self {
-            limits,
+            body: Incoming::new(request::Body::None, limits.body, limits.head),
             reading: Reading::Head,
+            limits,
             writing: Writing::Nothing,
             scan: Scan::default(),
             skipped: false,
@@ -197,9 +122,6 @@ impl Connection {
             proceed: false,
             offered: String::new(),
             failed: None,
-            body: 0,
-            extra: 0,
-            window: 0,
             until: None,
         }
     }
@@ -254,76 +176,29 @@ impl Connection {
                     };
                     return Ok((used + head, Some(Event::Request(request))));
                 }
-                Reading::Length(left) => {
-                    if left == 0 {
-                        return Ok((used, Some(self.end())));
-                    }
-                    let Some(piece) = self.piece(rest, left, now)? else {
+                Reading::Body => {
+                    let (read, piece) = self.body.read(rest)?;
+                    used += read;
+                    let Some(piece) = piece else {
                         return Ok((used, None));
                     };
-                    self.reading = Reading::Length(left - piece.len() as u64);
-                    return Ok((used + piece.len(), Some(Event::Body(piece))));
-                }
-                Reading::Size => {
-                    let most = self.extra.saturating_add(DIGITS + 2);
-                    let Some((line, next)) = self.line(rest, most)? else {
-                        return Ok((used, None));
+                    let event = match piece {
+                        Piece::End => self.end(),
+                        Piece::Some(piece) => {
+                            // The peer did not wait to be told.
+                            self.proceed = false;
+                            if self.body.renews() {
+                                self.until = now.checked_add(self.limits.body_within);
+                            }
+                            Event::Body(piece)
+                        }
                     };
-                    let size = self.size(line)?;
-                    self.reading = if size == 0 {
-                        Reading::Trailers
-                    } else {
-                        Reading::Chunk(size)
-                    };
-                    used += next;
-                }
-                Reading::Chunk(0) => self.reading = Reading::ChunkEnd,
-                Reading::Chunk(left) => {
-                    let Some(piece) = self.piece(rest, left, now)? else {
-                        return Ok((used, None));
-                    };
-                    self.reading = Reading::Chunk(left - piece.len() as u64);
-                    return Ok((used + piece.len(), Some(Event::Body(piece))));
-                }
-                Reading::ChunkEnd => match rest {
-                    [b'\r', b'\n', ..] => {
-                        self.reading = Reading::Size;
-                        used += 2;
-                    }
-                    [] | [b'\r'] => return Ok((used, None)),
-                    _ => return Err(Error::Malformed("a chunk longer than its size")),
-                },
-                Reading::Trailers => {
-                    let most = self.extra.saturating_add(2);
-                    let Some((line, next)) = self.line(rest, most)? else {
-                        return Ok((used, None));
-                    };
-                    used += next;
-                    if line.is_empty() {
-                        return Ok((used, Some(self.end())));
-                    }
-                    self.spend(line.len())?;
-                    request::trailer(line)?;
+                    return Ok((used, Some(event)));
                 }
                 Reading::Done | Reading::Switched => return Ok((used, None)),
                 Reading::Closed => return Ok((input.len(), None)),
             }
         }
-    }
-
-    /// The line that a body's chunks are at, which may be so long with its end.
-    fn line<'a>(
-        &mut self,
-        input: &'a [u8],
-        most: usize,
-    ) -> Result<Option<(&'a [u8], usize)>, Error> {
-        let line = self.scan.line(&input[..input.len().min(most)])?;
-        if line.is_some() {
-            self.scan = Scan::default();
-        } else if input.len() >= most {
-            return Err(Error::FieldsTooLarge);
-        }
-        Ok(line)
     }
 
     /// Reads a request's head, if all of it is there. Says how long it is.
@@ -339,22 +214,13 @@ impl Connection {
             self.started = true;
             // The first request's time began with the connection.
             if self.reused || self.until.is_none() {
-                self.until = after(now, self.limits.head_within);
+                self.until = now.checked_add(self.limits.head_within);
             }
         }
-        let most = self.limits.head;
-        let seen = &input[..input.len().min(most)];
-        let Some(end) = self.scan.section(seen)? else {
-            return if input.len() <= most {
-                Ok(None)
-            } else if seen.contains(&b'\n') {
-                Err(Error::FieldsTooLarge)
-            } else {
-                Err(Error::TargetTooLong)
-            };
+        let Some(end) = self.scan.head(input, self.limits.head)? else {
+            return Ok(None);
         };
-        self.scan = Scan::default();
-        let (request, wishes) = request::parse(&input[..end], &self.limits)?;
+        let (request, wishes) = request::parse(&input[..end], self.limits.fields)?;
         self.version = request.version;
         self.bodiless = request.method == "HEAD";
         self.last |= wishes.close;
@@ -365,71 +231,15 @@ impl Connection {
                 self.offered.push(',');
             }
         }
-        self.body = self.limits.body;
-        self.extra = self.limits.head;
-        self.window = 0;
-        self.until = after(now, self.limits.body_within);
-        self.reading = match request.body {
-            Body::None => Reading::Length(0),
-            Body::Length(length) => Reading::Length(length),
-            Body::Chunked => Reading::Size,
-        };
+        self.body = Incoming::new(request.body, self.limits.body, self.limits.head);
+        self.until = now.checked_add(self.limits.body_within);
+        self.reading = Reading::Body;
         Ok(Some((end, request)))
     }
 
-    /// What is there of the body, up to `left` bytes.
-    fn piece<'a>(
-        &mut self,
-        input: &'a [u8],
-        left: u64,
-        now: Instant,
-    ) -> Result<Option<&'a [u8]>, Error> {
-        if left > self.body {
-            return Err(Error::BodyTooLarge);
-        }
-        let length = usize::try_from(left).map_or(input.len(), |left| left.min(input.len()));
-        if length == 0 {
-            return Ok(None);
-        }
-        // The peer did not wait to be told.
-        self.proceed = false;
-        self.body -= length as u64;
-        self.window += length;
-        if self.window >= WINDOW {
-            self.window = 0;
-            self.until = after(now, self.limits.body_within);
-        }
-        Ok(Some(&input[..length]))
-    }
-
-    /// Reads a chunk's size, and throws its extensions away.
-    fn size(&mut self, line: &[u8]) -> Result<u64, Error> {
-        let digits = line.iter().take_while(|byte| byte.is_ascii_hexdigit());
-        let (digits, extensions) = line.split_at(digits.count());
-        let size = std::str::from_utf8(digits)
-            .ok()
-            .filter(|digits| digits.len() <= DIGITS)
-            .and_then(|digits| u64::from_str_radix(digits, 16).ok())
-            .ok_or(Error::Malformed("a chunk without a size"))?;
-        self.spend(extensions.len())?;
-        let space = extensions.iter().take_while(|b| matches!(b, b' ' | b'\t'));
-        match extensions.get(space.count()) {
-            None if extensions.is_empty() => {}
-            Some(b';') if request::is_value(extensions) => {}
-            _ => return Err(Error::Malformed("a chunk without a size")),
-        }
-        if size > self.body {
-            return Err(Error::BodyTooLarge);
-        }
-        Ok(size)
-    }
-
-    fn spend(&mut self, length: usize) -> Result<(), Error> {
-        self.extra = self
-            .extra
-            .checked_sub(length)
-            .ok_or(Error::FieldsTooLarge)?;
-        Ok(())
+    /// Whether nothing is missing of the request, though its end may not have been told yet.
+    fn is_whole(&self) -> bool {
+        self.reading == Reading::Done || self.reading == Reading::Body && self.body.is_whole()
     }
 
     fn end(&mut self) -> Event<'static> {
@@ -445,15 +255,15 @@ impl Connection {
     /// Sets the limit of this request's body, instead of [`Limits::body`]. It counts for what did
     /// not come yet, so it is to be called at once when the request came.
     pub fn limit_body(&mut self, limit: u64) {
-        self.body = limit;
+        self.body.limit(limit);
     }
 
     /// Tells a peer that waits for it to send the body. It is to be called for every request
     /// whose body is wanted, and does nothing if the peer does not wait.
     pub fn proceed(&mut self, out: &mut Vec<u8>) {
         // A body that is refused anyway is not asked for.
-        let refused = self.failed.is_some()
-            || matches!(self.reading, Reading::Length(length) if length > self.body);
+        let refused =
+            self.failed.is_some() || self.reading == Reading::Body && self.body.is_too_large();
         if mem::take(&mut self.proceed) && !refused {
             out.extend_from_slice(b"HTTP/1.1 100 Continue\r\n\r\n");
         }
@@ -517,10 +327,9 @@ impl Connection {
             return Err(Misuse::Length);
         }
         let length = if reset { Some(0) } else { length };
-        check(fields)?;
+        check(fields, &OWN)?;
 
-        let whole = matches!(self.reading, Reading::Done | Reading::Length(0));
-        self.last |= !whole;
+        self.last |= !self.is_whole();
         self.proceed = false;
         self.writing = match length {
             _ if empty => Writing::Length(0),
@@ -581,15 +390,7 @@ impl Connection {
                 *left = left.checked_sub(piece.len() as u64).ok_or(Misuse::Length)?;
                 out.extend_from_slice(piece);
             }
-            Writing::Chunked => {
-                // An empty chunk would be the last.
-                if !piece.is_empty() {
-                    // Writing to a `Vec` does not fail.
-                    let _ = write!(out, "{:x}\r\n", piece.len());
-                    out.extend_from_slice(piece);
-                    out.extend_from_slice(b"\r\n");
-                }
-            }
+            Writing::Chunked => chunk(out, piece),
             Writing::UntilClose => out.extend_from_slice(piece),
             Writing::Unsent => {}
         }
@@ -658,17 +459,14 @@ impl Connection {
         protocol: &str,
         fields: &[(&str, &str)],
     ) -> Result<(), Misuse> {
-        if self.writing != Writing::Nothing
-            || self.answered
-            || !matches!(self.reading, Reading::Done | Reading::Length(0))
-        {
+        if self.writing != Writing::Nothing || self.answered || !self.is_whole() {
             return Err(Misuse::NoRequest);
         }
         let mut offered = self.offered.split_terminator(',');
         if !offered.any(|offered| is(offered, protocol)) {
             return Err(Misuse::Status);
         }
-        check(fields)?;
+        check(fields, &OWN)?;
         if fields.iter().any(|(name, _)| is(name, "upgrade")) {
             return Err(Misuse::Field);
         }
@@ -718,7 +516,7 @@ impl Connection {
     /// after its response.
     pub fn end_of_input(&mut self) {
         match self.reading {
-            Reading::Done | Reading::Length(0) if !self.answered => self.last = true,
+            _ if self.is_whole() && !self.answered => self.last = true,
             Reading::Switched => {}
             _ => self.shut(),
         }
@@ -737,11 +535,11 @@ impl Connection {
             } else {
                 self.limits.head_within
             };
-            self.until = after(now, wait);
+            self.until = now.checked_add(wait);
         }
         match self.reading {
-            Reading::Length(0) if self.answered => self.until,
-            Reading::Done | Reading::Length(0) | Reading::Closed | Reading::Switched => None,
+            _ if self.is_whole() && !self.answered => None,
+            Reading::Done | Reading::Closed | Reading::Switched => None,
             _ => self.until,
         }
     }
@@ -765,25 +563,6 @@ impl Connection {
     }
 }
 
-fn after(now: Instant, duration: Duration) -> Option<Instant> {
-    now.checked_add(duration)
-}
-
-fn is(name: &str, other: &str) -> bool {
-    name.eq_ignore_ascii_case(other)
-}
-
-/// Whether these can be a response's fields.
-fn check(fields: &[(&str, &str)]) -> Result<(), Misuse> {
-    const OWN: [&str; 4] = ["connection", "content-length", "date", "transfer-encoding"];
-    let right = fields.iter().all(|(name, value)| {
-        request::is_token(name.as_bytes())
-            && request::is_value(value.as_bytes())
-            && !OWN.iter().any(|own| is(name, own))
-    });
-    if right { Ok(()) } else { Err(Misuse::Field) }
-}
-
 fn start(out: &mut Vec<u8>, status: Status) {
     let reason = match status {
         Status(101) => "Switching Protocols",
@@ -791,10 +570,4 @@ fn start(out: &mut Vec<u8>, status: Status) {
     };
     // Writing to a `Vec` does not fail.
     let _ = write!(out, "HTTP/1.1 {:03} {reason}\r\n", status.0);
-}
-
-fn put(out: &mut Vec<u8>, name: &str, value: &str) {
-    for part in [name, ": ", value, "\r\n"] {
-        out.extend_from_slice(part.as_bytes());
-    }
 }
