@@ -669,16 +669,25 @@ fn many_connections_work_side_by_side() {
         .expect("no tables");
 }
 
-/// Has a schema of its own, in which the connections of a test bring the tables up to date.
-fn in_schema(make: &'static str, enter: &'static str, test: impl FnOnce(&dyn Fn() -> Connection)) {
-    with(|connection, config| {
-        connection.batch(make).expect("a schema");
-        test(&|| {
-            let mut connection = open(config);
-            connection.batch(enter).expect("the schema");
-            connection
+/// Runs a test in a database of its own, whose tables no other test brings up to date.
+macro_rules! in_database {
+    ($name:literal, |$open:ident| $test:block) => {
+        with(|connection, config| {
+            let drop = concat!("DROP DATABASE IF EXISTS ", $name, " WITH (FORCE)");
+            connection.batch(drop).expect("none");
+            let create = concat!("CREATE DATABASE ", $name);
+            connection.batch(create).expect("a database");
+            let mut own = config.clone();
+            own.database = $name.to_owned();
+            let $open = |change: fn(&mut Config)| {
+                let mut config = own.clone();
+                change(&mut config);
+                open(&config)
+            };
+            $test
+            connection.batch(drop).expect("none");
         });
-    });
+    };
 }
 
 const FIRST: Migration = Migration {
@@ -693,13 +702,15 @@ const SECOND: Migration = Migration {
 
 #[test]
 fn tables_are_brought_up_to_date() {
-    let make = "DROP SCHEMA IF EXISTS m_up CASCADE; CREATE SCHEMA m_up";
-    in_schema(make, "SET search_path TO m_up", |open| {
-        let mut connection = open();
+    in_database!("duydas_m_up", |open| {
+        let mut connection = open(|_| {});
         assert!(matches!(migrate(&mut connection, &[]), Ok(0)));
         assert!(matches!(migrate(&mut connection, &[FIRST]), Ok(1)));
         assert!(matches!(migrate(&mut connection, &[FIRST]), Ok(0)));
-        assert!(matches!(migrate(&mut open(), &[FIRST, SECOND]), Ok(1)));
+        assert!(matches!(
+            migrate(&mut open(|_| {}), &[FIRST, SECOND]),
+            Ok(1)
+        ));
         assert!(matches!(migrate(&mut connection, &[FIRST, SECOND]), Ok(0)));
         let people = "SELECT count(*) FROM people WHERE name = 'biri'";
         assert_eq!(one!(connection, people, [], i64), 2);
@@ -731,6 +742,8 @@ fn tables_are_brought_up_to_date() {
             .expect("deleted");
         let missing = migrate(&mut connection, &[FIRST, SECOND]);
         assert!(matches!(missing, Err(MigrationError::Changed(1))));
+        let newer = migrate(&mut connection, &[FIRST]);
+        assert!(matches!(newer, Err(MigrationError::Newer(2))));
         // Also if the two do the same.
         let missing = migrate(&mut connection, &[SECOND, SECOND]);
         assert!(matches!(missing, Err(MigrationError::Changed(1))));
@@ -740,9 +753,8 @@ fn tables_are_brought_up_to_date() {
 
 #[test]
 fn a_change_that_fails_leaves_nothing() {
-    let make = "DROP SCHEMA IF EXISTS m_fail CASCADE; CREATE SCHEMA m_fail";
-    in_schema(make, "SET search_path TO m_fail", |open| {
-        let mut connection = open();
+    in_database!("duydas_m_fail", |open| {
+        let mut connection = open(|_| {});
         let wrong = Migration {
             name: "wrong",
             sql: "CREATE TABLE half (id bigint); INSERT INTO people VALUES (1)",
@@ -756,7 +768,7 @@ fn a_change_that_fails_leaves_nothing() {
         assert!(one!(connection, half, [], bool));
         // The first one stays, and the second can be put right.
         assert!(matches!(migrate(&mut connection, &[FIRST, SECOND]), Ok(1)));
-        // One that ends the transaction by itself would escape from it.
+        // One that ends the transaction by itself has escaped from it by the time that is noticed.
         let escape = Migration {
             name: "escape",
             sql: "CREATE TABLE stays (id bigint); COMMIT",
@@ -770,19 +782,23 @@ fn a_change_that_fails_leaves_nothing() {
             "{failed:?}"
         );
         assert!(!connection.is_open());
+        let stays = "SELECT to_regclass('stays') IS NOT NULL";
+        assert!(one!(open(|_| {}), stays, [], bool));
+        let count = "SELECT count(*) FROM duydas_migrations";
+        assert_eq!(one!(open(|_| {}), count, [], i64), 2);
     });
 }
 
 /// Several servers that start at once make each change only once.
 #[test]
 fn only_one_makes_each_change() {
-    let make = "DROP SCHEMA IF EXISTS m_race CASCADE; CREATE SCHEMA m_race";
-    in_schema(make, "SET search_path TO m_race", |open| {
+    in_database!("duydas_m_race", |open| {
         let slow = Migration {
             name: "slow",
             sql: "CREATE TABLE once (id bigint); SELECT pg_sleep(0.1)",
         };
-        let connections: Vec<_> = (0..6).map(|_| open()).collect();
+        let patient = |config: &mut Config| config.lock_within = Duration::from_secs(60);
+        let connections: Vec<_> = (0..6).map(|_| open(patient)).collect();
         let made: usize = thread::scope(|scope| {
             let threads: Vec<_> = connections
                 .into_iter()
@@ -797,7 +813,7 @@ fn only_one_makes_each_change() {
                 .sum()
         });
         assert_eq!(made, 3);
-        let mut connection = open();
+        let mut connection = open(|_| {});
         assert_eq!(one!(connection, "SELECT count(*) FROM people", [], i64), 2);
     });
 }
@@ -805,26 +821,70 @@ fn only_one_makes_each_change() {
 /// Whoever holds the lock is waited for, but not for ever.
 #[test]
 fn the_wait_for_another_program_has_a_limit() {
-    let make = "DROP SCHEMA IF EXISTS m_wait CASCADE; CREATE SCHEMA m_wait";
-    in_schema(make, "SET search_path TO m_wait", |open| {
-        let mut other = open();
+    in_database!("duydas_m_wait", |open| {
+        let mut other = open(|_| {});
         let mut transaction = other.begin(Isolation::ReadCommitted).expect("one");
-        // It keeps this table's lock instead of the one of all programs, which the other tests need.
+        // "duydas" in ASCII, which must stay the same in all versions.
+        let lock = 0x6475_7964_6173_i64;
         transaction
-            .batch("CREATE TABLE duydas_migrations (version bigint PRIMARY KEY)")
-            .expect("a table");
-        let mut connection = open();
-        connection
-            .batch("SET lock_timeout TO 300")
-            .expect("a limit");
+            .query("SELECT pg_advisory_xact_lock($1)", &[lock.into()])
+            .expect("the lock");
+        let mut connection = open(|config| config.lock_within = Duration::from_millis(300));
         let failed = migrate(&mut connection, &[FIRST]);
         let Err(MigrationError::Failed(None, error)) = failed else {
             panic!("{failed:?}");
         };
         assert_eq!(code(Err::<(), _>(error)), "55P03");
         transaction.rollback().expect("undone");
-        // The other tests may hold the lock of all programs for longer than that.
-        assert!(matches!(migrate(&mut open(), &[FIRST]), Ok(1)));
+        assert!(matches!(migrate(&mut connection, &[FIRST]), Ok(1)));
+    });
+}
+
+/// What a change sets ends with it, and the notes are always in the same place.
+#[test]
+fn a_change_does_not_set_anything_for_the_next() {
+    in_database!("duydas_m_set", |open| {
+        // A schema with the user's name would come first in PostgreSQL's own search path.
+        let changes = [
+            Migration {
+                name: "schemas",
+                sql: "CREATE SCHEMA duydas; CREATE SCHEMA other;
+                    SET search_path TO other, public; CREATE TABLE in_other (id bigint);
+                    SET lock_timeout TO 1; SET statement_timeout TO 1234",
+            },
+            Migration {
+                name: "nowhere",
+                sql: "SELECT set_config('search_path', '', false);
+                    CREATE TABLE other.also (id bigint); SET ROLE pg_write_all_data",
+            },
+            FIRST,
+            Migration {
+                name: "last",
+                sql: "SET statement_timeout TO 1234",
+            },
+        ];
+        let mut connection = open(|_| {});
+        let made = migrate(&mut connection, &changes);
+        assert!(matches!(made, Ok(4)), "{made:?}");
+        let places = "SELECT string_agg(schemaname || '.' || tablename, ' ')
+            FROM pg_tables WHERE schemaname IN ('public', 'other', 'duydas')";
+        let places = one!(connection, places, [], String);
+        let mut places: Vec<&str> = places.split(' ').collect();
+        places.sort_unstable();
+        let right = [
+            "other.also",
+            "other.in_other",
+            "public.duydas_migrations",
+            "public.people",
+        ];
+        assert_eq!(places, right);
+        let setting = one!(connection, "SHOW statement_timeout", [], String);
+        assert_eq!(setting, "30s");
+        let setting = one!(connection, "SHOW search_path", [], String);
+        assert_eq!(setting, "public");
+        // A new connection finds the same.
+        let made = migrate(&mut open(|_| {}), &changes);
+        assert!(matches!(made, Ok(0)), "{made:?}");
     });
 }
 
@@ -877,9 +937,14 @@ fn a_pool_outlives_its_connections() {
     let sure = answers.iter().filter(|done| **done == Ok(true)).count();
     let unsure = answers.iter().filter(|done| **done == Ok(false)).count();
     assert!(unsure <= 4 * 4, "{unsure}");
-    // If all four were caught while they signed in, jobs are refused, and not carried out.
+    // If all four were caught while they signed in, or the disk is slow, jobs are refused. Those are
+    // not carried out.
     refusals.extend(answers.iter().filter_map(|done| done.err()));
-    assert!(refusals.iter().all(|refused| *refused == Refused::Down));
+    let right = [Refused::Down, Refused::Late];
+    assert!(
+        refusals.iter().all(|refused| right.contains(refused)),
+        "{refusals:?}"
+    );
     let times = one!(other, "SELECT times FROM pooled", [], i64);
     let count = |jobs: usize| i64::try_from(jobs).expect("few");
     let possible = count(sure)..=count(sure + unsure);

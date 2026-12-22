@@ -14,7 +14,9 @@ pub struct Migration {
     /// What it is about, for people.
     pub name: &'static str,
     /// Its statements, with `;` between them. They run as one transaction, so what PostgreSQL
-    /// refuses to do in one, such as `CREATE INDEX CONCURRENTLY`, cannot be among them.
+    /// refuses to do in one, such as `CREATE INDEX CONCURRENTLY`, cannot be among them. Neither can
+    /// `BEGIN` or `COMMIT`: it is an error, but the database has kept what came before by then.
+    /// Names without a schema are in `public`, and what is `SET` holds for this change only.
     pub sql: &'static str,
 }
 
@@ -22,10 +24,10 @@ pub struct Migration {
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum MigrationError {
-    /// It failed, at this version if it was one of them, of which nothing was kept then. Only if
-    /// the connection was lost it may have been, and the next try finds out.
+    /// It failed, at this version if it was one of them, of which nothing was kept then. If the
+    /// connection was lost it may have been, and the next try finds out.
     Failed(Option<usize>, Error),
-    /// This version is another one than the database got.
+    /// This version is another one than the database got, or the note that it got it is missing.
     Changed(usize),
     /// The database is at this version, which is newer than this program.
     Newer(usize),
@@ -40,7 +42,7 @@ impl fmt::Display for MigrationError {
             }
             Self::Changed(version) => write!(
                 f,
-                "version {version} of the tables was changed after the database got it"
+                "version {version} of the tables is not the one that the database has a note of"
             ),
             Self::Newer(version) => write!(
                 f,
@@ -70,6 +72,7 @@ impl From<Error> for MigrationError {
 /// end, and those that a database may have stay as they are.
 ///
 /// Several programs can do it at once: each change is made by one of them, while the others wait.
+/// It begins with the settings that the connection had when it was opened, and leaves them so.
 /// Changes may take long, so the connection should be one of its own, with more time for
 /// [statements](crate::Config::statement_within) and [locks](crate::Config::lock_within) than
 /// usual.
@@ -86,7 +89,8 @@ pub fn migrate(
         let mut transaction = connection.begin(Isolation::ReadCommitted)?;
         let at = version(&mut transaction, migrations)?;
         let Some(migration) = migrations.get(at) else {
-            // Nothing was changed, so it does not matter that this rolls back.
+            // The last change's settings go with this as well.
+            transaction.commit()?;
             return Ok(made);
         };
         make(transaction, at + 1, migration)
@@ -101,9 +105,11 @@ fn version(
     transaction: &mut Transaction<'_>,
     migrations: &[Migration],
 ) -> Result<usize, MigrationError> {
+    // What the change before has set, or the caller, must not decide where this one makes its tables.
+    transaction.batch("RESET ALL; RESET ROLE")?;
     transaction.query("SELECT pg_advisory_xact_lock($1)", &[LOCK.into()])?;
     transaction.batch(
-        "CREATE TABLE IF NOT EXISTS duydas_migrations (
+        "CREATE TABLE IF NOT EXISTS public.duydas_migrations (
             version bigint PRIMARY KEY,
             name text NOT NULL,
             checksum bytea NOT NULL,
@@ -111,15 +117,25 @@ fn version(
         )",
     )?;
     let rows = transaction.query(
-        "SELECT version, checksum FROM duydas_migrations ORDER BY version",
+        "SELECT version, checksum FROM public.duydas_migrations ORDER BY version",
         &[],
     )?;
+    let mut last = 0;
+    for row in rows.iter() {
+        last = row.get::<i64>(0)?;
+    }
+    if let Ok(last) = usize::try_from(last)
+        && last > migrations.len()
+    {
+        return Err(MigrationError::Newer(last));
+    }
     for (row, version) in rows.iter().zip(1..) {
-        let Some(migration) = migrations.get(version - 1) else {
-            return Err(MigrationError::Newer(rows.len()));
+        let same = match migrations.get(version - 1) {
+            Some(migration) if usize::try_from(row.get::<i64>(0)?) == Ok(version) => {
+                row.get::<&[u8]>(1)? == checksum(migration)?
+            }
+            _ => false,
         };
-        let same = usize::try_from(row.get::<i64>(0)?) == Ok(version)
-            && row.get::<&[u8]>(1)? == checksum(migration)?;
         if !same {
             return Err(MigrationError::Changed(version));
         }
@@ -135,7 +151,7 @@ fn make(
     transaction.batch(migration.sql)?;
     let version = i64::try_from(version).map_err(|_| Error::TooLarge)?;
     transaction.execute(
-        "INSERT INTO duydas_migrations (version, name, checksum) VALUES ($1, $2, $3)",
+        "INSERT INTO public.duydas_migrations (version, name, checksum) VALUES ($1, $2, $3)",
         &[
             version.into(),
             migration.name.into(),

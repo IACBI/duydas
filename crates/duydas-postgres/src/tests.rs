@@ -278,6 +278,8 @@ fn the_first_message_has_the_settings() {
             "UTF8",
             "TimeZone",
             "UTC",
+            "search_path",
+            "public",
             "statement_timeout",
             "1500",
             "lock_timeout",

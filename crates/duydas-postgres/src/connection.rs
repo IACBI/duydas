@@ -93,7 +93,7 @@ pub struct Connection {
 }
 
 impl Connection {
-    /// Connects and signs in.
+    /// Connects and signs in. Names without a schema are in `public` then.
     ///
     /// # Errors
     ///
@@ -132,6 +132,8 @@ impl Connection {
                 ("application_name", &config.application),
                 ("client_encoding", "UTF8"),
                 ("TimeZone", "UTC"),
+                // Without the schema with the user's name, which would come first if there is one.
+                ("search_path", "public"),
                 ("statement_timeout", &milliseconds(config.statement_within)),
                 ("lock_timeout", &milliseconds(config.lock_within)),
                 (
@@ -696,7 +698,7 @@ enum Reply {
     Last(String),
 }
 
-fn after(time: Duration) -> Instant {
+pub(crate) fn after(time: Duration) -> Instant {
     let now = Instant::now();
     // A time that no clock knows is as good as a long one.
     now.checked_add(time)

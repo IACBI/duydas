@@ -31,6 +31,13 @@ fn database(play: impl Fn(usize, &mut Peer) + Send + Sync + 'static) -> Config {
     Config::new(host, "someone", "duydas")
 }
 
+/// Lets the client in, and answers what the pool tries the connection with.
+fn admit(peer: &mut Peer) {
+    peer.greet();
+    peer.expect("Q");
+    peer.say(&[&message(b'C', b"SELECT 1\0"), READY].concat());
+}
+
 /// Answers every `batch`, until the client goes.
 fn obey(peer: &mut Peer) {
     while let Some((kind, body)) = peer.next() {
@@ -175,6 +182,8 @@ fn a_job_that_waited_too_long_is_refused() {
         }),
         options,
     );
+    // It has to be connected before it is occupied within that time.
+    while ask(&pool).is_err() {}
     let busy = occupy(&pool);
     let (tell, told) = channel();
     pool.run(move |connection| tell.send(set(connection)).expect("someone"))
@@ -203,6 +212,7 @@ fn a_database_that_is_down_is_told_and_found_again() {
     let (pool, told) = news(config, options(3));
     let down = "0 left: the database: it failed (57P03)";
     assert_eq!(told.recv_timeout(SOON).as_deref(), Ok(down));
+    assert_eq!(ask(&pool), Err("Down".to_owned()));
     assert_eq!(pool.run(|_| {}), Err(Refused::Down));
     // They go on trying, without telling the same again.
     let same = told.recv_timeout(Duration::from_millis(500));
@@ -255,7 +265,7 @@ fn each_loss_is_a_new_beginning() {
             peer.say(&failure("FATAL", "57P03"));
         }
         4 => {
-            peer.greet();
+            admit(peer);
             peer.expect("Q");
             peer.say(&[&message(b'C', b"SET\0"), READY].concat());
         }
@@ -265,7 +275,7 @@ fn each_loss_is_a_new_beginning() {
         }
     });
     let options = Options {
-        try_after: Duration::from_millis(50),
+        try_after: Duration::from_millis(100),
         ..options(1)
     };
     let (pool, told) = news(config, options);
@@ -286,7 +296,7 @@ fn another_connection_takes_over() {
     let closed = Mutex::new(closed);
     let config = database(move |place, peer| match place {
         0 => {
-            peer.greet();
+            admit(peer);
             closed.lock().expect("no panic").recv().expect("a word");
         }
         1 => {
@@ -300,14 +310,16 @@ fn another_connection_takes_over() {
         }),
     });
     let mut config = config;
-    config.connect_within = Duration::from_secs(15);
+    config.connect_within = Duration::from_secs(4);
     let pool = quiet(config, options(2));
     drop([occupy(&pool), occupy(&pool)]);
     close.send(()).expect("the database");
     thread::sleep(Duration::from_millis(100));
     // One of these meets the lost connection, whichever thread is woken first.
     for _ in 0..4 {
+        let started = Instant::now();
         assert_eq!(ask(&pool), Ok(()));
+        assert!(started.elapsed() < Duration::from_secs(2));
         thread::sleep(Duration::from_millis(20));
     }
 }
@@ -318,7 +330,7 @@ fn a_loss_does_not_change_the_order() {
     let (close, closed) = channel::<()>();
     let closed = Mutex::new(closed);
     let config = database(move |place, peer| {
-        peer.greet();
+        admit(peer);
         if place == 0 {
             closed.lock().expect("no panic").recv().expect("a word");
         } else {
@@ -427,7 +439,7 @@ fn a_lost_connection_is_replaced_before_a_job_gets_it() {
     let (close, closed) = channel::<()>();
     let closed = Mutex::new(closed);
     let config = database(move |place, peer| {
-        peer.greet();
+        admit(peer);
         if place == 0 {
             peer.expect("Q");
             peer.say(&[&message(b'C', b"SET\0"), READY].concat());
@@ -474,24 +486,96 @@ fn a_connection_that_a_job_spoiled_is_replaced() {
     assert_eq!(places.load(Ordering::SeqCst), 3);
 }
 
-/// Each new connection is lost at once. That must not become a loop without a pause.
+/// One that lets clients in and closes the connection then is as good as none.
 #[test]
-fn a_database_that_closes_at_once_is_not_overrun() {
+fn a_database_of_no_use_is_down() {
     let places = Arc::new(AtomicUsize::new(0));
     let count = Arc::clone(&places);
     let config = database(move |_, peer| {
         count.fetch_add(1, Ordering::SeqCst);
         peer.greet();
+        peer.expect("Q");
+    });
+    let (pool, told) = news(config, options(1));
+    let text = told.recv_timeout(SOON).expect("the news");
+    assert!(text.starts_with("0 left: "), "{text}");
+    assert_eq!(ask(&pool), Err("Down".to_owned()));
+    // It is not tried in a loop without a pause, but after 0, 0.1, 0.3 and 0.7 seconds.
+    thread::sleep(Duration::from_secs(1));
+    let places = places.load(Ordering::SeqCst);
+    assert!((2..=4).contains(&places), "{places}");
+}
+
+/// A thread that failed just after another one could connect does not rest for long.
+#[test]
+fn a_return_during_a_try_is_noticed() {
+    let (tell, both) = channel();
+    let (tell, both) = (Mutex::new(tell), Mutex::new(both));
+    let config = database(move |place, peer| {
+        // The two fail four times each, and would rest for 1.6 seconds after the fifth. Those
+        // tries are under way at once.
+        if place == 8 {
+            let _ = both.lock().expect("no panic").recv();
+        } else if place == 9 {
+            tell.lock().expect("no panic").send(()).expect("the other");
+            thread::sleep(Duration::from_millis(200));
+        }
+        if place < 8 || place == 9 {
+            peer.first();
+            peer.say(&failure("FATAL", "57P03"));
+        } else {
+            peer.greet();
+            obey(peer);
+        }
+    });
+    let (pool, told) = news(config, options(2));
+    let down = "0 left: the database: it failed (57P03)";
+    assert_eq!(told.recv_timeout(SOON).as_deref(), Ok(down));
+    assert_eq!(told.recv_timeout(SOON).as_deref(), Ok("connected"));
+    let started = Instant::now();
+    drop([occupy(&pool), occupy(&pool)]);
+    assert!(started.elapsed() < Duration::from_secs(1));
+}
+
+/// Without a pause, an idle pool would keep the database busy.
+#[test]
+fn an_unused_connection_is_not_tried_all_the_time() {
+    let tries = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&tries);
+    let config = database(move |_, peer| {
+        peer.greet();
+        while let Some((b'Q', _)) = peer.next() {
+            count.fetch_add(1, Ordering::SeqCst);
+            peer.say(&[&message(b'C', b"SELECT 1\0"), READY].concat());
+        }
     });
     let options = Options {
-        try_after: Duration::from_millis(1),
+        try_after: Duration::ZERO,
         ..options(1)
     };
     let _pool = quiet(config, options);
     thread::sleep(Duration::from_secs(1));
-    // After 0, 0.1, 0.3 and 0.7 seconds.
-    let places = places.load(Ordering::SeqCst);
-    assert!((2..=4).contains(&places), "{places}");
+    let tries = tries.load(Ordering::SeqCst);
+    assert!((2..=11).contains(&tries), "{tries}");
+}
+
+/// "Never" is a time as well.
+#[test]
+fn the_longest_times_are_fine() {
+    let options = Options {
+        wait_within: Duration::MAX,
+        try_after: Duration::MAX,
+        ..options(1)
+    };
+    let pool = quiet(
+        database(|_, peer| {
+            peer.greet();
+            obey(peer);
+        }),
+        options,
+    );
+    assert_eq!(ask(&pool), Ok(()));
+    assert_eq!(ask(&pool), Ok(()));
 }
 
 /// An unused connection is tried, so that a silent loss is not left for a job to find.
@@ -500,12 +584,12 @@ fn an_unused_connection_is_tried() {
     let (tell, told) = channel();
     let tell = Mutex::new(tell);
     let config = database(move |_, peer| {
-        peer.greet();
-        peer.expect("PDS");
+        admit(peer);
+        peer.expect("Q");
         let _ = tell.lock().expect("no panic").send(());
     });
     let options = Options {
-        try_after: Duration::from_millis(50),
+        try_after: Duration::from_millis(100),
         ..options(1)
     };
     let _pool = quiet(config, options);

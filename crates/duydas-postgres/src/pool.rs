@@ -6,12 +6,14 @@ use std::time::{Duration, Instant};
 use std::{fmt, io, mem};
 
 use crate::config::Config;
-use crate::connection::Connection;
+use crate::connection::{Connection, after};
 use crate::error::Error;
 
 /// How long a thread rests after it could not connect. It doubles each time, up to the longest.
 const REST: Duration = Duration::from_millis(100);
 const LONGEST_REST: Duration = Duration::from_secs(5);
+/// What a connection is tried with.
+const TRY: &str = "SELECT 1";
 
 type Job = Box<dyn FnOnce(Result<&mut Connection, Refused>) + Send>;
 
@@ -48,6 +50,7 @@ impl std::error::Error for Refused {}
 pub enum News<'a> {
     /// A connection could not be made. It is told again only if the reason changes, or after
     /// [`Connected`](Self::Connected).
+    #[non_exhaustive]
     Failed {
         error: &'a Error,
         /// How many others there are. With none, and none on its way, every job is refused.
@@ -69,7 +72,8 @@ pub struct Options {
     /// comes, and not before.
     pub wait_within: Duration,
     /// After how long without a job a connection is tried. That finds one that was lost without a
-    /// word before a job does, and keeps routers on the way from forgetting it.
+    /// word before a job does, and keeps routers on the way from forgetting it. It is not done
+    /// more often than every 0.1 seconds.
     pub try_after: Duration,
 }
 
@@ -108,7 +112,8 @@ impl Default for Options {
 /// # Ok::<(), std::io::Error>(())
 /// ```
 ///
-/// Dropping it refuses the jobs that wait, and then waits for those that run.
+/// Dropping it refuses the jobs that wait, for which it calls them on the thread that drops it, and
+/// then waits for those that run.
 pub struct Pool {
     shared: Arc<Shared>,
     threads: Vec<JoinHandle<()>>,
@@ -117,7 +122,7 @@ pub struct Pool {
 impl Pool {
     /// Starts the threads, which connect by themselves, and again whenever a connection is lost.
     /// Jobs can be given at once. Whether the database can be reached is told to `tell`, on one of
-    /// the threads.
+    /// the threads. It must not drop the pool, which would wait for that thread's own news.
     ///
     /// # Errors
     ///
@@ -147,7 +152,7 @@ impl Pool {
                     told: None,
                 }),
             }),
-            threads: Vec::with_capacity(connections),
+            threads: Vec::new(),
         };
         for _ in 0..connections {
             let shared = Arc::clone(&pool.shared);
@@ -161,7 +166,8 @@ impl Pool {
     /// loop can call it.
     ///
     /// The job is called exactly once, on another thread, with a connection or with why there is
-    /// none. Jobs begin in the order in which they were given, but run side by side: what has to
+    /// none. Only [`Refused::Closed`] it hears on the thread that drops the pool. Jobs are taken in
+    /// the order in which they were given, but run side by side: what has to
     /// come after something else is given once that is done.
     ///
     /// The connection is for the next job as well. One that is left closed or within a transaction
@@ -191,10 +197,7 @@ impl Pool {
 
 impl Drop for Pool {
     fn drop(&mut self) {
-        lock(&self.shared.state).closing = true;
-        self.shared.work.notify_all();
-        self.shared.rested.notify_all();
-        self.shared.refuse_all(Refused::Closed);
+        self.shared.close();
         for thread in self.threads.drain(..) {
             // A job may have held the last reference to the pool.
             if thread.thread().id() != thread::current().id() {
@@ -202,7 +205,7 @@ impl Drop for Pool {
             }
         }
         // One may have been given back in the meantime.
-        self.shared.refuse_all(Refused::Closed);
+        self.shared.close();
     }
 }
 
@@ -218,8 +221,8 @@ struct State {
     /// With when each was given.
     jobs: VecDeque<(Instant, Job)>,
     connected: usize,
-    /// How many threads have not finished a try to connect since they lost a connection that was
-    /// of use, or since the start. One failure among them does not mean that the others fail too.
+    /// How many threads have not finished a try to connect since they lost a connection, or since
+    /// the start. One failure among them does not mean that the others fail too.
     hopeful: usize,
     /// There is no connection, and the tries to get one failed.
     down: bool,
@@ -259,33 +262,38 @@ impl Shared {
     fn work(&self) {
         let mut rest = REST;
         let mut hopeful = true;
-        while !lock(&self.state).closing {
-            match Connection::open(&self.config) {
+        loop {
+            let state = lock(&self.state);
+            if state.closing {
+                return;
+            }
+            let returns = state.returns;
+            drop(state);
+            // Some databases, or what stands before them, let a client in and are of no use then.
+            let tried = Connection::open(&self.config)
+                .and_then(|mut connection| connection.batch(TRY).map(|()| connection));
+            match tried {
                 Ok(connection) => {
                     self.connected(hopeful);
-                    hopeful = self.serve(connection);
+                    self.serve(connection);
                     let mut state = lock(&self.state);
                     state.connected -= 1;
-                    if hopeful {
-                        state.hopeful += 1;
-                        rest = REST;
-                        continue;
-                    }
+                    state.hopeful += 1;
+                    hopeful = true;
+                    rest = REST;
                 }
                 Err(error) => {
                     self.failed(&error, hopeful);
                     hopeful = false;
+                    self.rest(rest, returns);
+                    rest = (rest * 2).min(LONGEST_REST);
                 }
             }
-            // Also after a connection that ended before it was of use, or it would go on and on.
-            self.rest(rest);
-            rest = (rest * 2).min(LONGEST_REST);
         }
     }
 
-    /// Does jobs until the connection is lost or the pool closes. Says whether it was of any use.
-    fn serve(&self, mut connection: Connection) -> bool {
-        let mut useful = false;
+    /// Does jobs until the connection is lost or the pool closes.
+    fn serve(&self, mut connection: Connection) {
         loop {
             match self.next() {
                 Next::Job(given, job) => {
@@ -297,26 +305,24 @@ impl Shared {
                         // Nothing was asked yet, so another connection can do it.
                         lock(&self.state).jobs.push_front((given, job));
                         self.work.notify_one();
-                        return useful;
+                        return;
                     }
-                    useful = true;
                     if !call(|| job(Ok(&mut connection))) || !connection.is_free() {
-                        return useful;
+                        return;
                     }
                 }
                 Next::Try => {
-                    if connection.query("SELECT 1", &[]).is_err() {
-                        return useful;
+                    if connection.batch(TRY).is_err() {
+                        return;
                     }
-                    useful = true;
                 }
-                Next::Close => return useful,
+                Next::Close => return,
             }
         }
     }
 
     fn next(&self) -> Next {
-        let until = Instant::now() + self.options.try_after;
+        let until = after(self.options.try_after.max(REST));
         let mut state = lock(&self.state);
         loop {
             if state.closing {
@@ -333,11 +339,11 @@ impl Shared {
         }
     }
 
-    /// Rests before the next try, but no longer than until the database is back.
-    fn rest(&self, time: Duration) {
-        let until = Instant::now() + time;
+    /// Rests before the next try, but no longer than until the database is back, as it may have
+    /// been already while this thread failed. `returns` is from before its try.
+    fn rest(&self, time: Duration, returns: u64) {
+        let until = after(time);
         let mut state = lock(&self.state);
-        let returns = state.returns;
         while !state.closing && state.returns == returns {
             let left = until.saturating_duration_since(Instant::now());
             if left.is_zero() {
@@ -368,7 +374,12 @@ impl Shared {
         let left = state.connected;
         state.hopeful -= usize::from(hopeful);
         state.down = left == 0 && state.hopeful == 0;
-        let down = state.down;
+        // Together with `down`, as jobs that come after the next return are not to be refused.
+        let refused = if state.down {
+            mem::take(&mut state.jobs)
+        } else {
+            VecDeque::new()
+        };
         drop(state);
         let text = Some(error.to_string());
         if teller.told != text {
@@ -377,17 +388,24 @@ impl Shared {
         }
         // A job may drop the pool, which waits for the threads, and those may wait for this.
         drop(teller);
-        if down {
-            self.refuse_all(Refused::Down);
-        }
+        refuse(refused, Refused::Down);
     }
 
-    fn refuse_all(&self, why: Refused) {
-        // Taken first, as a job may give another one.
-        let jobs = mem::take(&mut lock(&self.state).jobs);
-        for (_, job) in jobs {
-            call(|| job(Err(why)));
-        }
+    fn close(&self) {
+        let mut state = lock(&self.state);
+        state.closing = true;
+        let jobs = mem::take(&mut state.jobs);
+        drop(state);
+        self.work.notify_all();
+        self.rested.notify_all();
+        refuse(jobs, Refused::Closed);
+    }
+}
+
+/// Not with a lock held, as a job may give another one or drop the pool.
+fn refuse(jobs: VecDeque<(Instant, Job)>, why: Refused) {
+    for (_, job) in jobs {
+        call(|| job(Err(why)));
     }
 }
 
