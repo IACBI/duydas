@@ -26,7 +26,7 @@ Both are part of `duydas-postgres`.
 
 The queue has a limit because the loop's does not: whatever waits for the database is memory, and an answer that comes too late helps nobody. The limits are options.
 
-**Lost connections come back by themselves.** Each thread connects again as soon as it has lost its connection, so a database that restarts is not noticed by jobs that wait meanwhile, if it is quick. A new connection is asked something small before it counts, as a database, or what stands before it, may let a client in and be of no use then. If that or connecting fails, the thread rests, for 100 ms first and up to 5 s later, but no longer than until another one succeeds. The database counts as down once no thread has a connection, and each has tried since it lost its own. From then on jobs are refused at once instead of waiting in vain. A single failure is not enough, as the next thread may be about to succeed.
+**Lost connections come back by themselves.** Each thread connects again as soon as it has lost its connection, so a database that restarts is not noticed by jobs that wait meanwhile, if it is quick. A new connection is asked something small before it counts, as a database, or what stands before it, may let a client in and be of no use then. If that or connecting fails, the thread rests, for 100 ms first and up to 5 s later, but no longer than until the database is back. The database counts as down once no thread has a connection, and each has tried since it lost its own. From then on jobs are refused at once instead of waiting in vain. A single failure is not enough, as the next thread may be about to succeed.
 
 **A job gets a connection that works, as far as that can be known without asking.** Before each job, the thread looks whether the database has closed the connection, and if it has, another connection does the job. One that nobody used for 30 s is asked something small as well, so that a loss without a word is found by that and not by a job, which would wait for 40 s.
 
@@ -72,7 +72,20 @@ The position in the list is the version, and there are no numbers to give. Two b
 - Of 57 deliberate breakages, 56 fail a test. The other one leaves out what happens to a job that a thread gives back in the moment in which the pool closes. Of the first 46, 14 passed, and tests were added for them.
 - The first run against a real database found a mistake in the pool: one failed try to connect was enough to refuse every job, while the other threads were about to succeed. An independent review found more. Among them: the notes were looked for in whatever schema came first, a database that lets clients in and closes the connection never counted as down, threads could rest for 5 s although the database was back, and the longest possible time between two tries ended the threads. It also found that several statements at once had to be done within the time of one, which was a mistake in the client (ADR 0064).
 
-SPEED
+**Speed.** The `postgres` example gives a pool of 16 connections the same work as in ADR 0064: a message, its entry in the event log and the channel's new number in one transaction. Several threads each wait for their answer before they ask again. The database was PostgreSQL 19 in Docker on the same machine.
+
+| | A second | p50 | p99 |
+|---|---|---|---|
+| Windows 11, 16 connections without a pool | 2,189–2,276 | 6.8 ms | 10–11 ms |
+| Windows 11, 16 who ask | 2,206–2,288 | 6.7–6.9 ms | 10 ms |
+| Windows 11, 64 who ask | 2,214–2,282 | 27–28 ms | 41–47 ms |
+| Linux, 16 connections without a pool | 3,570–3,662 | 4.3–4.4 ms | 5 ms |
+| Linux, 16 who ask | 3,472–3,586 | 4.4 ms | 5–7 ms |
+| Linux, 64 who ask | 3,520–3,536 | 18 ms | 22–41 ms |
+
+So the pool itself costs little next to a transaction. With 64 who ask, each job waits for three others first, and the time is four times as long. Reading a page of 50 messages, which is quicker, takes about 0.1 ms longer through the pool (p50).
+
+These are two runs on Windows, the second one with TLS, and three on Linux, with 4 s for each row, on a computer that was nearly idle when they began. Three runs before them, one on Windows and two on Linux, were slower with and without the pool, and in one of them the p99 with 64 who ask was 460 ms. That did not happen again, and its cause is not known.
 
 Not tried: a database on another machine, a restart of a large one, and days of running.
 
