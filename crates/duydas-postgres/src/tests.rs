@@ -1,6 +1,7 @@
 //! Against a database that a thread plays, for what a real one does not do. The real one is in
 //! `tests/database.rs`.
 
+use std::hash::{BuildHasher, Hasher, RandomState};
 use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, LazyLock};
@@ -15,12 +16,11 @@ use crate::message::{TLS, VERSION};
 use crate::{Config, Connection, Error, Host, Isolation, Password, Rows};
 
 /// Another one each time the tests run.
-static PASSWORD: LazyLock<String> = LazyLock::new(|| base64::encode(&random::<18>()));
+static PASSWORD: LazyLock<String> = LazyLock::new(random);
 
-fn random<const N: usize>() -> [u8; N] {
-    let mut bytes = [0; N];
-    crypto::fill_random(&mut bytes).expect("random bytes");
-    bytes
+/// Good enough for tests: the standard library makes each hasher with other keys.
+fn random() -> String {
+    format!("{:016x}", RandomState::new().build_hasher().finish())
 }
 
 const READY: &[u8] = b"Z\0\0\0\x05I";
@@ -189,11 +189,12 @@ impl Scram {
         assert_eq!(body[..name.len()], name[..]);
         let first = String::from_utf8(body[name.len() + 4..].to_vec()).expect("text");
         let nonce = first.strip_prefix("n,,n=,r=").expect("a nonce").to_owned();
-        let salt = random::<16>();
+        let salt = random();
         Self {
             first: format!("n=,r={nonce}"),
-            challenge: format!("r={nonce}more,s={},i=4096", base64::encode(&salt)),
-            salted: crypto::pbkdf2_sha256(password.as_bytes(), &salt, 4096).expect("a key"),
+            challenge: format!("r={nonce}more,s={},i=4096", base64::encode(salt.as_bytes())),
+            salted: crypto::pbkdf2_sha256(password.as_bytes(), salt.as_bytes(), 4096)
+                .expect("a key"),
         }
     }
 
