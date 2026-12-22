@@ -15,10 +15,16 @@ use duydas_postgres::{Connection, Error, Isolation, Migration, Row, Transaction}
 use duydas_proto::v1::{Event, EventKind, MessageCreated};
 
 /// The server's tables, for [`migrate`](duydas_postgres::migrate).
-pub const MIGRATIONS: &[Migration] = &[Migration {
-    name: "channels, their members, messages and events",
-    sql: include_str!("store/001_channels.sql"),
-}];
+pub const MIGRATIONS: &[Migration] = &[
+    Migration {
+        name: "channels, their members, messages and events",
+        sql: include_str!("store/001_channels.sql"),
+    },
+    Migration {
+        name: "accounts and sessions",
+        sql: include_str!("store/002_accounts.sql"),
+    },
+];
 
 /// The kinds of events in the log. The numbers are in the database and never change.
 const MESSAGE_CREATED: i16 = 1;
@@ -304,17 +310,6 @@ fn message(row: &Row<'_>, at: usize) -> Result<MessageCreated, Error> {
 fn milliseconds(time: SystemTime) -> u64 {
     time.duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.as_millis() as u64)
-}
-
-/// Makes a user, who is in no channel, and gives the user's number.
-///
-/// # Errors
-///
-/// If the database fails.
-pub fn create_user(connection: &mut Connection) -> Result<i64, StoreError> {
-    let sql = "INSERT INTO users DEFAULT VALUES RETURNING id";
-    let id = connection.query_optional(sql, &[], |row| row.get(0))?;
-    Ok(id.ok_or(Error::Count)?)
 }
 
 /// Makes a channel with `user` in it, and gives its number.
