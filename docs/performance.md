@@ -297,13 +297,13 @@ A session takes about 28 KiB on a server. Three of the five runs on Windows were
 
 ## Baseline: PostgreSQL (2026-12-22)
 
-The `postgres` example of `duydas-postgres` writes a message, its entry in the event log and the channel's new number in one transaction, with a database in Docker on the same machine. Two runs each, 4 s for each row:
+The `postgres` example of `duydas-postgres` writes a message, its entry in the event log and the channel's new number in one transaction, with a database in Docker on the same machine. Two runs each on a nearly idle computer, 4 s for each row:
 
 | | Windows 11 | Linux container |
 |---|---|---|
-| 1 connection, p50 | 5.0–5.5 ms | 2.7–2.8 ms |
-| 1 connection, p99 | 9–16 ms | 4 ms |
-| 16 connections, p50 | 7.0–8.0 ms | 4.7–4.8 ms |
-| 16 connections, p99 | 11–28 ms | 6–16 ms |
+| 1 connection, p50 | 4.5–4.6 ms | 2.4 ms |
+| 1 connection, p99 | 7–8 ms | 3 ms |
+| 16 connections, p50 | 6.8–7.0 ms | 4.3 ms |
+| 16 connections, p99 | 11 ms | 5 ms |
 
-Details: [ADR 0064](adr/0064-postgresql.md).
+With other programs busy on half of the processors, the p99 went up to 54 ms on Windows and 25 ms on Linux. Details: [ADR 0064](adr/0064-postgresql.md).

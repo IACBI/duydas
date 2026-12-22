@@ -76,12 +76,14 @@ An error either leaves the connection usable, as when the database refuses a sta
 
 | | A second | p50 | p99 |
 |---|---|---|---|
-| Windows 11, 1 connection | 157–190 | 5.0–5.5 ms | 9–16 ms |
-| Windows 11, 16 connections | 1,688–2,127 | 7.0–8.0 ms | 11–28 ms |
-| Linux, 1 connection | 303–344 | 2.7–2.8 ms | 4 ms |
-| Linux, 16 connections | 2,701–3,270 | 4.7–4.8 ms | 6–16 ms |
+| Windows 11, 1 connection | 212–214 | 4.5–4.6 ms | 7–8 ms |
+| Windows 11, 16 connections | 2,123–2,297 | 6.8–7.0 ms | 11 ms |
+| Linux, 1 connection | 397–402 | 2.4 ms | 3 ms |
+| Linux, 16 connections | 3,620–3,645 | 4.3 ms | 5 ms |
 
-Two runs each, with 4 s for each row, so few messages decide a p99. Each connection wrote to channels of its own; in one channel, writers wait for each other. On Windows the second run was with TLS, and a difference of less than about a quarter would not show; every message crossed into Docker's virtual machine. Linux is a container on the same machine, where the database had two processors and 4 GB. A page of 50 messages takes 0.1 to 0.2 ms on Linux and 0.6 to 1.0 ms on Windows (p50).
+Two runs each on a computer that was otherwise nearly idle, with 4 s for each row, so few messages decide a p99. Each connection wrote to channels of its own; in one channel, writers wait for each other. On Windows the second run was with TLS, and a difference of less than about a tenth would not show; every message crossed into Docker's virtual machine. Linux is a container on the same machine, where the database had two processors and 4 GB. A page of 50 messages takes 0.1 to 0.2 ms on Linux and 0.5 to 0.7 ms on Windows (p50).
+
+With other programs busy on half of the processors, the p99 of a message went up to 54 ms on Windows and 25 ms on Linux.
 
 The server's budget of 50 ms (p99) for a message to 1,000 receivers begins with the commit, so most of this time comes before it.
 
