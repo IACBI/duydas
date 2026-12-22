@@ -23,20 +23,20 @@ fn random() -> String {
     format!("{:016x}", RandomState::new().build_hasher().finish())
 }
 
-const READY: &[u8] = b"Z\0\0\0\x05I";
-const IN_TRANSACTION: &[u8] = b"Z\0\0\0\x05T";
+pub(crate) const READY: &[u8] = b"Z\0\0\0\x05I";
+pub(crate) const IN_TRANSACTION: &[u8] = b"Z\0\0\0\x05T";
 const TEXT: u32 = 25;
 
 /// The database's end of a connection.
-struct Peer {
-    socket: TcpStream,
+pub(crate) struct Peer {
+    pub(crate) socket: TcpStream,
     /// How many bytes go at once.
-    piece: usize,
+    pub(crate) piece: usize,
 }
 
 impl Peer {
     /// The client's next message, or none at the connection's end.
-    fn next(&mut self) -> Option<(u8, Vec<u8>)> {
+    pub(crate) fn next(&mut self) -> Option<(u8, Vec<u8>)> {
         let mut kind = [0];
         match self.socket.read(&mut kind) {
             Ok(1) => Some((kind[0], self.first())),
@@ -47,7 +47,7 @@ impl Peer {
     }
 
     /// The body of a message without a kind.
-    fn first(&mut self) -> Vec<u8> {
+    pub(crate) fn first(&mut self) -> Vec<u8> {
         let mut length = [0; 4];
         self.socket.read_exact(&mut length).expect("a length");
         let mut body = vec![0; u32::from_be_bytes(length) as usize - 4];
@@ -55,7 +55,7 @@ impl Peer {
         body
     }
 
-    fn expect(&mut self, kinds: &str) -> Vec<Vec<u8>> {
+    pub(crate) fn expect(&mut self, kinds: &str) -> Vec<Vec<u8>> {
         let next = |kind| {
             let (got, body) = self.next().expect("a message");
             assert_eq!(char::from(got), kind);
@@ -65,15 +65,15 @@ impl Peer {
     }
 
     /// Says whether the client still listens. It may have had enough already.
-    fn say(&mut self, bytes: &[u8]) -> bool {
+    pub(crate) fn say(&mut self, bytes: &[u8]) -> bool {
         let mut pieces = bytes.chunks(self.piece);
         pieces.all(|piece| self.socket.write_all(piece).is_ok())
     }
 
     /// Lets the client in without a password.
-    fn greet(&mut self) {
+    pub(crate) fn greet(&mut self) {
         assert_eq!(self.first()[..4], VERSION.to_be_bytes());
-        self.say(&[sign_in(0, b""), READY.to_vec()].concat());
+        self.say(&welcome());
     }
 
     /// Answers the preparation of a statement without values and with columns of text.
@@ -90,12 +90,16 @@ impl Peer {
         self.say(READY);
     }
 
-    fn ended(&mut self) -> bool {
+    pub(crate) fn ended(&mut self) -> bool {
         self.next().is_none()
     }
 }
 
-fn message(kind: u8, body: &[u8]) -> Vec<u8> {
+pub(crate) fn welcome() -> Vec<u8> {
+    [sign_in(0, b""), READY.to_vec()].concat()
+}
+
+pub(crate) fn message(kind: u8, body: &[u8]) -> Vec<u8> {
     let length = u32::try_from(body.len() + 4).expect("a length");
     [&[kind][..], &length.to_be_bytes(), body].concat()
 }
@@ -126,7 +130,7 @@ fn row(values: &[&str]) -> Vec<u8> {
     message(b'D', &body)
 }
 
-fn failure(severity: &str, code: &str) -> Vec<u8> {
+pub(crate) fn failure(severity: &str, code: &str) -> Vec<u8> {
     let body = format!("S{severity}\0V{severity}\0C{code}\0Mit failed\0Dsecret\0\0");
     message(b'E', body.as_bytes())
 }
@@ -274,6 +278,8 @@ fn the_first_message_has_the_settings() {
             "UTF8",
             "TimeZone",
             "UTC",
+            "search_path",
+            "public",
             "statement_timeout",
             "1500",
             "lock_timeout",

@@ -93,7 +93,7 @@ pub struct Connection {
 }
 
 impl Connection {
-    /// Connects and signs in.
+    /// Connects and signs in. Names without a schema are in `public` then.
     ///
     /// # Errors
     ///
@@ -132,6 +132,8 @@ impl Connection {
                 ("application_name", &config.application),
                 ("client_encoding", "UTF8"),
                 ("TimeZone", "UTC"),
+                // Without the schema with the user's name, which would come first if there is one.
+                ("search_path", "public"),
                 ("statement_timeout", &milliseconds(config.statement_within)),
                 ("lock_timeout", &milliseconds(config.lock_within)),
                 (
@@ -235,6 +237,11 @@ impl Connection {
     #[must_use]
     pub fn is_open(&self) -> bool {
         !self.broken
+    }
+
+    /// Whether someone else can go on with it: it is open, and not within a transaction.
+    pub(crate) fn is_free(&self) -> bool {
+        !self.broken && !self.open
     }
 
     /// Looks whether the database has closed the connection, without asking it, and says whether
@@ -691,7 +698,7 @@ enum Reply {
     Last(String),
 }
 
-fn after(time: Duration) -> Instant {
+pub(crate) fn after(time: Duration) -> Instant {
     let now = Instant::now();
     // A time that no clock knows is as good as a long one.
     now.checked_add(time)

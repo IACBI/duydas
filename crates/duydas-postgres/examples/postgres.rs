@@ -1,5 +1,6 @@
 //! Measures what the server will ask of the database: a message and its entry in the channel's
-//! event log, committed together, a page of messages, and one large result.
+//! event log, committed together, a page of messages, both of these through a pool, and one large
+//! result.
 //!
 //! ```text
 //! DUYDAS_POSTGRES_PASSWORD=... cargo run --release -p duydas-postgres --example postgres -- \
@@ -11,11 +12,12 @@
 #![allow(clippy::print_stdout)]
 
 use std::sync::Arc;
+use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 use duydas_net::tls::ClientConfig;
-use duydas_postgres::{Config, Connection, Error, Host, Isolation, Password};
+use duydas_postgres::{Config, Connection, Error, Host, Isolation, Options, Password, Pool};
 
 const TABLES: &str = "
     DROP SCHEMA IF EXISTS duydas_example CASCADE;
@@ -81,23 +83,70 @@ fn measure(
     connections: usize,
     act: impl Fn(&mut Connection, i64) -> Result<(), Error> + Sync,
 ) -> Result<(), Failure> {
+    side_by_side(
+        &format!("{name}, {connections:2} connections"),
+        connections,
+        || {
+            let mut connection = Connection::open(config)?;
+            let act = &act;
+            Ok(move |channel| act(&mut connection, channel).map_err(Failure::from))
+        },
+    )
+}
+
+/// Does something through a pool for a while, for this many who each wait for their answer.
+fn measure_pool(
+    name: &str,
+    config: &Config,
+    askers: usize,
+    act: fn(&mut Connection, i64) -> Result<(), Error>,
+) -> Result<(), Failure> {
+    let pool = Pool::new(config.clone(), Options::default(), |news| {
+        println!("{news:?}")
+    })?;
+    side_by_side(
+        &format!("{name} through a pool, for {askers:2}"),
+        askers,
+        || {
+            let pool = &pool;
+            Ok(move |channel| {
+                let (tell, told) = mpsc::channel();
+                pool.run(move |connection| {
+                    let done = connection.map_err(Failure::from);
+                    let done = done.and_then(|connection| Ok(act(connection, channel)?));
+                    let _ = tell.send(done);
+                })?;
+                told.recv()?
+            })
+        },
+    )
+}
+
+/// Has several threads do something over and over for a while, each on its own channels, and prints
+/// how long it took.
+fn side_by_side<A: FnMut(i64) -> Result<(), Failure>>(
+    name: &str,
+    threads: usize,
+    prepare: impl Fn() -> Result<A, Failure> + Sync,
+) -> Result<(), Failure> {
     const FOR: Duration = Duration::from_secs(4);
-    let run = |first: usize| -> Result<Vec<Duration>, Error> {
-        let mut connection = Connection::open(config)?;
+    let run = |first: usize| -> Result<Vec<Duration>, Failure> {
+        let mut act = prepare()?;
         let mut times = Vec::new();
         let end = Instant::now() + FOR;
-        for channel in (first..64).step_by(connections).cycle() {
+        for channel in (first..64).step_by(threads).cycle() {
             let started = Instant::now();
             if started >= end {
                 break;
             }
-            act(&mut connection, channel as i64 + 1)?;
+            act(channel as i64 + 1)?;
             times.push(started.elapsed());
         }
         Ok(times)
     };
     let mut times = thread::scope(|scope| {
-        let threads: Vec<_> = (0..connections)
+        let run = &run;
+        let threads: Vec<_> = (0..threads)
             .map(|first| scope.spawn(move || run(first)))
             .collect();
         let mut times = Vec::new();
@@ -114,7 +163,7 @@ fn measure(
             .unwrap_or_default()
     };
     println!(
-        "{name}, {connections:2} connections: {:6.0} a second, p50 {:5.2} ms, p99 {:5.2} ms",
+        "{name}: {:6.0} a second, p50 {:5.2} ms, p99 {:5.2} ms",
         times.len() as f64 / FOR.as_secs_f64(),
         at(50).as_secs_f64() * 1e3,
         at(99).as_secs_f64() * 1e3,
@@ -152,6 +201,14 @@ fn main() -> Result<(), Failure> {
             page(connection, channel).map(|_| ())
         })?;
     }
+    for askers in [16, 64] {
+        measure_pool("message", &config, askers, |connection, channel| {
+            write(connection, channel).map(|_| ())
+        })?;
+    }
+    measure_pool("page   ", &config, 4, |connection, channel| {
+        page(connection, channel).map(|_| ())
+    })?;
     let started = Instant::now();
     let rows = connection.query(
         "SELECT n, $1::text FROM generate_series(1, 500000) AS n",

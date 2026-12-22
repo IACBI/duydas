@@ -15,13 +15,13 @@ A crate of its own, `duydas-postgres`, on `duydas-net` for TLS and `duydas-sys` 
 
 ### Connections
 
-**They block.** A connection belongs to a thread, and that thread waits. The server's event loop may not wait (ADR 0058), so the database gets threads of its own, and hands the results over. The number of connections is small, as each is a process on the other side. How the threads share the work is for the next step.
+**They block.** A connection belongs to a thread, and that thread waits. The server's event loop may not wait (ADR 0058), so the database gets threads of its own, and hands the results over. The number of connections is small, as each is a process on the other side. How the threads share the work is in ADR 0065.
 
 **TLS is on or off, and nothing in between.** If it is on and the database has none, that is an error. libpq's default, to try TLS and go on without it, protects from nobody who can change what is on the way. After the database's one byte that says yes, everything that follows is the handshake's, so bytes that someone puts behind it cannot pass for the database's (CVE-2021-23222). As for everything else over TCP it is TLS 1.3 (ADR 0061), which PostgreSQL has if it was built with OpenSSL 1.1.1 or later. A TLS configuration names its protocol in the handshake, and the names were always HTTP's until now. PostgreSQL refuses that name since version 17, and did not look at it before. So there is a configuration for PostgreSQL, and any other is refused before a byte is sent.
 
 **The password is proven, not sent.** Only SCRAM-SHA-256 is there, which has been PostgreSQL's default since version 14. A database that asks for the password itself or for an MD5 of it gets nothing. The database has to prove that it knows the password as well, and if a password is set and it does not ask for it, that is an error too: whoever answers in its place would do just that. Its number of iterations has to be from 4096 to 1,000,000. With fewer, someone in the database's place could get something from which a password can be guessed cheaply. With these it takes longer, but a weak password can still be guessed, so it should be long and random. More would keep this end busy for long, each time anew, for whoever asks. If no password is set, a database that asks for none is accepted, as with `peer` on a Unix socket. It has proven nothing then.
 
-**Each connection sets what it depends on**: UTF-8, UTC, and how long a statement (30 s), a wait for a lock (10 s) and a pause within a transaction (60 s) may take. The database keeps to these times itself. If it does not answer 10 s after a statement's time either, this end closes the connection. Several statements at once, as for changes to the tables, have this time each. PostgreSQL holds their answers back until the last one is done, so this end waits for as long as all of them may take together. A database whose own encoding is not UTF-8 is refused, as it could not store everything people write.
+**Each connection sets what it depends on**: UTF-8, UTC, the schema `public` for names without one (ADR 0065), and how long a statement (30 s), a wait for a lock (10 s) and a pause within a transaction (60 s) may take. The database keeps to these times itself. If it does not answer 10 s after a statement's time either, this end closes the connection. Several statements at once, as for changes to the tables, have this time each. PostgreSQL holds their answers back until the last one is done, so this end waits for as long as all of them may take together. A database whose own encoding is not UTF-8 is refused, as it could not store everything people write.
 
 ### Statements
 
@@ -87,10 +87,10 @@ With other programs busy on half of the processors, the p99 of a message went up
 
 The server's budget of 50 ms (p99) for a message to 1,000 receivers begins with the commit, so most of this time comes before it.
 
-Not tried: a database on another machine, hosted ones, days of running, and PgBouncer. By its documentation, PgBouncer refuses the time limits that this client sets when it connects, unless `ignore_startup_parameters` names them, and then nothing sets them.
+Not tried: a database on another machine, hosted ones, days of running, and PgBouncer. By its documentation, PgBouncer refuses the time limits and the schema that this client sets when it connects, unless `ignore_startup_parameters` names them, and then nothing sets them.
 
 ## Consequences
 
 - The server can use its database, with statements that are checked by the database and not by the compiler. A wrong statement is found by a test that runs it, so each needs one.
 - Self-hosting needs PostgreSQL 15 or later, in UTF-8. If the database asks for a password, that has to be stored as SCRAM-SHA-256, and with TLS it needs TLS 1.3 and a certificate for its name.
-- Next: threads that share the connections, and changes to the tables with each version.
+- Threads that share the connections, and changes to the tables with each version, are in ADR 0065.
