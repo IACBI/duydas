@@ -112,7 +112,7 @@ jobs:
             cargo nextest run -p duydas-desktop --locked -E 'test(a_screen_reader_reads_writes_and_sends)'
         env:
           DUYDAS_TEST_ATSPI: "1"
-      - name: PostgreSQL client against the oldest and the newest version
+      - name: PostgreSQL client and the server's store against the oldest and the newest version
         if: runner.os == 'Linux'
         run: bash .github/scripts/postgres.sh
       # sway has the protocols the tests play the user with; Weston lacks most optional ones.

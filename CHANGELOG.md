@@ -137,6 +137,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - `duydas-postgres`: a PostgreSQL client for the server (ADR 0064). If a password is set, it signs in with SCRAM-SHA-256 only and makes the database prove that it knows the password, with TLS 1.3 or without. Statements are part of the program, and values go apart from them. A transaction that is not committed is rolled back, and a commit that did not happen is an error. It is tested against PostgreSQL 15 and 19 with every change.
 - `duydas-postgres::Pool`: connections with a thread each, which do jobs for the server's event loop (ADR 0065). The queue has a limit, lost connections come back by themselves, and a job that cannot get a connection is told why. `migrate` brings the database's tables up to date, each change in a transaction, and refuses a database that is newer than the program or whose changes were altered.
 - `duydas-proto`: the gateway's first messages, in Protobuf (ADR 0066). `cargo xtask proto-gen` generates the types from the schema in `proto/`, and `--check` fails if they are out of date. Nothing sends them yet.
+- `duydas-server`: the store, with the first tables: users, channels, their members, messages and event logs (ADR 0067). A message that is sent again with the same id is written once, and a channel's events have no gaps. The program does not use it yet.
 
 ### Changed
 

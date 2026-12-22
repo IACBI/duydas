@@ -167,7 +167,7 @@ pub struct SendMessage {
     pub channel_id: u64,
     /// 16 random bytes made by the client. For each user and send_id the server writes one message,
     /// however often it is sent, and answers with that one. It looks for it before anything else,
-    /// so a message that is written is never answered with an error.
+    /// so a message that is written is not refused when it is sent again.
     pub send_id: Vec<u8>,
     pub content: String,
 }
@@ -415,7 +415,7 @@ pub enum EventKind {
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct MessageCreated {
     pub author_id: u64,
-    /// Milliseconds since 1970-01-01 00:00 UTC, by the server's clock.
+    /// Milliseconds since 1970-01-01 00:00 UTC, by the clock of the server's database.
     pub created_at_ms: u64,
     pub content: String,
     /// As its author sent it. The author's client finds a message that it still waits for by it.

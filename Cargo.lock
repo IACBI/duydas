@@ -63,6 +63,8 @@ dependencies = [
 name = "duydas-server"
 version = "0.0.1"
 dependencies = [
+ "duydas-core",
+ "duydas-postgres",
  "duydas-proto",
 ]
 

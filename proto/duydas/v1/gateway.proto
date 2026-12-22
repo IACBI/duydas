@@ -45,7 +45,7 @@ message SendMessage {
   uint64 channel_id = 1;
   // 16 random bytes made by the client. For each user and send_id the server writes one message,
   // however often it is sent, and answers with that one. It looks for it before anything else,
-  // so a message that is written is never answered with an error.
+  // so a message that is written is not refused when it is sent again.
   bytes send_id = 2;
   string content = 3 [debug_redact = true];
 }
@@ -86,7 +86,7 @@ message Event {
 // A new message. The channel and the sequence of this event are the message's name from then on.
 message MessageCreated {
   uint64 author_id = 1;
-  // Milliseconds since 1970-01-01 00:00 UTC, by the server's clock.
+  // Milliseconds since 1970-01-01 00:00 UTC, by the clock of the server's database.
   uint64 created_at_ms = 2;
   string content = 3 [debug_redact = true];
   // As its author sent it. The author's client finds a message that it still waits for by it.
