@@ -30,6 +30,8 @@ publish = false
 
 [workspace.dependencies]
 duydas-net = { path = "crates/duydas-net" }
+duydas-core = { path = "crates/duydas-core" }
+duydas-postgres = { path = "crates/duydas-postgres" }
 duydas-proto = { path = "crates/duydas-proto" }
 duydas-i18n = { path = "crates/duydas-i18n" }
 duydas-ui = { path = "crates/duydas-ui" }

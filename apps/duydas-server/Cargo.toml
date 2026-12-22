@@ -10,6 +10,8 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+duydas-core.workspace = true
+duydas-postgres.workspace = true
 duydas-proto.workspace = true
 
 [lints]

@@ -70,3 +70,4 @@ Each ADR records one decision: context, decision, consequences. Copy [`template.
 | [0064](0064-postgresql.md) | A PostgreSQL client of our own: blocking, strict and small | Accepted |
 | [0065](0065-pool-and-migrations.md) | A pool of threads for the database, and tables that change with the program | Accepted |
 | [0066](0066-protocol-messages.md) | Protocol messages: Protobuf with a generator of our own, and the gateway's first frames | Accepted |
+| [0067](0067-server-store.md) | The server's store: a log for each channel, and messages written once | Accepted |

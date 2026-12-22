@@ -41,7 +41,7 @@ This is the planned shape: application boundaries and protocols, not current beh
 | `duydas-toolkit` | In-house UI toolkit: Elm-style apps, layout, widgets, event routing and focus, and the update loop on `duydas-sys`, `duydas-render` and `duydas-text`. No `unsafe` (ADR 0031 to 0034). | Core and basic widgets (text, container, row, column, space, rule, button, scrollable), text editing, pop-ups and the virtual list, headless and in a window on Windows, Linux and macOS, with the system's fonts (ADR 0039) and color scheme (ADR 0040) |
 | `duydas-ui` | Design system: what the app's screens share on top of the toolkit. | Spacing, type and radius tokens; the choice of theme |
 | `apps/duydas-desktop` | The desktop application (ADR 0041). | Phase 0 shell |
-| `apps/duydas-server` | Self-hostable server binary. | Stub that prints a notice; Phase 1 |
+| `apps/duydas-server` | Self-hostable server binary. | The store: channels, members, messages and event logs in PostgreSQL (ADR 0067). The program itself only prints a notice; Phase 1 |
 | `xtask` | `i18n-check`, `perf`, benchmarks, generators, later release helpers. | i18n-check, perf, render-bench, proto-gen, unicode-gen, wayland-gen |
 
 ## Key invariants

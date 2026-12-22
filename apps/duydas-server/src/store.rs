@@ -1,0 +1,389 @@
+//! What the server keeps in the database: channels, who is in them, their messages and their
+//! event logs (ADR 0067).
+//!
+//! Each function does one thing as a whole or not at all, on a connection that a job of the
+//! [`Pool`](duydas_postgres::Pool) got.
+//!
+//! Those that act for a user look themselves whether the user may. A channel that is not there
+//! and one that the user is not in give the same answer.
+
+use std::fmt;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use duydas_core::{ContentError, check_content};
+use duydas_postgres::{Connection, Error, Isolation, Migration, Row, Transaction};
+use duydas_proto::v1::{Event, EventKind, MessageCreated};
+
+/// The server's tables, for [`migrate`](duydas_postgres::migrate).
+pub const MIGRATIONS: &[Migration] = &[Migration {
+    name: "channels, their members, messages and events",
+    sql: include_str!("store/001_channels.sql"),
+}];
+
+/// The kinds of events in the log. The numbers are in the database and never change.
+const MESSAGE_CREATED: i16 = 1;
+
+/// The most events or messages that are read at once. More would make a large answer of long
+/// messages, and the database would rather read a whole channel than look for each.
+pub const LONGEST_PAGE: u32 = 200;
+
+/// Why something was not done.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum StoreError {
+    /// The user may not do this, or there is no such thing.
+    NotAllowed,
+    /// The message cannot be one.
+    Content(ContentError),
+    /// The database did not do it, or the connection broke. If it broke while a change was being
+    /// committed, nobody knows whether the change was made.
+    Database(Error),
+}
+
+impl fmt::Display for StoreError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NotAllowed => f.write_str("not allowed, or there is no such thing"),
+            Self::Content(error) => error.fmt(f),
+            Self::Database(error) => error.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for StoreError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::NotAllowed => None,
+            Self::Content(error) => Some(error),
+            Self::Database(error) => Some(error),
+        }
+    }
+}
+
+impl From<Error> for StoreError {
+    fn from(error: Error) -> Self {
+        Self::Database(error)
+    }
+}
+
+/// A message that is written.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Sent {
+    pub channel: i64,
+    pub sequence: i64,
+    pub created_at_ms: u64,
+    /// Whether this call wrote it. If not, an earlier one did, with the same `send_id`.
+    pub new: bool,
+}
+
+/// Writes a message and its entry in the channel's log, and gives it the channel's next number.
+///
+/// For each author and `send_id` there is one message. If there is one already, this gives that
+/// one, whatever channel, content and `longest` this call names, and even if the author has left
+/// the channel since.
+///
+/// # Errors
+///
+/// - [`StoreError::Content`] if `content` cannot be a message of at most `longest` bytes.
+/// - [`StoreError::NotAllowed`] if the author is not in the channel.
+/// - [`StoreError::Database`] if the database fails.
+pub fn send_message(
+    connection: &mut Connection,
+    author: i64,
+    channel: i64,
+    send_id: [u8; 16],
+    content: &str,
+    longest: usize,
+) -> Result<Sent, StoreError> {
+    loop {
+        // It is undone wherever this returns without a commit.
+        let mut transaction = connection.begin(Isolation::ReadCommitted)?;
+        if let Some(sent) = sent_before(&mut transaction, author, send_id)? {
+            return Ok(sent);
+        }
+        check_content(content, longest).map_err(StoreError::Content)?;
+        // Whoever takes the author out of the channel waits until this is done, or this waits and
+        // then finds nothing. Of several connections of one author, only one at a time gets this
+        // lock. With one that they can share (FOR SHARE), they could keep the other out for ever.
+        let member = "SELECT 1 FROM channel_members WHERE channel_id = $1 AND user_id = $2
+             FOR NO KEY UPDATE";
+        if transaction
+            .query(member, &[channel.into(), author.into()])?
+            .is_empty()
+        {
+            // It may have been written by another connection, and the author taken out, since this
+            // looked.
+            return sent_before(&mut transaction, author, send_id)?.ok_or(StoreError::NotAllowed);
+        }
+        // The channel's row stays locked until the end, so the next number is given out only once
+        // this one is there for all to see, and is given out again if this fails. It is one
+        // statement, as others wait for the lock. The time is not `now()`, which is when the
+        // transaction began, perhaps before the message that this one waited for.
+        let write = "WITH next AS (
+                 UPDATE channels SET last_sequence = last_sequence + 1 WHERE id = $1
+                 RETURNING last_sequence
+             ), event AS (
+                 INSERT INTO events (channel_id, sequence, kind)
+                 SELECT $1, last_sequence, $2 FROM next
+             )
+             INSERT INTO messages (channel_id, sequence, author_id, send_id, created_at, content)
+             SELECT $1, last_sequence, $3, $4, clock_timestamp(), $5 FROM next
+             ON CONFLICT (author_id, send_id) DO NOTHING
+             RETURNING sequence, created_at";
+        let values = [
+            channel.into(),
+            MESSAGE_CREATED.into(),
+            author.into(),
+            send_id.into(),
+            content.into(),
+        ];
+        let written = transaction.query_optional(write, &values, |row| {
+            Ok(Sent {
+                channel,
+                sequence: row.get(0)?,
+                created_at_ms: milliseconds(row.get(1)?),
+                new: true,
+            })
+        })?;
+        if let Some(sent) = written {
+            transaction.commit()?;
+            return Ok(sent);
+        }
+        // Another connection wrote it since this looked, and it is there now.
+    }
+}
+
+fn sent_before(
+    transaction: &mut Transaction<'_>,
+    author: i64,
+    send_id: [u8; 16],
+) -> Result<Option<Sent>, Error> {
+    transaction.query_optional(
+        "SELECT channel_id, sequence, created_at FROM messages
+         WHERE author_id = $1 AND send_id = $2",
+        &[author.into(), send_id.into()],
+        |row| {
+            Ok(Sent {
+                channel: row.get(0)?,
+                sequence: row.get(1)?,
+                created_at_ms: milliseconds(row.get(2)?),
+                new: false,
+            })
+        },
+    )
+}
+
+/// The channels that `user` is in, by their number, with the last sequence of each.
+///
+/// # Errors
+///
+/// If the database fails.
+pub fn channels(connection: &mut Connection, user: i64) -> Result<Vec<(i64, i64)>, StoreError> {
+    let rows = connection.query(
+        "SELECT id, last_sequence FROM channels
+         JOIN channel_members ON channel_id = id WHERE user_id = $1 ORDER BY id",
+        &[user.into()],
+    )?;
+    let channels: Result<_, Error> = rows
+        .iter()
+        .map(|row| Ok((row.get(0)?, row.get(1)?)))
+        .collect();
+    Ok(channels?)
+}
+
+/// Up to `most` events of a channel after `after`, the oldest first. `most` is taken as at least 1
+/// and at most [`LONGEST_PAGE`].
+///
+/// # Errors
+///
+/// - [`StoreError::NotAllowed`] if `user` is not in the channel.
+/// - [`StoreError::Database`] if the database fails.
+pub fn events_after(
+    connection: &mut Connection,
+    user: i64,
+    channel: i64,
+    after: i64,
+    most: u32,
+) -> Result<Vec<Event>, StoreError> {
+    // The log has no gaps, so where the page ends is known. With a limit alone, or with a plain
+    // join, the database may read the rest of the channel, which gives the same answer.
+    let after = after.max(0);
+    let end = after.saturating_add(i64::from(most.clamp(1, LONGEST_PAGE)));
+    // A member gets at least one row, without an event if there is none.
+    let rows = connection.query(
+        "SELECT e.sequence, e.kind, m.author_id, m.created_at, m.content, m.send_id
+         FROM channel_members AS c
+         LEFT JOIN events AS e
+             ON e.channel_id = c.channel_id AND e.sequence > $3 AND e.sequence <= $4
+         LEFT JOIN LATERAL (
+             SELECT * FROM messages
+             WHERE channel_id = c.channel_id AND sequence = e.sequence LIMIT 1
+         ) AS m ON true
+         WHERE c.channel_id = $1 AND c.user_id = $2 ORDER BY e.sequence",
+        &[channel.into(), user.into(), after.into(), end.into()],
+    )?;
+    if rows.is_empty() {
+        return Err(StoreError::NotAllowed);
+    }
+    let mut events = Vec::with_capacity(rows.len());
+    for row in rows.iter() {
+        let Some(sequence) = row.get::<Option<i64>>(0)? else {
+            break;
+        };
+        // One that a newer server wrote, or whose message is gone, goes out as one that the
+        // client does not know. It must not keep the client from those after it.
+        let there = row.get::<Option<i64>>(2)?.is_some();
+        let kind = match row.get::<i16>(1)? {
+            MESSAGE_CREATED if there => Some(EventKind::MessageCreated(message(&row, 2)?)),
+            _ => None,
+        };
+        events.push(Event {
+            channel_id: channel as u64,
+            sequence: sequence as u64,
+            kind,
+        });
+    }
+    Ok(events)
+}
+
+/// Up to `most` messages of a channel before `before`, the newest first, each with its sequence.
+/// `most` is taken as at least 1 and at most [`LONGEST_PAGE`].
+///
+/// # Errors
+///
+/// - [`StoreError::NotAllowed`] if `user` is not in the channel.
+/// - [`StoreError::Database`] if the database fails.
+pub fn messages_before(
+    connection: &mut Connection,
+    user: i64,
+    channel: i64,
+    before: i64,
+    most: u32,
+) -> Result<Vec<(i64, MessageCreated)>, StoreError> {
+    // The `SELECT` hides the number from the planner. If it knows nothing about the table yet, as
+    // after a restored backup, it would otherwise read the whole history before `before`.
+    let rows = connection.query(
+        "SELECT m.sequence, m.author_id, m.created_at, m.content, m.send_id
+         FROM channel_members AS c
+         LEFT JOIN LATERAL (
+             SELECT * FROM messages
+             WHERE channel_id = c.channel_id AND sequence < $3
+             ORDER BY sequence DESC LIMIT (SELECT $4::bigint)
+         ) AS m ON true
+         WHERE c.channel_id = $1 AND c.user_id = $2 ORDER BY m.sequence DESC",
+        &[
+            channel.into(),
+            user.into(),
+            before.into(),
+            i64::from(most.clamp(1, LONGEST_PAGE)).into(),
+        ],
+    )?;
+    if rows.is_empty() {
+        return Err(StoreError::NotAllowed);
+    }
+    let mut messages = Vec::with_capacity(rows.len());
+    for row in rows.iter() {
+        let Some(sequence) = row.get::<Option<i64>>(0)? else {
+            break;
+        };
+        messages.push((sequence, message(&row, 1)?));
+    }
+    Ok(messages)
+}
+
+/// The author, the time, the content and the `send_id`, from the column `at` on.
+fn message(row: &Row<'_>, at: usize) -> Result<MessageCreated, Error> {
+    Ok(MessageCreated {
+        author_id: row.get::<i64>(at)? as u64,
+        created_at_ms: milliseconds(row.get(at + 1)?),
+        content: row.get(at + 2)?,
+        send_id: row.get::<[u8; 16]>(at + 3)?.to_vec(),
+    })
+}
+
+fn milliseconds(time: SystemTime) -> u64 {
+    time.duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_millis() as u64)
+}
+
+/// Makes a user, who is in no channel, and gives the user's number.
+///
+/// # Errors
+///
+/// If the database fails.
+pub fn create_user(connection: &mut Connection) -> Result<i64, StoreError> {
+    let sql = "INSERT INTO users DEFAULT VALUES RETURNING id";
+    let id = connection.query_optional(sql, &[], |row| row.get(0))?;
+    Ok(id.ok_or(Error::Count)?)
+}
+
+/// Makes a channel with `user` in it, and gives its number.
+///
+/// # Errors
+///
+/// If the database fails, also because there is no such user.
+pub fn create_channel(
+    connection: &mut Connection,
+    user: i64,
+    name: &str,
+) -> Result<i64, StoreError> {
+    let mut transaction = connection.begin(Isolation::ReadCommitted)?;
+    let sql = "INSERT INTO channels (name) VALUES ($1) RETURNING id";
+    let id: Option<i64> = transaction.query_optional(sql, &[name.into()], |row| row.get(0))?;
+    let id = id.ok_or(Error::Count)?;
+    transaction.execute(
+        "INSERT INTO channel_members (channel_id, user_id) VALUES ($1, $2)",
+        &[id.into(), user.into()],
+    )?;
+    transaction.commit()?;
+    Ok(id)
+}
+
+/// Takes `user` into a channel, and says whether that changed anything. Who may ask for this is
+/// not looked at here.
+///
+/// # Errors
+///
+/// If the database fails, also because there is no such user or channel.
+pub fn add_member(
+    connection: &mut Connection,
+    channel: i64,
+    user: i64,
+) -> Result<bool, StoreError> {
+    let added = connection.execute(
+        "INSERT INTO channel_members (channel_id, user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
+        &[channel.into(), user.into()],
+    )?;
+    Ok(added > 0)
+}
+
+/// Takes `user` out of a channel, and says whether that changed anything. Once this returns, the
+/// user can write nothing more there. Who may ask for this is not looked at here.
+///
+/// # Errors
+///
+/// If the database fails.
+pub fn remove_member(
+    connection: &mut Connection,
+    channel: i64,
+    user: i64,
+) -> Result<bool, StoreError> {
+    let removed = connection.execute(
+        "DELETE FROM channel_members WHERE channel_id = $1 AND user_id = $2",
+        &[channel.into(), user.into()],
+    )?;
+    Ok(removed > 0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::MIGRATIONS;
+
+    /// The database has a note of each text, so it has to be the same wherever it was built.
+    #[test]
+    fn the_tables_have_the_same_text_everywhere() {
+        for migration in MIGRATIONS {
+            assert!(migration.sql.is_ascii() && !migration.sql.contains('\r'));
+        }
+    }
+}
