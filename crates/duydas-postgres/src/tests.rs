@@ -600,11 +600,10 @@ fn a_transaction_that_vanished_is_noticed() {
 fn a_batch_has_time_for_each() {
     let database = |peer: &mut Peer| {
         peer.expect("Q");
-        for _ in 0..4 {
-            thread::sleep(Duration::from_millis(400));
-            peer.say(&message(b'C', b"ALTER TABLE\0"));
-        }
-        peer.say(READY);
+        thread::sleep(Duration::from_millis(1600));
+        // PostgreSQL holds the answers back until all are there.
+        let done = message(b'C', b"ALTER TABLE\0").repeat(4);
+        peer.say(&[&done, READY].concat());
         peer.expect("X");
     };
     with(database, |connection| {

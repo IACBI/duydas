@@ -525,7 +525,10 @@ impl Connection {
         self.out.clear();
         message::query(&mut self.out, sql)?;
         self.broken = true;
-        let mut until = after(self.within);
+        // The database gives each of several statements the whole time, but holds their answers back
+        // until the last one is done. A `;` within a text only makes this longer.
+        let statements = u32::try_from(1 + sql.matches(';').count()).unwrap_or(u32::MAX);
+        let until = after(self.within.saturating_mul(statements));
         self.send(until)?;
         let mut tag = String::new();
         let mut done = false;
@@ -538,8 +541,6 @@ impl Connection {
                     done = true;
                     Reader(&self.body).string()?.clone_into(&mut tag);
                     place.allows(&tag)?;
-                    // The database gives each of several statements the whole time.
-                    until = after(self.within);
                 }
                 b'E' => failed = Some(self.failure()?),
                 b'Z' => break,
