@@ -1,3 +1,6 @@
+use std::ffi::{CStr, c_char, c_void};
+use std::slice;
+use std::sync::Mutex;
 use std::time::Duration;
 
 use super::super::issue::{Issued, Kind, Request, issue};
@@ -820,7 +823,321 @@ fn times_are_those_of_the_calendar() {
         (253_402_300_799, [9999, 12, 31, 23, 59, 59]),
         (253_402_400_000, [9999, 12, 31, 23, 59, 59]),
     ] {
-        assert_eq!(civil(at(seconds)), expected, "{seconds}");
+        assert_eq!(civil(super::seconds(at(seconds))), expected, "{seconds}");
     }
-    assert_eq!(civil(UNIX_EPOCH - Duration::from_secs(9))[0], 1970);
+    assert_eq!(super::seconds(UNIX_EPOCH - Duration::from_secs(9)), 0);
+}
+
+/// The certificates in PEM, in DER.
+fn der(pem: &str) -> Vec<Vec<u8>> {
+    const DIGITS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    pem.split("-----BEGIN CERTIFICATE-----")
+        .skip(1)
+        .map(|text| {
+            let text = text.split("-----END").next().expect("an end");
+            let (mut bytes, mut bits, mut count) = (Vec::new(), 0_u32, 0);
+            for byte in text.bytes() {
+                if let Some(digit) = DIGITS.iter().position(|&digit| digit == byte) {
+                    bits = bits << 6 | digit as u32;
+                    count += 6;
+                    if count >= 8 {
+                        count -= 8;
+                        bytes.push((bits >> count) as u8);
+                    }
+                }
+            }
+            bytes
+        })
+        .collect()
+}
+
+/// The certificates, the name and the time.
+type Question = (Vec<Vec<u8>>, Option<String>, i64);
+
+/// What a stand-in for the system is asked, and answers.
+struct Asked {
+    answer: i32,
+    seen: Mutex<Vec<Question>>,
+}
+
+unsafe extern "C" fn answer(
+    context: *const c_void,
+    certificates: *const *const u8,
+    lengths: *const usize,
+    count: usize,
+    name: *const c_char,
+    seconds: i64,
+) -> i32 {
+    // SAFETY: the test gives an `Asked` that outlives the sessions.
+    let asked = unsafe { &*context.cast::<Asked>() };
+    let name = (!name.is_null()).then(|| {
+        // SAFETY: the glue gives null or a name that ends with a NUL.
+        let name = unsafe { CStr::from_ptr(name) };
+        name.to_str().expect("a name").to_owned()
+    });
+    let mut seen = asked.seen.lock().expect("nobody failed");
+    // SAFETY: the glue gives `count` certificates.
+    let starts = unsafe { slice::from_raw_parts(certificates, count) };
+    // SAFETY: and as many lengths.
+    let lengths = unsafe { slice::from_raw_parts(lengths, count) };
+    let given = starts.iter().zip(lengths).map(|(&start, &length)| {
+        // SAFETY: each is readable for its length.
+        unsafe { slice::from_raw_parts(start, length) }.to_vec()
+    });
+    seen.push((given.collect(), name, seconds));
+    asked.answer
+}
+
+#[test]
+fn what_the_system_says_counts() {
+    let root = authority();
+    let address: IpAddr = "192.0.2.7".parse().expect("an address");
+    let request = Request {
+        name: Some("chat.example.com"),
+        address: Some(address),
+        ..Request::default()
+    };
+    let own = issue(&request, Some(&root)).expect("a certificate");
+    let chain = format!("{}{}", own.certificate, root.certificate);
+    let server = server_config(&chain, &own.key);
+    let ask = |says: i32, host: &str| {
+        let asked = Asked {
+            answer: says,
+            seen: Mutex::default(),
+        };
+        // SAFETY: `answer` takes an `Asked`, which outlives the configuration and is locked.
+        let config = unsafe { Config::asking(answer, ptr::from_ref(&asked).cast()) };
+        let config = Arc::new(ClientConfig {
+            config: config.expect("a client's side"),
+            skipped: 0,
+            #[cfg(any(windows, target_os = "macos"))]
+            _anchors: None,
+        });
+        let mut pair = Pair {
+            client: Tls::client(&config, host, at(NOW)).expect("a client"),
+            server: Tls::server(&server).expect("a server"),
+        };
+        pair.run(usize::MAX);
+        let state = pair.client.state();
+        drop((pair, config));
+        (state, asked.seen.into_inner().expect("nobody failed"))
+    };
+    let once = |name: Option<&str>| vec![(der(&chain), name.map(str::to_owned), NOW.cast_signed())];
+    let name = "chat.example.com";
+    assert_eq!(ask(0, name), (State::Connected, once(Some(name))));
+    assert_eq!(ask(0, "192.0.2.7"), (State::Connected, once(None)));
+    for (says, failure) in [
+        (1, Failure::Untrusted),
+        (2, Failure::WrongName),
+        (3, Failure::Expired),
+        (4, Failure::NotYetValid),
+        (5, Failure::Unfit),
+        (10, Failure::Revoked),
+    ] {
+        assert_eq!(ask(says, name), (State::Failed(failure), once(Some(name))));
+    }
+    // It cannot say, or says what nobody knows.
+    for says in [-1, 6, 99] {
+        let (state, _) = ask(says, name);
+        assert!(matches!(state, State::Failed(Failure::Other(_))), "{says}");
+    }
+    // Whatever it says, the certificate has to be for the host.
+    for host in ["example.com", "192.0.2.8"] {
+        assert_eq!(ask(0, host).0, State::Failed(Failure::WrongName), "{host}");
+    }
+}
+
+/// Certificates that the system judges.
+#[cfg(any(windows, target_os = "macos"))]
+mod judged {
+    use super::*;
+
+    /// A server's certificate may not hold for too long on macOS.
+    const FROM: &str = "20261201000000";
+    const UNTIL: &str = "20270601000000";
+
+    fn believing(roots: &str) -> Arc<ClientConfig> {
+        Arc::new(ClientConfig::judged(Some(der(roots))).expect("a client's side"))
+    }
+
+    fn run(client: &Arc<ClientConfig>, host: &str, now: u64, chain: &str, key: &str) -> State {
+        let mut pair = Pair {
+            client: Tls::client(client, host, at(now)).expect("a client"),
+            server: Tls::server(&server_config(chain, key)).expect("a server"),
+        };
+        pair.run(usize::MAX);
+        let state = pair.client.state();
+        let connected = pair.states() == (State::Connected, State::Connected);
+        assert_eq!(connected, state == State::Connected);
+        state
+    }
+
+    #[test]
+    fn a_server_is_checked_in_every_way() {
+        let root = authority();
+        let request = Request {
+            kind: Kind::Authority,
+            subject: "Between",
+            ..Request::default()
+        };
+        let between = issue(&request, Some(&root)).expect("an intermediate");
+        let address: IpAddr = "192.0.2.7".parse().expect("an address");
+        let request = Request {
+            name: Some("chat.example.com"),
+            address: Some(address),
+            from: FROM,
+            until: UNTIL,
+            ..Request::default()
+        };
+        let own = issue(&request, Some(&between)).expect("a certificate");
+        let whole = format!("{}{}", own.certificate, between.certificate);
+        let client = believing(&root.certificate);
+        let (from, until) = (1_796_083_200, 1_811_808_000);
+        for (host, now, failure) in [
+            ("chat.example.com", NOW, None),
+            ("192.0.2.7", NOW, None),
+            ("chat.example.com", from, None),
+            ("chat.example.com", until, None),
+            ("example.com", NOW, Some(Failure::WrongName)),
+            ("192.0.2.8", NOW, Some(Failure::WrongName)),
+            ("chat.example.com", from - 1, Some(Failure::NotYetValid)),
+            ("chat.example.com", until + 1, Some(Failure::Expired)),
+        ] {
+            let state = run(&client, host, now, &whole, &own.key);
+            let expected = failure.map_or(State::Connected, State::Failed);
+            assert_eq!(state, expected, "{host} at {now}");
+        }
+        let name = "chat.example.com";
+        // The system on its own, without what `tls.c` looks at as well. Windows has one word for
+        // too early and too late.
+        let early = if cfg!(windows) { 3 } else { 4 };
+        for (host, now, verdict) in [
+            (Some(name), NOW, 0),
+            (None, NOW, 0),
+            (Some("example.com"), NOW, 2),
+            (Some(name), from - 1, early),
+            (Some(name), until + 1, 3),
+        ] {
+            let judged = judge(&root.certificate, &whole, host, now);
+            assert_eq!(judged, verdict, "{host:?} at {now}");
+        }
+        let untrusted = State::Failed(Failure::Untrusted);
+        // Without the one between, for one who trusts another, and for this machine.
+        let state = run(&client, name, NOW, &own.certificate, &own.key);
+        assert_eq!(state, untrusted);
+        let other = believing(&authority().certificate);
+        assert_eq!(run(&other, name, NOW, &whole, &own.key), untrusted);
+        let system = Arc::new(ClientConfig::system().expect("the system"));
+        assert_eq!(run(&system, name, NOW, &whole, &own.key), untrusted);
+    }
+
+    /// What it sends besides its own chain does not matter.
+    #[test]
+    fn a_server_may_send_too_much() {
+        let root = authority();
+        let request = Request {
+            from: FROM,
+            until: UNTIL,
+            ..Request::default()
+        };
+        let own = issue(&request, Some(&root)).expect("a certificate");
+        let client = believing(&root.certificate);
+        let request = Request {
+            kind: Kind::Authority,
+            subject: "Another",
+            ..Request::default()
+        };
+        let another = issue(&request, None).expect("an authority");
+        let others = another.certificate.repeat(15);
+        let chain = format!("{}{others}", own.certificate);
+        let state = run(&client, "localhost", NOW, &chain, &own.key);
+        assert_eq!(state, State::Connected);
+    }
+
+    fn judge(roots: &str, chain: &str, name: Option<&str>, now: u64) -> i32 {
+        let anchors = der(roots);
+        let chain = der(chain);
+        let starts: Vec<_> = chain.iter().map(|one| one.as_ptr()).collect();
+        let lengths: Vec<_> = chain.iter().map(Vec::len).collect();
+        let name = name.map(|name| CString::new(name).expect("a name"));
+        // SAFETY: the context points to anchors, there is a length for each of the certificates,
+        // the name is null or ends with a NUL, and all of them outlive the call.
+        unsafe {
+            system::judge(
+                ptr::from_ref(&anchors).cast(),
+                starts.as_ptr(),
+                lengths.as_ptr(),
+                chain.len(),
+                name.as_ref().map_or(ptr::null(), |name| name.as_ptr()),
+                now.cast_signed(),
+            )
+        }
+    }
+
+    /// Three chains made alike, so what the second and the third are refused for is the
+    /// intermediate: one is for mail, and one is signed with SHA-1.
+    #[test]
+    fn an_unfit_authority_does_not_vouch_for_servers() {
+        let root = include_str!("chains/judged-root.crt");
+        let judge = |chain| judge(root, chain, Some("chat.example.com"), NOW);
+        assert_eq!(judge(include_str!("chains/judged-good.crt")), 0);
+        for chain in [
+            include_str!("chains/judged-mail.crt"),
+            include_str!("chains/judged-weak.crt"),
+        ] {
+            // Untrusted or unfit, as the system sees it.
+            assert!(matches!(judge(chain), 1 | 5));
+        }
+    }
+
+    /// Certificates that hold for 20 years are too long for macOS.
+    #[cfg(windows)]
+    #[test]
+    fn windows_finds_its_way() {
+        let old = include_str!("chains/renewed-old.crt");
+        let new = include_str!("chains/renewed-new.crt");
+        let leaf = include_str!("chains/renewed-leaf.crt");
+        let name = Some("chat.example.com");
+        for roots in [[old, new].concat(), [new, old].concat()] {
+            assert_eq!(judge(&roots, leaf, name, NOW), 0);
+            // The old one among those the server sends.
+            assert_eq!(judge(&roots, &[leaf, old].concat(), name, NOW), 0);
+            assert_eq!(judge(&roots, leaf, None, NOW), 0);
+            assert_eq!(judge(&roots, leaf, Some("example.com"), NOW), 2);
+        }
+        assert_eq!(judge(old, leaf, name, NOW), 3);
+        assert_eq!(judge(new, "", name, NOW), -1);
+    }
+}
+
+/// Needs the system's own authorities, and on Windows perhaps the network to fetch one, so CI asks
+/// for it by name. The certificates are those that `letsencrypt.org` sent on 2026-12-22.
+#[test]
+#[ignore = "needs the system's authorities"]
+fn the_system_trusts_a_public_server() {
+    const CHAIN: &str = include_str!("chains/public.crt");
+    let config = Arc::new(ClientConfig::system().expect("the system's trust"));
+    let tls = Tls::client(&config, "letsencrypt.org", at(NOW)).expect("a client");
+    let check = |tls: &Tls, name: &str| {
+        let (name, chain) = (
+            host_name(name).expect("a name"),
+            terminated(CHAIN.as_bytes()),
+        );
+        let mut flags = 0;
+        // SAFETY: as in `check`.
+        let result = unsafe {
+            ffi::duydas_tls_check(
+                tls.raw.as_ptr(),
+                config.config.0.as_ptr(),
+                name.as_ptr(),
+                chain.as_ptr(),
+                chain.len(),
+                &raw mut flags,
+            )
+        };
+        (result, flags)
+    };
+    assert_eq!(check(&tls, "letsencrypt.org"), (0, 0));
+    let tls = Tls::client(&config, "example.com", at(NOW)).expect("a client");
+    assert_eq!(check(&tls, "example.com"), (REFUSED, 4));
 }

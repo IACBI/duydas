@@ -238,6 +238,9 @@ jobs:
         run: bash .github/scripts/install-blackhole.sh
       - if: runner.os != 'Linux'
         run: cargo nextest run --workspace --locked
+      # Not among the others, as it needs the authorities of the machine it runs on (ADR 0062).
+      - name: A public server's certificate, judged by the system
+        run: cargo nextest run -p duydas-sys --locked --run-ignored only -E 'test(the_system_trusts_a_public_server)'
       # A call from the virtual device to itself, timed (ADR 0056). The limit only tells a broken
       # call from a working one: a runner is not a machine to measure on.
       - name: Mouth-to-ear latency

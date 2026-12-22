@@ -132,6 +132,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - `duydas-net::websocket`: a server's end of a WebSocket (ADR 0060), which takes over from HTTP. It puts messages together, answers pings and closes, pings peers that fall silent, and limits the size of a message. A message for many peers is written once. It passes the Autobahn test suite, except for compression, which it does not offer, and works with Node and Python clients, directly and behind nginx.
 - `duydas-sys::crypto::sha1`, for WebSocket's handshake.
 - `duydas-net::tls` and `duydas-sys::crypto::tls`: TLS 1.3 on the vendored Mbed TLS (ADR 0061), both ends. A stream goes under HTTP and WebSocket, with TLS or without, for a server behind a reverse proxy. A client checks that the server's certificate comes from an authority it was given, is for the host it wanted, and holds at the time. It works with OpenSSL, curl, Node, Python and nginx, and with servers on the internet.
+- A TLS client can trust whom the operating system trusts, authorities that the user added included (ADR 0062). Windows and macOS judge each server themselves, and refuse a certificate if they find out that it was revoked. Neither connects to an address that an untrusted certificate names. On Linux, the distribution's file is read, or the one that `SSL_CERT_FILE` names.
 
 ### Changed
 

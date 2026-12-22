@@ -2,9 +2,9 @@
 //!
 //! A [`Tls`] session is fed the bytes that came, and gives the data that was in them and the
 //! bytes to send. A server's sessions share a [`ServerConfig`], with its certificates and key; a
-//! client's share a [`ClientConfig`], with the authorities it trusts. The client checks that the
-//! server's certificate comes from one of them, is for the host it wanted, and holds at the time
-//! it is told.
+//! client's share a [`ClientConfig`], with the authorities it trusts, or with the system's trust
+//! (ADR 0062). The client checks that the server's certificate comes from one of them, is for the
+//! host it wanted, and holds at the time it is told.
 //!
 //! Only TLS 1.3 with `TLS_AES_128_GCM_SHA256` is offered or taken, with keys agreed on X25519 or
 //! P-256. Every handshake is a full one.
@@ -18,11 +18,25 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::{Error, init, wipe};
 
+mod system;
 #[cfg(test)]
 mod tests;
 
 mod ffi {
     use std::ffi::c_char;
+    #[cfg(any(windows, target_os = "macos", test))]
+    use std::ffi::c_void;
+
+    /// `duydas_tls_judge`.
+    #[cfg(any(windows, target_os = "macos", test))]
+    pub(super) type Judge = unsafe extern "C" fn(
+        context: *const c_void,
+        certificates: *const *const u8,
+        lengths: *const usize,
+        count: usize,
+        name: *const c_char,
+        seconds: i64,
+    ) -> i32;
 
     /// `struct duydas_tls_config`, whose layout is the glue's.
     #[repr(C)]
@@ -51,6 +65,12 @@ mod ffi {
             skipped: *mut i32,
             out: *mut *mut Config,
         ) -> i32;
+        #[cfg(any(windows, target_os = "macos", test))]
+        pub(super) fn duydas_tls_system_config(
+            judge: Judge,
+            context: *const c_void,
+            out: *mut *mut Config,
+        ) -> i32;
         pub(super) fn duydas_tls_config_free(config: *mut Config);
         pub(super) fn duydas_tls_new(
             config: *const Config,
@@ -58,6 +78,7 @@ mod ffi {
             address: *const u8,
             address_length: usize,
             now: *const i32,
+            seconds: i64,
             out: *mut *mut Tls,
         ) -> i32;
         pub(super) fn duydas_tls_free(tls: *mut Tls);
@@ -151,8 +172,27 @@ impl std::error::Error for IdentityError {}
 /// The glue's configuration, freed when dropped.
 struct Config(NonNull<ffi::Config>);
 
+#[cfg(any(windows, target_os = "macos", test))]
+impl Config {
+    /// A client's, which asks `judge` whether it trusts a server.
+    ///
+    /// # Safety
+    ///
+    /// `judge` can be called with `context`, from any thread, for as long as this is used.
+    unsafe fn asking(judge: ffi::Judge, context: *const std::ffi::c_void) -> Result<Self, Error> {
+        init()?;
+        let mut raw = ptr::null_mut();
+        // SAFETY: the caller vouches for the judge and its context; the glue writes the
+        // configuration, or null, through a pointer to a local.
+        let status = unsafe { ffi::duydas_tls_system_config(judge, context, &raw mut raw) };
+        Error::check(status)?;
+        NonNull::new(raw).map(Self).ok_or(Error::InsufficientMemory)
+    }
+}
+
 // SAFETY: once made, a configuration is only read, by every session that uses it. Its key and
-// certificates are used through PSA, which locks. Nothing in it is tied to a thread.
+// certificates are used through PSA, which locks. A judge can be called from any thread. Nothing
+// else in it is tied to a thread.
 unsafe impl Send for Config {}
 // SAFETY: as for Send.
 unsafe impl Sync for Config {}
@@ -224,6 +264,9 @@ impl fmt::Debug for ServerConfig {
 pub struct ClientConfig {
     config: Config,
     skipped: usize,
+    /// Kept for the glue, which hands them back to the judge.
+    #[cfg(any(windows, target_os = "macos"))]
+    _anchors: Option<Arc<system::Anchors>>,
 }
 
 impl ClientConfig {
@@ -253,6 +296,47 @@ impl ClientConfig {
         Ok(Self {
             config: Config(raw),
             skipped: usize::try_from(skipped).unwrap_or(0),
+            #[cfg(any(windows, target_os = "macos"))]
+            _anchors: None,
+        })
+    }
+
+    /// Trusts whom the operating system trusts, with what its user or administrator added.
+    ///
+    /// Windows and macOS judge each server themselves, by their own rules. Windows asks on the
+    /// network for an authority that it trusts and does not have yet, and whether the server's
+    /// certificate was revoked. So [`Tls::receive`] may take many seconds once in a handshake, and
+    /// is not to be called from a thread that must not wait. Elsewhere, the authorities are read
+    /// now from the distribution's file, or from the one that the environment variable
+    /// `SSL_CERT_FILE` names.
+    ///
+    /// # Errors
+    ///
+    /// If there is no such file, or none of its certificates can be read.
+    pub fn system() -> Result<Self, SystemError> {
+        #[cfg(any(windows, target_os = "macos"))]
+        return Self::judged(None).map_err(SystemError::Crypto);
+        #[cfg(not(any(windows, target_os = "macos")))]
+        {
+            let authorities = system::authorities().ok_or(SystemError::NoAuthorities)?;
+            Self::new(&authorities).map_err(SystemError::Crypto)
+        }
+    }
+
+    /// Has the system judge, by its own authorities or by these.
+    #[cfg(any(windows, target_os = "macos"))]
+    fn judged(anchors: Option<system::Anchors>) -> Result<Self, Error> {
+        let anchors = anchors.map(Arc::new);
+        let context = anchors
+            .as_deref()
+            .map_or(ptr::null(), |anchors| ptr::from_ref(anchors).cast());
+        // SAFETY: the judge takes null or anchors, and these are in an Arc that this configuration
+        // keeps for as long as sessions use it, and that nobody changes.
+        let config = unsafe { Config::asking(system::judge, context) }?;
+        Ok(Self {
+            config,
+            skipped: 0,
+            _anchors: anchors,
         })
     }
 
@@ -269,6 +353,27 @@ impl fmt::Debug for ClientConfig {
     }
 }
 
+/// Why the system's trust cannot be used.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SystemError {
+    /// The system's authorities are nowhere to be found.
+    NoAuthorities,
+    /// The library failed, or can read none of them.
+    Crypto(Error),
+}
+
+impl fmt::Display for SystemError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NoAuthorities => f.write_str("the system's trusted certificates cannot be found"),
+            Self::Crypto(error) => error.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for SystemError {}
+
 /// Why a session failed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -277,11 +382,15 @@ pub enum Failure {
     Untrusted,
     /// The certificate is for another host.
     WrongName,
-    /// The certificate, or one that it comes from, does not hold any more.
+    /// The certificate, or one that it comes from, does not hold any more. Windows and macOS say
+    /// this too of one that it comes from and that does not hold yet.
     Expired,
     /// The certificate, or one that it comes from, does not hold yet. This machine's clock may
     /// be wrong.
     NotYetValid,
+    /// The authority took the certificate back. Only [the system](ClientConfig::system) knows, on
+    /// Windows and macOS.
+    Revoked,
     /// The certificate is unfit otherwise, as one that is not for servers, or with a weak key.
     Unfit,
     /// The peer ended the session with an alert, or before the handshake was done.
@@ -304,6 +413,7 @@ impl fmt::Display for Failure {
             Self::WrongName => f.write_str("the certificate is for another host"),
             Self::Expired => f.write_str("the certificate has expired"),
             Self::NotYetValid => f.write_str("the certificate is not valid yet"),
+            Self::Revoked => f.write_str("the certificate was revoked"),
             Self::Unfit => f.write_str("the certificate is not fit for this"),
             Self::Alert => f.write_str("the peer ended the TLS session with an alert"),
             Self::Version => f.write_str("the peer does not speak TLS 1.3"),
@@ -401,16 +511,18 @@ impl Tls {
             Err(_) => (Some(host_name(host)?), Vec::new()),
         };
         let shared = Shared::Client(Arc::clone(config));
-        Self::new(&config.config, name, &address, Some(civil(now)), shared)
+        Self::new(&config.config, name, &address, Some(now), shared)
     }
 
     fn new(
         config: &Config,
         name: Option<CString>,
         address: &[u8],
-        now: Option<[i32; 6]>,
+        now: Option<SystemTime>,
         shared: Shared,
     ) -> Result<Self, Error> {
+        let seconds = now.map_or(0, seconds);
+        let now = now.map(|_| civil(seconds));
         let mut raw = ptr::null_mut();
         // SAFETY: the configuration is alive, and the session keeps it so; the name is null or
         // ends with a NUL, the address is readable for its length, the time is null or six
@@ -423,6 +535,7 @@ impl Tls {
                 address.as_ptr(),
                 address.len(),
                 now.as_ref().map_or(ptr::null(), |now| now.as_ptr()),
+                seconds.cast_signed(),
                 &raw mut raw,
             )
         };
@@ -564,6 +677,7 @@ impl Tls {
                 6 => Failure::Alert,
                 7 => Failure::Version,
                 8 => Failure::Worn,
+                10 => Failure::Revoked,
                 _ => Failure::Other(code),
             }),
         }
@@ -602,13 +716,16 @@ fn host_name(name: &str) -> Result<CString, Error> {
     CString::new(name).map_err(|_| Error::InvalidArgument)
 }
 
-/// A time in UTC, as year, month, day, hour, minute and second. One before 1970 or after 9999,
-/// which a broken clock may give, becomes the nearest there is.
-fn civil(time: SystemTime) -> [i32; 6] {
+/// Seconds since 1970. A time before that or after 9999, which a broken clock may give, becomes the
+/// nearest there is.
+fn seconds(time: SystemTime) -> u64 {
     const LAST: u64 = 253_402_300_799;
-    let seconds = time
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |since| since.as_secs().min(LAST));
+    time.duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs().min(LAST))
+}
+
+/// Seconds since 1970 in UTC, as year, month, day, hour, minute and second.
+fn civil(seconds: u64) -> [i32; 6] {
     let (mut days, second) = (seconds / 86_400, seconds % 86_400);
     let leap = |year: u64| {
         year.is_multiple_of(4) && (!year.is_multiple_of(100) || year.is_multiple_of(400))
