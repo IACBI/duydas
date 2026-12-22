@@ -405,23 +405,49 @@ fn begin(
     Ok(Begun { tokens, ended })
 }
 
+/// Whom an access token is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Access {
+    /// The user's number.
+    pub user: i64,
+    /// How much longer the token holds.
+    pub holds_for: Duration,
+}
+
 /// The user that an access token is for.
 ///
 /// # Errors
 ///
 /// - [`AccountError::Refused`] if it does not hold, or not any more.
 /// - [`AccountError::Crypto`] or [`AccountError::Database`] if those fail.
-pub fn user_of(connection: &mut Connection, access: &Token) -> Result<i64, AccountError> {
+pub fn user_of(connection: &mut Connection, access: &Token) -> Result<Access, AccountError> {
     if access.kind != Kind::Access {
         return Err(AccountError::Refused);
     }
     let hash = access.hash()?;
-    let sql = "SELECT user_id FROM sessions
+    let sql = "SELECT user_id,
+             greatest(extract(epoch FROM access_until - clock_timestamp()), 0)::double precision
+         FROM sessions
          WHERE id = $1 AND access_hash = $2 AND access_until > clock_timestamp()";
     let values = [access.session.0.into(), hash.as_slice().into()];
     connection
-        .query_optional(sql, &values, |row| row.get(0))?
+        .query_optional(sql, &values, |row| {
+            Ok(Access {
+                user: row.get(0)?,
+                holds_for: Duration::try_from_secs_f64(row.get(1)?).unwrap_or_default(),
+            })
+        })?
         .ok_or(AccountError::Refused)
+}
+
+/// Whether a session goes on.
+///
+/// # Errors
+///
+/// If the database fails.
+pub fn is_open(connection: &mut Connection, session: SessionId) -> Result<bool, AccountError> {
+    let sql = "SELECT 1 FROM sessions WHERE id = $1 AND refresh_until > clock_timestamp()";
+    Ok(!connection.query(sql, &[session.0.into()])?.is_empty())
 }
 
 /// Gives a session new tokens. The ones from before do not hold any more.

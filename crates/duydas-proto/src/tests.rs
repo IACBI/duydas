@@ -1,6 +1,7 @@
 use crate::v1::{
     ChannelGone, ChannelPosition, ClientFrame, ClientFrameKind, Error, ErrorCode, Event, EventKind,
-    Hello, MessageCreated, MessageSent, Ready, Resync, SendMessage, ServerFrame, ServerFrameKind,
+    Hello, MessageCreated, MessageSent, Ready, Renew, Resync, SendMessage, ServerFrame,
+    ServerFrameKind,
 };
 use crate::{DecodeError, Message};
 
@@ -62,6 +63,12 @@ fn the_bytes_are_those_of_protobuf() {
         })),
         "123108071210000102030405060708090a0b0c0d0e0f1a1b4d6572686162612c2064c3bc6e796120e697a5e69c\
          ac20f09f8e89",
+    );
+    check(
+        &client(ClientFrameKind::Renew(Renew {
+            access_token: "abc".into(),
+        })),
+        "1a050a03616263",
     );
     check(
         &server(ServerFrameKind::Ready(Ready {
@@ -339,6 +346,12 @@ fn every_cut_and_every_changed_byte_is_survived() {
 
 #[test]
 fn what_users_write_stays_out_of_debug_output() {
+    let access_token = "abc".into();
+    let shown = format!(
+        "{:?}",
+        client(ClientFrameKind::Renew(Renew { access_token }))
+    );
+    assert!(shown.contains("Renew") && !shown.contains("abc"), "{shown}");
     let send = SendMessage {
         channel_id: 7,
         send_id: vec![1],

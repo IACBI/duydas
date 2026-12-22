@@ -55,7 +55,9 @@ fn reused(connection: &mut Connection, tokens: &Tokens, number: u8) {
 
 fn holds(connection: &mut Connection, tokens: &Tokens, user: i64) {
     assert_eq!(
-        account::user_of(connection, &tokens.access).expect("held"),
+        account::user_of(connection, &tokens.access)
+            .expect("held")
+            .user,
         user
     );
 }
@@ -108,7 +110,10 @@ fn a_token_is_for_its_session_and_its_purpose() {
         let connection = &mut open(config);
         let (user, tokens) = ada(connection);
         let again = Token::parse(Kind::Access, &tokens.access.text()).expect("a token");
-        assert_eq!(account::user_of(connection, &again).expect("held"), user);
+        assert_eq!(
+            account::user_of(connection, &again).expect("held").user,
+            user
+        );
         refused(account::user_of(connection, &tokens.refresh));
         refused(account::refresh(
             connection,
@@ -245,9 +250,21 @@ fn tokens_hold_only_so_long() {
             )
             .expect("later");
         refused(account::user_of(connection, &first.access));
+        // The session goes on without an access token that holds.
+        let session = first.access.session();
+        assert!(account::is_open(connection, session).expect("read"));
         let second = next(connection, &first, FIRST);
         holds(connection, &second, user);
         assert_eq!(count(connection, left), 1);
+        let holds_for = |connection: &mut Connection| {
+            let access = account::user_of(connection, &second.access);
+            access.expect("held").holds_for.as_secs()
+        };
+        assert!((14 * 60..15 * 60).contains(&holds_for(connection)));
+        connection
+            .batch("UPDATE sessions SET access_until = now() + interval '1 minute'")
+            .expect("sooner");
+        assert!((30..60).contains(&holds_for(connection)));
         // Asking again does not make them hold longer.
         connection
             .batch(
@@ -262,6 +279,7 @@ fn tokens_hold_only_so_long() {
         connection
             .batch("UPDATE sessions SET refresh_until = now() - interval '1 second'")
             .expect("later");
+        assert!(!account::is_open(connection, session).expect("read"));
         refused(account::refresh(
             connection,
             &second.refresh,

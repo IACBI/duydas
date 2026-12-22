@@ -125,3 +125,14 @@ fn a_handshake_that_fails_has_no_deadline() {
     assert!(server.failure().is_some());
     assert_eq!(server.deadline(), None);
 }
+
+#[test]
+fn what_came_stays_out_of_debug_output() {
+    let mut stream = Stream::plain();
+    stream.receive(b"abc", &mut Vec::new());
+    let shown = format!("{stream:?}");
+    assert!(
+        shown.contains("3 bytes") && !shown.contains("97"),
+        "{shown}"
+    );
+}
