@@ -14,7 +14,7 @@ extend-exclude = [
     "crates/duydas-sys/src/window/wayland/protocol.rs",
     # Certificates in PEM.
     "crates/duydas-sys/src/crypto/tls/chains/",
-    # libopus and Mbed TLS, vendored as released (ADR 0045, ADR 0049).
+    # libopus, Mbed TLS and libsodium, vendored as released (ADR 0045, ADR 0049, ADR 0068).
     "crates/duydas-sys/vendor/",
 ]
 

@@ -1,0 +1,33 @@
+name: libsodium
+
+# Checks the vendored part of libsodium against its release (ADR 0068). It downloads from
+# github.com, so like the Opus, Mbed TLS and Unicode checks it is kept out of the required CI
+# checks: it runs weekly, by hand, and on pull requests that touch the vendored sources or this
+# check.
+on:
+  pull_request:
+    paths:
+      - crates/duydas-sys/vendor/libsodium/**
+      - crates/duydas-sys/vendor/libsodium.sha256
+      - .github/scripts/verify-libsodium.sh
+      - .github/workflows/libsodium.yml
+  schedule:
+    - cron: "37 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: libsodium-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  vendored:
+    name: vendored libsodium matches the release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: bash .github/scripts/verify-libsodium.sh

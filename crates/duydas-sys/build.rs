@@ -1,8 +1,10 @@
-//! Builds the vendored C libraries with the target's C compiler: libopus (ADR 0045), and
-//! Mbed TLS with TF-PSA-Crypto (ADR 0049).
+//! Builds the vendored C libraries with the target's C compiler: libopus (ADR 0045), Mbed TLS
+//! with TF-PSA-Crypto (ADR 0049), and Argon2id from libsodium (ADR 0068).
 
 #[path = "build/compiler.rs"]
 mod compiler;
+#[path = "build/libsodium.rs"]
+mod libsodium;
 #[path = "build/mbedtls.rs"]
 mod mbedtls;
 #[path = "build/opus.rs"]
@@ -40,17 +42,20 @@ fn main() {
         // does, and fails on the missing symbols.
         Err(why) if target.name != var("HOST") => {
             println!(
-                "cargo:warning=libopus and Mbed TLS are not built for {}: {why}. Set CC_{} to \
-                 build them.",
+                "cargo:warning=libopus, Mbed TLS and libsodium are not built for {}: {why}. Set \
+                 CC_{} to build them.",
                 target.name,
                 target.name.replace('-', "_")
             );
             return;
         }
-        Err(why) => panic!("libopus and Mbed TLS need a C compiler: {why}"),
+        Err(why) => panic!("libopus, Mbed TLS and libsodium need a C compiler: {why}"),
     };
     opus::build(&opus, &target, &compiler);
-    mbedtls::build(&mbedtls, &root.join("crypto"), &target, &compiler);
+    let ours = root.join("crypto");
+    // Before Mbed TLS, as a linker may look for what is missing only in what comes after.
+    libsodium::build(&root.join("vendor/libsodium"), &ours, &target, &compiler);
+    mbedtls::build(&mbedtls, &ours, &target, &compiler);
 }
 
 fn var(name: &str) -> String {

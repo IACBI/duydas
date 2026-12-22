@@ -47,7 +47,7 @@ Next on the platform side ([ADR 0021](docs/adr/0021-in-house-implementation.md))
 ### Requirements
 
 - Stable Rust, selected by `rust-toolchain.toml`. The minimum supported version is 1.98.
-- A C compiler, for the Opus codec and Mbed TLS: Visual Studio's C++ build tools on Windows (Rust's MSVC toolchain needs them anyway), the Xcode Command Line Tools on macOS, or gcc or clang on Linux.
+- A C compiler, for the Opus codec, Mbed TLS and libsodium: Visual Studio's C++ build tools on Windows (Rust's MSVC toolchain needs them anyway), the Xcode Command Line Tools on macOS, or gcc or clang on Linux.
 - Windows 10 version 1703 or later, macOS 11 or later, or a Linux desktop with Wayland or X11. The app draws on the CPU, so it needs no graphics driver.
 
 ### Installation
@@ -132,7 +132,7 @@ Platform tarafında sırada ([ADR 0021](docs/adr/0021-in-house-implementation.md
 ### Gereksinimler
 
 - Rust'ın kararlı (stable) kanalı; `rust-toolchain.toml` bunu seçer. Desteklenen en düşük sürüm 1.98.
-- Opus kodeği ve Mbed TLS için bir C derleyicisi: Windows'ta Visual Studio'nun C++ derleme araçları (Rust'ın MSVC araç zinciri bunları zaten istiyor), macOS'te Xcode Command Line Tools, Linux'ta gcc ya da clang.
+- Opus kodeği, Mbed TLS ve libsodium için bir C derleyicisi: Windows'ta Visual Studio'nun C++ derleme araçları (Rust'ın MSVC araç zinciri bunları zaten istiyor), macOS'te Xcode Command Line Tools, Linux'ta gcc ya da clang.
 - Windows 10 sürüm 1703 veya sonrası, macOS 11 veya sonrası ya da Wayland veya X11 kullanan bir Linux masaüstü. Uygulama işlemciyle çizdiği için ekran kartı sürücüsü gerekmez.
 
 ### Kurulum
