@@ -39,16 +39,16 @@ The generator does not compare a schema with an earlier one. ADR 0004 wants `buf
 
 ### The frames
 
-Each binary WebSocket message is one `ClientFrame` or one `ServerFrame`. The schema has the details. No server exists yet, so these are rules for the one to come:
+Each binary WebSocket message is one `ClientFrame` or one `ServerFrame`. The schema has the details. When this was written there was no server, so these were rules for the one to come. ADR 0070 has what the gateway does:
 
 - **A message is known by its channel and the sequence of the event that made it.** The event log has to give out that number in any case (ADR 0005). A channel's events are numbered without gaps.
 - **An event has its channel and sequence outside of its kind.** A client that does not know the kind can go on with the next event. It remembers that it left one out, and loads the channel anew once it is updated. Otherwise a message deleted in the meantime would stay in its cache.
-- **`Hello` says where the client is in each channel**, and the server goes on from there. It sends `Resync` where it cannot: the client is too far behind, does not have the channel yet, or is ahead, as after a restored backup. It does the same when a connection cannot keep up. So a client with more channels than fit in one frame can leave some out.
+- **`Hello` says where the client is in each channel**, and the server goes on from there. It sends `Resync` where it cannot: the client is too far behind, does not have the channel yet, or is ahead, as after a restored backup. A connection that cannot keep up reads the log later, and gets `Resync` only if it is too far behind by then (ADR 0070). So a client with more channels than fit in one frame can leave some out.
 - **`ChannelGone` says that a channel cannot be read**, at the start or when access ends.
-- **Each message has a `send_id`**, 16 random bytes made by the client. The server writes one message for each user and `send_id`, however often it is sent, and looks for that one before it checks anything else. `MessageSent` repeats it, and so does an `Error` about it. `MessageCreated` has it as well: a client whose connection broke before the answer finds its waiting message in the log. Others in the channel see it too, and can do nothing with it.
+- **Each message has a `send_id`**, 16 random bytes made by the client. The server writes one message for each user and `send_id`, however often it is sent, and looks for that one before it checks the message. Only the limit on how much a user may send comes first (ADR 0070). `MessageSent` repeats it, and so does an `Error` about it. `MessageCreated` has it as well: a client whose connection broke before the answer finds its waiting message in the log. Others in the channel see it too, and can do nothing with it.
 - **The client names the oldest and the newest version of the protocol it speaks**, and the server takes the newest that both know. If there is none, one of two codes says which side has to be updated.
 - **`Ready` gives the longest content the server takes**, so that a client does not send what would only end the connection.
-- **The access token is not in `Hello`.** It comes with the request that opens the WebSocket, as with every other request, so that a stranger is turned away before there is a WebSocket. This changes the plan in ADR 0060. A web page cannot add a header to that request, so a client in the browser would need another way. What happens when a token ends during a connection is left to the gateway.
+- **The access token is not in `Hello`.** It comes with the request that opens the WebSocket, as with every other request, so that a stranger is turned away before there is a WebSocket. This changes the plan in ADR 0060. A web page cannot add a header to that request, so a client in the browser would need another way. What happens when a token ends during a connection is decided in ADR 0070.
 - **"Not allowed" and "not there" are one answer**, so that it does not tell whether a channel exists.
 
 The bodies of the requests over HTTPS (signing in, history) come with the parts of the server that need them.
@@ -66,4 +66,4 @@ The bodies of the requests over HTTPS (signing in, history) come with the parts 
 - An event with a chat message of 85 bytes has 135 bytes. Writing it took 92–120 ns and reading it 267–310 ns in five runs on an idle Windows computer (`messages` example), and about twice that on a busy one. Beside a transaction of several milliseconds (ADR 0064) that does not count.
 - Whoever changes the schema runs `cargo xtask proto-gen` and commits what it writes.
 - Whoever needs another part of Protobuf adds it to the generator first.
-- Nothing sends these frames yet. The server's gateway and the client's come next, and until the first release the frames can still change.
+- The server's gateway sends these frames (ADR 0070), the client's comes later. Until the first release the frames can still change.

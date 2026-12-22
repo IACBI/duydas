@@ -52,7 +52,7 @@ An event of a kind that this version of the server does not know, because a newe
 ## Limits
 
 - **One channel takes one message at a time**, each with a commit to the disk. How many that makes depends on the disk; the example `store` measures it. More would need several messages in one commit.
-- **A busy channel can hold up the others.** Whoever waits for it has a connection of the pool, of which there are 16. If all of them wait, everyone does, until the wait ends with an error after 10 s. The gateway has to let only a few messages of one channel into the pool at a time.
+- **A busy channel can hold up the others.** Whoever waits for it has a connection of the pool, of which there are 16. If all of them wait, everyone does, until the wait ends with an error after 10 s. The gateway lets only a few messages into the pool at a time (ADR 0070).
 - **A `send_id` is kept as long as its message.** If a message is deleted one day, something has to remember the `send_id`, or a client that sends it again brings it back.
 - **A client that is ahead of the log gets no events**, like one that has them all. The gateway tells them apart with `channels`, which gives the last number of each.
 - **An empty page of events means that these numbers are empty**, which is the end of the log only while it has no gaps. If old events are cut off one day, a client from before the cut has to get a `Resync`.

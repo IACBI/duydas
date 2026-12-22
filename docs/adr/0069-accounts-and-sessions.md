@@ -61,7 +61,7 @@ Another way was looked at: the old token holds until one of the new ones is used
 - **Commonly used passwords are not refused**, although NIST requires a list of them. The length keeps out the most common ones, but not all.
 - **Letters that can be written in two ways are not made one.** A password with `ş` as one character does not fit if another keyboard sends `s` and a cedilla. NIST recommends NFC here, which `duydas-text` does not offer yet.
 - **Sessions that ran out stay in the table** until their token comes, the user signs in or the password is changed. For users who do not come back, something has to clear them away from time to time.
-- **Live connections do not end by themselves.** The functions that end sessions say which, and the gateway has to close the connections. If the connection to the database breaks during the commit, nobody is told, and a session that ran out ends silently. So the gateway also has to look from time to time whether the sessions of its connections are still there.
+- **Live connections do not end by themselves.** The functions that end sessions say which, and the gateway has to close the connections. If the connection to the database breaks during the commit, nobody knows whether they ended. The caller then tells the gateway that something may have changed, and it looks (ADR 0070). A connection ends in any case when its access token runs out.
 - **Who may make an account is not decided here.** Invitations come in Phase 2.
 
 ## How it was tested
