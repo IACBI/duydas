@@ -66,3 +66,4 @@ Each ADR records one decision: context, decision, consequences. Copy [`template.
 | [0060](0060-websocket.md) | WebSocket: a server's end that keeps the protocol to itself | Accepted |
 | [0061](0061-tls.md) | TLS 1.3: both ends on Mbed TLS, under any protocol | Accepted |
 | [0062](0062-system-trust.md) | The system's trust: Windows and macOS judge a server, Linux gives its authorities | Accepted |
+| [0063](0063-net-client.md) | The client's end of HTTP and WebSocket: as strict as the server's, and without a socket | Accepted |

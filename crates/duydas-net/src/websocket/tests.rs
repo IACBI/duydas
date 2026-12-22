@@ -1,7 +1,8 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::*;
-use crate::http;
+use crate::http::client::{self, Ask, Client};
+use crate::http::{self, Misuse};
 
 const KEY: [u8; 4] = [0x37, 0xFA, 0x21, 0x3D];
 
@@ -15,7 +16,7 @@ fn limits() -> Limits {
 /// A frame as a peer sends it.
 fn masked(first: u8, payload: &[u8]) -> Vec<u8> {
     let mut out = Vec::new();
-    frame(&mut out, 0, &[payload]);
+    frame(&mut out, 0, &[payload], None);
     let head = out.len() - payload.len();
     out[0] = first;
     out[1] |= 0x80;
@@ -572,5 +573,246 @@ fn a_websocket_begins_as_in_the_standard() {
         let (why, answer) = refused(from, to);
         assert_eq!(why, Refusal::Malformed, "{to:?}");
         assert!(answer.starts_with("HTTP/1.1 400 Bad Request\n"));
+    }
+}
+
+/// What a client's end wrote: each frame without its mask, and its key.
+fn unmasked(mut out: &[u8]) -> (Vec<u8>, Vec<[u8; 4]>) {
+    let (mut frames, mut keys) = (Vec::new(), Vec::new());
+    while !out.is_empty() {
+        let (length, mut head) = Head::read(out, Side::Server)
+            .expect("a frame")
+            .expect("all of its head");
+        let end = length + usize::try_from(head.length).expect("a length");
+        let mut payload = out[length..end].to_vec();
+        keys.push(head.key);
+        unmask(&mut payload, &mut head.key);
+        frame(&mut frames, 0, &[&payload], None);
+        let start = frames.len() - payload.len() - (length - 4);
+        frames[start] = out[0];
+        out = &out[end..];
+    }
+    (frames, keys)
+}
+
+#[test]
+fn a_client_masks_what_it_sends() {
+    let now = Instant::now();
+    let mut client = Connection::client(limits(), now);
+    let mut all = Vec::new();
+    for length in [0, 1, 5, 125, 126, 65535, 65536] {
+        let message: Vec<u8> = (0..length).map(|at| (at % 251) as u8).collect();
+        let mut out = Vec::new();
+        assert_eq!(client.send_binary(&mut out, &message), Ok(()));
+        let mut expected = Vec::new();
+        binary(&mut expected, &message);
+        let (frames, keys) = unmasked(&out);
+        assert!(frames == expected, "{length}");
+        // The payload is not in the clear.
+        assert!(length < 5 || !out.ends_with(&message), "{length}");
+        all.extend(keys);
+        // A server's end reads it.
+        let came = run(&mut Connection::new(limits(), now), &out, []);
+        assert!(came.events == [Event::Binary(message)], "{length}");
+    }
+    let mut out = Vec::new();
+    assert_eq!(client.send_text(&mut out, "Duyda\u{15F}"), Ok(()));
+    let came = run(&mut Connection::new(limits(), now), &out, []);
+    assert!(came.events == [text_event("Duyda\u{15F}")]);
+
+    // Pongs, pings and closes too, each with a key of its own.
+    out.clear();
+    let ping = [0x89, 2, b'h', b'i'];
+    assert_eq!(client.receive(&ping, now, &mut out), Ok((4, None)));
+    client.time_out(&mut out, now);
+    client.close(&mut out, Code::NORMAL, "bye", now);
+    let (frames, keys) = unmasked(&out);
+    let expected = b"\x8A\x02hi\x89\x00\x88\x05\x03\xE8bye";
+    assert_eq!(frames, expected);
+    all.extend(keys);
+    assert_eq!(all.len(), 10);
+    all.sort_unstable();
+    all.dedup();
+    assert!(all.len() >= 9, "the keys repeat");
+
+    out.clear();
+    assert_eq!(client.send_text(&mut out, "late"), Err(NotOpen));
+    assert_eq!(client.send_binary(&mut out, b"late"), Err(NotOpen));
+    assert!(out.is_empty());
+}
+
+#[test]
+fn a_server_may_use_the_same_calls() {
+    let mut server = Connection::new(limits(), Instant::now());
+    let mut out = Vec::new();
+    assert_eq!(server.send_text(&mut out, "Hello"), Ok(()));
+    assert_eq!(server.send_binary(&mut out, b"a"), Ok(()));
+    assert_eq!(out, b"\x81\x05Hello\x82\x01a");
+}
+
+#[test]
+fn a_client_reads_what_a_server_sends() {
+    let now = Instant::now();
+    let read = |input: &[u8]| {
+        let run = |cuts: &mut dyn Iterator<Item = usize>| {
+            let mut client = Connection::client(limits(), now);
+            let mut out = Vec::new();
+            let mut events = Vec::new();
+            let mut from = 0;
+            for cut in cuts.chain([input.len()]) {
+                loop {
+                    match client.receive(&input[from..cut.max(from)], now, &mut out) {
+                        Ok((used, Some(event))) => {
+                            from += used;
+                            events.push(Ok(event));
+                        }
+                        Ok((used, None)) => {
+                            from += used;
+                            break;
+                        }
+                        Err(error) => events.push(Err(error)),
+                    }
+                }
+            }
+            (events, unmasked(&out).0, client.closes())
+        };
+        let whole = run(&mut std::iter::empty());
+        for cut in 0..=input.len() {
+            assert!(run(&mut [cut].into_iter()) == whole, "cut at {cut}");
+        }
+        assert!(run(&mut (0..input.len())) == whole, "a byte at a time");
+        whole
+    };
+    let mut input = Vec::new();
+    text(&mut input, "Merhaba");
+    input.extend_from_slice(b"\x02\x01a\x89\x01p\x80\x01b");
+    input.extend_from_slice(b"\x88\x02\x03\xE9");
+    let (events, out, closes) = read(&input);
+    let end = Event::Close {
+        code: Some(Code::GOING_AWAY),
+        reason: String::new(),
+    };
+    assert!(
+        events
+            == [
+                Ok(text_event("Merhaba")),
+                Ok(Event::Binary(b"ab".to_vec())),
+                Ok(end)
+            ]
+    );
+    assert_eq!(out, b"\x8A\x01p\x88\x02\x03\xE9");
+    assert!(closes);
+
+    // A server does not mask, and has to keep to the rest as well.
+    for input in [&masked(0x81, b"a")[..], &masked(0x89, b""), b"\x83\x00"] {
+        let (events, out, closes) = read(input);
+        assert!(matches!(events[..], [Err(Error::Protocol(_))]));
+        assert_eq!(out, b"\x88\x02\x03\xEA");
+        assert!(closes);
+    }
+    let (events, _, _) = read(b"\x81\x01\xFF");
+    assert!(events == [Err(Error::NotText)]);
+}
+
+const ASK: Ask<'_> = Ask {
+    method: "GET",
+    host: "chat.example.com",
+    target: "/gateway",
+    fields: &[("Origin", "https://chat.example.com")],
+};
+
+#[test]
+fn a_client_asks_for_a_websocket() {
+    let now = Instant::now();
+    let offer = Offer::new().expect("random bytes");
+    assert_ne!(offer, Offer::new().expect("random bytes"));
+    let mut http = Client::new(client::Limits::default());
+    let mut out = Vec::new();
+    assert_eq!(offer.request(&mut http, &mut out, now, &ASK), Ok(()));
+
+    // This module's own server goes along with it.
+    let mut server = http::Connection::new(http::Limits::default());
+    let received = server.receive(&out, now).expect("a request");
+    let Some(http::Event::Request(request)) = received.1 else {
+        panic!("{received:?}");
+    };
+    assert_eq!(request.path, "/gateway");
+    assert_eq!(
+        request.fields.get("origin"),
+        Some("https://chat.example.com")
+    );
+    let mut back = Vec::new();
+    let accept = accept(&request).expect("a WebSocket");
+    accept.switch(&mut server, &mut back).expect("an answer");
+    text(&mut back, "first");
+    let (used, event) = http.receive(&back, now).expect("an answer");
+    let Some(client::Event::Switched(response)) = event else {
+        panic!("{event:?}");
+    };
+    assert_eq!(offer.check(&response), Ok(()));
+    let mut socket = Connection::client(limits(), now);
+    let came = socket.receive(&back[used..], now, &mut out);
+    assert_eq!(came, Ok((7, Some(text_event("first")))));
+
+    // An answer to somebody else, or with what was not offered.
+    let check = |fields: &str| {
+        let mut http = Client::new(client::Limits::default());
+        let asked = offer.request(&mut http, &mut Vec::new(), now, &ASK);
+        asked.expect("a request");
+        let input =
+            format!("HTTP/1.1 101 \r\nConnection: upgrade\r\nUpgrade: websocket\r\n{fields}\r\n");
+        match http.receive(input.as_bytes(), now) {
+            Ok((_, Some(client::Event::Switched(response)))) => offer.check(&response),
+            other => panic!("{other:?}"),
+        }
+    };
+    let right = format!("Sec-WebSocket-Accept: {}\r\n", offer.answer);
+    assert_eq!(check(&right), Ok(()));
+    for wrong in [
+        "",
+        "Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n",
+        &right.repeat(2),
+        &right.to_ascii_lowercase(),
+    ] {
+        assert_eq!(check(wrong), Err(Rejection::Answer), "{wrong:?}");
+    }
+    for more in ["Extensions: permessage-deflate", "Protocol: chat"] {
+        let answer = format!("{right}Sec-WebSocket-{more}\r\n");
+        assert_eq!(check(&answer), Err(Rejection::Unoffered), "{more}");
+    }
+}
+
+#[test]
+fn a_request_for_a_websocket_has_its_own_fields() {
+    let offer = Offer {
+        key: "dGhlIHNhbXBsZSBub25jZQ==".to_owned(),
+        answer: String::new(),
+    };
+    let request = |ask: &Ask<'_>| {
+        let mut http = Client::new(client::Limits::default());
+        let mut out = Vec::new();
+        let asked = offer.request(&mut http, &mut out, Instant::now(), ask);
+        asked.map(|()| String::from_utf8(out).expect("text").replace("\r\n", "\n"))
+    };
+    assert_eq!(
+        request(&ASK).as_deref(),
+        Ok(
+            "GET /gateway HTTP/1.1\nHost: chat.example.com\nOrigin: https://chat.example.com\n\
+            Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\nSec-WebSocket-Version: 13\n\
+            Connection: upgrade\nUpgrade: websocket\n\n"
+        )
+    );
+    let post = Ask {
+        method: "POST",
+        ..ASK
+    };
+    assert_eq!(request(&post), Err(Misuse::Target));
+    for name in ["Sec-WebSocket-Key", "sec-websocket-extensions"] {
+        let fields = [(name, "a")];
+        let ask = Ask {
+            fields: &fields,
+            ..ASK
+        };
+        assert_eq!(request(&ask), Err(Misuse::Field), "{name}");
     }
 }

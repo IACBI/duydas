@@ -73,5 +73,5 @@ Not tried: a real browser, and other proxies than nginx.
 
 - The gateway has what it needs to carry its messages. TLS, storage and the Protobuf types are still missing.
 - Whoever runs a connection has to keep to its order, as with HTTP: give back input that was not used, ask for the deadline after each call, send messages only while it is open, call `resumed` after letting input wait, and close when it says so.
-- Not done: the client's end, which comes after TLS (ADR 0061).
+- Not done here: the client's end (ADR 0063).
 - Next: TLS.
