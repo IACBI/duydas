@@ -1,0 +1,54 @@
+// What the generator can make and the real schema may not use yet, so that it is compiled and
+// tried. The names are ones that could get in the way of the generated code.
+syntax = "proto3";
+
+package duydas.shapes;
+
+message Nothing {}
+
+message Single {
+  uint64 id = 1;
+}
+
+message Many {
+  bool flag = 1;
+  uint32 value = 2;
+  uint64 max_value = 3;
+  string number = 4;
+  bytes out = 5;
+  Color color = 6;
+  Single len = 7;
+  optional bool may_flag = 8;
+  optional uint32 may_small = 9;
+  optional uint64 may_large = 10;
+  optional string may_text = 11;
+  optional bytes may_bytes = 12;
+  optional Color may_color = 13;
+  optional Single may_single = 14;
+  repeated string texts = 15;
+  repeated bytes blobs = 16;
+  repeated Nothing nothings = 536870911;
+}
+
+message Choice {
+  string before = 9 [debug_redact = true];
+  bytes hidden = 10 [debug_redact = true];
+  oneof one {
+    bool flag = 1;
+    uint32 small = 2;
+    uint64 large = 3;
+    string text = 4;
+    bytes blob = 5;
+    Color color = 6;
+    Single single = 7;
+    Nothing none = 8;
+  }
+  oneof value {
+    uint32 number = 11;
+  }
+}
+
+enum Color {
+  COLOR_UNSPECIFIED = 0;
+  COLOR_DARK_RED = 2147483647;
+}

@@ -1,6 +1,6 @@
 # 0004. Protobuf over WSS + HTTPS
 
-- Status: Accepted
+- Status: Accepted; the types come from a generator of our own instead of prost, and `buf breaking` starts with the first release (ADR 0066)
 - Date: 2026-11-21
 
 ## Context

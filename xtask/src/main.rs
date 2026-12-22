@@ -5,6 +5,7 @@
 //! - `perf [--runs N]`: launch the release desktop build and report startup and memory markers.
 //! - `render-bench`: run the CPU renderer's scroll benchmark (ADR 0024) against the ADR 0018
 //!   budget.
+//! - `proto-gen [--check]`: regenerate duydas-proto's types from the schema in `proto/`.
 //! - `unicode-gen [--check]`: regenerate duydas-text's Unicode tables and conformance data from
 //!   the Unicode Character Database.
 //! - `wayland-gen [--check]`: regenerate duydas-sys's Wayland protocol tables from the protocols'
@@ -17,6 +18,7 @@
 
 mod i18n;
 mod perf;
+mod proto;
 mod render;
 mod unicode;
 mod wayland;
@@ -30,12 +32,13 @@ fn main() -> ExitCode {
         Some("i18n-check") => i18n::check(&workspace_root(), args.iter().any(|a| a == "--strict")),
         Some("perf") => perf::run(&workspace_root(), &args[1..]),
         Some("render-bench") => render::run(&workspace_root()),
+        Some("proto-gen") => proto::run(&workspace_root(), &args[1..]),
         Some("unicode-gen") => unicode::run(&workspace_root(), &args[1..]),
         Some("wayland-gen") => wayland::run(&workspace_root(), &args[1..]),
         _ => {
             eprintln!(
                 "usage: cargo xtask <i18n-check [--strict] | perf [--runs N] | render-bench | \
-                 unicode-gen [--check] | wayland-gen [--check]>"
+                 proto-gen [--check] | unicode-gen [--check] | wayland-gen [--check]>"
             );
             return ExitCode::from(2);
         }
