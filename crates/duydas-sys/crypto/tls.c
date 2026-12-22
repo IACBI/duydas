@@ -47,6 +47,8 @@ enum reason {
     /* As much was sent as one key is good for. */
     WORN = 8,
     OTHER = 9,
+    /* The authority took the certificate back. */
+    REVOKED = 10,
 };
 
 /* What a call left to do. */
@@ -79,9 +81,26 @@ static const uint16_t SIGNATURES[] = {
 
 static const char *const PROTOCOLS[] = {"http/1.1", NULL};
 
+/* Asks the operating system whether it trusts a server: its certificates in DER, its own first, the
+ * name they have to be for, or none if that is not asked, and the time in seconds since 1970.
+ * Gives NONE, one of the reasons from UNTRUSTED to UNFIT, REVOKED, or something below zero if the
+ * system cannot say. */
+typedef int (*duydas_tls_judge)(const void *context, const uint8_t *const *certificates,
+                                const size_t *lengths, size_t count, const char *name,
+                                int64_t seconds);
+
+/* More certificates than a server has reason to send are not shown to the system. */
+#define MOST_JUDGED 10
+
+typedef struct duydas_tls_config duydas_tls_config;
+typedef struct duydas_tls duydas_tls;
+
 /* What the sessions of one kind share: they only read it. */
 struct duydas_tls_config {
     mbedtls_ssl_config conf;
+    /* A client's, if the system says whom to trust. */
+    duydas_tls_judge judge;
+    const void *judge_context;
     /* A server's own chain, or the authorities a client trusts. */
     mbedtls_x509_crt *certificates;
     mbedtls_pk_context key;
@@ -97,17 +116,17 @@ struct duydas_tls {
     /* A client's: the time, and the address the certificate has to name, if the server is not
      * known by a name. */
     mbedtls_x509_time now;
+    int64_t seconds;
     uint8_t address[16];
     size_t address_length;
+    char name[256];
+    const duydas_tls_config *config;
     /* For the length of a call. */
     const uint8_t *in;
     size_t in_length;
     uint8_t *out;
     size_t out_room;
 };
-
-typedef struct duydas_tls_config duydas_tls_config;
-typedef struct duydas_tls duydas_tls;
 
 void duydas_tls_config_free(duydas_tls_config *config)
 {
@@ -287,6 +306,28 @@ int duydas_tls_client_config(const uint8_t *authorities, size_t length, int *ski
     return 0;
 }
 
+/* The library finds no authority, and leaves the chain untrusted for the system to judge. */
+static int no_authority(void *context, mbedtls_x509_crt const *child,
+                        mbedtls_x509_crt **candidates)
+{
+    (void) context;
+    (void) child;
+    *candidates = NULL;
+    return 0;
+}
+
+/* A client's side, which trusts whom the system trusts. The context is kept. */
+int duydas_tls_system_config(duydas_tls_judge judge, const void *context, duydas_tls_config **out)
+{
+    int ret = new_config(0, out);
+    if (ret == 0) {
+        (*out)->judge = judge;
+        (*out)->judge_context = context;
+        mbedtls_ssl_conf_ca_cb(&(*out)->conf, no_authority, NULL);
+    }
+    return ret;
+}
+
 static int names_address(const mbedtls_x509_crt *certificate, const uint8_t *address,
                          size_t length)
 {
@@ -300,13 +341,59 @@ static int names_address(const mbedtls_x509_crt *certificate, const uint8_t *add
     return 0;
 }
 
+/* What the system says of the certificates that a server sent, as the library's flags. */
+static int ask_system(const duydas_tls *tls, const mbedtls_x509_crt *certificates,
+                      uint32_t *flags)
+{
+    const uint8_t *starts[MOST_JUDGED];
+    size_t lengths[MOST_JUDGED];
+    size_t count = 0;
+    for (const mbedtls_x509_crt *next = certificates; next != NULL && count < MOST_JUDGED;
+         next = next->next) {
+        starts[count] = next->raw.p;
+        lengths[count] = next->raw.len;
+        count++;
+    }
+    switch (tls->config->judge(tls->config->judge_context, starts, lengths, count,
+                               tls->address_length == 0 ? tls->name : NULL, tls->seconds)) {
+    case NONE:
+        return 0;
+    case UNTRUSTED:
+        *flags |= MBEDTLS_X509_BADCERT_NOT_TRUSTED;
+        return 0;
+    case WRONG_NAME:
+        *flags |= MBEDTLS_X509_BADCERT_CN_MISMATCH;
+        return 0;
+    case EXPIRED:
+        *flags |= MBEDTLS_X509_BADCERT_EXPIRED;
+        return 0;
+    case NOT_YET_VALID:
+        *flags |= MBEDTLS_X509_BADCERT_FUTURE;
+        return 0;
+    case REVOKED:
+        *flags |= MBEDTLS_X509_BADCERT_REVOKED;
+        return 0;
+    case UNFIT:
+        *flags |= MBEDTLS_X509_BADCERT_OTHER;
+        return 0;
+    default:
+        return MBEDTLS_ERR_X509_FATAL_ERROR;
+    }
+}
+
 /* Called for each certificate of the chain, with what the library found wrong. It adds what the
  * library does not look at: the dates, as it has no clock here, what those above the server's may
- * vouch for, and a server's address. */
+ * vouch for, and a server's address. If the system judges, it finds its own way to an authority, so
+ * what the library found on its way does not count, apart from the server's own certificate. */
 static int check_certificate(void *context, mbedtls_x509_crt *certificate, int depth,
                              uint32_t *flags)
 {
     duydas_tls *tls = context;
+    int system = tls->config->judge != NULL;
+    if (system && depth != 0) {
+        *flags = 0;
+        return 0;
+    }
     if (compare(&tls->now, &certificate->valid_from) < 0) {
         *flags |= MBEDTLS_X509_BADCERT_FUTURE;
     }
@@ -325,6 +412,11 @@ static int check_certificate(void *context, mbedtls_x509_crt *certificate, int d
                    certificate, MBEDTLS_OID_SERVER_AUTH,
                    MBEDTLS_OID_SIZE(MBEDTLS_OID_SERVER_AUTH)) != 0) {
         *flags |= MBEDTLS_X509_BADCERT_EXT_KEY_USAGE;
+    }
+    if (system) {
+        /* The system looks at the signature too. The first certificate has the others behind it. */
+        *flags &= ~(uint32_t) MBEDTLS_X509_BADCERT_NOT_TRUSTED;
+        return ask_system(tls, certificate, flags);
     }
     return 0;
 }
@@ -370,9 +462,9 @@ void duydas_tls_free(duydas_tls *tls)
 
 /* A session, which reads the config for as long as it lives. A client gives the server's name, or
  * its address in 4 or 16 bytes and no name, and the time in UTC, as year, month, day, hour, minute
- * and second. */
+ * and second, and in seconds since 1970. */
 int duydas_tls_new(const duydas_tls_config *config, const char *name, const uint8_t *address,
-                   size_t address_length, const int *now, duydas_tls **out)
+                   size_t address_length, const int *now, int64_t seconds, duydas_tls **out)
 {
     *out = NULL;
     duydas_tls *tls = calloc(1, sizeof(*tls));
@@ -380,6 +472,7 @@ int duydas_tls_new(const duydas_tls_config *config, const char *name, const uint
         return PSA_ERROR_INSUFFICIENT_MEMORY;
     }
     mbedtls_ssl_init(&tls->ssl);
+    tls->config = config;
     int ret = mbedtls_ssl_setup(&tls->ssl, &config->conf);
     if (ret == 0 && now != NULL) {
         tls->now = (mbedtls_x509_time) {.year = now[0], .mon = now[1], .day = now[2],
@@ -387,6 +480,15 @@ int duydas_tls_new(const duydas_tls_config *config, const char *name, const uint
         if (address_length != 0 && address_length <= sizeof(tls->address)) {
             memcpy(tls->address, address, address_length);
             tls->address_length = address_length;
+        }
+        tls->seconds = seconds;
+        if (name != NULL) {
+            size_t length = strlen(name);
+            if (length >= sizeof(tls->name)) {
+                duydas_tls_free(tls);
+                return PSA_ERROR_INVALID_ARGUMENT;
+            }
+            memcpy(tls->name, name, length + 1);
         }
         /* RFC 6066 section 3: an address is not sent as a name. */
         ret = mbedtls_ssl_set_hostname(&tls->ssl, name);
@@ -408,14 +510,17 @@ static void fail(duydas_tls *tls, int code)
     if (code == MBEDTLS_ERR_X509_CERT_VERIFY_FAILED || code == MBEDTLS_ERR_SSL_BAD_CERTIFICATE) {
         uint32_t flags = mbedtls_ssl_get_verify_result(&tls->ssl);
         tls->code = (int) flags;
-        if (flags & MBEDTLS_X509_BADCERT_NOT_TRUSTED) {
+        if (flags & MBEDTLS_X509_BADCERT_REVOKED) {
+            tls->reason = REVOKED;
+        } else if (flags & MBEDTLS_X509_BADCERT_NOT_TRUSTED) {
             tls->reason = UNTRUSTED;
         } else if (flags & MBEDTLS_X509_BADCERT_CN_MISMATCH) {
             tls->reason = WRONG_NAME;
+        } else if (flags & MBEDTLS_X509_BADCERT_FUTURE) {
+            /* First, as Windows calls these expired too. */
+            tls->reason = NOT_YET_VALID;
         } else if (flags & MBEDTLS_X509_BADCERT_EXPIRED) {
             tls->reason = EXPIRED;
-        } else if (flags & MBEDTLS_X509_BADCERT_FUTURE) {
-            tls->reason = NOT_YET_VALID;
         } else {
             tls->reason = UNFIT;
         }
@@ -576,8 +681,12 @@ int duydas_tls_check(duydas_tls *tls, duydas_tls_config *config, const char *nam
     mbedtls_x509_crt_init(&crt);
     int ret = mbedtls_x509_crt_parse(&crt, chain, length);
     if (ret == 0) {
-        ret = mbedtls_x509_crt_verify_with_profile(&crt, config->certificates, NULL, PROFILE, name, flags,
-                                                   check_certificate, tls);
+        ret = config->judge != NULL
+                  ? mbedtls_x509_crt_verify_with_ca_cb(&crt, no_authority, NULL, PROFILE, name,
+                                                       flags, check_certificate, tls)
+                  : mbedtls_x509_crt_verify_with_profile(&crt, config->certificates, NULL,
+                                                         PROFILE, name, flags, check_certificate,
+                                                         tls);
     }
     mbedtls_x509_crt_free(&crt);
     return ret;

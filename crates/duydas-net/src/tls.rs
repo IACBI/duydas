@@ -11,7 +11,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 pub use duydas_sys::crypto::Error;
-pub use duydas_sys::crypto::tls::{ClientConfig, Failure, IdentityError, NotOpen, ServerConfig};
+pub use duydas_sys::crypto::tls::{
+    ClientConfig, Failure, IdentityError, NotOpen, ServerConfig, SystemError,
+};
 use duydas_sys::crypto::tls::{State, Tls};
 
 #[cfg(test)]

@@ -65,3 +65,4 @@ Each ADR records one decision: context, decision, consequences. Copy [`template.
 | [0059](0059-http.md) | HTTP/1.1: a strict server end that takes bytes and gives bytes | Accepted |
 | [0060](0060-websocket.md) | WebSocket: a server's end that keeps the protocol to itself | Accepted |
 | [0061](0061-tls.md) | TLS 1.3: both ends on Mbed TLS, under any protocol | Accepted |
+| [0062](0062-system-trust.md) | The system's trust: Windows and macOS judge a server, Linux gives its authorities | Accepted |
