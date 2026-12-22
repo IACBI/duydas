@@ -112,6 +112,12 @@ impl Net {
             .expect("set");
     }
 
+    /// Nothing reaches the client from now on, not even what is on its way already.
+    fn cut_client_off(&mut self) {
+        self.to_client_down = true;
+        self.flight.retain(|packet| packet.to != Side::Client);
+    }
+
     fn elapsed(&self) -> Duration {
         self.now - self.start
     }
@@ -686,7 +692,7 @@ fn consent_is_kept_and_then_lost() {
         Message::parse(&transmit.data).is_ok_and(|message| message.class() != Class::Indication)
     }));
 
-    net.to_client_down = true;
+    net.cut_client_off();
     let cut = net.elapsed();
     net.run(Duration::from_secs(200));
     assert_eq!(net.client.state(), State::Disconnected);
