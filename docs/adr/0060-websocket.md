@@ -1,6 +1,6 @@
 # 0060. WebSocket: a server's end that keeps the protocol to itself
 
-- Status: Accepted
+- Status: Accepted; where the gateway takes its token changed by ADR 0066
 - Date: 2026-12-22
 
 ## Context
@@ -29,7 +29,7 @@ A frame without a mask, with bits of an extension, of an unknown kind, or whose 
 
 ### Left to the service
 
-- **Who may connect.** `Accept` borrows nothing, so it can wait while another thread looks at the session. A web page can open a WebSocket to any server, and the browser sends that server's cookies along. The plan is for the gateway to take a token in its first message (`Hello`, which has no field for it yet) and no cookies. A service that uses cookies has to look at `Origin`.
+- **Who may connect.** `Accept` borrows nothing, so it can wait while another thread looks at the session. A web page can open a WebSocket to any server, and the browser sends that server's cookies along. The gateway will take a token with the request that opens the WebSocket (ADR 0066), and no cookies. A service that uses cookies has to look at `Origin`.
 - **Peers that do not read, or slowly.** The service hands on what was written before it reads more. While output waits for a peer, it does not count the peer's silence, as a ping would wait behind that output. The event loop drops a peer that takes nothing at all. `examples/websocket.rs` shows it.
 - **Half messages.** A peer that is there may leave one unfinished for as long as it likes. It holds at most as much as a message may have.
 

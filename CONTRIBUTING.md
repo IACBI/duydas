@@ -21,6 +21,7 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo nextest run --workspace --locked    # or: cargo test --workspace --locked
 cargo test --workspace --doc --locked
 cargo xtask i18n-check
+cargo xtask proto-gen --check
 typos
 ```
 
@@ -28,7 +29,7 @@ Install [cargo-nextest](https://nexte.st) and [typos](https://github.com/crate-c
 
 The tests of `duydas-postgres` that need a database pass without doing anything if there is none. On Linux with Docker, `bash .github/scripts/postgres.sh` runs them against the oldest and the newest supported version, as CI does.
 
-If you change the Unicode version or the table generator, run `cargo xtask unicode-gen` and commit the tables and conformance data it writes. The first run downloads the Unicode Character Database with `curl`. In the same way, `cargo xtask wayland-gen` writes the Wayland protocol tables.
+If you change the Unicode version or the table generator, run `cargo xtask unicode-gen` and commit the tables and conformance data it writes. The first run downloads the Unicode Character Database with `curl`. In the same way, `cargo xtask wayland-gen` writes the Wayland protocol tables. If you change the schema in `proto/`, run `cargo xtask proto-gen` and commit the types it writes; it downloads nothing.
 
 ## Ground rules
 

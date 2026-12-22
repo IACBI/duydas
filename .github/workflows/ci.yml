@@ -33,6 +33,7 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo xtask i18n-check
+      - run: cargo xtask proto-gen --check
       # The vendored libopus against its manifest; the Opus workflow checks the manifest
       # against the release (ADR 0045).
       - run: bash .github/scripts/verify-opus.sh --offline
