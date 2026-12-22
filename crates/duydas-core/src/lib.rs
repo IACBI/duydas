@@ -1,7 +1,12 @@
 //! Pure domain logic shared by the Duydaş client and server. No I/O lives here, so everything is
 //! unit- and property-testable.
 
+mod account;
 mod content;
 pub mod permissions;
 
+pub use account::{
+    DeviceNameError, LONGEST_PASSWORD, NameError, PasswordError, SHORTEST_PASSWORD,
+    check_device_name, check_password, check_user_name,
+};
 pub use content::{ContentError, check_content};

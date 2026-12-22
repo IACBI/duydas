@@ -15,7 +15,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use duydas_postgres::{Config, Connection, Host, Password, migrate};
-use duydas_server::store;
+use duydas_server::password::Stored;
+use duydas_server::{account, store};
 
 const TEXT: &str = "Yarın akşam sekizde sesli kanalda buluşalım mı? Yeni sürümü birlikte deneriz.";
 const TIME: Duration = Duration::from_secs(4);
@@ -80,7 +81,8 @@ fn main() -> Result<(), Failure> {
     config.database = "duydas_store_example".to_owned();
     let mut connection = Connection::open(&config)?;
     migrate(&mut connection, store::MIGRATIONS)?;
-    let author = store::create_user(&mut connection)?;
+    let nobody = Stored::new("none".to_owned());
+    let author = account::create(&mut connection, "writer", &nobody)?;
     let channels = (0..WRITERS)
         .map(|_| store::create_channel(&mut connection, author, "kanal"))
         .collect::<Result<Vec<_>, _>>()?;

@@ -9,13 +9,13 @@ ADR 0005 wants each message and its entry in the event log in one transaction, n
 
 ## Decision
 
-`duydas_server::store` has the tables and a function for each thing the server does with them. A function takes a connection, which a job of the pool has, and does its thing as a whole or not at all. The rest of the server writes no SQL.
+`duydas_server::store` has the tables and a function for each thing the server does with them. A function takes a connection, which a job of the pool has, and does its thing as a whole or not at all. Only this module and `duydas_server::account` (ADR 0069) write SQL.
 
 ### The tables
 
 | | |
 |---|---|
-| `users` | Only an id and when it was made so far. Names and passwords come with accounts |
+| `users` | An id and when it was made. ADR 0069 adds the name and the password |
 | `channels` | The id, the name, when it was made, and the number of the last event |
 | `channel_members` | Who may read and write in a channel. Roles will refine it (ADR 0012) |
 | `events` | The log: channel, number and kind |

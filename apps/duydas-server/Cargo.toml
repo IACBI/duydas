@@ -13,6 +13,7 @@ publish.workspace = true
 duydas-core.workspace = true
 duydas-postgres.workspace = true
 duydas-proto.workspace = true
+duydas-sys.workspace = true
 
 [lints]
 workspace = true
