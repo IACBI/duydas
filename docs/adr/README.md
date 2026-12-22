@@ -71,3 +71,4 @@ Each ADR records one decision: context, decision, consequences. Copy [`template.
 | [0065](0065-pool-and-migrations.md) | A pool of threads for the database, and tables that change with the program | Accepted |
 | [0066](0066-protocol-messages.md) | Protocol messages: Protobuf with a generator of our own, and the gateway's first frames | Accepted |
 | [0067](0067-server-store.md) | The server's store: a log for each channel, and messages written once | Accepted |
+| [0068](0068-password-hashing.md) | Passwords: Argon2id from a part of libsodium | Accepted |

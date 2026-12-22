@@ -18,9 +18,9 @@ Hand-written crypto would need an independent audit before anyone could trust it
 - **New code adds no crates.** Existing dependencies are replaced one area at a time. Each replacement keeps the existing tests passing, so those tests act as its specification.
 - **Allowed libraries:**
   - Opus: `libopus` through a thin binding;
-  - cryptography: TLS, DTLS-SRTP, and the primitives they need, from audited libraries.
+  - cryptography: TLS, DTLS-SRTP, the primitives they need, and password hashing, from audited libraries.
 
-  Each one needs an entry in `deny.toml` and a line in this ADR. Those in use are libopus 1.6.1 (ADR 0045) and Mbed TLS 4.1.2 (ADR 0049). Neither is a crate, so `deny.toml` does not see them: their licenses are in `NOTICE`, CI checks their sources against manifests made from the releases, and weekly workflows check those manifests against the releases.
+  Each one needs an entry in `deny.toml` and a line in this ADR. Those in use are libopus 1.6.1 (ADR 0045), Mbed TLS 4.1.2 (ADR 0049), and Argon2id from libsodium 1.0.22 (ADR 0068). None is a crate, so `deny.toml` does not see them: their licenses are in `NOTICE`, CI checks their sources against manifests made from the releases, and weekly workflows check those manifests against the releases.
 - **Operating-system access goes through `duydas-sys`.** It is the only crate allowed `unsafe`. Every block carries a `SAFETY:` comment and does one unsafe operation, enforced by `clippy::undocumented_unsafe_blocks` and `clippy::multiple_unsafe_ops_per_block`. Each unsafe block is wrapped in a safe function. The rest of the workspace keeps `unsafe_code = "forbid"`.
 - **Tools are not dependencies.** cargo-deny, typos, nextest and the Codex CLI run in CI or locally and never ship.
 
