@@ -106,10 +106,10 @@ Exactly one of each, and the library is built with nothing else:
 Following ADR 0049's rule, the options this change uses are enabled, and nothing else:
 
 - **TLS:** `SSL_TLS_C`, `SSL_CLI_C`, `SSL_SRV_C`, `SSL_PROTO_TLS1_2`, `SSL_PROTO_DTLS`, `SSL_DTLS_SRTP`, `SSL_DTLS_ANTI_REPLAY`, `SSL_DTLS_HELLO_VERIFY` and `SSL_EXTENDED_MASTER_SECRET`.
-- **The cipher suite:** `KEY_EXCHANGE_ECDHE_ECDSA_ENABLED`, with `SSL_CIPHERSUITES` set to the one suite.
+- **The cipher suite:** `KEY_EXCHANGE_ECDHE_ECDSA_ENABLED`, with `SSL_CIPHERSUITES` set to the one suite. TLS 1.3's has since joined it there (ADR 0061), but DTLS sessions still offer only this one.
 - **X.509:** `X509_USE_C`, `X509_CRT_PARSE_C`, `X509_CREATE_C`, `X509_CRT_WRITE_C` and `X509_TRUSTED_CERTIFICATE_CALLBACK`.
 - **Under them:** PK with parsing and writing, ASN.1 parsing and writing, the message-digest layer, TLS 1.2's PRF, and key derivation.
-- **Record buffers** of 4 KiB each way instead of 16 KiB. Handshake messages here are a few hundred bytes, and an SFU holds two buffers per session.
+- **Record buffers** of 4 KiB each way instead of 16 KiB. Handshake messages here are a few hundred bytes, and an SFU holds two buffers per session. TLS has since raised them to 16 KiB in and 8 KiB out, for DTLS sessions too (ADR 0061).
 
 The P-256 keys that ADR 0049 enabled ahead of their use, because MSVC needs a public-key type, are now used.
 
@@ -192,7 +192,7 @@ This check is not in CI, which has no OpenSSL peer. It needed a test of its own,
 
 - **Next: the transport.** It demultiplexes STUN, DTLS and SRTP on one socket by their first byte (RFC 7983), and passes DTLS to the session only from the path ICE selected. That makes the SFU's lack of cookies safe.
 - **Signalling.** The fingerprints have to travel in the signalling. A client makes a certificate for each call, which takes about 4 ms.
-- **The SFU's memory.** A connected session takes about 17 KiB, and one waiting for its ClientHello about 14 KiB. That is private memory measured over 1000 sessions on Windows.
+- **The SFU's memory.** A connected session takes about 17 KiB, and one waiting for its ClientHello about 14 KiB. That is private memory measured over 1000 sessions on Windows, before TLS made the buffers larger, by about 16 KiB in all (ADR 0061).
   - Mbed TLS keeps a DTLS server's handshake state, with its last flight, until application data arrives. In DTLS-SRTP none ever does.
   - Once the client's first SRTP packet opens, the client has the server's Finished, so nothing will be sent again. The SFU can then drop the session and keep only its SRTP contexts, which frees all of it.
 - **GCM** waits for a change to the library, or for a `use_srtp` of Duydaş's own (above).

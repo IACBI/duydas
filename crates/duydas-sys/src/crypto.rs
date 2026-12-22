@@ -5,7 +5,8 @@
 //!
 //! Keys live inside the library, which wipes them when the key is dropped; the library is
 //! thread-safe, so a key may be used from several threads at once.
-//! [`dtls`] is the DTLS-SRTP handshake that keys SRTP (ADR 0053).
+//! [`dtls`] is the DTLS-SRTP handshake that keys SRTP (ADR 0053), and [`tls`] is TLS 1.3 (ADR
+//! 0061).
 //!
 //! The library starts on first use. If the operating system gives it no entropy then, the call
 //! fails with [`Error::InsufficientEntropy`], and the next one tries again.
@@ -16,6 +17,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 pub mod dtls;
+pub mod issue;
+pub mod tls;
 
 #[cfg(test)]
 mod tests;

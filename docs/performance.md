@@ -278,3 +278,19 @@ Details: [ADR 0059](adr/0059-http.md).
 | 256 bytes to 1,000 peers, until the last, p99 | 24–27 ms | 8–11 ms |
 
 The budget of 50 ms at p99 for a channel of 1,000 is for the whole server. With other programs taking much of the processor, some runs took up to 102 ms on Windows, which is over that budget, and 22 ms on Linux. Details: [ADR 0060](adr/0060-websocket.md).
+
+## Baseline: TLS (2026-12-22)
+
+The same example does its runs over TLS too, and times handshakes and sealing without sockets. Same machine, five runs on Windows with other programs in use, and four on Linux:
+
+| | Windows 11 | Linux |
+|---|---|---|
+| The server's part of a handshake, p50 | 1.4–3.1 ms | 0.8–1.0 ms |
+| 256 bytes, sealed | 1.4–4.1 µs | 1.4–1.5 µs |
+| 64 KiB, sealed | 188–410 µs | 182–219 µs |
+| An echo of 256 bytes, p50, without TLS | 34–55 µs | 56–67 µs |
+| The same with TLS | 58–77 µs | 66–81 µs |
+| 256 bytes to 1,000 peers, until the last, p99, without TLS | 32–64 ms | 11–15 ms |
+| The same with TLS | 38–94 ms | 11–18 ms |
+
+A session takes about 28 KiB on a server. Three of the five runs on Windows were over the budget of 50 ms at p99 with TLS, and one without it. Details: [ADR 0061](adr/0061-tls.md).

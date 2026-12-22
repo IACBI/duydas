@@ -64,3 +64,4 @@ Each ADR records one decision: context, decision, consequences. Copy [`template.
 | [0058](0058-server-loop.md) | The server's event loop: one thread, readiness and bounded queues | Accepted |
 | [0059](0059-http.md) | HTTP/1.1: a strict server end that takes bytes and gives bytes | Accepted |
 | [0060](0060-websocket.md) | WebSocket: a server's end that keeps the protocol to itself | Accepted |
+| [0061](0061-tls.md) | TLS 1.3: both ends on Mbed TLS, under any protocol | Accepted |

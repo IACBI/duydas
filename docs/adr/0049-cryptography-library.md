@@ -59,7 +59,7 @@ The release's own configuration enables nearly everything. Duydaş replaces it w
 - **Keys in memory only** (no persistent key storage), in a key store that grows with the number of sessions.
 - **One exception to the rule above: P-256 keys with ECDSA and ECDH,** which DTLS-SRTP uses (ADR 0053). The library does not compile with MSVC without a public-key type: `pk.h` then declares a zero-length array, which C forbids and only GCC and Clang accept. With public keys alone it compiles but does not link, because that code calls the key pairs' arithmetic.
 
-When this was decided, nothing of TLS, DTLS or X.509 was enabled, and those sources compiled to nothing. DTLS-SRTP has since enabled what it uses: DTLS 1.2, `use_srtp` and X.509 certificates (ADR 0053). The glue refuses to compile unless both headers are the ones in effect and the library locks, since the release's own configuration would otherwise build quietly, without threads.
+When this was decided, nothing of TLS, DTLS or X.509 was enabled, and those sources compiled to nothing. DTLS-SRTP has since enabled what it uses: DTLS 1.2, `use_srtp` and X.509 certificates (ADR 0053). So has TLS 1.3 (ADR 0061). It sends the server's name, but does not use the server's SNI callback, which the advisories above are about. The glue refuses to compile unless both headers are the ones in effect and the library locks, since the release's own configuration would otherwise build quietly, without threads.
 
 ### The build
 
