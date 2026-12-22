@@ -478,7 +478,7 @@ fn a_chain_that_is_taken_can_be_sent() {
         assert_eq!(pair.server.state(), State::Connected, "{count}");
     }
     let taken = most * (root.certificate.len() - 60) * 3 / 4;
-    assert!((7000..8192).contains(&taken), "{taken}");
+    assert!((7000..8192).contains(&taken));
 }
 
 #[test]
