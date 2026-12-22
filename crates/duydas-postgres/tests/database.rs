@@ -17,7 +17,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use duydas_net::base64;
 use duydas_net::tls::ClientConfig;
-use duydas_postgres::{Config, Connection, Error, Host, Isolation, Param, Password};
+use duydas_postgres::{
+    Config, Connection, Error, Host, Isolation, Migration, MigrationError, Options, Param,
+    Password, Pool, Refused, migrate,
+};
 use duydas_sys::crypto;
 
 fn config() -> Option<Config> {
@@ -664,4 +667,286 @@ fn many_connections_work_side_by_side() {
     connection
         .batch("DROP TABLE duydas_order, duydas_log")
         .expect("no tables");
+}
+
+/// Runs a test in a database of its own, whose tables no other test brings up to date.
+macro_rules! in_database {
+    ($name:literal, |$open:ident| $test:block) => {
+        with(|connection, config| {
+            let drop = concat!("DROP DATABASE IF EXISTS ", $name, " WITH (FORCE)");
+            connection.batch(drop).expect("none");
+            let create = concat!("CREATE DATABASE ", $name);
+            connection.batch(create).expect("a database");
+            let mut own = config.clone();
+            own.database = $name.to_owned();
+            let $open = |change: fn(&mut Config)| {
+                let mut config = own.clone();
+                change(&mut config);
+                open(&config)
+            };
+            $test
+            connection.batch(drop).expect("none");
+        });
+    };
+}
+
+const FIRST: Migration = Migration {
+    name: "people",
+    sql: "CREATE TABLE people (id bigint PRIMARY KEY);
+        INSERT INTO people VALUES (1), (2);",
+};
+const SECOND: Migration = Migration {
+    name: "names",
+    sql: "ALTER TABLE people ADD name text NOT NULL DEFAULT 'biri'",
+};
+
+#[test]
+fn tables_are_brought_up_to_date() {
+    in_database!("duydas_m_up", |open| {
+        let mut connection = open(|_| {});
+        assert!(matches!(migrate(&mut connection, &[]), Ok(0)));
+        assert!(matches!(migrate(&mut connection, &[FIRST]), Ok(1)));
+        assert!(matches!(migrate(&mut connection, &[FIRST]), Ok(0)));
+        assert!(matches!(
+            migrate(&mut open(|_| {}), &[FIRST, SECOND]),
+            Ok(1)
+        ));
+        assert!(matches!(migrate(&mut connection, &[FIRST, SECOND]), Ok(0)));
+        let people = "SELECT count(*) FROM people WHERE name = 'biri'";
+        assert_eq!(one!(connection, people, [], i64), 2);
+        let names = "SELECT string_agg(version || ' ' || name, ', ' ORDER BY version)
+            FROM duydas_migrations";
+        let names = one!(connection, names, [], String);
+        assert_eq!(names, "1 people, 2 names");
+        // Another name changes nothing, and other statements do.
+        let renamed = Migration {
+            name: "persons",
+            ..FIRST
+        };
+        let same = migrate(&mut connection, &[renamed, SECOND]);
+        assert!(matches!(same, Ok(0)), "{same:?}");
+        let other = Migration {
+            sql: "CREATE TABLE people (id bigint)",
+            ..FIRST
+        };
+        let changed = migrate(&mut connection, &[other, SECOND]);
+        assert!(matches!(changed, Err(MigrationError::Changed(1))));
+        let changed = migrate(&mut connection, &[FIRST, other]);
+        assert!(matches!(changed, Err(MigrationError::Changed(2))));
+        // A program that is older than the tables.
+        let newer = migrate(&mut connection, &[FIRST]);
+        assert!(matches!(newer, Err(MigrationError::Newer(2))));
+        // One that is missing in the middle.
+        connection
+            .execute("DELETE FROM duydas_migrations WHERE version = 1", &[])
+            .expect("deleted");
+        let missing = migrate(&mut connection, &[FIRST, SECOND]);
+        assert!(matches!(missing, Err(MigrationError::Changed(1))));
+        let newer = migrate(&mut connection, &[FIRST]);
+        assert!(matches!(newer, Err(MigrationError::Newer(2))));
+        // Also if the two do the same.
+        let missing = migrate(&mut connection, &[SECOND, SECOND]);
+        assert!(matches!(missing, Err(MigrationError::Changed(1))));
+        assert!(connection.is_open());
+    });
+}
+
+#[test]
+fn a_change_that_fails_leaves_nothing() {
+    in_database!("duydas_m_fail", |open| {
+        let mut connection = open(|_| {});
+        let wrong = Migration {
+            name: "wrong",
+            sql: "CREATE TABLE half (id bigint); INSERT INTO people VALUES (1)",
+        };
+        let failed = migrate(&mut connection, &[FIRST, wrong]);
+        let Err(MigrationError::Failed(Some(2), error)) = failed else {
+            panic!("{failed:?}");
+        };
+        assert_eq!(code(Err::<(), _>(error)), "23505");
+        let half = "SELECT to_regclass('half') IS NULL";
+        assert!(one!(connection, half, [], bool));
+        // The first one stays, and the second can be put right.
+        assert!(matches!(migrate(&mut connection, &[FIRST, SECOND]), Ok(1)));
+        // One that ends the transaction by itself has escaped from it by the time that is noticed.
+        let escape = Migration {
+            name: "escape",
+            sql: "CREATE TABLE stays (id bigint); COMMIT",
+        };
+        let failed = migrate(&mut connection, &[FIRST, SECOND, escape]);
+        assert!(
+            matches!(
+                failed,
+                Err(MigrationError::Failed(Some(3), Error::Unsupported(_)))
+            ),
+            "{failed:?}"
+        );
+        assert!(!connection.is_open());
+        let stays = "SELECT to_regclass('stays') IS NOT NULL";
+        assert!(one!(open(|_| {}), stays, [], bool));
+        let count = "SELECT count(*) FROM duydas_migrations";
+        assert_eq!(one!(open(|_| {}), count, [], i64), 2);
+    });
+}
+
+/// Several servers that start at once make each change only once.
+#[test]
+fn only_one_makes_each_change() {
+    in_database!("duydas_m_race", |open| {
+        let slow = Migration {
+            name: "slow",
+            sql: "CREATE TABLE once (id bigint); SELECT pg_sleep(0.1)",
+        };
+        let patient = |config: &mut Config| config.lock_within = Duration::from_secs(60);
+        let connections: Vec<_> = (0..6).map(|_| open(patient)).collect();
+        let made: usize = thread::scope(|scope| {
+            let threads: Vec<_> = connections
+                .into_iter()
+                .map(|mut connection| {
+                    scope.spawn(move || migrate(&mut connection, &[slow, FIRST, SECOND]))
+                })
+                .collect();
+            let made = |thread: thread::ScopedJoinHandle<'_, _>| thread.join().expect("no panic");
+            threads
+                .into_iter()
+                .map(|thread| made(thread).expect("up to date"))
+                .sum()
+        });
+        assert_eq!(made, 3);
+        let mut connection = open(|_| {});
+        assert_eq!(one!(connection, "SELECT count(*) FROM people", [], i64), 2);
+    });
+}
+
+/// Whoever holds the lock is waited for, but not for ever.
+#[test]
+fn the_wait_for_another_program_has_a_limit() {
+    in_database!("duydas_m_wait", |open| {
+        let mut other = open(|_| {});
+        let mut transaction = other.begin(Isolation::ReadCommitted).expect("one");
+        // "duydas" in ASCII, which must stay the same in all versions.
+        let lock = 0x6475_7964_6173_i64;
+        transaction
+            .query("SELECT pg_advisory_xact_lock($1)", &[lock.into()])
+            .expect("the lock");
+        let mut connection = open(|config| config.lock_within = Duration::from_millis(300));
+        let failed = migrate(&mut connection, &[FIRST]);
+        let Err(MigrationError::Failed(None, error)) = failed else {
+            panic!("{failed:?}");
+        };
+        assert_eq!(code(Err::<(), _>(error)), "55P03");
+        transaction.rollback().expect("undone");
+        assert!(matches!(migrate(&mut connection, &[FIRST]), Ok(1)));
+    });
+}
+
+/// What a change sets ends with it, and the notes are always in the same place.
+#[test]
+fn a_change_does_not_set_anything_for_the_next() {
+    in_database!("duydas_m_set", |open| {
+        // A schema with the user's name would come first in PostgreSQL's own search path.
+        let changes = [
+            Migration {
+                name: "schemas",
+                sql: "CREATE SCHEMA duydas; CREATE SCHEMA other;
+                    SET search_path TO other, public; CREATE TABLE in_other (id bigint);
+                    SET lock_timeout TO 1; SET statement_timeout TO 1234",
+            },
+            Migration {
+                name: "nowhere",
+                sql: "SELECT set_config('search_path', '', false);
+                    CREATE TABLE other.also (id bigint); SET ROLE pg_write_all_data",
+            },
+            FIRST,
+            Migration {
+                name: "last",
+                sql: "SET statement_timeout TO 1234",
+            },
+        ];
+        let mut connection = open(|_| {});
+        let made = migrate(&mut connection, &changes);
+        assert!(matches!(made, Ok(4)), "{made:?}");
+        let places = "SELECT string_agg(schemaname || '.' || tablename, ' ')
+            FROM pg_tables WHERE schemaname IN ('public', 'other', 'duydas')";
+        let places = one!(connection, places, [], String);
+        let mut places: Vec<&str> = places.split(' ').collect();
+        places.sort_unstable();
+        let right = [
+            "other.also",
+            "other.in_other",
+            "public.duydas_migrations",
+            "public.people",
+        ];
+        assert_eq!(places, right);
+        let setting = one!(connection, "SHOW statement_timeout", [], String);
+        assert_eq!(setting, "30s");
+        let setting = one!(connection, "SHOW search_path", [], String);
+        assert_eq!(setting, "public");
+        // A new connection finds the same.
+        let made = migrate(&mut open(|_| {}), &changes);
+        assert!(matches!(made, Ok(0)), "{made:?}");
+    });
+}
+
+/// Jobs go on while the database ends the connections under them.
+#[test]
+fn a_pool_outlives_its_connections() {
+    let Some(mut config) = config() else { return };
+    config.application = "duydas-pool-test".to_owned();
+    open(&config)
+        .batch(
+            "DROP TABLE IF EXISTS pooled;
+             CREATE TABLE pooled (id bigint PRIMARY KEY, times bigint NOT NULL);
+             INSERT INTO pooled VALUES (1, 0)",
+        )
+        .expect("a table");
+    let options = Options {
+        connections: 4,
+        ..Options::default()
+    };
+    let pool = Pool::new(config.clone(), options, |_| {}).expect("threads");
+    config.application = "duydas-pool-test-end".to_owned();
+    let mut other = open(&config);
+    let (tell, told) = std::sync::mpsc::channel();
+    let add = "UPDATE pooled SET times = times + 1 WHERE id = 1";
+    let mut refusals = Vec::new();
+    for round in 0..5 {
+        for _ in 0..40 {
+            let tell = tell.clone();
+            pool.run(move |connection| {
+                let done = connection.map(|connection| connection.execute(add, &[]).is_ok());
+                tell.send(done).expect("someone");
+            })
+            .unwrap_or_else(|refused| refusals.push(refused));
+        }
+        if round < 4 {
+            other
+                .query(
+                    "SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+                     WHERE application_name = 'duydas-pool-test'",
+                    &[],
+                )
+                .expect("ended");
+        }
+    }
+    let answers: Vec<Result<bool, Refused>> = (refusals.len()..200)
+        .map(|_| told.recv_timeout(Duration::from_secs(20)).expect("one"))
+        .collect();
+    // Each end catches at most one job on each of the four connections. Such a statement may have
+    // been carried out, though nobody could say so any more.
+    let sure = answers.iter().filter(|done| **done == Ok(true)).count();
+    let unsure = answers.iter().filter(|done| **done == Ok(false)).count();
+    assert!(unsure <= 4 * 4, "{unsure}");
+    // If all four were caught while they signed in, or the disk is slow, jobs are refused. Those are
+    // not carried out.
+    refusals.extend(answers.iter().filter_map(|done| done.err()));
+    let right = [Refused::Down, Refused::Late];
+    assert!(
+        refusals.iter().all(|refused| right.contains(refused)),
+        "{refusals:?}"
+    );
+    let times = one!(other, "SELECT times FROM pooled", [], i64);
+    let count = |jobs: usize| i64::try_from(jobs).expect("few");
+    let possible = count(sure)..=count(sure + unsure);
+    assert!(possible.contains(&times), "{times} of {possible:?}");
 }
