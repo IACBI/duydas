@@ -23,7 +23,8 @@
 /* TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256 on P-256, which WebRTC requires (RFC 8827 section 6.5),
  * and nothing else. */
 #define MBEDTLS_KEY_EXCHANGE_ECDHE_ECDSA_ENABLED
-#define MBEDTLS_SSL_CIPHERSUITES MBEDTLS_TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256
+#define MBEDTLS_SSL_CIPHERSUITES \
+    MBEDTLS_TLS1_3_AES_128_GCM_SHA256, MBEDTLS_TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256
 
 /* The extended master secret (RFC 7627), and replayed records dropped (RFC 6347 section
  * 4.1.2.6). */
@@ -43,9 +44,20 @@
 #define MBEDTLS_X509_CRT_WRITE_C
 #define MBEDTLS_X509_TRUSTED_CERTIFICATE_CALLBACK
 
-/* Records are small: a handshake message here is under a kilobyte, and nothing else goes over
- * DTLS. 16 KiB each way, the default, would be held for every session the SFU serves. */
-#define MBEDTLS_SSL_IN_CONTENT_LEN 4096
-#define MBEDTLS_SSL_OUT_CONTENT_LEN 4096
+/* TLS 1.3 (RFC 8446, ADR 0061), both ends, for HTTPS and WebSocket. Keys are always agreed anew:
+ * no resumption, and so no tickets and no early data. */
+#define MBEDTLS_SSL_PROTO_TLS1_3
+#define MBEDTLS_SSL_TLS1_3_KEY_EXCHANGE_MODE_EPHEMERAL_ENABLED
+#define MBEDTLS_SSL_TLS1_3_COMPATIBILITY_MODE
+#define MBEDTLS_SSL_KEEP_PEER_CERTIFICATE
+#define MBEDTLS_SSL_SERVER_NAME_INDICATION
+#define MBEDTLS_SSL_ALPN
+/* A record that does not open ends the session with bad_record_mac (RFC 8446 section 5.2). */
+#define MBEDTLS_SSL_ALL_ALERT_MESSAGES
+
+/* A TLS peer may send records of 16 KiB. What goes out is cut at 8 KiB, into which a server's
+ * whole chain of certificates has to fit. Every session holds both, DTLS ones too. */
+#define MBEDTLS_SSL_IN_CONTENT_LEN 16384
+#define MBEDTLS_SSL_OUT_CONTENT_LEN 8192
 
 #endif /* DUYDAS_TLS_CONFIG_H */

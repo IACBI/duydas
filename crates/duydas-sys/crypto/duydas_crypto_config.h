@@ -39,6 +39,32 @@
 #define MBEDTLS_ASN1_PARSE_C
 #define MBEDTLS_ASN1_WRITE_C
 
+/* TLS 1.3 (ADR 0061): its key schedule, key agreement on X25519 besides P-256, and what the
+ * certificates of public authorities take: P-384, RSA (to verify only), SHA-384 and SHA-512.
+ * Certificates and keys come in PEM, and issue.c writes it. */
+#define PSA_WANT_ALG_HKDF_EXTRACT 1
+#define PSA_WANT_ALG_HKDF_EXPAND 1
+#define PSA_WANT_ECC_MONTGOMERY_255 1
+#define PSA_WANT_ECC_SECP_R1_384 1
+#define PSA_WANT_ALG_SHA_384 1
+#define PSA_WANT_ALG_SHA_512 1
+#define PSA_WANT_KEY_TYPE_RSA_PUBLIC_KEY 1
+/* No RSA private key is ever used, but without this x509_oid.c knows no RSA signatures. */
+#define PSA_WANT_KEY_TYPE_RSA_KEY_PAIR_BASIC 1
+#define PSA_WANT_ALG_RSA_PKCS1V15_SIGN 1
+#define PSA_WANT_ALG_RSA_PSS 1
+#define MBEDTLS_BASE64_C
+#define MBEDTLS_PEM_PARSE_C
+#define MBEDTLS_PEM_WRITE_C
+
+/* Handshakes take less than half as long with these two: the reduction made for each NIST prime,
+ * and Project Everest's code for X25519's shared secret, which is formally verified. */
+#define MBEDTLS_ECP_NIST_OPTIM
+#define MBEDTLS_ECDH_VARIANT_EVEREST_ENABLED
+
+/* No MBEDTLS_HAVE_TIME: with it, a DTLS hello tells this machine's clock. tls.c checks the
+ * dates of certificates against the time it is given. */
+
 /* The random generator: CTR_DRBG, which runs AES on single blocks, seeded from the operating
  * system (BCryptGenRandom, getrandom, /dev/random) through the entropy module, which mixes
  * what it gathers with SHA-256. */

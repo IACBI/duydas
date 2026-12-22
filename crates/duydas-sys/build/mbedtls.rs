@@ -34,6 +34,8 @@ pub(crate) fn build(mbedtls: &Path, ours: &Path, target: &Target, compiler: &Com
     }
     sources.push(ours.join("glue.c"));
     sources.push(ours.join("dtls.c"));
+    sources.push(ours.join("tls.c"));
+    sources.push(ours.join("issue.c"));
     let sources: Vec<Source> = sources
         .into_iter()
         .map(|path| Source { path, extra: &[] })
