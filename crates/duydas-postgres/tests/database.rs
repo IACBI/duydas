@@ -15,8 +15,10 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use duydas_net::base64;
 use duydas_net::tls::ClientConfig;
 use duydas_postgres::{Config, Connection, Error, Host, Isolation, Param, Password};
+use duydas_sys::crypto;
 
 fn config() -> Option<Config> {
     let required = std::env::var_os("DUYDAS_REQUIRE_POSTGRES").is_some();
@@ -578,7 +580,9 @@ fn notices_are_passed_over() {
 fn signing_in_can_fail() {
     let Some(config) = config() else { return };
     let mut wrong = config.clone();
-    wrong.password = Some(Password::new("not this one".to_owned()));
+    let mut other = [0; 18];
+    crypto::fill_random(&mut other).expect("random bytes");
+    wrong.password = Some(Password::new(base64::encode(&other)));
     assert_eq!(code(Connection::open(&wrong)), "28P01");
     wrong.password = None;
     assert!(matches!(

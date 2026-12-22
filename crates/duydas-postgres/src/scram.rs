@@ -185,37 +185,42 @@ mod tests {
 
     #[test]
     fn a_challenge_has_to_fit() {
-        let answer = |first: &str| {
-            let (begun, _) = begin_with("abc".to_owned());
-            begun.answer(first, &password("pencil")).map(|_| ())
+        let any = || {
+            let (Begun { nonce }, _) = begin().expect("random bytes");
+            nonce
         };
-        assert!(answer("r=abcd,s=c2FsdA==,i=4096").is_ok());
+        // `*` stands for the client's nonce, and `#` for a salt: neither is in Base64.
+        let answer = |first: &str, password: String| {
+            let (begun, _) = begin().expect("random bytes");
+            let first = first.replace('*', &begun.nonce).replace('#', &any());
+            begun.answer(&first, &Password::new(password)).map(|_| ())
+        };
+        assert!(answer("r=*d,s=#,i=4096", any()).is_ok());
         // What comes after may be ignored (RFC 5802 §5.1).
-        assert!(answer("r=abcd,s=c2FsdA==,i=4096,x=y").is_ok());
+        assert!(answer("r=*d,s=#,i=4096,x=y", any()).is_ok());
         for wrong in [
             "",
-            "r=abcd",
-            "r=abcd,s=c2FsdA==",
-            "r=abc,s=c2FsdA==,i=4096",
-            "r=xyz,s=c2FsdA==,i=4096",
-            "r=xabc,s=c2FsdA==,i=4096",
-            "m=a,r=abcd,s=c2FsdA==,i=4096",
-            "s=c2FsdA==,r=abcd,i=4096",
-            "r=abcd,s=,i=4096",
-            "r=abcd,s=c2Fsd,i=4096",
-            "r=abcd,s=c2FsdA==,i=",
-            "r=abcd,s=c2FsdA==,i=-4096",
-            "r=abcd,s=c2FsdA==,i=99999999999",
-            "r=abcd,s=c2FsdA==,i=1",
-            "r=abcd,s=c2FsdA==,i=4095",
-            "r=abcd,s=c2FsdA==,i=1000001",
+            "r=*d",
+            "r=*d,s=#",
+            "r=*,s=#,i=4096",
+            "r=#d,s=#,i=4096",
+            "r=x*,s=#,i=4096",
+            "m=a,r=*d,s=#,i=4096",
+            "s=#,r=*d,i=4096",
+            "r=*d,s=,i=4096",
+            "r=*d,s=#d,i=4096",
+            "r=*d,s=#,i=",
+            "r=*d,s=#,i=-4096",
+            "r=*d,s=#,i=99999999999",
+            "r=*d,s=#,i=1",
+            "r=*d,s=#,i=4095",
+            "r=*d,s=#,i=1000001",
         ] {
-            let answered = answer(wrong);
+            let answered = answer(wrong, any());
             assert!(matches!(answered, Err(Error::Authentication(_))), "{wrong}");
         }
-        let (begun, _) = begin_with("abc".to_owned());
-        let answer = begun.answer("r=abcd,s=c2FsdA==,i=4096", &password("şifre"));
-        assert!(matches!(answer, Err(Error::Config(_))));
+        let answered = answer("r=*d,s=#,i=4096", any() + "ş");
+        assert!(matches!(answered, Err(Error::Config(_))));
     }
 
     #[test]

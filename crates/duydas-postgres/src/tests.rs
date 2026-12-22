@@ -3,7 +3,7 @@
 
 use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -14,7 +14,15 @@ use duydas_sys::crypto::{self, HmacSha256};
 use crate::message::{TLS, VERSION};
 use crate::{Config, Connection, Error, Host, Isolation, Password, Rows};
 
-const PASSWORD: &str = "pencil";
+/// Another one each time the tests run.
+static PASSWORD: LazyLock<String> = LazyLock::new(|| base64::encode(&random::<18>()));
+
+fn random<const N: usize>() -> [u8; N] {
+    let mut bytes = [0; N];
+    crypto::fill_random(&mut bytes).expect("random bytes");
+    bytes
+}
+
 const READY: &[u8] = b"Z\0\0\0\x05I";
 const IN_TRANSACTION: &[u8] = b"Z\0\0\0\x05T";
 const TEXT: u32 = 25;
@@ -160,7 +168,7 @@ fn with<T>(
 
 fn open_error(database: impl FnOnce(&mut Peer) + Send + 'static, password: bool) -> Error {
     play(usize::MAX, database, |mut config| {
-        config.password = password.then(|| Password::new(PASSWORD.to_owned()));
+        config.password = password.then(|| Password::new(PASSWORD.clone()));
         Connection::open(&config).expect_err("no connection")
     })
 }
@@ -181,11 +189,11 @@ impl Scram {
         assert_eq!(body[..name.len()], name[..]);
         let first = String::from_utf8(body[name.len() + 4..].to_vec()).expect("text");
         let nonce = first.strip_prefix("n,,n=,r=").expect("a nonce").to_owned();
-        let salt = b"salt and more";
+        let salt = random::<16>();
         Self {
             first: format!("n=,r={nonce}"),
-            challenge: format!("r={nonce}more,s={},i=4096", base64::encode(salt)),
-            salted: crypto::pbkdf2_sha256(password.as_bytes(), salt, 4096).expect("a key"),
+            challenge: format!("r={nonce}more,s={},i=4096", base64::encode(&salt)),
+            salted: crypto::pbkdf2_sha256(password.as_bytes(), &salt, 4096).expect("a key"),
         }
     }
 
@@ -219,7 +227,7 @@ fn texts(rows: &Rows) -> Vec<&str> {
 fn it_works_however_the_bytes_come() {
     for piece in [1, 2, 7, usize::MAX] {
         let database = |peer: &mut Peer| {
-            let scram = Scram::begin(peer, PASSWORD);
+            let scram = Scram::begin(peer, &PASSWORD);
             let proof = scram.finish(peer);
             peer.say(&[sign_in(12, proof.as_bytes()), sign_in(0, b"")].concat());
             peer.say(&message(b'S', b"server_encoding\0UTF8\0"));
@@ -237,7 +245,7 @@ fn it_works_however_the_bytes_come() {
             assert!(peer.ended());
         };
         play(piece, database, |mut config| {
-            config.password = Some(Password::new(PASSWORD.to_owned()));
+            config.password = Some(Password::new(PASSWORD.clone()));
             let mut connection = Connection::open(&config).expect("a connection");
             // Prepared once, and used twice.
             for _ in 0..2 {
@@ -316,19 +324,19 @@ fn a_server_has_to_prove_itself() {
     };
     assert!(refused(&open_error(at_once, true)));
     let after_first = |peer: &mut Peer| {
-        Scram::begin(peer, PASSWORD);
+        Scram::begin(peer, &PASSWORD);
         peer.say(&[sign_in(0, b""), READY.to_vec()].concat());
         assert!(peer.ended());
     };
     assert!(refused(&open_error(after_first, true)));
     let after_last = |peer: &mut Peer| {
-        Scram::begin(peer, PASSWORD).finish(peer);
+        Scram::begin(peer, &PASSWORD).finish(peer);
         peer.say(&[sign_in(0, b""), READY.to_vec()].concat());
         assert!(peer.ended());
     };
     assert!(refused(&open_error(after_last, true)));
     let wrong_proof = |peer: &mut Peer| {
-        Scram::begin(peer, PASSWORD).finish(peer);
+        Scram::begin(peer, &PASSWORD).finish(peer);
         let proof = format!("v={}", base64::encode(&[7; 32]));
         peer.say(&[sign_in(12, proof.as_bytes()), sign_in(0, b"")].concat());
         assert!(peer.ended());
@@ -379,7 +387,7 @@ fn signing_in_has_its_order() {
         assert!(matches!(open_error(database, true), Error::Protocol(_)));
     }
     let twice = |peer: &mut Peer| {
-        Scram::begin(peer, PASSWORD);
+        Scram::begin(peer, &PASSWORD);
         peer.say(&sign_in(10, b"SCRAM-SHA-256\0\0"));
         assert!(peer.ended());
     };
