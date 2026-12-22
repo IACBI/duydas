@@ -55,6 +55,8 @@ struct Peer {
     /// What was written, as it goes to the peer, and how much of it the link took.
     out: Vec<u8>,
     taken: usize,
+    /// Nothing more is said or read. The connection closes once the link took the rest.
+    ending: bool,
 }
 
 enum Talk {
@@ -67,7 +69,10 @@ impl Peer {
     /// that speaks but does not listen would have its answers pile up.
     fn read(&mut self, link: &mut Link<'_>, limits: &Limits) -> Result<(), Misuse> {
         // What came before the stream failed still counts.
-        while self.write(link) && (self.stream.is_open() || !self.stream.input().is_empty()) {
+        while self.write(link)
+            && !self.ending
+            && (self.stream.is_open() || !self.stream.input().is_empty())
+        {
             let mut out = Vec::new();
             let input = self.stream.input();
             let (more, goes_on) = match &mut self.talk {
@@ -131,6 +136,10 @@ impl Peer {
             link.set_timer(None);
             return;
         }
+        if self.ending {
+            link.close();
+            return;
+        }
         let (closes, deadline) = match &mut self.talk {
             _ if self.stream.deadline().is_some() => (false, self.stream.deadline()),
             Talk::Http(http) => (http.closes(), http.deadline(link.now())),
@@ -138,13 +147,13 @@ impl Peer {
         };
         if closes || self.stream.has_ended() || self.stream.failure().is_some() {
             self.stream.close(&mut self.out);
-            // There is room, or it matters no more.
+            self.ending = true;
             self.write(link);
-            link.close();
+            self.settle(link);
         } else {
             link.resume();
+            link.set_timer(deadline);
         }
-        link.set_timer(deadline);
     }
 }
 
@@ -187,6 +196,7 @@ impl Service for Echo {
             talk: Talk::Http(http::Connection::new(http::Limits::default())),
             out: Vec::new(),
             taken: 0,
+            ending: false,
         };
         peer.settle(link);
         self.peers.push(link.id());
@@ -258,6 +268,9 @@ impl Service for Echo {
     }
 
     fn stopping(&mut self, peer: &mut Peer, link: &mut Link<'_>) {
+        if peer.ending {
+            return;
+        }
         if !peer.stream.is_open() {
             link.close();
             return;
@@ -931,6 +944,46 @@ mod tests {
         running.client();
         running.handle.stop();
         assert_eq!(rest(socket), b"");
+    }
+
+    /// The end that TLS has is sent, even if the link has no room for it at first.
+    #[test]
+    fn an_end_waits_for_room() {
+        // Enough for the handshake and little more.
+        const UNSENT: usize = 2000;
+        let (server, client) = identity().expect("a certificate");
+        let (mut sealing, ..) = connected(&server, &client).expect("a handshake");
+        let mut sealed = |write: &dyn Fn(&mut Vec<u8>)| {
+            let (mut frame, mut out) = (Vec::new(), Vec::new());
+            write(&mut frame);
+            sealing.send(&frame, &mut out).expect("an open stream");
+            out.len()
+        };
+        // The answer to a close, and TLS's own end, are as long.
+        let end = sealed(&|out| out.extend([0x88, 2, 3, 0xE8]));
+        let length = (1000..UNSENT)
+            .find(|&length| {
+                let answer = sealed(&|out| websocket::binary(out, &vec![0; length]));
+                answer + end <= UNSENT && answer + 2 * end > UNSENT
+            })
+            .expect("an answer that leaves room for one of them");
+        let options = server::Options {
+            unsent: UNSENT,
+            ..server::Options::default()
+        };
+        let running = Running::new(true, Limits::default(), options);
+        let mut close = masked(&[3, 0xE8]);
+        close[0] = 0x88;
+        // The link makes room once a turn, which the second answer uses up.
+        let all = [masked(&vec![1; length]), masked(&vec![2; length]), close].concat();
+        for _ in 0..10 {
+            let mut socket = running.client();
+            socket.write_all(&all).expect("sent");
+            assert!(next(&mut socket) == (0x82, vec![1; length]));
+            assert!(next(&mut socket) == (0x82, vec![2; length]));
+            assert_eq!(next(&mut socket), (0x88, vec![3, 0xE8]));
+            ends(socket);
+        }
     }
 
     #[test]
