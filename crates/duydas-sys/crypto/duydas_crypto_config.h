@@ -65,6 +65,9 @@
 /* No MBEDTLS_HAVE_TIME: with it, a DTLS hello tells this machine's clock. tls.c checks the
  * dates of certificates against the time it is given. */
 
+/* PBKDF2, for the password that PostgreSQL asks for (SCRAM-SHA-256, RFC 7677; ADR 0064). */
+#define PSA_WANT_ALG_PBKDF2_HMAC 1
+
 /* The random generator: CTR_DRBG, which runs AES on single blocks, seeded from the operating
  * system (BCryptGenRandom, getrandom, /dev/random) through the entropy module, which mixes
  * what it gathers with SHA-256. */

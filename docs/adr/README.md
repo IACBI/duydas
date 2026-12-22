@@ -67,3 +67,4 @@ Each ADR records one decision: context, decision, consequences. Copy [`template.
 | [0061](0061-tls.md) | TLS 1.3: both ends on Mbed TLS, under any protocol | Accepted |
 | [0062](0062-system-trust.md) | The system's trust: Windows and macOS judge a server, Linux gives its authorities | Accepted |
 | [0063](0063-net-client.md) | The client's end of HTTP and WebSocket: as strict as the server's, and without a socket | Accepted |
+| [0064](0064-postgresql.md) | A PostgreSQL client of our own: blocking, strict and small | Accepted |

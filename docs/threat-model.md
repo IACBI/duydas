@@ -25,6 +25,9 @@ Account credentials and sessions; message content; who-talks-to-whom metadata; v
 | Attachments | TLS 1.3 | Stored as uploaded | Yes (community), No (E2EE DMs) |
 | Metadata (who, when, which channel) | TLS 1.3 | Stored | Yes. Minimised, but not hidden |
 | Session tokens | TLS 1.3 | SHA-256 hashes only | Sees presented tokens to validate them; does not store them |
+| What is stored, between the server and its database | TLS 1.3 if the operator turns it on (ADR 0064) | As above | Yes, except for ciphertext |
+
+Without TLS, what goes to the database can be read on the way, so that is only for a database on the same machine or on a network that nobody else is on. The password is not sent in either case.
 
 Client cache (target): an OS-protected profile directory. Encryption and backup policy are decided before E2EE ships.
 

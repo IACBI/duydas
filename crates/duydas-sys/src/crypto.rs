@@ -1,7 +1,8 @@
 //! Cryptography from Mbed TLS and TF-PSA-Crypto, built from their vendored sources (ADR 0049).
 //!
 //! What SRTP (RFC 3711, RFC 7714) and STUN (RFC 8489) take from it: HMAC-SHA-1, AES in counter
-//! mode, AES-GCM, and random bytes. WebSocket's handshake (RFC 6455) takes SHA-1.
+//! mode, AES-GCM, and random bytes. WebSocket's handshake (RFC 6455) takes SHA-1, and the
+//! password for PostgreSQL (RFC 7677) SHA-256, HMAC-SHA-256 and PBKDF2.
 //!
 //! Keys live inside the library, which wipes them when the key is dropped; the library is
 //! thread-safe, so a key may be used from several threads at once.
@@ -43,6 +44,11 @@ mod ffi {
         pub(super) fn duydas_keys_in_use(count: *mut usize) -> i32;
         pub(super) fn duydas_import_hmac_sha1(key: *const u8, length: usize, id: *mut KeyId)
         -> i32;
+        pub(super) fn duydas_import_hmac_sha256(
+            key: *const u8,
+            length: usize,
+            id: *mut KeyId,
+        ) -> i32;
         pub(super) fn duydas_import_aes_ctr(key: *const u8, length: usize, id: *mut KeyId) -> i32;
         pub(super) fn duydas_import_aes_gcm(key: *const u8, length: usize, id: *mut KeyId) -> i32;
         pub(super) fn duydas_destroy_key(id: KeyId) -> i32;
@@ -52,6 +58,37 @@ mod ffi {
             length: usize,
             hash: *mut u8,
             hash_size: usize,
+        ) -> i32;
+        pub(super) fn duydas_sha256(
+            message: *const u8,
+            length: usize,
+            hash: *mut u8,
+            hash_size: usize,
+        ) -> i32;
+        pub(super) fn duydas_pbkdf2_sha256(
+            password: *const u8,
+            password_length: usize,
+            salt: *const u8,
+            salt_length: usize,
+            iterations: u32,
+            output: *mut u8,
+            output_length: usize,
+        ) -> i32;
+        pub(super) fn duydas_hmac_sha256_sign(
+            id: KeyId,
+            parts: *const *const u8,
+            lengths: *const usize,
+            count: usize,
+            tag: *mut u8,
+            tag_length: usize,
+        ) -> i32;
+        pub(super) fn duydas_hmac_sha256_verify(
+            id: KeyId,
+            parts: *const *const u8,
+            lengths: *const usize,
+            count: usize,
+            tag: *const u8,
+            tag_length: usize,
         ) -> i32;
         // platform/platform_util.c, which zeroes in a way the C compiler keeps.
         pub(super) fn mbedtls_platform_zeroize(buffer: *mut c_void, length: usize);
@@ -232,8 +269,52 @@ pub fn sha1(message: &[u8]) -> Result<[u8; 20], Error> {
     Ok(hash)
 }
 
-/// How many keys the library holds: one for each [`HmacSha1`], [`AesCtr`] and [`AesGcm`] alive,
-/// in the whole process. For diagnostics and tests.
+/// The message's SHA-256 hash.
+pub fn sha256(message: &[u8]) -> Result<[u8; 32], Error> {
+    init()?;
+    let mut hash = [0; 32];
+    // SAFETY: the message's pointer and length are the slice's own, and the hash is a local that
+    // is writable for its length.
+    let status = unsafe {
+        ffi::duydas_sha256(
+            message.as_ptr(),
+            message.len(),
+            hash.as_mut_ptr(),
+            hash.len(),
+        )
+    };
+    Error::check(status)?;
+    Ok(hash)
+}
+
+/// 32 bytes derived from a password with PBKDF2 and HMAC-SHA-256 (RFC 8018 §5.2). The time it
+/// takes grows with `iterations`, of which there has to be one at least. The caller [wipes](wipe)
+/// them.
+///
+/// It is for protocols that ask for it, such as SCRAM (RFC 7677). Passwords that are stored should
+/// have a function that also takes memory.
+pub fn pbkdf2_sha256(password: &[u8], salt: &[u8], iterations: u32) -> Result<[u8; 32], Error> {
+    init()?;
+    let mut output = [0; 32];
+    // SAFETY: the password's and the salt's pointers and lengths are the slices' own, and the
+    // output is a local that is writable for its length.
+    let status = unsafe {
+        ffi::duydas_pbkdf2_sha256(
+            password.as_ptr(),
+            password.len(),
+            salt.as_ptr(),
+            salt.len(),
+            iterations,
+            output.as_mut_ptr(),
+            output.len(),
+        )
+    };
+    Error::check(status)?;
+    Ok(output)
+}
+
+/// How many keys the library holds: one for each [`HmacSha1`], [`HmacSha256`], [`AesCtr`] and
+/// [`AesGcm`] alive, in the whole process. For diagnostics and tests.
 pub fn keys_in_use() -> Result<usize, Error> {
     init()?;
     let mut count = 0;
@@ -248,6 +329,7 @@ pub fn keys_in_use() -> Result<usize, Error> {
 #[derive(Clone, Copy)]
 enum Kind {
     HmacSha1,
+    HmacSha256,
     AesCtr,
     AesGcm,
 }
@@ -260,6 +342,7 @@ impl Key {
         init()?;
         let import = match kind {
             Kind::HmacSha1 => ffi::duydas_import_hmac_sha1,
+            Kind::HmacSha256 => ffi::duydas_import_hmac_sha256,
             Kind::AesCtr => ffi::duydas_import_aes_ctr,
             Kind::AesGcm => ffi::duydas_import_aes_gcm,
         };
@@ -281,7 +364,7 @@ impl Drop for Key {
     }
 }
 
-/// The most parts a message given to [`HmacSha1`] may come in.
+/// The most parts a message given to [`HmacSha1`] or [`HmacSha256`] may come in.
 pub const MAX_PARTS: usize = 8;
 
 /// The parts of a message as the glue takes them: their pointers and their lengths.
@@ -374,6 +457,66 @@ impl HmacSha1 {
 impl fmt::Debug for HmacSha1 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("HmacSha1").finish_non_exhaustive()
+    }
+}
+
+/// HMAC with SHA-256 (RFC 2104). A message may come in up to [`MAX_PARTS`] parts, tagged as one.
+pub struct HmacSha256 {
+    key: Key,
+}
+
+impl HmacSha256 {
+    /// The length of a tag.
+    pub const TAG: usize = 32;
+
+    /// A key of 1 to 8191 bytes: one longer than 64 bytes is hashed first, as RFC 2104 says.
+    pub fn new(key: &[u8]) -> Result<Self, Error> {
+        Ok(Self {
+            key: Key::import(key, Kind::HmacSha256)?,
+        })
+    }
+
+    /// The message's tag.
+    pub fn tag(&self, message: &[&[u8]]) -> Result<[u8; Self::TAG], Error> {
+        let (pointers, lengths) = parts(message)?;
+        let mut tag = [0; Self::TAG];
+        // SAFETY: the first message.len() pointers and lengths are the parts' own slices, alive
+        // for the call; the tag is a local that is writable for its length.
+        let status = unsafe {
+            ffi::duydas_hmac_sha256_sign(
+                self.key.0,
+                pointers.as_ptr(),
+                lengths.as_ptr(),
+                message.len(),
+                tag.as_mut_ptr(),
+                tag.len(),
+            )
+        };
+        Error::check(status)?;
+        Ok(tag)
+    }
+
+    /// Whether `tag` is the message's, compared in constant time: [`Error::BadTag`] if not.
+    pub fn verify(&self, message: &[&[u8]], tag: &[u8; Self::TAG]) -> Result<(), Error> {
+        let (pointers, lengths) = parts(message)?;
+        // SAFETY: as in tag, with the tag only read.
+        let status = unsafe {
+            ffi::duydas_hmac_sha256_verify(
+                self.key.0,
+                pointers.as_ptr(),
+                lengths.as_ptr(),
+                message.len(),
+                tag.as_ptr(),
+                tag.len(),
+            )
+        };
+        Error::check(status)
+    }
+}
+
+impl fmt::Debug for HmacSha256 {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("HmacSha256").finish_non_exhaustive()
     }
 }
 
