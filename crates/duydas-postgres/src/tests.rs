@@ -166,9 +166,9 @@ fn with<T>(
     })
 }
 
-fn open_error(database: impl FnOnce(&mut Peer) + Send + 'static, password: bool) -> Error {
+fn open_error(database: impl FnOnce(&mut Peer) + Send + 'static, signs_in: bool) -> Error {
     play(usize::MAX, database, |mut config| {
-        config.password = password.then(|| Password::new(PASSWORD.clone()));
+        config.password = signs_in.then(|| Password::new(PASSWORD.clone()));
         Connection::open(&config).expect_err("no connection")
     })
 }
