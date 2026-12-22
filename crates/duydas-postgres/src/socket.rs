@@ -1,7 +1,7 @@
 //! A blocking connection to the database, with TLS or without.
 
 use std::io::{self, ErrorKind, Read, Write};
-use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
+use std::net::{Shutdown, SocketAddr, TcpStream, ToSocketAddrs};
 #[cfg(unix)]
 use std::os::unix::net::UnixStream;
 use std::sync::Arc;
@@ -194,6 +194,12 @@ impl Wire {
         // If TLS failed, the other end gets to know why.
         let sent = self.flush(until);
         came.and(sent)
+    }
+
+    /// Ends the connection, so that the database notices, though this value may live on.
+    pub(crate) fn shut_down(&mut self) {
+        // It fails if the connection is gone already.
+        let _ = socket!(&self.socket, socket => socket.shutdown(Shutdown::Both));
     }
 
     /// Takes what is there already. Says whether something was.

@@ -696,6 +696,60 @@ fn a_notice_behind_an_answer_is_fine() {
     });
 }
 
+/// The rest of a notice may still be on its way.
+#[test]
+fn half_a_notice_is_fine() {
+    let (tell, told) = std::sync::mpsc::channel();
+    let database = move |peer: &mut Peer| {
+        peer.expect("Q");
+        let notice = message(b'N', b"SWARNING\0\0");
+        let (first, rest) = notice.split_at(7);
+        peer.say(&[&message(b'C', b"SET\0"), READY, first].concat());
+        told.recv().expect("the client");
+        peer.say(rest);
+        peer.expect("Q");
+        peer.say(&[message(b'C', b"SET\0"), READY.to_vec()].concat());
+        peer.expect("X");
+    };
+    with(database, |connection| {
+        connection.batch("SET a").expect("done");
+        thread::sleep(Duration::from_millis(50));
+        assert!(connection.check());
+        tell.send(()).expect("the database");
+        connection.batch("SET b").expect("done");
+    });
+    // Half of anything else is not.
+    let database = |peer: &mut Peer| {
+        peer.expect("Q");
+        let (done, answer) = (message(b'C', b"SET\0"), row(&["a"]));
+        peer.say(&[&done, READY, &answer[..7]].concat());
+        assert!(peer.ended());
+    };
+    with(database, |connection| {
+        connection.batch("SET a").expect("done");
+        thread::sleep(Duration::from_millis(50));
+        let _ = connection.wire.poll();
+        assert!(matches!(connection.batch("SET b"), Err(Error::Protocol(_))));
+    });
+}
+
+/// The database has to notice that the connection failed, even if the caller keeps it.
+#[test]
+fn a_failed_connection_is_closed_at_once() {
+    let (tell, told) = std::sync::mpsc::channel();
+    let database = move |peer: &mut Peer| {
+        peer.expect("Q");
+        peer.say(&message(b'?', b""));
+        assert!(peer.ended());
+        tell.send(()).expect("the client");
+    };
+    with(database, |connection| {
+        assert!(connection.batch("SET a").is_err());
+        let noticed = told.recv_timeout(Duration::from_secs(10));
+        noticed.expect("the database noticed");
+    });
+}
+
 /// One answer too many, which came with the one before, is not the next statement's.
 #[test]
 fn an_answer_too_many_is_not_the_next() {
@@ -728,7 +782,7 @@ fn a_talkative_database_is_given_up() {
     with(database, |connection| {
         let started = Instant::now();
         // It may stop for a moment, and then all is well.
-        while connection.check() && started.elapsed() < Duration::from_secs(10) {
+        while connection.check() && started.elapsed() < Duration::from_secs(2) {
             assert!(connection.wire.input().len() < 100_000);
         }
         assert!(started.elapsed() < Duration::from_secs(12));
@@ -748,6 +802,7 @@ fn an_unasked_answer_is_noticed() {
         peer.say(&[message(b'C', b"SET\0"), READY.to_vec(), READY.to_vec()].concat());
         tell.send(()).expect("the client");
         assert!(peer.ended());
+        tell.send(()).expect("the client");
     };
     with(database, |connection| {
         told.recv().expect("the database");
@@ -757,5 +812,8 @@ fn an_unasked_answer_is_noticed() {
         told.recv().expect("the database");
         thread::sleep(Duration::from_millis(50));
         assert!(!connection.check() && !connection.is_open());
+        // It is closed at once, and not when the caller lets go of it.
+        let noticed = told.recv_timeout(Duration::from_secs(10));
+        noticed.expect("the database noticed");
     });
 }

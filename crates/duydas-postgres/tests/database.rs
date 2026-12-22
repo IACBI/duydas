@@ -483,6 +483,23 @@ fn a_result_has_a_limit() {
     }
 }
 
+/// The locks of a transaction whose connection failed do not stay, though someone keeps it.
+#[test]
+fn a_failed_transaction_gives_its_locks_back() {
+    let Some(mut config) = config() else { return };
+    config.result = 1000;
+    config.lock_within = Duration::from_secs(10);
+    let lock = "SELECT pg_advisory_xact_lock(7164)";
+    let mut kept = open(&config);
+    let mut transaction = kept.begin(Isolation::ReadCommitted).expect("one");
+    transaction.query(lock, &[]).expect("a lock");
+    let large = transaction.query("SELECT repeat('x', 5000)", &[]);
+    assert!(matches!(large, Err(Error::TooLarge)), "{large:?}");
+    drop(transaction);
+    open(&config).query(lock, &[]).expect("the lock is free");
+    assert!(!kept.is_open());
+}
+
 /// A prepared statement whose columns change is refused once, and then prepared again.
 #[test]
 fn a_changed_table_heals() {

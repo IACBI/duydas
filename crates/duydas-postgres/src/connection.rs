@@ -243,6 +243,7 @@ impl Connection {
     pub fn check(&mut self) -> bool {
         if !self.broken && self.look().is_err() {
             self.broken = true;
+            self.wire.shut_down();
         }
         self.is_open()
     }
@@ -257,11 +258,7 @@ impl Connection {
                 return Err(Error::TimedOut);
             }
         }
-        if self.wire.input().is_empty() {
-            Ok(())
-        } else {
-            Err(ORDER)
-        }
+        Ok(())
     }
 
     /// Reads what is there already, before anything is asked. An answer among it would be taken for
@@ -274,7 +271,20 @@ impl Connection {
                 _ => return Err(ORDER),
             }
         }
-        Ok(())
+        // The rest of one that may come at any time is still on its way.
+        match self.wire.input().first() {
+            None | Some(b'N' | b'A' | b'S') => Ok(()),
+            Some(_) => Err(ORDER),
+        }
+    }
+
+    /// Gives the socket up if the connection has failed. The database would otherwise keep the
+    /// locks of an open transaction for as long as the caller keeps the connection.
+    fn give_up<T>(&mut self, result: Result<T, Error>) -> Result<T, Error> {
+        if self.broken {
+            self.wire.shut_down();
+        }
+        result
     }
 
     /// Whether a command may go out from here.
@@ -359,6 +369,16 @@ impl Connection {
     }
 
     fn run(
+        &mut self,
+        sql: &'static str,
+        values: &[Param<'_>],
+        place: Place,
+    ) -> Result<Rows, Error> {
+        let result = self.run_through(sql, values, place);
+        self.give_up(result)
+    }
+
+    fn run_through(
         &mut self,
         sql: &'static str,
         values: &[Param<'_>],
@@ -496,6 +516,11 @@ impl Connection {
 
     /// Runs statements in the simple protocol, and gives what the last one says.
     fn simple(&mut self, sql: &str, place: Place) -> Result<String, Error> {
+        let result = self.simple_through(sql, place);
+        self.give_up(result)
+    }
+
+    fn simple_through(&mut self, sql: &str, place: Place) -> Result<String, Error> {
         self.enter(place)?;
         self.out.clear();
         message::query(&mut self.out, sql)?;
@@ -768,7 +793,8 @@ impl Transaction<'_> {
 impl Drop for Transaction<'_> {
     fn drop(&mut self) {
         if !self.done {
-            // If it fails, the connection is closed, and the database undoes it then.
+            // If it fails, or the connection had failed before, the socket is closed, and the
+            // database undoes it then.
             let _ = self.connection.simple("ROLLBACK", Place::End);
         }
     }
