@@ -118,12 +118,44 @@ fn user_of(config: &Config, name: &str) -> i64 {
     found.expect("a user").0
 }
 
-/// The list of them is 2 MB long, which is more than the system takes for a client that does not
-/// read.
+/// The list of them is 2 MB long.
 fn many_channels(config: &Config) {
     let sql = "INSERT INTO channels (name) SELECT repeat('x', 1000) FROM generate_series(1, 2000);
          INSERT INTO channel_members SELECT channels.id, users.id FROM channels, users";
     open(config).batch(sql).expect("channels");
+}
+
+/// So many sessions of a new user, so that none asks too often.
+fn sessions_of(server: &Running, name: &str, many: usize) -> Vec<Tokens> {
+    let browser = &mut Browser::new(server.address);
+    let first = tokens(&sign_up(browser, name));
+    let more = (1..many).map(|_| tokens(&sign_in(browser, name, FIRST)));
+    [first].into_iter().chain(more).collect()
+}
+
+/// Asks for the list of channels several times, and takes only the first bytes of the answers. The
+/// system takes some megabytes for a client that does not read (2.7 on Linux), but not all of
+/// these, so one waits in the server.
+fn ask_and_do_not_read(server: &Running, token: &str) -> TcpStream {
+    let request =
+        format!("GET /v1/channels HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {token}\r\n\r\n");
+    let mut socket = TcpStream::connect(server.address).expect("a connection");
+    socket
+        .write_all(request.repeat(5).as_bytes())
+        .expect("sent");
+    let mut begin = [0; 15];
+    socket.read_exact(&mut begin).expect("an answer");
+    assert_eq!(&begin, b"HTTP/1.1 200 OK");
+    socket
+}
+
+/// Waits until this address gets this answer.
+fn until(server: &Running, token: &str, status: u16) {
+    let (browser, begun) = (&mut Browser::new(server.address), Instant::now());
+    while ask(browser, "GET", "/v1/channels/1/messages", token).status != status {
+        assert!(begun.elapsed() < PATIENCE, "no {status}");
+        thread::sleep(Duration::from_millis(100));
+    }
 }
 
 #[test]
@@ -729,33 +761,17 @@ fn those_who_take_their_answers_have_room() {
 fn those_who_do_not_take_their_answers_have_no_more_room() {
     in_database!("duydas_w_stuck", |config| {
         let server = Running::with(config, None, OPEN);
-        let browser = &mut Browser::new(server.address);
-        let all = [
-            tokens(&sign_up(browser, "ada")),
-            tokens(&sign_in(browser, "ada", FIRST)),
-        ];
+        let all = sessions_of(&server, "ada", 11);
         many_channels(config);
         let stuck: Vec<TcpStream> = (0..100)
-            .map(|n| {
-                let request = format!(
-                    "GET /v1/channels HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {}\r\n\r\n",
-                    all[n % 2].access_token
-                );
-                let mut socket = TcpStream::connect(server.address).expect("a connection");
-                socket.write_all(request.as_bytes()).expect("sent");
-                socket.read_exact(&mut [0; 15]).expect("an answer");
-                socket
-            })
+            .map(|n| ask_and_do_not_read(&server, &all[n % 10].access_token))
             .collect();
-        let path = "/v1/channels/1/messages";
-        let reply = ask(browser, "GET", path, &all[0].access_token);
-        refused(&reply, 429, ErrorCode::RATE_LIMITED);
+        until(&server, &all[10].access_token, 429);
+        // It stays so.
+        thread::sleep(Duration::from_secs(1));
+        until(&server, &all[10].access_token, 429);
         drop(stuck);
-        let begun = Instant::now();
-        while ask(browser, "GET", path, &all[0].access_token).status != 200 {
-            assert!(begun.elapsed() < PATIENCE, "it stays full");
-            thread::sleep(Duration::from_millis(100));
-        }
+        until(&server, &all[10].access_token, 200);
     });
 }
 
@@ -764,24 +780,19 @@ fn those_who_do_not_take_their_answers_have_no_more_room() {
 fn whoever_goes_away_while_taking_an_answer_leaves() {
     in_database!("duydas_w_leave", |config| {
         let server = Running::with(config, None, OPEN);
-        let browser = &mut Browser::new(server.address);
-        let first = tokens(&sign_up(browser, "ada"));
-        let second = tokens(&sign_in(browser, "ada", FIRST));
+        let all = sessions_of(&server, "ada", 11);
         many_channels(config);
         for n in 0..120 {
-            let good = if n % 2 == 0 { &first } else { &second };
-            let request = format!(
-                "GET /v1/channels HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {}\r\n\r\n",
-                good.access_token
-            );
-            let mut socket = TcpStream::connect(server.address).expect("a connection");
-            socket.write_all(request.as_bytes()).expect("sent");
-            let mut begin = [0; 15];
-            socket.read_exact(&mut begin).expect("an answer");
-            assert_eq!(&begin, b"HTTP/1.1 200 OK", "{n}");
+            let socket = ask_and_do_not_read(&server, &all[n % 10].access_token);
+            if n % 10 == 0 {
+                // Long enough for an answer to wait in the server.
+                thread::sleep(Duration::from_millis(100));
+            }
+            drop(socket);
         }
+        until(&server, &all[10].access_token, 200);
         // One that only says that it sends nothing more gets all of it.
-        let good = tokens(&sign_in(browser, "ada", FIRST));
+        let good = &all[10];
         let request = format!(
             "GET /v1/channels HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {}\r\n\r\n",
             good.access_token
@@ -896,39 +907,29 @@ fn many_ask_at_the_same_time() {
 fn a_client_cannot_take_a_long_answer_for_ever() {
     in_database!("duydas_w_slow", |config| {
         let server = Running::with(config, None, OPEN);
-        let browser = &mut Browser::new(server.address);
-        let good = tokens(&sign_up(browser, "ada"));
+        let all = sessions_of(&server, "ada", 11);
         many_channels(config);
-        let request = format!(
-            "GET /v1/channels HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {}\r\n\r\n",
-            good.access_token
-        );
         let begun = Instant::now();
         let mut slow: Vec<TcpStream> = (0..100)
-            .map(|_| {
-                let mut socket = TcpStream::connect(server.address).expect("a connection");
-                socket.write_all(request.as_bytes()).expect("sent");
-                socket
-            })
+            .map(|n| ask_and_do_not_read(&server, &all[n % 10].access_token))
             .collect();
+        until(&server, &all[10].access_token, 429);
+        // With half of that, Windows reports nothing taken for 30 seconds, which ends it before.
         let mut piece = vec![0; 16 * 1024];
-        while begun.elapsed() < Duration::from_secs(55) {
+        while begun.elapsed() < Duration::from_secs(50) {
             for socket in &mut slow {
                 socket.read_exact(&mut piece).expect("still there");
             }
             thread::sleep(Duration::from_secs(1));
         }
         // That is all that an address may have under way.
-        let path = "/v1/channels/1/messages";
-        let reply = ask(browser, "GET", path, &good.access_token);
-        refused(&reply, 429, ErrorCode::RATE_LIMITED);
-        thread::sleep(Duration::from_secs(70).saturating_sub(begun.elapsed()));
-        let reply = ask(browser, "GET", path, &good.access_token);
-        assert_eq!(reply.status, 200);
+        until(&server, &all[10].access_token, 429);
+        thread::sleep(Duration::from_secs(75).saturating_sub(begun.elapsed()));
+        until(&server, &all[10].access_token, 200);
         for socket in &mut slow {
             let mut rest = Vec::new();
             let _ = socket.read_to_end(&mut rest);
-            assert!(rest.len() < 1024 * 1024, "{}", rest.len());
+            assert!(rest.len() < 8_000_000, "{}", rest.len());
         }
     });
 }
