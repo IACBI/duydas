@@ -25,7 +25,7 @@ ADR 0021 allows cryptography from audited libraries, and none written by hand.
 - **What the part needs from the rest** is in `crates/duydas-sys/crypto/argon2.c`: random bytes, which are those of Mbed TLS's generator, and what happens if there are none, or if a function is called against its rules. Both end the process, as in libsodium. No input from outside leads there.
 - **The code for AVX-512, AVX2, SSSE3 and NEON is chosen as libsodium does it**, at run time by what the processor has.
 
-`duydas_sys::crypto::password` has three functions. `hash` makes the text that is stored, `verify` compares, and `is_made_with` says whether the cost is the one that is wanted now. The text is the usual one, `$argon2id$v=19$m=…,t=…,p=1$…$…`, with a random salt of 16 bytes and a hash of 32. A text that cannot be read is an error and not a wrong password. So is one that asks for more memory or passes than the caller allows, so that a damaged row cannot take all the memory or run for hours.
+`duydas_sys::crypto::password` has three functions. `hash` makes the text that is stored, `verify` compares, and `is_made_with` says whether the cost is the one that is wanted now. The text is the usual one, `$argon2id$v=19$m=…,t=…,p=1$…$…`, with a random salt of 16 bytes and a hash of 32. A text that cannot be read, or whose salt or hash has another length, is an error and not a wrong password. So is one that asks for more memory or passes than the caller allows, so that a damaged row cannot take all the memory or run for hours.
 
 **The cost is up to the caller.** OWASP names 19 MiB with 2 passes as the least, or something equally strong. On the development computer (Core i5-11400H, Windows 11), busy with other programs, one check took:
 

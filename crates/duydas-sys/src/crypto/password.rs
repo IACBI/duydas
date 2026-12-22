@@ -10,6 +10,9 @@ use super::{Error, fill_random, init};
 
 const SALT: usize = 16;
 const HASH: usize = 32;
+/// How long the salt and the hash are in Base64 without padding.
+const SALT_TEXT: usize = (SALT * 4).div_ceil(3);
+const HASH_TEXT: usize = (HASH * 4).div_ceil(3);
 /// Longer than any text it makes: the cost has at most 10 digits for each number.
 const LONGEST: usize = 128;
 
@@ -55,7 +58,12 @@ impl Cost {
     fn of(stored: &str) -> Option<Self> {
         let numbers = stored.strip_prefix("$argon2id$v=19$m=")?;
         let (memory_kib, rest) = numbers.split_once(",t=")?;
-        let (passes, _) = rest.split_once(",p=1$")?;
+        let (passes, rest) = rest.split_once(",p=1$")?;
+        let (salt, hash) = rest.split_once('$')?;
+        // libsodium takes other lengths too. A hash that was cut would then be a wrong password.
+        if (salt.len(), hash.len()) != (SALT_TEXT, HASH_TEXT) {
+            return None;
+        }
         let cost = Self {
             memory_kib: memory_kib.parse().ok()?,
             passes: passes.parse().ok()?,
@@ -117,6 +125,10 @@ pub fn verify(stored: &str, password: &[u8], most: Cost) -> Result<bool, Error> 
     if cost.memory_kib > most.memory_kib || cost.passes > most.passes {
         return Err(Error::InvalidArgument);
     }
+    is_from(stored, password)
+}
+
+fn is_from(stored: &str, password: &[u8]) -> Result<bool, Error> {
     start()?;
     let stored = CString::new(stored).map_err(|_| Error::InvalidArgument)?;
     // SAFETY: the text ends with a NUL and lives until the call returns, and the password's
@@ -213,7 +225,8 @@ mod tests {
             let cost = Cost { memory_kib, passes };
             let text = hash_with(password.as_bytes(), salt.as_bytes(), cost).expect("a hash");
             assert_eq!(text, cost.prefix() + end);
-            assert_eq!(verify(&text, password.as_bytes(), cost), Ok(true));
+            // The salts are shorter than those that `verify` takes.
+            assert_eq!(is_from(&text, password.as_bytes()), Ok(true));
         }
     }
 
@@ -241,8 +254,10 @@ mod tests {
         let [one, two] = [(); 2].map(|()| hash(b"ayn\xc4\xb1", SMALL).expect("a hash"));
         assert_ne!(one, two);
         let parts: Vec<_> = one.split('$').collect();
-        // 16 and 32 bytes in Base64 without padding.
-        assert_eq!((parts.len(), parts[4].len(), parts[5].len()), (6, 22, 43));
+        assert_eq!(
+            (parts.len(), parts[4].len(), parts[5].len()),
+            (6, SALT_TEXT, HASH_TEXT)
+        );
     }
 
     #[test]
@@ -257,18 +272,27 @@ mod tests {
             memory_kib: u32::MAX,
             passes: u32::MAX,
         };
-        assert!(longest.prefix().len() + 22 + 1 + 43 < LONGEST);
+        assert!(longest.prefix().len() + SALT_TEXT + 1 + HASH_TEXT < LONGEST);
     }
 
     #[test]
     fn what_makes_no_sense_is_an_error_and_not_a_wrong_password() {
         let good = hash(b"x", SMALL).expect("a hash");
         let cut = &good[..good.len() - 1];
+        // Base64 that libsodium reads, and would find to be another hash.
+        let start = &good[..good.len() - HASH_TEXT];
+        let hash_of = |length| start.to_owned() + &"A".repeat(length);
+        let short_salt = SMALL.prefix() + "AAAAAAAAAAA$" + &"A".repeat(HASH_TEXT);
         for stored in [
             "",
             "x",
             "$argon2id$",
             cut,
+            &hash_of(22),
+            &hash_of(HASH_TEXT - 1),
+            &hash_of(HASH_TEXT + 1),
+            &hash_of(2 * HASH_TEXT),
+            &short_salt,
             &good.replace("argon2id", "argon2i"),
             &good.replace("v=19", "v=16"),
             &good.replace("p=1", "p=2"),
