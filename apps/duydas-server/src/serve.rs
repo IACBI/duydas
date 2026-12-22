@@ -1,24 +1,28 @@
 //! The server's connections (ADR 0070): TLS, HTTP and WebSocket on the event loop, with the
 //! gateway behind them and the database beside them.
 //!
-//! So far there is one thing to ask for: `GET /v1/gateway`, which becomes a WebSocket if it
-//! comes with an access token as `Authorization: Bearer`.
+//! `GET /v1/gateway` becomes a WebSocket if it comes with an access token as
+//! `Authorization: Bearer`. The other requests are in `web` (ADR 0071).
 
 use std::fmt;
 use std::io;
+use std::mem;
 use std::net::{SocketAddr, TcpListener};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
-use duydas_net::http::{self, Fields, Request, Status};
+use duydas_net::http::{self, Request, Status};
 use duydas_net::server::{self, Closed, Connections, Handle, Id, Link, Server, Service};
 use duydas_net::tls::{ServerConfig, Stream};
 use duydas_net::websocket::{self, Accept, Code, Limits};
 use duydas_postgres::Pool;
 
-use crate::account::{Kind, SessionId, Token};
+use crate::account::{SessionId, Token};
 use crate::gateway::{Act, Done, Failure, Frame, Gateway, Job};
 use crate::jobs;
+use crate::password::Passwords;
+pub use crate::web::Rules;
+use crate::web::{self, Answer, Asked, Place, Step, Ticket, Web, bearer};
 
 /// Where the gateway is.
 pub const GATEWAY: &str = "/v1/gateway";
@@ -31,6 +35,12 @@ const HANDSHAKE_WITHIN: Duration = Duration::from_secs(10);
 const UNSENT: usize = 256 * 1024;
 /// How long a peer may take for what waits for it when its connection is to end.
 const LEAVE_WITHIN: Duration = Duration::from_secs(10);
+/// How long a client may take for its answers, once more than this waits for it. Less is not worth
+/// a look.
+const TAKE_WITHIN: Duration = Duration::from_secs(60);
+const LONG: usize = 16 * 1024;
+/// What a client may send while its request is being done. More has to wait.
+const EARLY: usize = 16 * 1024;
 
 /// Something that the server's other parts tell the gateway.
 pub struct News(Inner);
@@ -39,6 +49,8 @@ enum Inner {
     Done(Done<Id>),
     Ended(Vec<SessionId>),
     Changed(i64),
+    /// What follows for a request, and whether the database was busy with it until now.
+    Step(Id, Ticket, Step, bool),
 }
 
 impl News {
@@ -62,6 +74,7 @@ impl fmt::Debug for News {
             Inner::Done(_) => "News(Done)",
             Inner::Ended(_) => "News(Ended)",
             Inner::Changed(_) => "News(Changed)",
+            Inner::Step(..) => "News(Step)",
         })
     }
 }
@@ -71,18 +84,25 @@ impl fmt::Debug for News {
 /// Without `tls`, tokens and messages go over the network as they are. That is for a proxy on the
 /// same machine that does TLS itself.
 ///
+/// The gateway and the requests use up to 18 of the pool's connections at once. With fewer, they
+/// wait for each other.
+///
 /// # Errors
 ///
 /// The system's.
 pub fn server(
     listeners: Vec<TcpListener>,
     pool: Pool,
+    passwords: Passwords,
     tls: Option<Arc<ServerConfig>>,
+    rules: Rules,
 ) -> io::Result<Server<Site>> {
     let handle = Arc::new(OnceLock::new());
     let site = Site {
         gateway: Gateway::new(),
+        web: Web::new(rules),
         pool,
+        passwords,
         tls,
         handle: Arc::clone(&handle),
     };
@@ -99,7 +119,9 @@ pub fn server(
 /// What the server does with its connections.
 pub struct Site {
     gateway: Gateway<Id>,
+    web: Web<Id>,
     pool: Pool,
+    passwords: Passwords,
     tls: Option<Arc<ServerConfig>>,
     handle: Arc<OnceLock<Handle<News>>>,
 }
@@ -113,6 +135,9 @@ impl fmt::Debug for Site {
 /// A client, or someone who may become one.
 pub struct Visitor {
     stream: Stream,
+    peer: SocketAddr,
+    /// Where its last request came from.
+    place: Place,
     talk: Talk,
     /// What was written, as it goes to the peer, and how much of it the link took.
     out: Vec<u8>,
@@ -124,6 +149,11 @@ pub struct Visitor {
     /// When it is dropped, however much it still has to take. It is there once the connection is to
     /// end.
     until: Option<Instant>,
+    /// Much waits for it. That counts for this address until the system has it all, or its time is
+    /// over.
+    taking: Option<(Place, Instant)>,
+    /// It sends nothing more. Most likely nobody waits for the answer.
+    left: bool,
 }
 
 impl fmt::Debug for Visitor {
@@ -134,10 +164,15 @@ impl fmt::Debug for Visitor {
 }
 
 enum Talk {
-    Http(http::Connection),
-    /// The database is asked about the token.
-    Entering(http::Connection, Accept),
+    /// There may be a request whose body is still to come.
+    Http(http::Connection, Option<Asked>),
+    /// A request is being done.
+    Working(http::Connection),
+    /// The database is asked about the token, which came from this address.
+    Entering(http::Connection, Accept, Place),
     WebSocket(websocket::Connection),
+    /// Only for a moment, while it changes.
+    Gone,
 }
 
 impl Visitor {
@@ -172,13 +207,44 @@ impl Visitor {
 
     /// Answers the request for a WebSocket.
     fn answer(&mut self, status: Status, fields: &[(&str, &str)]) {
-        if let Talk::Entering(http, _) = &mut self.talk {
+        if let Talk::Entering(http, ..) = &mut self.talk {
             let mut out = Vec::new();
             http.close_after_response();
             let _ = http.respond(&mut out, SystemTime::now(), status, fields, b"");
             self.say(&out);
         }
     }
+}
+
+/// A step of a request that is being done elsewhere. Whatever becomes of it, the event loop hears
+/// of it once.
+struct Work {
+    handle: Arc<OnceLock<Handle<News>>>,
+    id: Id,
+    ticket: Option<Ticket>,
+    database: bool,
+}
+
+impl Work {
+    fn tell(&mut self, step: Step) {
+        if let Some(ticket) = self.ticket.take()
+            && let Some(handle) = self.handle.get()
+        {
+            let _ = handle.send(News(Inner::Step(self.id, ticket, step, self.database)));
+        }
+    }
+}
+
+impl Drop for Work {
+    fn drop(&mut self) {
+        self.tell(Step::Answer(Answer::failed()));
+    }
+}
+
+/// Writes the answer to a request.
+fn respond(http: &mut http::Connection, out: &mut Vec<u8>, answer: &Answer) {
+    let (now, status) = (SystemTime::now(), answer.status());
+    let _ = answer.with_fields(|fields| http.respond(out, now, status, fields, answer.body()));
 }
 
 /// The connections that can be reached at the moment.
@@ -245,6 +311,94 @@ impl Site {
         });
     }
 
+    /// Goes on with a request. This never waits.
+    fn go_on(&mut self, id: Id, ticket: Ticket, step: Step, reach: &mut Reach<'_, '_>) {
+        let mut work = Work {
+            handle: Arc::clone(&self.handle),
+            id,
+            ticket: Some(ticket),
+            database: false,
+        };
+        let step = match &mut work.ticket {
+            Some(ticket) => self.web.limit(ticket, step, Instant::now()),
+            None => step,
+        };
+        // If there is no room for it, the work is dropped, which tells.
+        match step {
+            Step::Database(query) => {
+                if let Some(ticket) = work.ticket.take()
+                    && let Err((_, ticket)) = self.web.wait_for_database(id, ticket, query)
+                {
+                    work.ticket = Some(ticket);
+                }
+                self.ask_database();
+            }
+            Step::Check {
+                user,
+                password,
+                then,
+            } => {
+                let stored = user.as_ref().map(|(_, stored)| stored.clone());
+                let done = move |result| work.tell(web::checked(user, then, result));
+                let _ = self.passwords.check(stored, password, done);
+            }
+            Step::Hash { password, then } => {
+                let done = move |result| work.tell(web::hashed(then, result));
+                let _ = self.passwords.hash(password, done);
+            }
+            Step::Answer(answer) => {
+                if let Some(ticket) = work.ticket.take() {
+                    self.finish(id, &ticket, &answer, reach);
+                }
+            }
+        }
+    }
+
+    /// Gives the database the requests that it may have.
+    fn ask_database(&mut self) {
+        while let Some((id, ticket, query)) = self.web.next() {
+            let mut work = Work {
+                handle: Arc::clone(&self.handle),
+                id,
+                ticket: Some(ticket),
+                database: true,
+            };
+            let _ = self.pool.run(move |connection| {
+                if let Ok(connection) = connection {
+                    work.tell(web::perform(query, connection));
+                }
+            });
+        }
+    }
+
+    /// A request is done, whether its client is still there or not.
+    fn finish(&mut self, id: Id, ticket: &Ticket, answer: &Answer, reach: &mut Reach<'_, '_>) {
+        self.web.finish(ticket, answer);
+        self.gateway.ended(&answer.ended);
+        if let Some(session) = answer.doubtful {
+            self.gateway.doubt_session(session);
+        }
+        if let Some(user) = answer.changed {
+            self.gateway.changed(user);
+        }
+        reach.with(id, |visitor, link| {
+            let http = match mem::replace(&mut visitor.talk, Talk::Gone) {
+                Talk::Working(http) => http,
+                other => {
+                    visitor.talk = other;
+                    return;
+                }
+            };
+            let mut out = Vec::new();
+            let mut http = http;
+            respond(&mut http, &mut out, answer);
+            visitor.talk = Talk::Http(http, None);
+            visitor.say(&out);
+            // The next request may be there already.
+            self.read(visitor, link);
+        });
+    }
+
     /// Does what the gateway asks for.
     fn follow(&mut self, reach: &mut Reach<'_, '_>) {
         loop {
@@ -282,6 +436,9 @@ impl Site {
                 self.hand_on(visitor, link);
             }),
             Act::Defer(id) => reach.with(id, |visitor, link| {
+                if let Talk::Entering(_, _, place) = visitor.talk {
+                    self.web.token_was_not_wrong(place);
+                }
                 visitor.answer(Status::SERVICE_UNAVAILABLE, &[("Retry-After", "1")]);
                 self.hand_on(visitor, link);
             }),
@@ -312,9 +469,10 @@ impl Site {
 
     /// The token is good, so the connection becomes a WebSocket.
     fn accept(&mut self, visitor: &mut Visitor, link: &mut Link<'_>) {
-        let Talk::Entering(http, accept) = &mut visitor.talk else {
+        let Talk::Entering(http, accept, place) = &mut visitor.talk else {
             return;
         };
+        self.web.token_was_not_wrong(*place);
         let mut out = Vec::new();
         if accept.switch(http, &mut out).is_err() {
             self.gateway.closed(link.id());
@@ -331,28 +489,83 @@ impl Site {
     /// Reads all that came, once the link took the answers before. Otherwise a peer that speaks
     /// but does not listen would have its answers pile up.
     fn read(&mut self, visitor: &mut Visitor, link: &mut Link<'_>) {
-        // What came before the stream failed still counts.
-        while visitor.write(link)
-            && !visitor.ending
-            && (visitor.stream.is_open() || !visitor.stream.input().is_empty())
-        {
+        // What came before the stream failed still counts. If much waits for the client, it has to
+        // take that before its next request is looked at.
+        loop {
+            let all = visitor.write(link);
+            // Also if the link did not take all, as then the most waits.
+            let holds = self.holds(visitor, link);
+            let nothing = !visitor.stream.is_open() && visitor.stream.input().is_empty();
+            if !all || holds || visitor.ending || nothing {
+                break;
+            }
             let mut out = Vec::new();
             let input = visitor.stream.input();
             let (used, goes_on) = match &mut visitor.talk {
-                Talk::Entering(..) => break,
-                Talk::Http(http) => match http.receive(input, link.now()) {
+                Talk::Entering(..) | Talk::Working(_) | Talk::Gone => break,
+                Talk::Http(http, asked) => match http.receive(input, link.now()) {
                     Ok((used, event)) => {
-                        let entering = match event {
-                            Some(http::Event::Request(request)) => ask(http, &request, &mut out),
-                            _ => None,
-                        };
-                        // A request that was answered may have others behind it.
-                        let goes_on = event.is_some() && entering.is_none();
-                        if let Some((accept, token)) = entering {
-                            let limits = http::Limits::default();
-                            let http = std::mem::replace(http, http::Connection::new(limits));
-                            visitor.talk = Talk::Entering(http, accept);
-                            self.gateway.enter(link.id(), token);
+                        let goes_on = event.is_some();
+                        let mut next = None;
+                        match event {
+                            Some(http::Event::Request(request)) if request.path == GATEWAY => {
+                                let place = self.web.place(visitor.peer, &request.fields);
+                                visitor.place = place;
+                                let wait = self.web.take_token(place, link.now());
+                                let taken = wait.is_none();
+                                let entering = enter(http, &request, wait, &mut out);
+                                if taken && entering.is_none() {
+                                    self.web.token_was_not_wrong(place);
+                                }
+                                next = entering.map(|(accept, token)| {
+                                    self.gateway.enter(link.id(), token);
+                                    Next::Enter(accept, place)
+                                });
+                            }
+                            Some(http::Event::Request(request)) => {
+                                visitor.place = self.web.place(visitor.peer, &request.fields);
+                                match self.web.ask(&request, visitor.place, link.now()) {
+                                    Ok(request) => {
+                                        http.limit_body(request.longest_body() as u64);
+                                        http.proceed(&mut out);
+                                        *asked = Some(request);
+                                    }
+                                    Err(answer) => {
+                                        // Its body is not worth reading.
+                                        if request.body != http::Body::None {
+                                            http.close_after_response();
+                                        }
+                                        respond(http, &mut out, &answer);
+                                    }
+                                }
+                            }
+                            Some(http::Event::Body(piece)) => {
+                                if let Some(asked) = asked {
+                                    asked.body(piece);
+                                }
+                            }
+                            Some(http::Event::End) => {
+                                if let Some(asked) = asked.take() {
+                                    match self.web.begin(asked, link.now()) {
+                                        Ok((ticket, step)) => next = Some(Next::Work(ticket, step)),
+                                        Err(answer) => respond(http, &mut out, &answer),
+                                    }
+                                }
+                            }
+                            None => {}
+                        }
+                        let goes_on = goes_on && next.is_none();
+                        if let Some(next) = next
+                            && let Talk::Http(http, _) = mem::replace(&mut visitor.talk, Talk::Gone)
+                        {
+                            visitor.talk = match next {
+                                Next::Enter(accept, place) => Talk::Entering(http, accept, place),
+                                Next::Work(ticket, step) => {
+                                    // The first step is never the answer.
+                                    self.go_on(link.id(), ticket, step, &mut Reach::None);
+                                    Talk::Working(http)
+                                }
+                            };
                         }
                         (used, goes_on)
                     }
@@ -395,99 +608,148 @@ impl Site {
         let now = link.now();
         let open = !matches!(&visitor.talk, Talk::WebSocket(websocket) if !websocket.is_open());
         if visitor.until.is_none() && (visitor.ending || !open) {
-            visitor.until = Some(now + LEAVE_WITHIN);
+            let taking = visitor.taking.map(|(_, until)| until);
+            visitor.until = taking.or(Some(now + LEAVE_WITHIN));
         }
+        let taking = visitor.taking.map(|(_, until)| until);
         if visitor.taken < visitor.out.len() {
             // The event loop gives up a peer that takes nothing. One that takes a little now and
             // then still leaves when it has to.
             link.pause();
-            link.set_timer(visitor.until.or_else(|| self.gateway.deadline(link.id())));
+            let until = visitor.until.or_else(|| self.gateway.deadline(link.id()));
+            link.set_timer(until.into_iter().chain(taking).min());
             return;
         }
         if visitor.ending {
-            link.close();
+            if taking.is_some() {
+                // Once it is closed, the link gives it less time.
+                link.pause();
+                link.set_timer(taking);
+            } else {
+                link.close();
+            }
             return;
         }
         let (closes, deadline) = match &mut visitor.talk {
             _ if visitor.stream.deadline().is_some() => (false, visitor.stream.deadline()),
-            Talk::Http(http) => (http.closes(), http.deadline(now)),
-            Talk::Entering(http, _) => (http.closes(), None),
+            Talk::Http(http, _) => (http.closes(), http.deadline(now)),
+            Talk::Entering(http, ..) | Talk::Working(http) => (http.closes(), None),
+            Talk::Gone => (true, None),
             Talk::WebSocket(websocket) => {
                 let gateway = self.gateway.deadline(link.id());
                 let deadline = websocket.deadline().into_iter().chain(gateway).min();
                 (websocket.closes(), deadline)
             }
         };
-        if closes || visitor.stream.has_ended() || visitor.stream.failure().is_some() {
+        if visitor.stream.has_ended()
+            && let Talk::Working(http) = &mut visitor.talk
+        {
+            http.end_of_input();
+            visitor.left = true;
+        }
+        let ended = visitor.stream.has_ended() && !matches!(visitor.talk, Talk::Working(_));
+        if closes || ended || visitor.stream.failure().is_some() {
             visitor.stream.close(&mut visitor.out);
             visitor.ending = true;
             visitor.write(link);
             self.settle(visitor, link);
         } else if matches!(visitor.talk, Talk::Entering(..)) {
-            // The database answers in any case.
+            // There is an answer in any case.
             link.pause();
             link.set_timer(None);
+        } else if matches!(visitor.talk, Talk::Working(_)) {
+            // The same, but it is of use to know when the client goes away.
+            if visitor.stream.input().len() < EARLY {
+                link.resume();
+            } else {
+                link.pause();
+            }
+            link.set_timer(None);
         } else {
-            link.resume();
-            link.set_timer(deadline);
+            if visitor.taking.is_some() && visitor.stream.input().len() >= EARLY {
+                link.pause();
+            } else {
+                link.resume();
+            }
+            // As long as it takes something, it need not say anything.
+            link.set_timer(taking.or(deadline));
+        }
+    }
+
+    /// Whether so much waits for a client that nothing more is read from it. It counts for its
+    /// address then, and has only so long to take it. A WebSocket has other limits.
+    fn holds(&mut self, visitor: &mut Visitor, link: &mut Link<'_>) -> bool {
+        let waits = visitor.out.len() - visitor.taken + link.unsent();
+        if visitor.taking.is_none() && waits > LONG && matches!(visitor.talk, Talk::Http(..)) {
+            self.web.stay(visitor.place);
+            visitor.taking = Some((visitor.place, link.now() + TAKE_WITHIN));
+            link.tell_when_sent();
+        }
+        visitor.taking.is_some()
+    }
+
+    /// The client has what waited for it, or is gone.
+    fn taken(&mut self, visitor: &mut Visitor) {
+        if let Some((place, _)) = visitor.taking.take() {
+            self.web.leave(place);
         }
     }
 }
 
-/// Answers a request, unless it is one for the gateway that brings a token.
-fn ask(
+/// What a request leads to.
+enum Next {
+    Enter(Accept, Place),
+    Work(Ticket, Step),
+}
+
+/// Answers a request for the gateway, unless it is one that brings a token.
+fn enter(
     http: &mut http::Connection,
     request: &Request<'_>,
+    wait: Option<Duration>,
     out: &mut Vec<u8>,
 ) -> Option<(Accept, Token)> {
-    let now = SystemTime::now();
-    if request.path != GATEWAY {
-        http.close_after_response();
-        let _ = http.respond(out, now, Status::NOT_FOUND, &[], b"");
-        return None;
-    }
     let accept = match websocket::accept(request) {
         Ok(accept) => accept,
         Err(refusal) => {
-            let _ = refusal.respond(http, out, now);
+            let _ = refusal.respond(http, out, SystemTime::now());
             return None;
         }
     };
+    if let Some(wait) = wait {
+        http.close_after_response();
+        respond(http, out, &Answer::wait(wait));
+        return None;
+    }
     let Some(token) = bearer(&request.fields) else {
         http.close_after_response();
-        let fields = [("WWW-Authenticate", "Bearer")];
-        let _ = http.respond(out, now, Status::UNAUTHORIZED, &fields, b"");
+        respond(http, out, &Answer::unauthorized());
         return None;
     };
     Some((accept, token))
-}
-
-/// The access token of a request (RFC 6750 §2.1).
-fn bearer(fields: &Fields<'_>) -> Option<Token> {
-    let (scheme, token) = fields.get("authorization")?.split_once(' ')?;
-    if !scheme.eq_ignore_ascii_case("bearer") {
-        return None;
-    }
-    Token::parse(Kind::Access, token.trim_start_matches(' '))
 }
 
 impl Service for Site {
     type Connection = Visitor;
     type Message = News;
 
-    fn connected(&mut self, link: &mut Link<'_>, _peer: SocketAddr) -> Option<Visitor> {
+    fn connected(&mut self, link: &mut Link<'_>, peer: SocketAddr) -> Option<Visitor> {
         let stream = match &self.tls {
             None => Stream::plain(),
             Some(config) => Stream::server(config, link.now(), HANDSHAKE_WITHIN).ok()?,
         };
         let mut visitor = Visitor {
             stream,
-            talk: Talk::Http(http::Connection::new(http::Limits::default())),
+            peer,
+            talk: Talk::Http(http::Connection::new(http::Limits::default()), None),
             out: Vec::new(),
             taken: 0,
             lagging: false,
             ending: false,
             until: None,
+            taking: None,
+            left: false,
+            place: Place::new(peer.ip()),
         };
         self.settle(&mut visitor, link);
         Some(visitor)
@@ -506,10 +768,18 @@ impl Service for Site {
             link.abort();
             return;
         }
+        if let Some((_, until)) = visitor.taking {
+            if until <= now {
+                link.abort();
+            } else {
+                self.settle(visitor, link);
+            }
+            return;
+        }
         let mut out = Vec::new();
         match &mut visitor.talk {
-            Talk::Http(http) => http.time_out(&mut out, SystemTime::now()),
-            Talk::Entering(..) => {}
+            Talk::Http(http, _) => http.time_out(&mut out, SystemTime::now()),
+            Talk::Entering(..) | Talk::Working(_) | Talk::Gone => {}
             Talk::WebSocket(websocket) => {
                 if self.gateway.deadline(id).is_some_and(|at| at <= now) {
                     self.gateway.time_out(id, now);
@@ -545,12 +815,35 @@ impl Service for Site {
         self.follow(&mut Reach::One(link.id(), visitor, link));
     }
 
+    fn sent(&mut self, visitor: &mut Visitor, link: &mut Link<'_>) {
+        self.taken(visitor);
+        // There may be a request that waited for this.
+        self.read(visitor, link);
+        self.follow(&mut Reach::One(link.id(), visitor, link));
+    }
+
     fn message(&mut self, connections: &mut Connections<'_, Visitor>, news: News) {
         match news.0 {
             // The time of the loop's turn is not at hand, and would be the same but for a moment.
             Inner::Done(done) => self.gateway.done(done, Instant::now()),
             Inner::Ended(sessions) => self.gateway.ended(&sessions),
             Inner::Changed(user) => self.gateway.changed(user),
+            Inner::Step(id, ticket, step, database) => {
+                if database {
+                    self.web.done();
+                }
+                let visitor = connections.get(id);
+                let there = visitor.is_some_and(|(visitor, _)| !visitor.left && !visitor.ending);
+                // Nobody would get the tokens of a session that begins now.
+                let mut ticket = ticket;
+                let step = if there || !step.begins_session() {
+                    step
+                } else {
+                    Step::Answer(self.web.left(&mut ticket, step, Instant::now()))
+                };
+                self.go_on(id, ticket, step, &mut Reach::All(connections));
+                self.ask_database();
+            }
         }
         self.follow(&mut Reach::All(connections));
     }
@@ -565,7 +858,9 @@ impl Service for Site {
             return;
         }
         match &mut visitor.talk {
-            Talk::Http(http) => http.end_of_input(),
+            // A request that is being done is still answered.
+            Talk::Http(http, _) | Talk::Working(http) => http.end_of_input(),
+            Talk::Gone => {}
             Talk::Entering(..) => {
                 visitor.answer(Status::SERVICE_UNAVAILABLE, &[("Retry-After", "1")]);
             }
@@ -575,7 +870,24 @@ impl Service for Site {
         self.follow(&mut Reach::One(link.id(), visitor, link));
     }
 
-    fn closed(&mut self, id: Id, _visitor: Visitor, _why: Closed) {
+    fn ended(&mut self, visitor: &mut Visitor, link: &mut Link<'_>) {
+        match &mut visitor.talk {
+            // What it asked for is still done and answered, unless only it could use that.
+            Talk::Working(http) => {
+                http.end_of_input();
+                visitor.left = true;
+            }
+            // It may still be taking an answer.
+            Talk::Http(http, _) if visitor.stream.is_open() => {
+                http.end_of_input();
+                self.settle(visitor, link);
+            }
+            _ => link.close(),
+        }
+    }
+
+    fn closed(&mut self, id: Id, mut visitor: Visitor, _why: Closed) {
+        self.taken(&mut visitor);
         self.gateway.closed(id);
         self.follow(&mut Reach::None);
     }

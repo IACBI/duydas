@@ -25,6 +25,7 @@ use duydas_proto::v1::{
 use duydas_proto::{Message, PROTOCOL_VERSION, close};
 
 use crate::account::{Access, Kind, SessionId, Token};
+use crate::limit::Limit;
 use crate::store::Sent;
 
 #[cfg(test)]
@@ -56,6 +57,12 @@ const POSITIONS: usize = 1000;
 /// A user may send this many messages at once, and then one in each such time.
 const BURST: u32 = 20;
 const EACH: Duration = Duration::from_millis(200);
+/// Of so many users the gateway remembers what they sent.
+const SENDERS: usize = 100_000;
+/// A session may bring this many new tokens at once, and then one in each such time. A client
+/// needs one in 15 minutes.
+const RENEWALS: u32 = 5;
+const EACH_RENEWAL: Duration = Duration::from_secs(30);
 /// When a client may try again after the server could not do something.
 const RETRY: Duration = Duration::from_secs(1);
 /// When the server tries again to read a log that it could not read.
@@ -356,9 +363,9 @@ pub(crate) struct Gateway<C> {
     /// Lanes with a message that waits, and none that is being written.
     ready: VecDeque<Lane>,
     writing: usize,
-    /// Until when each user has used up what they may send.
-    spent: HashMap<i64, Instant>,
-    sweep_at: usize,
+    /// How much each user may send, beyond the connection, or connecting anew would give more.
+    sending: Limit<i64>,
+    renewing: Limit<SessionId>,
     acts: Vec<Act<C>>,
 }
 
@@ -379,8 +386,8 @@ impl<C: Copy + Eq + Hash> Gateway<C> {
             lanes: HashMap::new(),
             ready: VecDeque::new(),
             writing: 0,
-            spent: HashMap::new(),
-            sweep_at: 1024,
+            sending: Limit::new(BURST, EACH, SENDERS),
+            renewing: Limit::new(RENEWALS, EACH_RENEWAL, SENDERS),
             acts: Vec::new(),
         }
     }
@@ -490,6 +497,19 @@ impl<C: Copy + Eq + Hash> Gateway<C> {
         }
     }
 
+    /// This session may be over, or not.
+    pub(crate) fn doubt_session(&mut self, session: SessionId) {
+        if let Some(&connection) = self.sessions.get(&session)
+            && let Some(peer) = self.peers.get_mut(&connection)
+        {
+            peer.look_again();
+            // Whoever has not said hello yet has them read then.
+            if peer.hello_until.is_none() {
+                self.want(connection);
+            }
+        }
+    }
+
     /// Tries again what failed. It is to be called now and then.
     pub(crate) fn retry(&mut self, now: Instant) {
         if self.doubtful.is_empty() {
@@ -521,7 +541,7 @@ impl<C: Copy + Eq + Hash> Gateway<C> {
             }
             Some(ClientFrameKind::Renew(renew)) if greeted => {
                 let token = Token::parse(Kind::Access, &renew.access_token);
-                self.renew(connection, token);
+                self.renew(connection, token, now);
             }
             // One that this version does not know.
             None if greeted => {}
@@ -570,12 +590,16 @@ impl<C: Copy + Eq + Hash> Gateway<C> {
         self.want(connection);
     }
 
-    fn renew(&mut self, connection: C, token: Option<Token>) {
+    fn renew(&mut self, connection: C, token: Option<Token>, now: Instant) {
         let Some(peer) = self.peers.get_mut(&connection) else {
             return;
         };
         match token {
             Some(token) if token.session() == peer.session => {
+                if self.renewing.take(peer.session, now).is_some() {
+                    let why = "too many tokens";
+                    return self.close(connection, Code::POLICY_VIOLATION, why);
+                }
                 peer.renewal = Some(token);
                 self.want(connection);
             }
@@ -599,7 +623,7 @@ impl<C: Copy + Eq + Hash> Gateway<C> {
         let wait = if peer.unanswered >= UNANSWERED {
             Some(RETRY)
         } else {
-            spend(&mut self.spent, &mut self.sweep_at, peer.user, now)
+            self.sending.take(peer.user, now)
         };
         if let Some(wait) = wait {
             peer.refusals += 1;
@@ -1246,27 +1270,4 @@ impl<C: Copy + Eq + Hash> Gateway<C> {
 
 fn frame(kind: ServerFrameKind) -> Frame {
     Frame(ServerFrame { kind: Some(kind) }.encode())
-}
-
-/// Takes one message off what a user may send. If that is used up, says how long to wait.
-///
-/// It is kept beyond the connection, or connecting anew would give a new one.
-fn spend(
-    spent: &mut HashMap<i64, Instant>,
-    sweep_at: &mut usize,
-    user: i64,
-    now: Instant,
-) -> Option<Duration> {
-    if spent.len() >= *sweep_at {
-        spent.retain(|_, until| *until > now);
-        *sweep_at = (spent.len() * 2).max(1024);
-    }
-    let until = spent.get(&user).copied().unwrap_or(now).max(now);
-    let ahead = until - now;
-    let most = EACH * (BURST - 1);
-    if ahead > most {
-        return Some(ahead - most);
-    }
-    spent.insert(user, until + EACH);
-    None
 }

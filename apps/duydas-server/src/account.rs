@@ -275,6 +275,30 @@ pub fn create(
         .ok_or(AccountError::NameTaken)
 }
 
+/// Adds a user and begins their first session, or does neither.
+///
+/// # Errors
+///
+/// As [`create`], and [`AccountError::Device`] if the device's name cannot be one.
+pub fn sign_up(
+    connection: &mut Connection,
+    name: &str,
+    password: &Stored,
+    device: &str,
+) -> Result<Begun, AccountError> {
+    check_user_name(name).map_err(AccountError::Name)?;
+    check_device_name(device).map_err(AccountError::Device)?;
+    let mut transaction = connection.begin(Isolation::ReadCommitted)?;
+    let sql = "INSERT INTO users (name, password) VALUES ($1, $2)
+         ON CONFLICT (name) DO NOTHING RETURNING id";
+    let values = [name.into(), password.as_str().into()];
+    let user = transaction.query_optional(sql, &values, |row| row.get(0))?;
+    let user = user.ok_or(AccountError::NameTaken)?;
+    let begun = begin(&mut transaction, user, device, 0)?;
+    transaction.commit()?;
+    Ok(begun)
+}
+
 /// The number of the user with this name, and what is stored for their password.
 ///
 /// If there is none, the password still has to be checked against something, or the time tells
@@ -293,6 +317,20 @@ pub fn password_of(
     let sql = "SELECT id, password FROM users WHERE name = $1";
     let read = |row: Row<'_>| Ok((row.get(0)?, Stored::new(row.get(1)?)));
     Ok(connection.query_optional(sql, &[name.into()], read)?)
+}
+
+/// What is stored for the password of the user with this number.
+///
+/// # Errors
+///
+/// - [`AccountError::Refused`] if there is no such user.
+/// - [`AccountError::Database`] if the database fails.
+pub fn password_of_user(connection: &mut Connection, user: i64) -> Result<Stored, AccountError> {
+    let sql = "SELECT password FROM users WHERE id = $1";
+    let read = |row: Row<'_>| Ok(Stored::new(row.get(0)?));
+    connection
+        .query_optional(sql, &[user.into()], read)?
+        .ok_or(AccountError::Refused)
 }
 
 /// Begins a session for a user whose password was right.
@@ -453,10 +491,10 @@ pub fn is_open(connection: &mut Connection, session: SessionId) -> Result<bool, 
 /// Gives a session new tokens. The ones from before do not hold any more.
 ///
 /// The answer may not arrive, so the client can ask again with the same token and the same
-/// `attempt`, as often as it likes and also at the same time: it gets the same tokens, until it
-/// refreshes with the new one. They do not hold longer for it, so the access token may have run
-/// out by then, and the client refreshes with the new one at once. With another attempt, a token that was used before ends the session,
-/// as two have it. So a client saves the attempt before it asks, and forgets it only when it has
+/// `attempt`, also at the same time: it gets the same tokens, until it refreshes with the new one.
+/// They do not hold longer for it, so the access token may have run out by then, and the client
+/// refreshes with the new one at once. With another attempt, a token that was used before ends the
+/// session, as two have it. So a client saves the attempt before it asks, and forgets it only when it has
 /// saved the new tokens.
 ///
 /// # Errors

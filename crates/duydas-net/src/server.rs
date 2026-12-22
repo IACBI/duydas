@@ -89,6 +89,12 @@ pub trait Service {
         let _ = (connection, link);
     }
 
+    /// The system took all that was [sent](Link::send), as [`Link::tell_when_sent`] asked to be
+    /// told. The peer need not have it yet.
+    fn sent(&mut self, connection: &mut Self::Connection, link: &mut Link<'_>) {
+        let _ = (connection, link);
+    }
+
     /// Another thread sent a message.
     fn message(
         &mut self,
@@ -208,6 +214,8 @@ struct Io {
     /// Input the service has not used.
     unread: Vec<u8>,
     paused: bool,
+    /// The service is to be told once nothing waits any more.
+    tells: bool,
     /// The service went on after a pause, and has not seen `unread` since.
     resumed: bool,
     /// The peer stopped sending.
@@ -236,6 +244,11 @@ struct Io {
 impl Io {
     fn waiting(&self) -> usize {
         self.unsent.len() - self.sent
+    }
+
+    /// Whether the service waits to hear that everything was sent, and it was.
+    fn all_sent(&self) -> bool {
+        self.tells && self.phase == Phase::Open && self.waiting() == 0
     }
 
     /// Whether there is room for what was refused.
@@ -346,6 +359,12 @@ impl Link<'_> {
     #[must_use]
     pub fn unsent(&self) -> usize {
         self.io.waiting()
+    }
+
+    /// Calls [`Service::sent`] once, as soon as nothing waits for the peer. If nothing does now,
+    /// that is after the service returns.
+    pub fn tell_when_sent(&mut self) {
+        self.io.tells = true;
     }
 
     /// Calls [`Service::timer`] at this time, instead of any set before, or not at all.
@@ -691,6 +710,7 @@ impl<S: Service> Server<S> {
             interest: Interest::READ,
             unread: Vec::new(),
             paused: false,
+            tells: false,
             resumed: false,
             ended: false,
             unsent: Vec::new(),
@@ -906,6 +926,15 @@ impl<S: Service> Server<S> {
             self.service.room(&mut slot.connection, &mut link);
             called = true;
         }
+        if first && slot.io.all_sent() {
+            slot.io.tells = false;
+            let mut link = Link {
+                io: &mut slot.io,
+                core: &mut self.core,
+            };
+            self.service.sent(&mut slot.connection, &mut link);
+            called = true;
+        }
         if first && slot.io.phase == Phase::Open && mem::take(&mut slot.io.resumed) {
             if !slot.io.unread.is_empty() {
                 self.offer(id);
@@ -937,7 +966,7 @@ impl<S: Service> Server<S> {
         if io.phase == Phase::Lingering && io.ended {
             return Err(Closed::Finished);
         }
-        let more = io.phase == Phase::Open && (io.has_room(limit) || io.resumed);
+        let more = io.phase == Phase::Open && (io.has_room(limit) || io.all_sent() || io.resumed);
         if more && !mem::replace(&mut io.queued, true) {
             self.again.push(id);
         }

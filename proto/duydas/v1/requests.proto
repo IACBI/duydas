@@ -1,0 +1,98 @@
+// Duydaş requests, version 1: the bodies of what a client asks the server for over HTTPS, and of
+// the answers. ADR 0071 has the paths.
+//
+// A body is one message, with the type application/x-protobuf. An answer other than 2xx has an
+// Error of gateway.proto as its body, unless the request was refused before it was read to its
+// end, such as one that is no HTTP, takes too long, or has a body of more than 4096 bytes, or any
+// body with GET or DELETE. The same rules for compatibility hold as there.
+//
+// RATE_LIMITED can be the answer to anything, and says how long to wait.
+//
+// After INTERNAL, or without an answer, nobody knows whether something was done.
+//
+// A client keeps its side of the connection open until it has all answers. If it closes it before,
+// it is taken for gone: no session begins for it, and at most the request that is being done is
+// still answered. It takes its answers at once. If more than 16 KiB wait for it, it has a minute.
+syntax = "proto3";
+
+package duydas.v1;
+
+// POST /v1/accounts: makes a user and begins a session. The answer is Tokens, NAME_TAKEN, or
+// NOT_ALLOWED if the server does not let people sign up by themselves. If it is not known whether
+// it was done, the client tries to sign in before it asks again: the name may be taken by itself.
+message SignUp {
+  // 2 to 32 characters from a to z, 0 to 9, '.', '_' and '-', with a letter or digit at both ends.
+  string name = 1;
+  // At least 15 characters and at most 1024 bytes.
+  string password = 2 [debug_redact = true];
+  // What the user knows the session by, such as the name of the computer: 1 to 64 characters.
+  string device = 3;
+}
+
+// POST /v1/sessions: begins a session. The answer is Tokens, or UNAUTHORIZED if the name or the
+// password is wrong; the server does not say which.
+message SignIn {
+  string name = 1;
+  string password = 2 [debug_redact = true];
+  string device = 3;
+}
+
+// POST /v1/sessions/refresh: gives a session new tokens. The ones from before do not hold any more.
+message Refresh {
+  string refresh_token = 1 [debug_redact = true];
+  // 16 random bytes. The client saves them before it asks. If no answer comes, it asks again with
+  // the same ones and gets the same tokens. A token that was used comes back with others only if
+  // two have it, so that ends the session.
+  bytes attempt = 2 [debug_redact = true];
+}
+
+// POST /v1/password, with an access token: changes the user's password. All sessions of the user
+// end, also this one, and a new one begins. The answer is its Tokens, or NOT_ALLOWED if the old
+// password is wrong. If it is not known whether it was done, and the token does not hold any more,
+// the client signs in with the new password.
+message ChangePassword {
+  string old_password = 1 [debug_redact = true];
+  string new_password = 2 [debug_redact = true];
+  string device = 3;
+}
+
+// What a session goes on with.
+message Tokens {
+  // For all other requests, as `Authorization: Bearer`.
+  string access_token = 1 [debug_redact = true];
+  // For Refresh only.
+  string refresh_token = 2 [debug_redact = true];
+  // How long the access token holds from when it was made. That is now, unless this answers a
+  // Refresh that was sent again.
+  uint32 access_for_ms = 3;
+}
+
+// The answer to GET /v1/channels, with an access token: those the user is in, by their number.
+message Channels {
+  repeated Channel channels = 1;
+}
+
+message Channel {
+  uint64 id = 1;
+  string name = 2;
+}
+
+// The answer to GET /v1/channels/{id}/messages?before={sequence}&limit={count}, with an access
+// token: the last messages before that sequence, the newest first. Without `before` they are the
+// channel's last ones. There are at most 100 at once, and 50 without `limit`, and fewer if they
+// are long.
+message Messages {
+  repeated HistoryMessage messages = 1;
+  // Whether there are older ones.
+  bool more = 2;
+}
+
+// A message as it is today.
+message HistoryMessage {
+  uint64 sequence = 1;
+  uint64 author_id = 2;
+  // Milliseconds since 1970-01-01 00:00 UTC, by the clock of the server's database.
+  uint64 created_at_ms = 3;
+  string content = 4 [debug_redact = true];
+  bytes send_id = 5;
+}

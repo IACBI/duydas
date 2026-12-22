@@ -1,0 +1,934 @@
+//! The requests over HTTPS over real sockets, against a real PostgreSQL (ADR 0071), as in
+//! `store.rs`.
+
+mod common;
+
+use std::io::{Read, Write};
+use std::net::{Shutdown, TcpStream};
+use std::sync::Arc;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use common::wire::{Browser, Reply, Running, Status, Wire, hear_after_the_end};
+use common::{PATIENCE, in_database, open, waiting};
+use duydas_net::tls::{ClientConfig, ServerConfig};
+use duydas_postgres::{Config, Isolation};
+use duydas_proto::requests::{ChangePassword, Channels, Messages, Refresh, SignIn, SignUp, Tokens};
+use duydas_proto::v1::{ClientFrameKind, Error, ErrorCode, Hello, ServerFrameKind};
+use duydas_proto::{Message, close};
+use duydas_server::account;
+use duydas_server::serve::{GATEWAY, Rules};
+use duydas_server::store;
+use duydas_sys::crypto::issue::{Request, issue};
+
+const OPEN: Rules = Rules {
+    sign_up: true,
+    behind_proxy: false,
+};
+const PROTOBUF: (&str, &str) = ("Content-Type", "application/x-protobuf");
+const FIRST: &str = "bir uzun parola, evet";
+const SECOND: &str = "başka bir uzun parola";
+
+/// Sends a message, and gives the answer to it.
+fn post(browser: &mut Browser, path: &str, token: Option<&str>, body: &impl Message) -> Reply {
+    let bearer = token.map(|token| format!("Bearer {token}"));
+    let mut fields = vec![PROTOBUF];
+    fields.extend(bearer.iter().map(|value| ("Authorization", &**value)));
+    browser.say("POST", path, &fields, &body.encode());
+    browser.hear().expect("an answer")
+}
+
+fn ask(browser: &mut Browser, method: &str, path: &str, token: &str) -> Reply {
+    let bearer = format!("Bearer {token}");
+    browser.say(method, path, &[("Authorization", &bearer)], b"");
+    browser.hear().expect("an answer")
+}
+
+fn sign_up(browser: &mut Browser, name: &str) -> Reply {
+    let body = SignUp {
+        name: name.to_owned(),
+        password: FIRST.to_owned(),
+        device: "Masaüstü".to_owned(),
+    };
+    post(browser, "/v1/accounts", None, &body)
+}
+
+fn sign_in(browser: &mut Browser, name: &str, password: &str) -> Reply {
+    let body = SignIn {
+        name: name.to_owned(),
+        password: password.to_owned(),
+        device: "Dizüstü".to_owned(),
+    };
+    post(browser, "/v1/sessions", None, &body)
+}
+
+fn refresh(browser: &mut Browser, token: &str, attempt: u8) -> Reply {
+    let body = Refresh {
+        refresh_token: token.to_owned(),
+        attempt: vec![attempt; 16],
+    };
+    post(browser, "/v1/sessions/refresh", None, &body)
+}
+
+fn change(browser: &mut Browser, token: &str, old: &str, new: &str) -> Reply {
+    let body = ChangePassword {
+        old_password: old.to_owned(),
+        new_password: new.to_owned(),
+        device: "Masaüstü".to_owned(),
+    };
+    post(browser, "/v1/password", Some(token), &body)
+}
+
+fn tokens(reply: &Reply) -> Tokens {
+    assert_eq!(reply.status, 200);
+    assert_eq!(reply.field("content-type"), Some(PROTOBUF.1));
+    assert_eq!(reply.field("cache-control"), Some("no-store"));
+    let tokens = Tokens::decode(&reply.body).expect("tokens");
+    assert_eq!(tokens.access_for_ms, 15 * 60 * 1000);
+    tokens
+}
+
+fn refused(reply: &Reply, status: u16, code: ErrorCode) -> Error {
+    let error = Error::decode(&reply.body).expect("an error");
+    assert_eq!((reply.status, error.code), (status, code));
+    assert_eq!(reply.field("cache-control"), Some("no-store"));
+    let bearer = (status == 401).then_some("Bearer");
+    assert_eq!(reply.field("www-authenticate"), bearer);
+    let wait = error.retry_after_ms.map(|ms| ms.div_ceil(1000).to_string());
+    assert_eq!(reply.field("retry-after"), wait.as_deref());
+    error
+}
+
+/// Someone who is connected to the gateway.
+fn connect(server: &Running, token: &str) -> Wire {
+    let mut wire = Wire::open(server.address, None, GATEWAY, Some(token)).expect("let in");
+    let hello = Hello {
+        newest_version: 1,
+        oldest_version: 1,
+        client_version: "test".to_owned(),
+        positions: Vec::new(),
+    };
+    wire.send(ClientFrameKind::Hello(hello)).expect("sent");
+    assert!(matches!(wire.next(), Ok(ServerFrameKind::Ready(_))));
+    wire
+}
+
+fn user_of(config: &Config, name: &str) -> i64 {
+    let found = account::password_of(&mut open(config), name).expect("read");
+    found.expect("a user").0
+}
+
+/// The list of them is 2 MB long, which is more than the system takes for a client that does not
+/// read.
+fn many_channels(config: &Config) {
+    let sql = "INSERT INTO channels (name) SELECT repeat('x', 1000) FROM generate_series(1, 2000);
+         INSERT INTO channel_members SELECT channels.id, users.id FROM channels, users";
+    open(config).batch(sql).expect("channels");
+}
+
+#[test]
+fn someone_signs_up_reads_and_signs_out() {
+    in_database!("duydas_w_all", |config| {
+        let server = Running::with(config, None, OPEN);
+        let browser = &mut Browser::new(server.address);
+        let first = tokens(&sign_up(browser, "ada"));
+        refused(&sign_up(browser, "ada"), 409, ErrorCode::NAME_TAKEN);
+        let ada = user_of(config, "ada");
+
+        let database = &mut open(config);
+        let genel = store::create_channel(database, ada, "genel").expect("a channel");
+        let other = store::create_channel(database, ada, "日本語").expect("a channel");
+        for n in 0..120_u8 {
+            store::send_message(database, ada, genel, [n; 16], &format!("{n}"), 100).expect("sent");
+        }
+        let channels = ask(browser, "GET", "/v1/channels", &first.access_token);
+        let channels = Channels::decode(&channels.body).expect("channels").channels;
+        let channels: Vec<_> = channels.iter().map(|c| (c.id, &*c.name)).collect();
+        let ids = [genel.cast_unsigned(), other.cast_unsigned()];
+        assert_eq!(channels, [(ids[0], "genel"), (ids[1], "日本語")]);
+
+        let mut page = |channel: i64, query: &str| {
+            let path = format!("/v1/channels/{channel}/messages{query}");
+            ask(browser, "GET", &path, &first.access_token)
+        };
+        let numbers = |reply: &Reply| -> Vec<u64> {
+            assert_eq!(reply.status, 200);
+            let page = Messages::decode(&reply.body).expect("messages");
+            let last = page.messages.last().map_or(1, |message| message.sequence);
+            assert_eq!(page.more, last > 1);
+            let page = page.messages;
+            for message in &page {
+                assert_eq!(message.content, (message.sequence - 1).to_string());
+                assert_eq!(message.send_id, vec![message.sequence as u8 - 1; 16]);
+                assert_eq!(message.author_id, ada.cast_unsigned());
+                assert!(message.created_at_ms > 1_700_000_000_000);
+            }
+            page.iter().map(|message| message.sequence).collect()
+        };
+        let down = |from: u64, to: u64| (to..=from).rev().collect::<Vec<_>>();
+        assert_eq!(numbers(&page(genel, "")), down(120, 71));
+        assert_eq!(numbers(&page(genel, "?before=71&limit=30")), down(70, 41));
+        assert_eq!(numbers(&page(genel, "?limit=1000&later=x")), down(120, 21));
+        assert_eq!(numbers(&page(genel, "?before=3&limit=0")), [2]);
+        assert_eq!(numbers(&page(genel, "?before=1")), []);
+        assert_eq!(numbers(&page(other, "")), []);
+        refused(&page(999, ""), 404, ErrorCode::NOT_ALLOWED);
+        refused(&page(genel, "?before=-1"), 400, ErrorCode::INVALID);
+
+        // The live connection ends with the session, and nothing takes the token any more.
+        let mut wire = connect(&server, &first.access_token);
+        let browser = &mut Browser::new(server.address);
+        let gone = ask(
+            browser,
+            "DELETE",
+            "/v1/sessions/current",
+            &first.access_token,
+        );
+        assert_eq!((gone.status, gone.body.len()), (204, 0));
+        assert_eq!(wire.closed(), Some(close::UNAUTHORIZED));
+        let again = ask(browser, "GET", "/v1/channels", &first.access_token);
+        refused(&again, 401, ErrorCode::UNAUTHORIZED);
+        refused(
+            &refresh(browser, &first.refresh_token, 1),
+            401,
+            ErrorCode::UNAUTHORIZED,
+        );
+        assert_eq!(
+            tokens(&sign_in(browser, "ada", FIRST)).access_token.len(),
+            105
+        );
+    });
+}
+
+#[test]
+fn tokens_and_passwords_are_changed() {
+    in_database!("duydas_w_change", |config| {
+        let server = Running::with(config, None, OPEN);
+        let browser = &mut Browser::new(server.address);
+        let first = tokens(&sign_up(browser, "ada"));
+        // Asked twice, as if the answer had been lost.
+        let second = tokens(&refresh(browser, &first.refresh_token, 1));
+        assert_eq!(tokens(&refresh(browser, &first.refresh_token, 1)), second);
+        let old = ask(browser, "GET", "/v1/channels", &first.access_token);
+        refused(&old, 401, ErrorCode::UNAUTHORIZED);
+        // Someone else had the first one.
+        let mut wire = connect(&server, &second.access_token);
+        let stolen = refresh(browser, &first.refresh_token, 2);
+        refused(&stolen, 401, ErrorCode::UNAUTHORIZED);
+        assert_eq!(wire.closed(), Some(close::UNAUTHORIZED));
+
+        let here = tokens(&sign_in(browser, "ada", FIRST));
+        let there = tokens(&sign_in(browser, "ada", FIRST));
+        let mut wires = [&here, &there].map(|t| connect(&server, &t.access_token));
+        // The token is good, so this does not say that it is not.
+        let wrong = change(browser, &here.access_token, SECOND, FIRST);
+        refused(&wrong, 403, ErrorCode::NOT_ALLOWED);
+        let short = change(browser, &here.access_token, FIRST, "kısa");
+        refused(&short, 400, ErrorCode::INVALID);
+        let new = tokens(&change(browser, &here.access_token, FIRST, SECOND));
+        for wire in &mut wires {
+            assert_eq!(wire.closed(), Some(close::UNAUTHORIZED));
+        }
+        connect(&server, &new.access_token);
+        let old = sign_in(browser, "ada", FIRST);
+        refused(&old, 401, ErrorCode::UNAUTHORIZED);
+        tokens(&sign_in(browser, "ada", SECOND));
+    });
+}
+
+#[test]
+fn what_makes_no_sense_is_refused() {
+    in_database!("duydas_w_wrong", |config| {
+        let server = Running::with(config, None, Rules::default());
+        let once = |method: &str, path: &str, fields: &[(&str, &str)], body: &[u8]| {
+            let mut browser = Browser::new(server.address);
+            browser.say(method, path, fields, body);
+            browser.hear().expect("an answer")
+        };
+        refused(
+            &sign_up(&mut Browser::new(server.address), "ada"),
+            403,
+            ErrorCode::NOT_ALLOWED,
+        );
+        assert!(
+            account::password_of(&mut open(config), "ada")
+                .expect("read")
+                .is_none()
+        );
+        refused(&once("GET", "/", &[], b""), 404, ErrorCode::NOT_ALLOWED);
+        let wrong = once("GET", "/v1/sessions", &[], b"");
+        refused(&wrong, 405, ErrorCode::INVALID);
+        assert_eq!(wrong.field("allow"), Some("POST"));
+        for kind in ["text/plain", "application/x-www-form-urlencoded"] {
+            let reply = once("POST", "/v1/sessions", &[("Content-Type", kind)], b"");
+            refused(&reply, 415, ErrorCode::INVALID);
+        }
+        refused(
+            &once("POST", "/v1/sessions", &[PROTOBUF], b"\x0a\x05x"),
+            400,
+            ErrorCode::INVALID,
+        );
+        let long = once("POST", "/v1/sessions", &[PROTOBUF], &[0; 5000]);
+        assert_eq!(long.status, 413);
+        let none = once("GET", "/v1/channels", &[], b"");
+        refused(&none, 401, ErrorCode::UNAUTHORIZED);
+        // A refresh token is not for this.
+        let made_up = format!("Bearer duydas_r_{}", "0".repeat(96));
+        let reply = once("GET", "/v1/channels", &[("Authorization", &made_up)], b"");
+        refused(&reply, 401, ErrorCode::UNAUTHORIZED);
+        let mut browser = Browser::new(server.address);
+        for (name, device) in [("Ada", "x"), ("ada", ""), ("a", "x")] {
+            let body = SignIn {
+                name: name.to_owned(),
+                password: FIRST.to_owned(),
+                device: device.to_owned(),
+            };
+            let reply = post(&mut browser, "/v1/sessions", None, &body);
+            refused(&reply, 400, ErrorCode::INVALID);
+        }
+    });
+}
+
+/// Whether there is such a user cannot be told from the answers, and right ones cost nothing.
+#[test]
+fn passwords_cannot_be_tried_for_ever() {
+    in_database!("duydas_w_tries", |config| {
+        let server = Running::with(config, None, OPEN);
+        let browser = &mut Browser::new(server.address);
+        tokens(&sign_up(browser, "ada"));
+        for _ in 0..12 {
+            tokens(&sign_in(browser, "ada", FIRST));
+        }
+        for name in ["ada", "nobody"] {
+            for _ in 0..10 {
+                refused(
+                    &sign_in(browser, name, SECOND),
+                    401,
+                    ErrorCode::UNAUTHORIZED,
+                );
+            }
+            let error = refused(
+                &sign_in(browser, name, SECOND),
+                429,
+                ErrorCode::RATE_LIMITED,
+            );
+            assert!(
+                error
+                    .retry_after_ms
+                    .is_some_and(|ms| (30_000..=60_000).contains(&ms))
+            );
+        }
+        // From here, others cannot be tried without end either.
+        let mut tried = 0;
+        while tried < 20 && sign_in(browser, &format!("user{tried}"), SECOND).status == 401 {
+            tried += 1;
+        }
+        assert!((10..15).contains(&tried), "{tried}");
+    });
+}
+
+#[test]
+fn tokens_cannot_be_tried_for_ever() {
+    in_database!("duydas_w_tokens", |config| {
+        let rules = Rules {
+            behind_proxy: true,
+            ..OPEN
+        };
+        let server = Running::with(config, None, rules);
+        let browser = &mut Browser::new(server.address);
+        let good = tokens(&sign_up(browser, "ada"));
+        let mut from = |address: &str, token: &str| {
+            let bearer = format!("Bearer {token}");
+            let fields = [("Authorization", &*bearer), ("X-Forwarded-For", address)];
+            browser.say("GET", "/v1/channels", &fields, b"");
+            browser.hear().expect("an answer").status
+        };
+        // Each has another session's number, and the client says that it is always someone else.
+        let mut tried = 0;
+        while tried < 150 {
+            let token = format!("duydas_a_{tried:032x}{}", "0".repeat(64));
+            if from(&format!("10.0.0.{tried}, 192.0.2.1"), &token) != 401 {
+                break;
+            }
+            tried += 1;
+        }
+        assert!((100..120).contains(&tried), "{tried}");
+        assert_eq!(from("192.0.2.1", &good.access_token), 429);
+        assert_eq!(from("192.0.2.2", &good.access_token), 200);
+        // The gateway counts too, for the address of the connection here.
+        let made_up = format!("duydas_a_{}", "0".repeat(96));
+        let open = |token: &str| Wire::open(server.address, None, GATEWAY, Some(token)).err();
+        let mut tried = 0;
+        while tried < 150 && open(&made_up) == Some(Status(401)) {
+            tried += 1;
+        }
+        assert!((100..120).contains(&tried), "{tried}");
+        assert_eq!(open(&good.access_token), Some(Status(429)));
+    });
+}
+
+/// It has asked, and the server stops. What was begun is answered.
+#[test]
+fn a_request_is_answered_although_the_server_stops() {
+    in_database!("duydas_w_stops", |config| {
+        let mut server = Running::with(config, None, OPEN);
+        let mut browser = Browser::new(server.address);
+        let good = tokens(&sign_up(&mut browser, "ada"));
+        let database = &mut open(config);
+        let mut locked = database.begin(Isolation::ReadCommitted).expect("begun");
+        locked.batch(LOCK).expect("locked");
+        let bearer = format!("Bearer {}", good.access_token);
+        let fields = [("Authorization", &*bearer)];
+        browser.say("GET", "/v1/channels", &fields, b"");
+        waiting(config, WAITS);
+        server.handle.stop();
+        locked.commit().expect("done");
+        assert_eq!(browser.hear().expect("an answer").status, 200);
+        assert_eq!(browser.hear_end(), None);
+        drop(browser);
+        server.stop(Vec::new());
+    });
+}
+
+const LOCK: &str = "LOCK TABLE sessions IN ACCESS EXCLUSIVE MODE";
+const WAITS: &str = "SELECT count(*) FROM pg_stat_activity
+     WHERE datname = current_database() AND wait_event_type = 'Lock'";
+
+fn sessions(config: &Config) -> i64 {
+    let rows = open(config).query("SELECT count(*) FROM sessions", &[]);
+    let rows = rows.expect("rows");
+    rows.get(0).expect("a row").get(0).expect("a number")
+}
+
+/// Nobody would have its tokens.
+#[test]
+fn no_session_begins_for_a_client_that_left() {
+    in_database!("duydas_w_left", |config| {
+        let server = Running::with(config, None, OPEN);
+        let browser = &mut Browser::new(server.address);
+        tokens(&sign_up(browser, "ada"));
+        let database = &mut open(config);
+        let mut locked = database.begin(Isolation::ReadCommitted).expect("begun");
+        locked
+            .batch("LOCK TABLE users IN ACCESS EXCLUSIVE MODE")
+            .expect("locked");
+        let mut leaves = Browser::new(server.address);
+        let body = SignIn {
+            name: "ada".to_owned(),
+            password: FIRST.to_owned(),
+            device: "x".to_owned(),
+        };
+        leaves.say("POST", "/v1/sessions", &[PROTOBUF], &body.encode());
+        waiting(config, WAITS);
+        drop(leaves);
+        // Until the server has noticed.
+        thread::sleep(Duration::from_millis(500));
+        locked.commit().expect("done");
+        // This one comes after it.
+        tokens(&sign_in(browser, "ada", FIRST));
+        thread::sleep(Duration::from_millis(500));
+        assert_eq!(sessions(config), 2);
+    });
+}
+
+/// The database ends a session, and the server does not hear of it. The client on the gateway must
+/// not stay.
+#[test]
+fn a_session_that_may_have_ended_is_looked_at() {
+    in_database!("duydas_w_doubt", |config| {
+        let server = Running::with(config, None, OPEN);
+        let browser = &mut Browser::new(server.address);
+        let mut good = tokens(&sign_up(browser, "ada"));
+        // The second lets the token be read, and only what comes after that waits.
+        for (refreshes, lock) in [(true, LOCK), (false, "LOCK TABLE sessions IN SHARE MODE")] {
+            let mut wire = connect(&server, &good.access_token);
+            let database = &mut open(config);
+            let mut locked = database.begin(Isolation::ReadCommitted).expect("begun");
+            locked.batch(lock).expect("locked");
+            let reply = thread::scope(|scope| {
+                let asks = scope.spawn(|| {
+                    let browser = &mut Browser::new(server.address);
+                    if refreshes {
+                        refresh(browser, &good.refresh_token, 1)
+                    } else {
+                        ask(
+                            browser,
+                            "DELETE",
+                            "/v1/sessions/current",
+                            &good.access_token,
+                        )
+                    }
+                });
+                waiting(config, WAITS);
+                // The gateway cannot look before this is over.
+                locked.batch(LOCK).expect("locked");
+                locked.batch("DELETE FROM sessions").expect("deleted");
+                let cut = "SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity
+                     WHERE datname = current_database() AND wait_event_type = 'Lock'";
+                open(config).query(cut, &[]).expect("cut");
+                asks.join().expect("an answer")
+            });
+            refused(&reply, 503, ErrorCode::INTERNAL);
+            locked.commit().expect("done");
+            assert_eq!(wire.closed(), Some(close::UNAUTHORIZED));
+            good = tokens(&sign_in(browser, "ada", FIRST));
+        }
+    });
+}
+
+/// It says that it sends nothing more, and waits.
+#[test]
+fn a_client_that_only_listens_is_answered() {
+    in_database!("duydas_w_half", |config| {
+        let own = issue(&Request::default(), None).expect("a certificate");
+        let identity = ServerConfig::new(own.certificate.as_bytes(), own.key.as_bytes());
+        let identity = Arc::new(identity.expect("an identity"));
+        let trust = Arc::new(ClientConfig::new(own.certificate.as_bytes()).expect("trust"));
+        let plain = Running::with(config, None, OPEN);
+        let secure = Running::with(config, Some(identity), OPEN);
+        let good = tokens(&sign_up(&mut Browser::new(plain.address), "ada"));
+        let request = format!(
+            "GET /v1/channels HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {}\r\n\r\n",
+            good.access_token
+        );
+        for (server, trust) in [(&plain, None), (&secure, Some(&trust))] {
+            let database = &mut open(config);
+            let mut locked = database.begin(Isolation::ReadCommitted).expect("begun");
+            locked.batch(LOCK).expect("locked");
+            let answer = thread::scope(|scope| {
+                let answer = scope.spawn(|| hear_after_the_end(server.address, trust, &request));
+                waiting(config, WAITS);
+                thread::sleep(Duration::from_millis(200));
+                locked.commit().expect("done");
+                answer.join().expect("an answer")
+            });
+            assert!(
+                answer.starts_with(b"HTTP/1.1 200 OK"),
+                "{}",
+                trust.is_some()
+            );
+        }
+    });
+}
+
+#[test]
+fn a_token_is_not_refreshed_all_the_time() {
+    in_database!("duydas_w_refresh", |config| {
+        let server = Running::with(config, None, OPEN);
+        let browser = &mut Browser::new(server.address);
+        let first = tokens(&sign_up(browser, "ada"));
+        let next = tokens(&refresh(browser, &first.refresh_token, 1));
+        for _ in 1..10 {
+            assert_eq!(tokens(&refresh(browser, &first.refresh_token, 1)), next);
+        }
+        let again = refresh(browser, &first.refresh_token, 1);
+        refused(&again, 429, ErrorCode::RATE_LIMITED);
+        // Others are not held up.
+        tokens(&sign_in(browser, "ada", FIRST));
+    });
+}
+
+/// It costs as much to check as a wrong one.
+#[test]
+fn a_right_password_is_not_checked_all_the_time() {
+    in_database!("duydas_w_right", |config| {
+        let server = Running::with(config, None, OPEN);
+        let browser = &mut Browser::new(server.address);
+        tokens(&sign_up(browser, "ada"));
+        let begun = Instant::now();
+        let right = (0..40).take_while(|_| sign_in(browser, "ada", FIRST).status == 200);
+        let right = right.count();
+        let more = begun.elapsed().as_secs() as usize / 10;
+        assert!((30..=31 + more).contains(&right), "{right}");
+    });
+}
+
+/// Good tokens cost their address nothing, and neither does a request without one.
+#[test]
+fn whoever_comes_back_often_is_let_in() {
+    in_database!("duydas_w_often", |config| {
+        let server = Running::with(config, None, OPEN);
+        let good = tokens(&sign_up(&mut Browser::new(server.address), "ada"));
+        let open = |token: &str| Wire::open(server.address, None, GATEWAY, Some(token)).err();
+        for _ in 0..150 {
+            assert_eq!(open("nonsense"), Some(Status(401)));
+        }
+        for _ in 0..150 {
+            assert_eq!(open(&good.access_token), None);
+        }
+    });
+}
+
+/// One address cannot have all the room that there is, and what waits is answered.
+#[test]
+fn an_address_has_only_so_much_room() {
+    in_database!("duydas_w_room", |config| {
+        let rules = Rules {
+            behind_proxy: true,
+            ..OPEN
+        };
+        let server = Running::with(config, None, rules);
+        let good = tokens(&sign_up(&mut Browser::new(server.address), "ada"));
+        let database = &mut open(config);
+        let mut locked = database.begin(Isolation::ReadCommitted).expect("begun");
+        locked.batch(LOCK).expect("locked");
+        let bearer = format!("Bearer {}", good.access_token);
+        let fields = [
+            ("Authorization", &*bearer),
+            ("X-Forwarded-For", "192.0.2.1"),
+        ];
+        let mut all: Vec<Browser> = (0..100).map(|_| Browser::new(server.address)).collect();
+        for browser in &mut all {
+            browser.say("GET", "/v1/channels", &fields, b"");
+        }
+        waiting(config, WAITS);
+        thread::sleep(Duration::from_millis(500));
+        let try_from = |address: &str| {
+            let mut browser = Browser::new(server.address);
+            let body = SignIn {
+                name: "nobody".to_owned(),
+                password: FIRST.to_owned(),
+                device: "x".to_owned(),
+            };
+            let fields = [PROTOBUF, ("X-Forwarded-For", address)];
+            browser.say("POST", "/v1/sessions", &fields, &body.encode());
+            browser
+        };
+        let reply = try_from("192.0.2.1").hear().expect("an answer");
+        refused(&reply, 429, ErrorCode::RATE_LIMITED);
+        let mut other = try_from("192.0.2.2");
+        locked.commit().expect("done");
+        for browser in &mut all {
+            assert_eq!(browser.hear().expect("an answer").status, 200);
+        }
+        assert_eq!(other.hear().expect("an answer").status, 401);
+        assert_eq!(try_from("192.0.2.1").hear().expect("one").status, 401);
+    });
+}
+
+/// Pages end where they get too long, and one connection takes them all.
+#[test]
+fn a_long_history_comes_in_pages() {
+    in_database!("duydas_w_long", |config| {
+        let server = Running::with(config, None, OPEN);
+        let browser = &mut Browser::new(server.address);
+        let good = tokens(&sign_up(browser, "ada"));
+        let ada = user_of(config, "ada");
+        let database = &mut open(config);
+        let genel = store::create_channel(database, ada, "genel").expect("a channel");
+        let content = "x".repeat(16 * 1024);
+        for n in 0..40_u8 {
+            store::send_message(database, ada, genel, [n; 16], &content, 16 * 1024).expect("sent");
+        }
+        let (mut before, mut pages) = (41, Vec::new());
+        loop {
+            let path = format!("/v1/channels/{genel}/messages?limit=100&before={before}");
+            let reply = ask(browser, "GET", &path, &good.access_token);
+            let page = Messages::decode(&reply.body).expect("messages");
+            pages.push(page.messages.len());
+            before = page.messages.last().expect("one").sequence;
+            if !page.more {
+                break;
+            }
+        }
+        assert_eq!((before, pages), (1, vec![16, 16, 8]));
+        // The second one waits until the first was taken.
+        let request = format!(
+            "GET /v1/channels/{genel}/messages?limit=100 HTTP/1.1\r\nHost: x\r\n\
+             Authorization: Bearer {}\r\n",
+            good.access_token
+        );
+        let mut socket = TcpStream::connect(server.address).expect("a connection");
+        let both = format!("{request}\r\n{request}Connection: close\r\n\r\n");
+        socket.write_all(both.as_bytes()).expect("sent");
+        let mut answers = Vec::new();
+        socket.read_to_end(&mut answers).expect("answers");
+        let heads = answers
+            .windows(15)
+            .filter(|part| part == b"HTTP/1.1 200 OK");
+        assert_eq!(heads.count(), 2);
+        assert!(answers.len() > 2 * 16 * 16 * 1024);
+        // It says at once that it sends nothing more, and takes its time.
+        let request = format!(
+            "GET /v1/channels/{genel}/messages?limit=100 HTTP/1.1\r\nHost: x\r\n\
+             Authorization: Bearer {}\r\n\r\n",
+            good.access_token
+        );
+        for wait in [0, 300] {
+            let mut socket = TcpStream::connect(server.address).expect("a connection");
+            socket.write_all(request.as_bytes()).expect("sent");
+            thread::sleep(Duration::from_millis(wait));
+            socket.shutdown(Shutdown::Write).expect("no more");
+            let (mut answer, mut piece) = (Vec::new(), vec![0; 32 * 1024]);
+            loop {
+                let read = socket.read(&mut piece).expect("an answer");
+                if read == 0 {
+                    break;
+                }
+                answer.extend_from_slice(&piece[..read]);
+                thread::sleep(Duration::from_millis(20));
+            }
+            let head = answer.windows(4).position(|part| part == b"\r\n\r\n");
+            let body = &answer[head.expect("a head") + 4..];
+            assert_eq!(Messages::decode(body).expect("whole").messages.len(), 16);
+        }
+    });
+}
+
+/// Many at once from one address, each with a long answer that it takes at once: none waits.
+#[test]
+fn those_who_take_their_answers_have_room() {
+    in_database!("duydas_w_office", |config| {
+        let server = Running::with(config, None, OPEN);
+        let browser = &mut Browser::new(server.address);
+        let first = tokens(&sign_up(browser, "ada"));
+        let ada = user_of(config, "ada");
+        let database = &mut open(config);
+        let genel = store::create_channel(database, ada, "genel").expect("a channel");
+        let content = "x".repeat(16 * 1024);
+        for n in 0..2 {
+            store::send_message(database, ada, genel, [n; 16], &content, 16 * 1024).expect("sent");
+        }
+        let path = format!("/v1/channels/{genel}/messages");
+        let all: Vec<_> = (0..3)
+            .map(|_| tokens(&sign_in(browser, "ada", FIRST)))
+            .chain([first])
+            .collect();
+        thread::scope(|scope| {
+            for part in 0..8 {
+                let (all, path, server) = (&all, &path, &server);
+                scope.spawn(move || {
+                    for n in 0..40 {
+                        let good = &all[(part + n) % all.len()];
+                        let browser = &mut Browser::new(server.address);
+                        let reply = ask(browser, "GET", path, &good.access_token);
+                        assert_eq!(reply.status, 200, "{part} {n}");
+                    }
+                });
+            }
+        });
+        // Nor do requests that wait for the answer before.
+        let begun = Instant::now();
+        let request = format!(
+            "GET {path} HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {}\r\n",
+            all[0].access_token
+        );
+        let mut socket = TcpStream::connect(server.address).expect("a connection");
+        let mut requests = format!("{request}\r\n").repeat(9);
+        requests.push_str(&format!("{request}Connection: close\r\n\r\n"));
+        socket.write_all(requests.as_bytes()).expect("sent");
+        let mut answers = Vec::new();
+        socket.read_to_end(&mut answers).expect("answers");
+        assert!(answers.len() > 10 * 32 * 1024);
+        assert!(begun.elapsed() < Duration::from_secs(5), "{begun:?}");
+    });
+}
+
+/// What they leave waiting is all that one address may have, until they go.
+#[test]
+fn those_who_do_not_take_their_answers_have_no_more_room() {
+    in_database!("duydas_w_stuck", |config| {
+        let server = Running::with(config, None, OPEN);
+        let browser = &mut Browser::new(server.address);
+        let all = [
+            tokens(&sign_up(browser, "ada")),
+            tokens(&sign_in(browser, "ada", FIRST)),
+        ];
+        many_channels(config);
+        let stuck: Vec<TcpStream> = (0..100)
+            .map(|n| {
+                let request = format!(
+                    "GET /v1/channels HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {}\r\n\r\n",
+                    all[n % 2].access_token
+                );
+                let mut socket = TcpStream::connect(server.address).expect("a connection");
+                socket.write_all(request.as_bytes()).expect("sent");
+                socket.read_exact(&mut [0; 15]).expect("an answer");
+                socket
+            })
+            .collect();
+        let path = "/v1/channels/1/messages";
+        let reply = ask(browser, "GET", path, &all[0].access_token);
+        refused(&reply, 429, ErrorCode::RATE_LIMITED);
+        drop(stuck);
+        let begun = Instant::now();
+        while ask(browser, "GET", path, &all[0].access_token).status != 200 {
+            assert!(begun.elapsed() < PATIENCE, "it stays full");
+            thread::sleep(Duration::from_millis(100));
+        }
+    });
+}
+
+/// They would have no room any more if one that goes away kept its place.
+#[test]
+fn whoever_goes_away_while_taking_an_answer_leaves() {
+    in_database!("duydas_w_leave", |config| {
+        let server = Running::with(config, None, OPEN);
+        let browser = &mut Browser::new(server.address);
+        let first = tokens(&sign_up(browser, "ada"));
+        let second = tokens(&sign_in(browser, "ada", FIRST));
+        many_channels(config);
+        for n in 0..120 {
+            let good = if n % 2 == 0 { &first } else { &second };
+            let request = format!(
+                "GET /v1/channels HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {}\r\n\r\n",
+                good.access_token
+            );
+            let mut socket = TcpStream::connect(server.address).expect("a connection");
+            socket.write_all(request.as_bytes()).expect("sent");
+            let mut begin = [0; 15];
+            socket.read_exact(&mut begin).expect("an answer");
+            assert_eq!(&begin, b"HTTP/1.1 200 OK", "{n}");
+        }
+        // One that only says that it sends nothing more gets all of it.
+        let good = tokens(&sign_in(browser, "ada", FIRST));
+        let request = format!(
+            "GET /v1/channels HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {}\r\n\r\n",
+            good.access_token
+        );
+        let mut socket = TcpStream::connect(server.address).expect("a connection");
+        socket.write_all(request.as_bytes()).expect("sent");
+        socket.read_exact(&mut [0; 15]).expect("an answer");
+        socket.shutdown(Shutdown::Write).expect("no more");
+        thread::sleep(Duration::from_millis(200));
+        let mut rest = Vec::new();
+        socket.read_to_end(&mut rest).expect("the rest");
+        assert!(rest.len() > 2_000_000, "{}", rest.len());
+    });
+}
+
+/// More passwords at once than are checked, and a database that is away.
+#[test]
+fn whoever_finds_no_room_is_told_so() {
+    in_database!("duydas_w_busy", |config| {
+        let server = Running::with(config, None, OPEN);
+        thread::scope(|scope| {
+            for n in 0..10 {
+                let server = &server;
+                scope.spawn(move || {
+                    let browser = &mut Browser::new(server.address);
+                    let reply = sign_in(browser, &format!("user{n}"), FIRST);
+                    if reply.status != 401 {
+                        refused(&reply, 503, ErrorCode::INTERNAL);
+                    }
+                });
+            }
+        });
+        let mut away = config.clone();
+        away.database = "duydas_w_nowhere".to_owned();
+        let server = Running::with(&away, None, OPEN);
+        // It costs nothing of what the name may try.
+        for _ in 0..15 {
+            let browser = &mut Browser::new(server.address);
+            refused(&sign_in(browser, "ada", FIRST), 503, ErrorCode::INTERNAL);
+            refused(&sign_up(browser, "ada"), 503, ErrorCode::INTERNAL);
+        }
+    });
+}
+
+/// Requests that come at once are answered in their order, and those that break off do no harm.
+#[test]
+fn many_ask_at_the_same_time() {
+    in_database!("duydas_w_many", |config| {
+        let server = Running::with(config, None, OPEN);
+        let mut browser = Browser::new(server.address);
+        let good = tokens(&sign_up(&mut browser, "ada"));
+        thread::scope(|scope| {
+            for n in 0..30 {
+                let (server, good) = (&server, &good);
+                scope.spawn(move || {
+                    let request = format!(
+                        "GET /v1/channels HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {}\r\n\r\n",
+                        good.access_token
+                    );
+                    if n % 3 == 0 {
+                        let mut socket = TcpStream::connect(server.address).expect("a connection");
+                        socket.write_all(request.as_bytes()).expect("sent");
+                        return;
+                    }
+                    let mut browser = Browser::new(server.address);
+                    for _ in 0..3 {
+                        let reply = ask(&mut browser, "GET", "/v1/channels", &good.access_token);
+                        assert_eq!(reply.status, 200);
+                    }
+                });
+            }
+        });
+        let ada = user_of(config, "ada");
+        let database = &mut open(config);
+        store::create_channel(database, ada, "genel").expect("a channel");
+        // Two at once on one connection.
+        let mut socket = TcpStream::connect(server.address).expect("a connection");
+        let head = format!(
+            "HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {}\r\n",
+            good.access_token
+        );
+        let both =
+            format!("GET /v1/channels {head}\r\nGET /v1/nothing {head}Connection: close\r\n\r\n");
+        socket.write_all(both.as_bytes()).expect("sent");
+        let mut answer = Vec::new();
+        socket.read_to_end(&mut answer).expect("both");
+        let answer = String::from_utf8_lossy(&answer);
+        let (channels, nothing) = (answer.find("genel"), answer.find("404 Not Found"));
+        assert!(answer.starts_with("HTTP/1.1 200 OK"));
+        assert!(channels.is_some() && channels < nothing, "{answer}");
+        // The gateway behind a request on the same connection.
+        let mut socket = TcpStream::connect(server.address).expect("a connection");
+        let both = format!(
+            "GET /v1/channels {head}\r\nGET /v1/gateway {head}Connection: Upgrade\r\n\
+             Upgrade: websocket\r\nSec-WebSocket-Version: 13\r\n\
+             Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
+        );
+        socket.write_all(both.as_bytes()).expect("sent");
+        let mut answer = Vec::new();
+        while !answer.ends_with(b"\r\n\r\n") || !answer.windows(4).any(|part| part == b" 101") {
+            let mut piece = [0; 1024];
+            let read = socket.read(&mut piece).expect("an answer");
+            assert!(read > 0, "{}", String::from_utf8_lossy(&answer));
+            answer.extend_from_slice(&piece[..read]);
+        }
+    });
+}
+
+/// It takes a little all the time, so nothing else ends it.
+#[test]
+#[ignore = "takes more than a minute"]
+fn a_client_cannot_take_a_long_answer_for_ever() {
+    in_database!("duydas_w_slow", |config| {
+        let server = Running::with(config, None, OPEN);
+        let browser = &mut Browser::new(server.address);
+        let good = tokens(&sign_up(browser, "ada"));
+        many_channels(config);
+        let request = format!(
+            "GET /v1/channels HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {}\r\n\r\n",
+            good.access_token
+        );
+        let begun = Instant::now();
+        let mut slow: Vec<TcpStream> = (0..100)
+            .map(|_| {
+                let mut socket = TcpStream::connect(server.address).expect("a connection");
+                socket.write_all(request.as_bytes()).expect("sent");
+                socket
+            })
+            .collect();
+        let mut piece = vec![0; 16 * 1024];
+        while begun.elapsed() < Duration::from_secs(55) {
+            for socket in &mut slow {
+                socket.read_exact(&mut piece).expect("still there");
+            }
+            thread::sleep(Duration::from_secs(1));
+        }
+        // That is all that an address may have under way.
+        let path = "/v1/channels/1/messages";
+        let reply = ask(browser, "GET", path, &good.access_token);
+        refused(&reply, 429, ErrorCode::RATE_LIMITED);
+        thread::sleep(Duration::from_secs(70).saturating_sub(begun.elapsed()));
+        let reply = ask(browser, "GET", path, &good.access_token);
+        assert_eq!(reply.status, 200);
+        for socket in &mut slow {
+            let mut rest = Vec::new();
+            let _ = socket.read_to_end(&mut rest);
+            assert!(rest.len() < 1024 * 1024, "{}", rest.len());
+        }
+    });
+}
