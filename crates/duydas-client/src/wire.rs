@@ -167,6 +167,41 @@ impl Interrupt {
     }
 }
 
+/// Where the records of TLS end in what came: each says its length in the last two of its header's
+/// five bytes (RFC 8446 §5.1). The library does not tell that it has a part of one.
+#[derive(Default)]
+struct Records {
+    /// How much of a header came.
+    header: u8,
+    /// How much is still to come after it.
+    left: usize,
+}
+
+impl Records {
+    fn pass(&mut self, mut data: &[u8]) {
+        while let [first, rest @ ..] = data {
+            if self.header < 5 {
+                self.header += 1;
+                // After the last two, what was before them is shifted out.
+                self.left = (self.left << 8 | usize::from(*first)) & 0xffff;
+                data = rest;
+            } else {
+                let part = self.left.min(data.len());
+                self.left -= part;
+                data = &data[part..];
+            }
+            if self.header == 5 && self.left == 0 {
+                self.header = 0;
+            }
+        }
+    }
+
+    /// Whether nothing is missing.
+    fn are_whole(&self) -> bool {
+        self.header == 0
+    }
+}
+
 /// A connection to the server, with TLS unless the server is on this machine and wants none.
 pub(crate) struct Wire {
     interrupt: Interrupt,
@@ -175,6 +210,8 @@ pub(crate) struct Wire {
     waiter: Waiter,
     stream: Stream,
     secure: bool,
+    /// Used with TLS only.
+    records: Records,
     /// What goes to the server, and how much of it went.
     out: Vec<u8>,
     gone: usize,
@@ -228,6 +265,7 @@ impl Wire {
             waiter,
             stream,
             secure: address.is_secure(),
+            records: Records::default(),
             out,
             gone: 0,
             stuck: None,
@@ -317,9 +355,12 @@ impl Wire {
         }
     }
 
-    /// Whether nothing came that waits here, and the server did not end the connection. It does not
-    /// wait itself. A part of a record is read to its end, as far as that is there.
+    /// Whether nothing came that waits here, not even a part of a record, and nobody ended the
+    /// connection. It does not wait itself.
     pub(crate) fn is_quiet(&mut self) -> bool {
+        if self.interrupt.is_stopped() {
+            return false;
+        }
         self.flush();
         for _ in 0..LOOKS {
             if self.ended || self.cut || !self.input().is_empty() {
@@ -327,7 +368,7 @@ impl Wire {
             }
             match self.take() {
                 Ok(true) => {}
-                Ok(false) => return true,
+                Ok(false) => return self.records.are_whole(),
                 Err(_) => return false,
             }
         }
@@ -368,6 +409,9 @@ impl Wire {
 
     /// Opens what came. Nothing means the end.
     fn came(&mut self, data: &[u8]) -> Result<(), Broken> {
+        if self.secure {
+            self.records.pass(data);
+        }
         self.stream.receive(data, &mut self.out);
         self.ended = data.is_empty() || self.stream.has_ended();
         if let Some(failure) = self.stream.failure() {

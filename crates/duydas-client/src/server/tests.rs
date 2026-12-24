@@ -221,6 +221,48 @@ fn an_answer_nobody_asked_for_is_not_taken() {
 }
 
 #[test]
+fn a_part_of_an_answer_nobody_asked_for_is_noticed() {
+    let other = Channels {
+        channels: vec![Channel {
+            id: 1,
+            name: "x".to_owned(),
+        }],
+    };
+    for (length, at_once) in [(3, false), (3, true), (60, false), (60, true)] {
+        let other = other.encode();
+        let stand_in = StandIn::with(true, move |before, _| {
+            let good = written(200, PROTOBUF, "", &channels().encode());
+            let other = written(200, PROTOBUF, "", &other);
+            match before {
+                0 => Reply::Part(good, other, length, at_once),
+                _ => Reply::Say(good),
+            }
+        });
+        let mut server = stand_in.server();
+        server.channels(&token()).expect("an answer");
+        thread::sleep(Duration::from_millis(200));
+        assert_eq!(server.channels(&token()).expect("an answer"), channels());
+        let connections: Vec<usize> = stand_in.lines().iter().map(|line| line.0).collect();
+        assert_eq!(connections, [0, 1], "{length} {at_once}");
+    }
+}
+
+#[test]
+fn nothing_is_asked_after_a_stop() {
+    let stand_in = StandIn::new(|_, _| answer(200, &channels()));
+    let interrupt = Interrupt::new();
+    let mut server = Server::new(stand_in.address(), stand_in.trust(), interrupt.clone());
+    server.channels(&token()).expect("an answer");
+    interrupt.stop();
+    let stopped = server.channels(&token());
+    assert!(
+        matches!(stopped, Err(Error::Connect(ConnectError::Stopped))),
+        "{stopped:?}"
+    );
+    assert_eq!(stand_in.lines().len(), 1);
+}
+
+#[test]
 fn a_second_try_does_not_make_the_first_undone() {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a port");
     let port = listener.local_addr().expect("an address").port();

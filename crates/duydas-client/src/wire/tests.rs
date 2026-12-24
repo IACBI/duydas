@@ -286,3 +286,25 @@ fn the_server_is_told_of_the_end() {
     drop(Wire::open(&address, &trust, &Interrupt::new()).expect("a connection"));
     assert!(peer.join().expect("no panic"));
 }
+
+#[test]
+fn records_are_followed_however_they_come() {
+    let mut all = Vec::new();
+    let mut ends = Vec::new();
+    for length in [1usize, 0, 300, 16_401] {
+        all.extend([0x17, 3, 3]);
+        all.extend(u16::try_from(length).expect("it fits").to_be_bytes());
+        all.resize(all.len() + length, 0xff);
+        ends.push(all.len());
+    }
+    for piece in [1, 2, 5, 7, 1024] {
+        let mut records = Records::default();
+        assert!(records.are_whole());
+        let mut passed = 0;
+        for part in all.chunks(piece) {
+            records.pass(part);
+            passed += part.len();
+            assert_eq!(records.are_whole(), ends.contains(&passed), "{passed}");
+        }
+    }
+}

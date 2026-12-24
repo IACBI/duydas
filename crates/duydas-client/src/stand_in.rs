@@ -45,6 +45,9 @@ pub(crate) enum Reply {
     Cut(Vec<u8>),
     /// These bytes a while later, although no request came.
     Later(Vec<u8>, Vec<u8>),
+    /// These bytes, and so many bytes of the record with the second ones, at once or a while later.
+    /// The rest of it comes once there is another request.
+    Part(Vec<u8>, Vec<u8>, usize, bool),
     /// Nothing, for as long as the client waits.
     Nothing,
 }
@@ -193,6 +196,25 @@ impl Peer {
                     self.say(&bytes);
                     thread::sleep(Duration::from_millis(50));
                     self.say(&later);
+                }
+                Reply::Part(bytes, later, length, at_once) => {
+                    let mut out = Vec::new();
+                    self.stream.send(&bytes, &mut out).expect("it is open");
+                    let mut record = Vec::new();
+                    self.stream.send(&later, &mut record).expect("it is open");
+                    let (part, rest) = record.split_at(length);
+                    if at_once {
+                        out.extend_from_slice(part);
+                    }
+                    let _ = self.socket.write_all(&out);
+                    if !at_once {
+                        thread::sleep(Duration::from_millis(50));
+                        let _ = self.socket.write_all(part);
+                    }
+                    if !self.more() {
+                        return;
+                    }
+                    let _ = self.socket.write_all(rest);
                 }
                 Reply::Nothing => while self.more() {},
             }
