@@ -9,7 +9,7 @@ The gateway (ADR 0070) sends each event of a channel in order, and goes on from 
 
 ## Decision
 
-`duydas_client::gateway::Gateway` runs on a thread of the app's own until the session is over or it is stopped. It tells the app `Update`s: that it is online or offline, a message, that a channel has to be loaded anew, or that a channel is gone. The app writes messages with the next step, the outbox.
+`duydas_client::gateway::Gateway` runs on a thread of the app's own until the session is over or it is stopped. It tells the app `Update`s: that it is online or offline, a message, that a channel has to be loaded anew, or that a channel is gone. The app writes messages with the outbox (ADR 0076).
 
 ### What counts
 

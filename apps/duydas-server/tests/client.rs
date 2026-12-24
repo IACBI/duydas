@@ -13,6 +13,7 @@ use common::wire::Running;
 use common::{in_database, open, waiting};
 use duydas_client::Interrupt;
 use duydas_client::gateway::{End, Gateway, Reason, Update};
+use duydas_client::outbox::Outbox;
 use duydas_client::secret::Secret;
 use duydas_client::server::{Error, Server};
 use duydas_client::session::{Session, Vault, VaultError};
@@ -346,9 +347,14 @@ fn someone_who_listens_misses_nothing() {
         let client = thread::spawn(move || {
             // It has the first ten.
             let mut gateway = Gateway::new([(id, 10)]);
-            let end = gateway.run(&its_session, &its_interrupt, &mut |update| {
-                let _ = tell.send(update);
-            });
+            let end = gateway.run(
+                &its_session,
+                &Outbox::default(),
+                &its_interrupt,
+                &mut |update| {
+                    let _ = tell.send(update);
+                },
+            );
             (gateway.positions().collect::<BTreeMap<_, _>>(), end)
         });
         let next = || updates.recv_timeout(common::PATIENCE).expect("an update");
@@ -419,5 +425,83 @@ fn someone_who_listens_misses_nothing() {
         let (positions, end) = client.join().expect("no panic");
         assert_eq!(end, End::SignedOut);
         assert_eq!(positions, BTreeMap::from([(other, 0)]));
+    });
+}
+
+/// The connection is cut while messages are on their way, and the user writes more than the server
+/// takes at once. Each message is written once, and each channel has them in order.
+#[test]
+fn whatever_is_written_arrives_once() {
+    in_database!("duydas_client_writes", |config| {
+        let site = Site::new(config);
+        let session = site.sign_up(&Shared::default()).expect("a user");
+        let database = &mut open(config);
+        let ada = account::password_of(database, "ada")
+            .expect("read")
+            .expect("a user")
+            .0;
+        let channels = ["bir", "iki"].map(|name| {
+            let channel = store::create_channel(database, ada, name).expect("a channel");
+            u64::try_from(channel).expect("a number")
+        });
+
+        let (session, interrupt) = (Arc::new(Mutex::new(session)), interrupt());
+        let outbox = Outbox::default();
+        let (tell, updates) = mpsc::channel();
+        let (its_session, its_interrupt) = (Arc::clone(&session), interrupt.clone());
+        let its_outbox = outbox.clone();
+        let client = thread::spawn(move || {
+            Gateway::new([]).run(&its_session, &its_outbox, &its_interrupt, &mut |update| {
+                let _ = tell.send(update);
+            })
+        });
+        for number in 0..16 {
+            for channel in channels {
+                outbox.add(channel, number.to_string()).expect("random");
+            }
+        }
+        let start = Instant::now();
+        // The next one is on its way as soon as one is written.
+        let mut cut_at = vec![9, 18, 27];
+        let (mut is_cut, mut is_online) = (false, false);
+        while is_cut || !cut_at.is_empty() || !outbox.messages().is_empty() {
+            assert!(
+                start.elapsed() < Duration::from_secs(60),
+                "it takes for ever"
+            );
+            if is_online
+                && !is_cut
+                && cut_at
+                    .pop_if(|left| outbox.messages().len() <= *left)
+                    .is_some()
+            {
+                site.between.cut();
+                is_cut = true;
+            }
+            match updates.recv_timeout(Duration::from_millis(5)) {
+                Ok(Update::Online { .. }) => is_online = true,
+                Ok(Update::Offline { reason, .. }) => {
+                    assert_eq!(reason, Reason::Unreachable);
+                    (is_online, is_cut) = (false, false);
+                }
+                Ok(Update::NotSent { code, .. }) => panic!("{code:?}"),
+                _ => {}
+            }
+        }
+        let mut session = session.lock().expect("no panic");
+        for channel in channels {
+            let messages = session.history(channel, None, 100).expect("the history");
+            let contents: Vec<_> = messages
+                .messages
+                .iter()
+                .rev()
+                .map(|m| m.content.clone())
+                .collect();
+            let expected: Vec<_> = (0..16).map(|number| number.to_string()).collect();
+            assert_eq!(contents, expected);
+        }
+        drop(session);
+        interrupt.stop();
+        assert_eq!(client.join().expect("no panic"), End::Stopped);
     });
 }

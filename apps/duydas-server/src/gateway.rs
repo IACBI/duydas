@@ -1270,7 +1270,8 @@ impl<C: Copy + Eq + Hash> Gateway<C> {
         let error = Error {
             code,
             send_id: send_id.map(|id| id.to_vec()),
-            retry_after_ms: retry_after.map(|wait| wait.as_millis() as u32),
+            // Rounded up: a client that comes back a moment too early is refused again.
+            retry_after_ms: retry_after.map(|wait| wait.as_nanos().div_ceil(1_000_000) as u32),
         };
         self.send(connection, ServerFrameKind::Error(error));
     }

@@ -8,7 +8,7 @@ use crate::session::Memory;
 use crate::stand_in::{Asked, Reply, StandIn, Talk, answer, nobody, refuse, written};
 use duydas_proto::requests::Tokens;
 use duydas_proto::v1::ServerFrameKind as Frame;
-use duydas_proto::v1::{self, ChannelGone, Event, MessageSent, Ready, Resync};
+use duydas_proto::v1::{self, ChannelGone, Event, MessageSent, Ready, Resync, SendMessage};
 
 const QUARTER: u32 = 15 * 60 * 1000;
 const PATIENCE: Duration = Duration::from_secs(20);
@@ -101,6 +101,7 @@ fn told(channel_id: u64, sequence: u64) -> Update {
 /// A client that runs.
 struct Client {
     session: Arc<Mutex<Session>>,
+    outbox: Outbox,
     interrupt: Interrupt,
     updates: Receiver<Update>,
     thread: JoinHandle<(Gateway, End)>,
@@ -114,18 +115,20 @@ impl Client {
         let session = Arc::new(Mutex::new(session.expect("a session")));
         let mut gateway = Gateway::new(positions.iter().copied());
         gateway.pace = pace;
-        let interrupt = Interrupt::new();
+        let (interrupt, outbox) = (Interrupt::new(), Outbox::default());
         let (tell, updates) = mpsc::channel();
         let (its_session, its_interrupt) = (Arc::clone(&session), interrupt.clone());
+        let its_outbox = outbox.clone();
         let thread = thread::spawn(move || {
             let mut tell = |update| {
                 let _ = tell.send(update);
             };
-            let end = gateway.run(&its_session, &its_interrupt, &mut tell);
+            let end = gateway.run(&its_session, &its_outbox, &its_interrupt, &mut tell);
             (gateway, end)
         });
         Self {
             session,
+            outbox,
             interrupt,
             updates,
             thread,
@@ -192,7 +195,10 @@ fn what_happens_is_told_in_order() {
                 kind: None,
             }));
             talk.raw(&[]);
-            talk.say(Frame::MessageSent(MessageSent::default()));
+            talk.say(Frame::MessageSent(MessageSent {
+                sequence: 1,
+                ..MessageSent::default()
+            }));
             talk.say(Frame::Error(v1::Error {
                 code: ErrorCode::TOO_LONG,
                 send_id: Some(vec![1; 16]),
@@ -285,7 +291,7 @@ fn it_asks_for_what_it_has_and_nothing_else() {
 #[test]
 fn a_server_that_makes_no_sense_is_left() {
     type Say = fn(&mut Talk<'_>);
-    let cases: [(bool, Say); 11] = [
+    let cases: [(bool, Say); 14] = [
         (true, |talk| talk.say(event(3, 13))),
         (true, |talk| talk.say(event(3, 11))),
         (true, |talk| talk.say(event(3, 0))),
@@ -293,6 +299,21 @@ fn a_server_that_makes_no_sense_is_left() {
         (true, |talk| talk.say(ready())),
         (true, |talk| talk.text("hello")),
         (true, |talk| talk.raw(&[0xff])),
+        (true, |talk| {
+            talk.say(Frame::MessageSent(MessageSent::default()));
+        }),
+        (false, |talk| {
+            talk.say(Frame::Error(v1::Error {
+                send_id: Some(vec![1; 16]),
+                ..v1::Error::default()
+            }));
+        }),
+        (false, |talk| {
+            talk.say(Frame::Ready(Ready {
+                protocol_version: PROTOCOL_VERSION,
+                ..Ready::default()
+            }));
+        }),
         (false, |talk| talk.say(event(3, 12))),
         (false, |talk| talk.say(resync(3, 12))),
         (false, |talk| talk.raw(&[])),
@@ -325,6 +346,257 @@ fn a_server_that_makes_no_sense_is_left() {
         }
         assert_eq!(client.stop(), [(3, 11)]);
     }
+}
+
+/// The next thing that the client says, which is a message.
+fn sent(talk: &mut Talk<'_>) -> SendMessage {
+    match talk.next() {
+        Some(ClientFrameKind::SendMessage(message)) => message,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn has(message: &SendMessage, sequence: u64) -> Frame {
+    Frame::MessageSent(MessageSent {
+        send_id: message.send_id.clone(),
+        channel_id: message.channel_id,
+        sequence,
+        created_at_ms: 5,
+    })
+}
+
+fn back(message: &SendMessage, author_id: u64, sequence: u64) -> Frame {
+    Frame::Event(Event {
+        channel_id: message.channel_id,
+        sequence,
+        kind: Some(EventKind::MessageCreated(MessageCreated {
+            author_id,
+            created_at_ms: 5,
+            content: message.content.clone(),
+            send_id: message.send_id.clone(),
+        })),
+    })
+}
+
+#[test]
+fn what_the_user_writes_is_sent_at_once() {
+    let stand_in = gateway(|_, _| {
+        talk(|talk| {
+            talk.hello();
+            talk.say(ready());
+            for sequence in 1..=3 {
+                let message = sent(talk);
+                assert_eq!(message.content, sequence.to_string());
+                talk.say(has(&message, sequence));
+            }
+            listen(talk);
+        })
+    });
+    let client = Client::start(&stand_in, &[], quick());
+    assert_eq!(client.next(), ONLINE);
+    for sequence in 1..=3 {
+        // The connection waits for something to come, and has to be woken.
+        thread::sleep(Duration::from_millis(20));
+        let start = Instant::now();
+        let send_id = client.outbox.add(3, sequence.to_string()).expect("random");
+        let told = Update::Sent {
+            send_id,
+            channel_id: 3,
+            sequence,
+            created_at_ms: 5,
+        };
+        assert_eq!(client.next(), told);
+        assert!(start.elapsed() < Duration::from_secs(5));
+    }
+    assert_eq!(client.outbox.messages(), []);
+    client.stop();
+}
+
+/// The answer got lost, so nobody knows. It is asked again with the same send_id, and the one after
+/// it waits until then.
+#[test]
+fn a_message_is_asked_for_until_it_is_answered() {
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let all = Arc::clone(&asked);
+    let stand_in = gateway(move |came, _| {
+        let all = Arc::clone(&all);
+        talk(move |talk| {
+            talk.hello();
+            talk.say(ready());
+            let message = sent(talk);
+            assert_eq!(message.content, "first");
+            all.lock().expect("no panic").push(message.send_id.clone());
+            if came == 2 {
+                talk.say(has(&message, 1));
+                let message = sent(talk);
+                assert_eq!(message.content, "second");
+                talk.say(has(&message, 2));
+                listen(talk);
+            }
+        })
+    });
+    let client = Client::start(&stand_in, &[], quick());
+    let first = client.outbox.add(3, "first".to_owned()).expect("random");
+    client.outbox.add(3, "second".to_owned()).expect("random");
+    for _ in 0..2 {
+        assert_eq!(client.next(), ONLINE);
+        assert_eq!(client.lost().0, Reason::Unreachable);
+    }
+    assert_eq!(client.next(), ONLINE);
+    for number in [1, 2] {
+        let update = client.next();
+        assert!(matches!(update, Update::Sent { sequence, .. } if sequence == number));
+    }
+    assert_eq!(*asked.lock().expect("no panic"), [first; 3]);
+    client.stop();
+}
+
+/// The message itself says that it is written, if it is the user's own.
+#[test]
+fn a_message_that_comes_back_is_not_sent_again() {
+    let stand_in = gateway(|came, _| {
+        talk(move |talk| {
+            talk.hello();
+            talk.say(ready());
+            let message = sent(talk);
+            if came == 0 {
+                // Someone else used its send_id, and it came back in another channel.
+                assert_eq!(message.content, "mine");
+                talk.say(back(&message, 9, 12));
+                let elsewhere = SendMessage {
+                    channel_id: 4,
+                    ..message
+                };
+                talk.say(back(&elsewhere, 7, 3));
+                talk.say(has(&elsewhere, 3));
+                return;
+            }
+            if came == 1 {
+                assert_eq!(message.content, "mine");
+                talk.say(back(&message, 7, 13));
+                // The answer comes too, and is not needed any more.
+                talk.say(has(&message, 13));
+                let message = sent(talk);
+                assert_eq!(message.content, "next");
+                talk.say(has(&message, 14));
+            }
+            listen(talk);
+        })
+    });
+    let client = Client::start(&stand_in, &[(3, 11), (4, 2)], quick());
+    let mine = client.outbox.add(3, "mine".to_owned()).expect("random");
+    let next = client.outbox.add(3, "next".to_owned()).expect("random");
+    assert_eq!(client.next(), ONLINE);
+    for _ in 0..2 {
+        assert!(matches!(client.next(), Update::Message { .. }));
+    }
+    assert_eq!(client.lost().0, Reason::Unreachable);
+    assert_eq!(client.next(), ONLINE);
+    let Update::Message { message, .. } = client.next() else {
+        panic!("no message");
+    };
+    assert_eq!(message.send_id, mine);
+    assert!(matches!(client.next(), Update::Sent { send_id, .. } if send_id == next));
+    client.stop();
+}
+
+/// The connection waits for something to come, and has to be woken by each of these.
+#[test]
+fn what_the_user_decides_counts_at_once() {
+    let stand_in = gateway(|_, _| {
+        talk(|talk| {
+            talk.hello();
+            talk.say(ready());
+            let message = sent(talk);
+            talk.say(Frame::Error(v1::Error {
+                code: ErrorCode::NOT_ALLOWED,
+                send_id: Some(message.send_id),
+                retry_after_ms: None,
+            }));
+            // It is sent once more, and this time there is no answer.
+            assert_eq!(sent(talk).content, "a");
+            talk.say(resync(3, 40));
+            let message = sent(talk);
+            assert_eq!(message.content, "b");
+            talk.say(has(&message, 1));
+            listen(talk);
+        })
+    });
+    let client = Client::start(&stand_in, &[], quick());
+    assert_eq!(client.next(), ONLINE);
+    let first = client.outbox.add(3, "a".to_owned()).expect("random");
+    assert!(matches!(client.next(), Update::NotSent { .. }));
+    let still = Duration::from_millis(50);
+    thread::sleep(still);
+    assert!(client.outbox.retry(&first));
+    assert!(matches!(client.next(), Update::Resync { .. }));
+    client.outbox.add(3, "b".to_owned()).expect("random");
+    thread::sleep(still);
+    let start = Instant::now();
+    assert!(client.outbox.remove(&first).is_some());
+    assert!(matches!(client.next(), Update::Sent { .. }));
+    // Later, the time for an answer to the first one wakes it too.
+    assert!(start.elapsed() < Duration::from_secs(2));
+    client.stop();
+}
+
+/// A server that never answers a message is asked on a new connection.
+#[test]
+fn an_answer_that_does_not_come_ends_the_connection() {
+    let stand_in = gateway(|came, _| {
+        talk(move |talk| {
+            talk.hello();
+            talk.say(ready());
+            let message = sent(talk);
+            if came > 0 {
+                talk.say(has(&message, 1));
+            }
+            listen(talk);
+        })
+    });
+    let client = Client::start(&stand_in, &[], quick());
+    assert_eq!(client.next(), ONLINE);
+    client.outbox.add(3, "a".to_owned()).expect("random");
+    assert_eq!(client.lost().0, Reason::Unreachable);
+    assert_eq!(client.next(), ONLINE);
+    assert!(matches!(client.next(), Update::Sent { .. }));
+    client.stop();
+}
+
+#[test]
+fn what_the_server_does_not_take_is_told() {
+    let stand_in = gateway(|_, _| {
+        talk(|talk| {
+            talk.hello();
+            talk.say(ready());
+            let message = sent(talk);
+            talk.say(Frame::Error(v1::Error {
+                code: ErrorCode::NOT_ALLOWED,
+                send_id: Some(message.send_id),
+                retry_after_ms: None,
+            }));
+            // What is too long for it does not even come.
+            let message = sent(talk);
+            assert_eq!(message.content, "short");
+            talk.say(has(&message, 1));
+            listen(talk);
+        })
+    });
+    let client = Client::start(&stand_in, &[], quick());
+    let add = |content: String| client.outbox.add(3, content).expect("random");
+    let ids = [add("no".to_owned()), add("x".repeat(4001))];
+    add("short".to_owned());
+    assert_eq!(client.next(), ONLINE);
+    for (send_id, code) in ids
+        .into_iter()
+        .zip([ErrorCode::NOT_ALLOWED, ErrorCode::TOO_LONG])
+    {
+        assert_eq!(client.next(), Update::NotSent { send_id, code });
+    }
+    assert!(matches!(client.next(), Update::Sent { .. }));
+    let kept: Vec<_> = client.outbox.messages();
+    assert_eq!([kept[0].send_id, kept[1].send_id], ids);
+    client.stop();
 }
 
 #[test]
