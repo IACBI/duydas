@@ -24,8 +24,9 @@ pub mod close {
     /// The access token ran out, or the session is over. The client refreshes its tokens, and
     /// connects again if it gets new ones.
     pub const UNAUTHORIZED: u16 = 4001;
-    /// The same session has connected anew. A client that did not do that itself runs twice, and
-    /// must not connect again by itself: both would close each other for ever.
+    /// The same session has connected anew. Once, that may be a connection that the client had
+    /// given up, and whose request came late. A client that hears it again soon after runs twice,
+    /// and must not connect again by itself: both would close each other for ever.
     pub const REPLACED: u16 = 4002;
 }
 
