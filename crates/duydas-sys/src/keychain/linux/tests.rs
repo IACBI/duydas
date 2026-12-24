@@ -37,7 +37,7 @@ struct Played {
     leaves: bool,
     /// Goes away when it is to ask.
     leaves_the_question: bool,
-    /// Says that it opened something, and did not.
+    /// Says that it opened or made something, and did not.
     pretends: bool,
     /// What was called, but for the beginning of each connection.
     calls: Vec<String>,
@@ -193,7 +193,9 @@ fn respond(played: &mut Played, call: &Message, after: &mut Vec<Body>) -> Result
             } else {
                 let number = 1 + played.items.len() as u32;
                 let account = account.expect("an account");
-                played.items.push((number, account, secret));
+                if !played.pretends {
+                    played.items.push((number, account, secret));
+                }
                 if played.asks {
                     two(NONE, QUESTION)
                 } else {
@@ -534,6 +536,18 @@ fn a_service_that_did_not_open_it_is_noticed() {
     };
     play(&bus, played);
     assert_eq!(place(&bus).load(), Err(Error::Refused));
+}
+
+#[test]
+fn a_service_that_did_not_save_it_is_noticed() {
+    let Some(bus) = Bus::start() else { return };
+    let played = Played {
+        collection: true,
+        pretends: true,
+        ..Played::default()
+    };
+    play(&bus, played);
+    assert_eq!(place(&bus).save(b"mine"), Err(nonsense()));
 }
 
 #[test]
