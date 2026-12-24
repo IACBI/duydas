@@ -23,8 +23,8 @@ fn the_systems_own_store_keeps_a_secret() {
         place.save(secret).expect("saved");
         // As the next start of the app finds it.
         let mut again = Keychain::new("Duydaş test", &account);
-        let found = again.load().expect("read").expect("it is there");
-        assert_eq!(found, secret.as_bytes());
+        let kept = (!secret.is_empty()).then(|| secret.as_bytes().to_vec());
+        assert_eq!(again.load(), Ok(kept));
     }
     assert_eq!(other.load(), Ok(None));
     other.save("other").expect("saved");

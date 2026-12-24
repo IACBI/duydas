@@ -18,6 +18,17 @@ impl Connection {
         assert_eq!(reply.kind, METHOD_RETURN, "{reply:?}");
     }
 
+    /// A signal to one connection, whatever that asked the bus for.
+    pub(crate) fn emit_to(&mut self, name: &str, path: &str, signal: (&str, &str), body: &Body) {
+        let fields = [
+            (FIELD_PATH, Field::Path(path)),
+            (FIELD_INTERFACE, Field::Str(signal.0)),
+            (FIELD_MEMBER, Field::Str(signal.1)),
+            (FIELD_DESTINATION, Field::Str(name)),
+        ];
+        self.send(SIGNAL, 0, &fields, body).expect("sent");
+    }
+
     pub(crate) fn reply(&mut self, serial: u32) -> Message {
         loop {
             let message = self.receive().expect("a message");

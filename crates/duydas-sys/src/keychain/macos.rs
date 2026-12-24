@@ -29,6 +29,9 @@ const ERR_SEC_NO_DEFAULT_KEYCHAIN: i32 = -25307;
 const ERR_SEC_INTERACTION_NOT_ALLOWED: i32 = -25308;
 const ERR_SEC_INTERACTION_REQUIRED: i32 = -25315;
 
+/// More than anyone has.
+const MOST_KEYCHAINS: usize = 100;
+
 #[link(name = "CoreFoundation", kind = "framework")]
 unsafe extern "C" {
     static kCFTypeDictionaryKeyCallBacks: CallBacks;
@@ -140,6 +143,9 @@ fn error(status: i32) -> Error {
 pub(super) struct Place {
     service: String,
     account: String,
+    /// The user did not want this program to change the entry. A save asks no more: each refresh
+    /// of a token would do so.
+    refused: bool,
 }
 
 impl Place {
@@ -147,6 +153,7 @@ impl Place {
         Self {
             service: service.to_owned(),
             account: account.to_owned(),
+            refused: false,
         }
     }
 
@@ -155,9 +162,10 @@ impl Place {
         let query = dictionary()?;
         let service = string(&self.service)?;
         let account = string(&self.account)?;
-        // SAFETY: constants of the framework.
-        let (class, password) = unsafe { (kSecClass, kSecClassGenericPassword) };
-        set(&query, class, password);
+        // SAFETY: a constant of the framework.
+        let class = unsafe { kSecClass };
+        // SAFETY: as above.
+        set(&query, class, unsafe { kSecClassGenericPassword });
         // SAFETY: as above.
         set(&query, unsafe { kSecAttrService }, service.get());
         // SAFETY: as above.
@@ -167,9 +175,10 @@ impl Place {
 
     pub(super) fn load(&mut self) -> Result<Option<Vec<u8>>, Error> {
         let query = self.query()?;
-        // SAFETY: constants of the frameworks.
-        let (give_data, yes) = unsafe { (kSecReturnData, kCFBooleanTrue) };
-        set(&query, give_data, yes);
+        // SAFETY: a constant of the framework.
+        let give_data = unsafe { kSecReturnData };
+        // SAFETY: as above.
+        set(&query, give_data, unsafe { kCFBooleanTrue });
         let mut found = ptr::null();
         // SAFETY: the query is alive, and the result is written through a pointer to a local.
         match unsafe { SecItemCopyMatching(query.get(), &raw mut found) } {
@@ -194,6 +203,20 @@ impl Place {
     }
 
     pub(super) fn save(&mut self, secret: &[u8]) -> Result<(), Error> {
+        if self.refused {
+            return Err(Error::Refused);
+        }
+        let status = self.write(secret)?;
+        // Not if nobody could be asked, such as while the screen is locked.
+        self.refused = matches!(status, ERR_SEC_USER_CANCELED | ERR_SEC_AUTH_FAILED);
+        match status {
+            0 => Ok(()),
+            status => Err(error(status)),
+        }
+    }
+
+    /// The system's answer to the last thing that it was asked for.
+    fn write(&self, secret: &[u8]) -> Result<i32, Error> {
         let query = self.query()?;
         let secret = data(secret)?;
         let change = dictionary()?;
@@ -202,9 +225,8 @@ impl Place {
         set(&change, value, secret.get());
         // SAFETY: both are alive.
         match unsafe { SecItemUpdate(query.get(), change.get()) } {
-            0 => return Ok(()),
             ERR_SEC_ITEM_NOT_FOUND => {}
-            status => return Err(error(status)),
+            status => return Ok(status),
         }
         let label = string(&self.service)?;
         // SAFETY: a constant of the framework.
@@ -212,26 +234,27 @@ impl Place {
         set(&query, value, secret.get());
         // SAFETY: the attributes are alive, and nothing is to be returned.
         match unsafe { SecItemAdd(query.get(), ptr::null_mut()) } {
-            0 => Ok(()),
             ERR_SEC_DUPLICATE_ITEM => {
                 // Someone was faster.
                 let query = self.query()?;
                 // SAFETY: both are alive.
-                match unsafe { SecItemUpdate(query.get(), change.get()) } {
-                    0 => Ok(()),
-                    status => Err(error(status)),
-                }
+                Ok(unsafe { SecItemUpdate(query.get(), change.get()) })
             }
-            status => Err(error(status)),
+            status => Ok(status),
         }
     }
 
     pub(super) fn clear(&mut self) -> Result<(), Error> {
         let query = self.query()?;
-        // SAFETY: the query is alive.
-        match unsafe { SecItemDelete(query.get()) } {
-            0 | ERR_SEC_ITEM_NOT_FOUND => Ok(()),
-            status => Err(error(status)),
+        // It deletes one at a time, and there may be one in each keychain that is searched.
+        for _ in 0..MOST_KEYCHAINS {
+            // SAFETY: the query is alive.
+            match unsafe { SecItemDelete(query.get()) } {
+                0 => {}
+                ERR_SEC_ITEM_NOT_FOUND => return Ok(()),
+                status => return Err(error(status)),
+            }
         }
+        Err(Error::System("the entry comes back".to_owned()))
     }
 }

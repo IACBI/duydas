@@ -11,6 +11,8 @@ type Content = Arc<Mutex<Option<Vec<u8>>>>;
 struct Glass {
     content: Content,
     broken: Arc<Mutex<bool>>,
+    /// The system has none.
+    missing: Arc<Mutex<bool>>,
     /// Nothing can be saved, but the rest works.
     full: Arc<Mutex<bool>>,
 }
@@ -23,7 +25,10 @@ impl Glass {
 
     fn check(&self) -> Result<(), VaultError> {
         if *self.broken.lock().expect("no panic") {
-            return Err(VaultError("locked".to_owned()));
+            return Err(VaultError::Refused);
+        }
+        if *self.missing.lock().expect("no panic") {
+            return Err(VaultError::Missing);
         }
         Ok(())
     }
@@ -38,7 +43,7 @@ impl Vault for Glass {
     fn save(&mut self, content: &[u8]) -> Result<(), VaultError> {
         self.check()?;
         if *self.full.lock().expect("no panic") {
-            return Err(VaultError("full".to_owned()));
+            return Err(VaultError::Other("full".to_owned()));
         }
         *self.content.lock().expect("no panic") = Some(content.to_vec());
         Ok(())
@@ -378,6 +383,25 @@ fn without_a_vault_it_goes_on_until_the_app_ends() {
     let interrupt = Interrupt::new();
     let locked = Session::resume(Box::new(vault), stand_in.trust(), interrupt);
     assert!(locked.is_err(), "a locked vault is not an empty one");
+}
+
+#[test]
+fn where_there_is_no_vault_signing_out_is_done_all_the_same() {
+    for (status, done) in [(204, true), (503, false)] {
+        let vault = Glass::default();
+        *vault.missing.lock().expect("no panic") = true;
+        let stand_in = StandIn::new(move |_, asked| match (asked.token(), done) {
+            (None, _) => answer(200, &tokens(1, QUARTER)),
+            (Some(_), true) => answer(status, &Channels::default()),
+            (Some(_), false) => refuse(status, ErrorCode::INTERNAL, None),
+        });
+        let session = signed_in(&stand_in, &vault);
+        assert!(!session.is_kept());
+        let told = session.sign_out();
+        // What the server said is not hidden behind the vault.
+        let refused = matches!(told, Err(Error::Refused { .. }));
+        assert_eq!((told.is_ok(), refused), (done, !done), "{told:?}");
+    }
 }
 
 #[test]

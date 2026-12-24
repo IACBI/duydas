@@ -383,6 +383,16 @@ pub(crate) struct Writer {
 }
 
 impl Writer {
+    /// Makes room for so many more bytes, which then do not move what is there.
+    pub(crate) fn reserve(&mut self, bytes: usize) {
+        self.data.reserve(bytes);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn start(&self) -> *const u8 {
+        self.data.as_ptr()
+    }
+
     pub(crate) fn bool(&mut self, value: bool) {
         put_u32(&mut self.data, u32::from(value));
     }

@@ -49,13 +49,25 @@ pub trait Vault: Send {
     fn clear(&mut self) -> Result<(), VaultError>;
 }
 
-/// The vault cannot be used, for this reason. It has nothing secret in it.
+/// Why the vault did not do what it was asked for. It has nothing secret in it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct VaultError(pub String);
+#[non_exhaustive]
+pub enum VaultError {
+    /// This system has none. So there is nothing in it, and there never was.
+    Missing,
+    /// It is locked, and the user did not open it.
+    Refused,
+    /// For another reason, in the system's own words.
+    Other(String),
+}
 
 impl fmt::Display for VaultError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "the store for secrets: {}", self.0)
+        match self {
+            Self::Missing => f.write_str("there is no store for secrets"),
+            Self::Refused => f.write_str("the store for secrets is locked"),
+            Self::Other(reason) => write!(f, "the store for secrets: {reason}"),
+        }
     }
 }
 
@@ -510,6 +522,9 @@ impl Session {
         self.saved.refresh = Secret::default();
         self.saved.forget_attempt();
         self.kept = false;
-        self.vault.clear()
+        match self.vault.clear() {
+            Err(VaultError::Missing) => Ok(()),
+            cleared => cleared,
+        }
     }
 }

@@ -22,7 +22,11 @@ impl Default for Keychain {
 
 impl From<Error> for VaultError {
     fn from(error: Error) -> Self {
-        Self(error.to_string())
+        match error {
+            Error::Missing => Self::Missing,
+            Error::Refused => Self::Refused,
+            error => Self::Other(error.to_string()),
+        }
     }
 }
 
@@ -33,7 +37,8 @@ impl Vault for Keychain {
 
     fn save(&mut self, content: &[u8]) -> Result<(), VaultError> {
         // What a session saves is text, as some systems' stores want it.
-        let text = std::str::from_utf8(content).map_err(|_| VaultError("no text".to_owned()))?;
+        let text =
+            std::str::from_utf8(content).map_err(|_| VaultError::Other("no text".to_owned()))?;
         Ok(self.0.save(text)?)
     }
 
@@ -55,6 +60,14 @@ mod tests {
     #[test]
     fn only_text_is_taken() {
         assert!(named("bytes").save(&[0xff]).is_err());
+    }
+
+    #[test]
+    fn a_missing_store_is_not_a_locked_one() {
+        assert_eq!(VaultError::from(Error::Missing), VaultError::Missing);
+        assert_eq!(VaultError::from(Error::Refused), VaultError::Refused);
+        let other = VaultError::from(Error::System("5".to_owned()));
+        assert_eq!(other, VaultError::Other("5".to_owned()));
     }
 
     #[test]

@@ -24,6 +24,19 @@ struct Played {
     dismisses: bool,
     /// The question stays open.
     ignores: bool,
+    /// Each item is locked for itself, and opened without a question.
+    locks_items: bool,
+    /// How long it looks for items.
+    searches_for: Duration,
+    /// The name of whoever asked for the last question.
+    asked_by: String,
+    /// Asks before it opens an item for a connection that it does not know, as KeePassXC does.
+    asks_each_connection: bool,
+    known: Vec<String>,
+    /// Goes away with the next call.
+    leaves: bool,
+    /// Someone else is faster with the answer to the first call.
+    is_forestalled: bool,
     /// What was called, but for the beginning of each connection.
     calls: Vec<String>,
 }
@@ -101,10 +114,18 @@ fn respond(played: &mut Played, call: &Message, after: &mut Vec<Body>) -> Result
             while body.at() < end {
                 objects.push(body.str().expect("a path"));
             }
-            let prompt = if played.locked { QUESTION } else { NONE };
+            if !played.locked && objects.iter().any(|object| *object != MAIN) {
+                played.locks_items = false;
+            }
+            let sender = call.sender.as_ref().expect("a sender");
+            let unknown = played.asks_each_connection
+                && !played.known.contains(sender)
+                && objects.iter().any(|object| *object != MAIN);
+            let asks = played.locked || unknown;
+            let prompt = if asks { QUESTION } else { NONE };
             Body::with("aoo", |w| {
                 w.array("o", |w| {
-                    if !played.locked {
+                    if !asks {
                         objects.iter().for_each(|object| w.path(object));
                     }
                 });
@@ -113,6 +134,7 @@ fn respond(played: &mut Played, call: &Message, after: &mut Vec<Body>) -> Result
         }
         "SearchItems" => {
             assert_eq!(object, MAIN);
+            thread::sleep(played.searches_for);
             let mut body = call.body("a{ss}").expect("its types");
             let account = text(&mut body, "account").expect("an account").to_owned();
             Body::with("ao", |w| {
@@ -123,7 +145,7 @@ fn respond(played: &mut Played, call: &Message, after: &mut Vec<Body>) -> Result
                 });
             })
         }
-        "GetSecret" if played.locked => return locked(),
+        "GetSecret" if played.locked || played.locks_items => return locked(),
         "GetSecret" => {
             let item = played.items.iter().find(|item| Some(item.0) == number);
             let Some(item) = item else {
@@ -169,15 +191,20 @@ fn respond(played: &mut Played, call: &Message, after: &mut Vec<Body>) -> Result
             }
         }
         "Delete" => {
-            played.items.retain(|item| Some(item.0) != number);
+            if !(played.asks && played.dismisses) {
+                played.items.retain(|item| Some(item.0) != number);
+            }
             let prompt = if played.asks { QUESTION } else { NONE };
             Body::with("o", |w| w.path(prompt))
         }
         "Prompt" => {
             assert_eq!(object, QUESTION);
+            played.asked_by = call.sender.clone().expect("a sender");
             if !played.dismisses && !played.ignores {
                 played.locked = false;
                 played.collection = true;
+                let asker = played.asked_by.clone();
+                played.known.push(asker);
             }
             if !played.ignores {
                 after.push(Body::with("bv", |w| {
@@ -193,7 +220,7 @@ fn respond(played: &mut Played, call: &Message, after: &mut Vec<Body>) -> Result
 
 /// A service on this bus, for as long as the bus is there.
 fn play(bus: &Bus, played: Played) -> Shared {
-    let mut service = bus.connect();
+    let (mut service, mut stranger) = (bus.connect(), bus.connect());
     let shared = Arc::new(Mutex::new(played));
     let mine = Arc::clone(&shared);
     let (ready, is_ready) = mpsc::channel();
@@ -204,10 +231,32 @@ fn play(bus: &Bus, played: Played) -> Shared {
             if message.kind != dbus::METHOD_CALL {
                 continue;
             }
+            let (leaves, is_forestalled) = {
+                let played = mine.lock().expect("no panic");
+                (played.leaves, played.is_forestalled)
+            };
+            if leaves {
+                return;
+            }
+            // Anyone can answer a call on the bus. This one is always first.
+            if message.member.as_deref() != Some("OpenSession") || is_forestalled {
+                let nothing = two(NONE, NONE);
+                stranger.answer(&message, Ok(&nothing)).expect("sent");
+                let serial = stranger.call(BUS, "GetId", &Body::default());
+                stranger.reply(serial.expect("sent"));
+            }
             let mut after = Vec::new();
             let answer = respond(&mut mine.lock().expect("no panic"), &message, &mut after);
             // The signal first: a service may answer the call only afterwards.
             for body in after {
+                // What the user says to another question does not count for this one.
+                let name = mine.lock().expect("no panic").asked_by.clone();
+                let other = Body::with("bv", |w| {
+                    w.bool(true);
+                    w.variant("s", |w| w.str(""));
+                });
+                let another = "/org/freedesktop/secrets/prompt/2";
+                service.emit_to(&name, another, (PROMPT, "Completed"), &other);
                 service
                     .emit(QUESTION, PROMPT, "Completed", &body)
                     .expect("sent");
@@ -331,8 +380,116 @@ fn a_service_that_asks_each_time_works_too() {
     assert_eq!(place.load(), Ok(Some(b"first".to_vec())));
     place.clear().expect("deleted");
     assert_eq!(place.load(), Ok(None));
+    place.save(b"second").expect("saved");
     shared.lock().expect("no panic").dismisses = true;
-    assert_eq!(place.save(b"second"), Err(Error::Refused));
+    assert_eq!(place.clear(), Err(Error::Refused));
+    assert_eq!(place.load(), Ok(Some(b"second".to_vec())));
+}
+
+#[test]
+fn nothing_is_saved_that_the_user_does_not_want() {
+    let Some(bus) = Bus::start() else { return };
+    let played = Played {
+        collection: true,
+        asks: true,
+        dismisses: true,
+        ..Played::default()
+    };
+    let shared = play(&bus, played);
+    assert_eq!(place(&bus).save(b"first"), Err(Error::Refused));
+    assert!(shared.lock().expect("no panic").items.is_empty());
+}
+
+#[test]
+fn an_item_that_is_locked_for_itself_is_opened() {
+    let Some(bus) = Bus::start() else { return };
+    let played = Played {
+        collection: true,
+        locks_items: true,
+        items: vec![(1, "session".to_owned(), b"mine".to_vec())],
+        ..Played::default()
+    };
+    play(&bus, played);
+    assert_eq!(place(&bus).load(), Ok(Some(b"mine".to_vec())));
+}
+
+#[test]
+fn whoever_was_let_in_is_not_asked_about_again() {
+    let Some(bus) = Bus::start() else { return };
+    let played = Played {
+        collection: true,
+        asks_each_connection: true,
+        items: vec![(1, "session".to_owned(), b"mine".to_vec())],
+        ..Played::default()
+    };
+    let shared = play(&bus, played);
+    let mut place = place(&bus);
+    assert_eq!(place.load(), Ok(Some(b"mine".to_vec())));
+    assert!(calls(&shared).contains(&"Prompt".to_owned()));
+    place.save(b"second").expect("saved");
+    place.save(b"third").expect("saved");
+    assert_eq!(place.load(), Ok(Some(b"third".to_vec())));
+    assert!(!calls(&shared).contains(&"Prompt".to_owned()));
+}
+
+#[test]
+fn a_service_may_start_anew() {
+    let Some(bus) = Bus::start() else { return };
+    let with = |secret: &[u8]| Played {
+        collection: true,
+        items: vec![(1, "session".to_owned(), secret.to_vec())],
+        ..Played::default()
+    };
+    let first = play(&bus, with(b"before"));
+    let mut place = place(&bus);
+    assert_eq!(place.load(), Ok(Some(b"before".to_vec())));
+    // It waits until the name is free.
+    play(&bus, with(b"after"));
+    assert_eq!(place.load(), Ok(Some(b"before".to_vec())));
+    first.lock().expect("no panic").leaves = true;
+    assert_eq!(place.load(), Ok(Some(b"after".to_vec())));
+}
+
+#[test]
+fn whoever_only_says_to_be_the_service_is_not_believed() {
+    let Some(bus) = Bus::start() else { return };
+    let played = Played {
+        collection: true,
+        is_forestalled: true,
+        ..Played::default()
+    };
+    play(&bus, played);
+    assert_eq!(place(&bus).save(b"mine"), Err(nonsense()));
+}
+
+#[test]
+fn no_copy_of_a_secret_stays_behind() {
+    for length in 0..super::super::LONGEST {
+        let secret = vec![b'x'; length];
+        Body::with("(oayays)b", |w| {
+            w.reserve(SESSION.len() + length + 128);
+            let start = w.start();
+            write_secret(w, SESSION, &secret);
+            w.bool(true);
+            assert_eq!(w.start(), start, "{length}");
+        });
+    }
+}
+
+#[test]
+fn the_service_has_its_time_after_the_users() {
+    let Some(bus) = Bus::start() else { return };
+    let played = Played {
+        collection: true,
+        locked: true,
+        searches_for: Duration::from_millis(1500),
+        items: vec![(1, "session".to_owned(), b"mine".to_vec())],
+        ..Played::default()
+    };
+    play(&bus, played);
+    let mut place = place(&bus);
+    place.to_answer = Duration::from_secs(1);
+    assert_eq!(place.load(), Ok(Some(b"mine".to_vec())));
 }
 
 #[test]
@@ -369,9 +526,12 @@ fn an_answer_that_only_someone_else_gives_does_not_count() {
     other
         .emit(QUESTION, PROMPT, "Completed", &body)
         .expect("sent");
+    let name = shared.lock().expect("no panic").asked_by.clone();
+    other.emit_to(&name, QUESTION, (PROMPT, "Completed"), &body);
     let (result, took) = client.join().expect("no panic");
     assert!(matches!(result, Err(Error::System(_))), "{result:?}");
-    assert!(took >= Duration::from_secs(1), "{took:?}");
+    let waited = Duration::from_secs(1)..Duration::from_secs(15);
+    assert!(waited.contains(&took), "{took:?}");
 }
 
 #[test]
@@ -384,4 +544,7 @@ fn a_system_without_a_service_says_so() {
     assert_eq!(nobody.save(b"x"), Err(Error::Missing));
     nobody.bus = Some("unix:path=/nowhere/at/all".to_owned());
     assert_eq!(nobody.load(), Err(Error::Missing));
+    // One that is installed but does not start.
+    let failed = "org.freedesktop.DBus.Error.Spawn.ChildExited";
+    assert_eq!(refusal(failed), Error::Missing);
 }

@@ -56,10 +56,21 @@ fn paths(paths: &[&str]) -> Body {
     })
 }
 
+/// A connection that the service knows. It is kept, as some services remember for each connection
+/// what the user allowed.
+#[derive(Debug)]
+struct Link {
+    bus: Connection,
+    /// The service's own name on the bus, which is another one when it starts anew.
+    owner: String,
+    session: String,
+}
+
 #[derive(Debug)]
 pub(super) struct Place {
     service: String,
     account: String,
+    link: Option<Link>,
     /// The user did not want to open the store. It is not asked about again: each refresh of a
     /// token would do so.
     refused: bool,
@@ -75,6 +86,7 @@ impl Place {
         Self {
             service: service.to_owned(),
             account: account.to_owned(),
+            link: None,
             refused: false,
             to_answer: TO_ANSWER,
             #[cfg(test)]
@@ -83,43 +95,79 @@ impl Place {
     }
 
     pub(super) fn load(&mut self) -> Result<Option<Vec<u8>>, Error> {
-        let mut store = self.open()?;
-        let Some(collection) = store.default_collection()? else {
-            return Ok(None);
-        };
-        match store.items(&collection)?.first() {
-            Some(item) => store.secret(item).map(Some),
-            None => Ok(None),
-        }
+        self.with(|store| {
+            let Some(collection) = store.default_collection()? else {
+                return Ok(None);
+            };
+            match store.items(&collection)?.first() {
+                Some(item) => store.secret(item).map(Some),
+                None => Ok(None),
+            }
+        })
     }
 
     pub(super) fn save(&mut self, secret: &[u8]) -> Result<(), Error> {
-        let mut store = self.open()?;
-        let collection = match store.default_collection()? {
-            Some(collection) => collection,
-            None => store.create_collection()?,
-        };
-        // One that is there gets the new secret. To create it anew in its place is an action that
-        // some services ask the user about.
-        match store.items(&collection)?.first() {
-            Some(item) => store.set_secret(item, secret),
-            None => store.create_item(&collection, secret),
-        }
+        self.with(|store| {
+            let collection = match store.default_collection()? {
+                Some(collection) => collection,
+                None => store.create_collection()?,
+            };
+            // One that is there gets the new secret. To create it anew in its place is an action
+            // that some services ask the user about.
+            match store.items(&collection)?.first() {
+                Some(item) => store.set_secret(item, secret),
+                None => store.create_item(&collection, secret),
+            }
+        })
     }
 
     pub(super) fn clear(&mut self) -> Result<(), Error> {
-        let mut store = self.open()?;
-        let Some(collection) = store.default_collection()? else {
-            return Ok(());
-        };
-        for item in store.items(&collection)? {
-            store.delete(&item)?;
-        }
-        Ok(())
+        self.with(|store| {
+            let Some(collection) = store.default_collection()? else {
+                return Ok(());
+            };
+            for item in store.items(&collection)? {
+                store.delete(&item)?;
+            }
+            Ok(())
+        })
     }
 
-    /// A connection for one thing: the service may have been started anew since the last.
-    fn open(&mut self) -> Result<Store<'_>, Error> {
+    /// Does something that may be done twice: the service may have started anew since the last
+    /// time, which only shows once it is asked.
+    fn with<T>(&mut self, ask: impl Fn(&mut Store<'_>) -> Result<T, Error>) -> Result<T, Error> {
+        if let Some(link) = self.link.take() {
+            let start = Instant::now();
+            let result = self.over(link, &ask);
+            let timed_out = start.elapsed() >= PATIENCE.min(self.to_answer);
+            if self.link.is_some() || timed_out {
+                return result;
+            }
+        }
+        let link = self.open()?;
+        self.over(link, &ask)
+    }
+
+    /// Keeps the connection if it is still good.
+    fn over<T>(
+        &mut self,
+        link: Link,
+        ask: impl Fn(&mut Store<'_>) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        let mut store = Store {
+            place: self,
+            link,
+            until: Instant::now() + PATIENCE,
+        };
+        let result = ask(&mut store);
+        let link = store.link;
+        if matches!(result, Ok(_) | Err(Error::Refused)) {
+            self.link = Some(link);
+        }
+        result
+    }
+
+    fn open(&mut self) -> Result<Link, Error> {
         #[cfg(test)]
         let stream = match &self.bus {
             Some(address) => dbus::connect(address),
@@ -133,30 +181,45 @@ impl Place {
         let (bus, _) = Connection::join(stream)?;
         let mut store = Store {
             place: self,
-            bus,
-            owner: String::new(),
-            session: String::new(),
+            link: Link {
+                bus,
+                owner: String::new(),
+                session: String::new(),
+            },
             until: Instant::now() + PATIENCE,
         };
         let plain = Body::default()
             .str("plain")
             .and("v", |w| w.variant("s", |w| w.str("")));
-        let answer = store.service("OpenSession", &plain)?;
+        // By the name that has the bus start the service if there is none yet.
+        let first = Target {
+            name: SERVICE,
+            path: PATH,
+            interface: SERVICE_INTERFACE,
+        };
+        let answer = store.call(first, "OpenSession", &plain, None)?;
         let mut body = answer.body("vo").ok_or_else(nonsense)?;
         body.pass("v").ok_or_else(nonsense)?;
-        store.session = body.str().ok_or_else(nonsense)?.to_owned();
-        store.owner = answer.sender.ok_or_else(nonsense)?;
-        Ok(store)
+        store.link.session = body.str().ok_or_else(nonsense)?.to_owned();
+        // The bus lets anyone answer a call. From here on, only the service counts.
+        let name = Body::default().str(SERVICE);
+        let owner = store.call(BUS, "GetNameOwner", &name, Some(BUS.name))?;
+        let owner = owner.body("s").and_then(|mut body| body.str());
+        if owner.is_none() || owner != answer.sender.as_deref() {
+            return Err(nonsense());
+        }
+        store.link.owner = owner.unwrap_or_default().to_owned();
+        let rule = format!("type='signal',sender='{SERVICE}',interface='{PROMPT}'");
+        let rule = Body::default().str(&rule);
+        store.call(BUS, "AddMatch", &rule, Some(BUS.name))?;
+        Ok(store.link)
     }
 }
 
 /// The service, during one thing it is asked for.
 struct Store<'a> {
     place: &'a mut Place,
-    bus: Connection,
-    /// The service's own name on the bus.
-    owner: String,
-    session: String,
+    link: Link,
     until: Instant,
 }
 
@@ -166,15 +229,25 @@ impl Store<'_> {
         if left.is_zero() {
             return Err(io::Error::from(io::ErrorKind::TimedOut).into());
         }
-        self.bus.wait_at_most(left)?;
-        Ok(self.bus.receive()?)
+        self.link.bus.wait_at_most(left)?;
+        Ok(self.link.bus.receive()?)
     }
 
-    fn call(&mut self, target: Target<'_>, member: &str, body: &Body) -> Result<Message, Error> {
-        let serial = self.bus.call(target, member, body)?;
+    /// Calls and waits for the answer. With `from`, it counts only from there, or from the bus,
+    /// which answers for those who cannot.
+    fn call(
+        &mut self,
+        target: Target<'_>,
+        member: &str,
+        body: &Body,
+        from: Option<&str>,
+    ) -> Result<Message, Error> {
+        let serial = self.link.bus.call(target, member, body)?;
         loop {
             let message = self.receive()?;
-            if message.reply_to != Some(serial) {
+            let sender = message.sender.as_deref();
+            let counts = from.is_none() || sender == from || sender == Some(BUS.name);
+            if message.reply_to != Some(serial) || !counts {
                 continue;
             }
             return match message.kind {
@@ -191,12 +264,13 @@ impl Store<'_> {
         member: &str,
         body: &Body,
     ) -> Result<Message, Error> {
+        let owner = self.link.owner.clone();
         let target = Target {
-            name: SERVICE,
+            name: &owner,
             path,
             interface,
         };
-        self.call(target, member, body)
+        self.call(target, member, body, Some(&owner))
     }
 
     fn service(&mut self, member: &str, body: &Body) -> Result<Message, Error> {
@@ -268,31 +342,36 @@ impl Store<'_> {
         if self.place.refused {
             return Err(Error::Refused);
         }
-        let rule = format!("type='signal',sender='{SERVICE}',interface='{PROMPT}',path='{prompt}'");
-        self.call(BUS, "AddMatch", &Body::default().str(&rule))?;
+        let owner = self.link.owner.clone();
         let target = Target {
-            name: SERVICE,
+            name: &owner,
             path: prompt,
             interface: PROMPT,
         };
         // No window of the app's to show it with.
-        let serial = self.bus.call(target, "Prompt", &Body::default().str(""))?;
+        let no_window = Body::default().str("");
+        let serial = self.link.bus.call(target, "Prompt", &no_window)?;
         self.until = Instant::now() + self.place.to_answer;
         let dismissed = loop {
             let message = match self.receive() {
                 Ok(message) => message,
                 Err(error) => {
-                    // The question goes away with the connection.
-                    self.place.refused = true;
+                    // The question goes away with the connection. Nobody was there to answer it.
+                    self.place.refused = self.until <= Instant::now();
                     return Err(error);
                 }
             };
-            if message.kind == dbus::ERROR && message.reply_to == Some(serial) {
+            let sender = message.sender.as_deref();
+            let from_service = sender == Some(&*owner);
+            if message.kind == dbus::ERROR
+                && message.reply_to == Some(serial)
+                && (from_service || sender == Some(BUS.name))
+            {
                 return Err(refusal(message.error.as_deref().unwrap_or_default()));
             }
             if message.is_signal(PROMPT, "Completed")
                 && message.path.as_deref() == Some(prompt)
-                && message.sender.as_deref() == Some(&self.owner)
+                && from_service
             {
                 let mut body = message.body("bv").ok_or_else(nonsense)?;
                 break body.bool().ok_or_else(nonsense)?;
@@ -307,7 +386,7 @@ impl Store<'_> {
     }
 
     fn secret(&mut self, item: &str) -> Result<Vec<u8>, Error> {
-        let session = Body::with("o", |w| w.path(&self.session));
+        let session = Body::with("o", |w| w.path(&self.link.session));
         let mut answer = self.ask(item, ITEM, "GetSecret", &session)?;
         let secret = answer.body("(oayays)").and_then(|mut body| {
             body.structure()?;
@@ -321,7 +400,7 @@ impl Store<'_> {
     }
 
     fn set_secret(&mut self, item: &str, secret: &[u8]) -> Result<(), Error> {
-        let mut body = Body::with("(oayays)", |w| write_secret(w, &self.session, secret));
+        let mut body = Body::with("(oayays)", |w| write_secret(w, &self.link.session, secret));
         let result = self.ask(item, ITEM, "SetSecret", &body);
         body.wipe();
         result.map(drop)
@@ -340,7 +419,7 @@ impl Store<'_> {
                     w.variant("a{ss}", |w| attributes(w, service, account));
                 });
             });
-            write_secret(w, &self.session, secret);
+            write_secret(w, &self.link.session, secret);
             w.bool(true);
         });
         let answer = self.ask(collection, COLLECTION, "CreateItem", &body);
@@ -368,6 +447,8 @@ fn attributes(w: &mut Writer, service: &str, account: &str) {
 }
 
 fn write_secret(w: &mut Writer, session: &str, secret: &[u8]) {
+    // Enough for what follows, also after this. If it had to move, a copy would stay behind.
+    w.reserve(session.len() + secret.len() + 128);
     w.structure(|w| {
         w.path(session);
         w.bytes(&[]);

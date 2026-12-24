@@ -74,13 +74,18 @@ impl Keychain {
         self.0.load()
     }
 
-    /// Puts this secret, which has to be text, in the place of the one before.
+    /// Puts this secret, which has to be text, in the place of the one before. Empty text is no
+    /// secret: it [clears](Self::clear) the place.
     ///
     /// # Errors
     /// If it could not be saved. The one before may still be there.
     pub fn save(&mut self, secret: &str) -> Result<(), Error> {
         if secret.len() > LONGEST {
             return Err(Error::TooLong);
+        }
+        // macOS says that it changed the entry then, and leaves the one before.
+        if secret.is_empty() {
+            return self.clear();
         }
         self.0.save(secret.as_bytes())
     }
