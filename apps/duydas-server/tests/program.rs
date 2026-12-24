@@ -317,7 +317,12 @@ fn a_second_server_does_not_start() {
         return;
     };
     let server = Serving::new(&mut program(config));
-    assert!(refused(config, &["serve"], "").contains("another server"));
+    // Not even for the time until it notices that it is not alone.
+    let said = refused(config, &["serve"], "");
+    assert!(
+        said.contains("another server") && !said.contains("serving"),
+        "{said}"
+    );
     assert_eq!(sign_in(server.address, "ada", PASSWORD).status, 401);
     // The next one can come once the first is gone, however it went.
     drop(server);

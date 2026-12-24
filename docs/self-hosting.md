@@ -64,7 +64,7 @@ It makes its tables, or brings them up to date, and then says where it is servin
 With systemd, the server gets a user of its own:
 
 ```sh
-sudo useradd --system --shell /usr/sbin/nologin duydas
+sudo useradd --system --user-group --shell /usr/sbin/nologin duydas
 ```
 
 And this is `/etc/systemd/system/duydas-server.service`:

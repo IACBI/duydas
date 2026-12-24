@@ -55,7 +55,6 @@ The difficulty is the order of things. The database answers on 16 connections at
 - **A read that waits for a writer** can take up to 10 seconds. If two channels are locked that long, others whose log has to be read wait for them.
 - **Every channel that someone read or wrote to since the server started stays in memory**, with about 100 bytes, and more if many read it at once: by calculation about 18 KiB after 1,000 readers. An event could be missed otherwise that is told while a client's channels are being read.
 - **Nobody reads the log without a reason.** Events that something else writes to the database are only noticed with the next one that comes through the gateway, or when a client connects.
-- **The program does not start any of this yet.** The requests to sign in are there (ADR 0071), its configuration is not.
 
 ## How fast it is
 

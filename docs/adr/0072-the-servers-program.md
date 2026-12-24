@@ -22,6 +22,7 @@ All parts of the server are there (ADR 0067 to 0071), but nothing starts them. T
   - Nobody may sign up.
   - A database on another machine is reached with TLS unless `DUYDAS_DATABASE_TLS=no`.
   - A database over TCP needs a password.
+- **It listens once the tables are ready**, as clients would otherwise wait for an answer all that time.
 - **The database's password can be in a file of its own**, as Docker's and systemd's secrets are. No message shows it, nor the line of a file that has a mistake.
 
 ### One server for a database
@@ -42,7 +43,7 @@ If that connection breaks, the lock is gone too. The server connects anew and ta
 
 ### Stopping and renewing
 
-- **`SIGTERM`, `SIGINT` and the console's events on Windows** make the server stop: clients are told that it is going away, requests that are being done are answered, and what is being written is finished. A second one ends it at once, also as the first process of a container, where a signal's own action does nothing. All threads block the signals and one waits for them, so nothing runs in a signal handler.
+- **`SIGTERM`, `SIGINT` and the console's events on Windows** make the server stop: clients are told that it is going away, requests that are being done are answered, and what is being written is finished. One that still waits for the lock ends at once, but not one that is changing the tables. A second one ends it at once, also as the first process of a container, where a signal's own action does nothing. All threads block the signals and one waits for them, so nothing runs in a signal handler.
 - **The certificate's files are read every minute.** If they changed, new connections get the new certificate, and those that are open stay. If the two files do not fit together, for example because only one was replaced yet, the server keeps the old one and tries again.
 - **Sessions that ran out are deleted every hour.** Nobody can use them, but those of users who never come back stayed in the table (ADR 0069).
 
@@ -70,4 +71,11 @@ The log is the standard error, one line for each thing, without the time, which 
 
 ## How it was tested
 
-REVIEW
+- **The program itself, against PostgreSQL 15 and 19:** the tests start it as an operator does. They make users and channels while it serves, take someone out who is connected, set a new password, break its connections to the database, start a second server, and take the lock from a running one. On Linux they also freeze a server, whose lock the next one then gets, and stop servers that run and that are still starting.
+- **Stopping** has a test that is a program of its own, as the signals have to be blocked before the first thread. A second request also ends one whose first is still being worked on. As the first process of a container it was tried by hand, with Docker.
+- **nginx** with the configuration in the guide, tried by hand: signing in, the list of channels and the gateway's WebSocket went through with `curl`, and the server took the client's address from the proxy.
+- **Tried by hand on Linux:** a password that is typed in a terminal does not show, and two that differ are refused; the server also serves with a database over a Unix socket. On Windows, it took a database over TLS, and refused one whose certificate nobody vouches for.
+- **30 defects put into the code on purpose.** The tests found 29. The last one, a server that starts without the lock, was hidden as such a server now stops by itself later. The test was made stricter for it.
+- **Two independent reviews** of the code and the documents. What they found is corrected: among other things, the lock stayed for hours after a failure of the server's machine, a server that had lost it took the notes away from the one that had it, a second signal did nothing in a container, and a proxy that the settings do not name went unnoticed.
+
+Not tried: typing a password on macOS and in a Windows console, systemd with the unit in the guide, and Certbot with its script.
