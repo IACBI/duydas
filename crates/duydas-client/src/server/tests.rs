@@ -1,6 +1,8 @@
 use super::*;
 use crate::stand_in::{Reply, StandIn, answer, refuse, written};
 use duydas_proto::requests::{Channel, HistoryMessage};
+use std::io::{Read, Write};
+use std::net::{Ipv4Addr, TcpListener};
 use std::thread;
 
 fn token() -> Secret {
@@ -195,24 +197,50 @@ fn only_what_does_no_harm_is_asked_twice() {
 
 #[test]
 fn an_answer_nobody_asked_for_is_not_taken() {
-    let other = Channels {
-        channels: vec![Channel {
-            id: 1,
-            name: "someone else's".to_owned(),
-        }],
-    };
-    let stand_in = StandIn::new(move |_, _| {
-        Reply::Later(
-            written(200, PROTOBUF, "", &channels().encode()),
-            written(200, PROTOBUF, "", &other.encode()),
-        )
+    // Also a long one, whose first piece says nothing yet.
+    for (secure, length) in [(false, 10), (true, 10), (true, 5_000), (true, 100_000)] {
+        let other = Channels {
+            channels: vec![Channel {
+                id: 1,
+                name: "x".repeat(length),
+            }],
+        };
+        let stand_in = StandIn::with(secure, move |_, _| {
+            Reply::Later(
+                written(200, PROTOBUF, "", &channels().encode()),
+                written(200, PROTOBUF, "", &other.encode()),
+            )
+        });
+        let mut server = stand_in.server();
+        server.channels(&token()).expect("an answer");
+        thread::sleep(Duration::from_millis(300));
+        assert_eq!(server.channels(&token()).expect("an answer"), channels());
+        let connections: Vec<usize> = stand_in.lines().iter().map(|line| line.0).collect();
+        assert_eq!(connections, [0, 1], "{length}");
+    }
+}
+
+#[test]
+fn a_second_try_does_not_make_the_first_undone() {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a port");
+    let port = listener.local_addr().expect("an address").port();
+    let peer = thread::spawn(move || {
+        let (mut socket, _) = listener.accept().expect("a client");
+        // Nobody gets in after this one.
+        drop(listener);
+        let mut buffer = [0; 4096];
+        assert!(socket.read(&mut buffer).expect("a request") > 0);
+        let answer = written(200, PROTOBUF, "", &channels().encode());
+        socket.write_all(&answer).expect("sent");
+        socket.read(&mut buffer).expect("a second request")
     });
-    let mut server = stand_in.server();
+    let trust = StandIn::new(|_, _| Reply::Nothing).trust();
+    let address = Address::insecure("127.0.0.1", port);
+    let mut server = Server::new(address, trust, Interrupt::new());
     server.channels(&token()).expect("an answer");
-    thread::sleep(Duration::from_millis(300));
-    assert_eq!(server.channels(&token()).expect("an answer"), channels());
-    let connections: Vec<usize> = stand_in.lines().iter().map(|line| line.0).collect();
-    assert_eq!(connections, [0, 1]);
+    let lost = server.sign_out(&token());
+    assert!(peer.join().expect("no panic") > 0);
+    assert!(matches!(lost, Err(Error::NoAnswer)), "{lost:?}");
 }
 
 #[test]
@@ -296,16 +324,44 @@ fn an_answer_without_a_length_ends_when_the_server_says_so() {
 
 #[test]
 fn an_answer_that_is_too_long_is_not_read() {
-    // Two bytes for a message without anything in it, which takes 72 once it is read.
-    let empty = |bytes: u64| [0x0a, 0].repeat(usize::try_from(bytes / 2).expect("few"));
-    let page = empty(PAGE + 2);
-    let stand_in = StandIn::new(move |_, _| Reply::Say(written(200, PROTOBUF, "", &page)));
-    let long = stand_in.server().history(&token(), 3, None, 100);
-    assert!(matches!(long, Err(Error::NotDuydas(200))), "{long:?}");
-    let tokens = empty(SHORT + 2);
-    let stand_in = StandIn::new(move |_, _| Reply::Say(written(200, PROTOBUF, "", &tokens)));
-    let long = stand_in.server().refresh(&token(), &[1; 16]);
-    assert!(matches!(long, Err(Error::NotDuydas(200))), "{long:?}");
+    // Good in every other way: 100 messages, and 100 times the same tokens.
+    let page = |length: usize| Messages {
+        messages: (1..=100)
+            .rev()
+            .map(|sequence| HistoryMessage {
+                sequence,
+                author_id: 1,
+                created_at_ms: 1,
+                content: "x".repeat(length),
+                send_id: vec![1; 16],
+            })
+            .collect(),
+        more: true,
+    };
+    for (length, fits) in [(3_800, true), (4_000, false)] {
+        let page = page(length);
+        assert_eq!(page.encoded_len() as u64 <= PAGE, fits);
+        let stand_in = StandIn::new(move |_, _| answer(200, &page));
+        let got = stand_in.server().history(&token(), 3, None, 100);
+        match got {
+            Ok(_) => assert!(fits),
+            Err(error) => assert!(!fits && matches!(error, Error::NotDuydas(200)), "{error:?}"),
+        }
+    }
+    let tokens = Tokens {
+        access_token: "a".repeat(200),
+        refresh_token: "r".repeat(200),
+        access_for_ms: 1,
+    };
+    for (times, fits) in [(1, true), (100, false)] {
+        let tokens = tokens.encode().repeat(times);
+        let stand_in = StandIn::new(move |_, _| Reply::Say(written(200, PROTOBUF, "", &tokens)));
+        let got = stand_in.server().refresh(&token(), &[1; 16]).map(drop);
+        match got {
+            Ok(()) => assert!(fits),
+            Err(error) => assert!(!fits && matches!(error, Error::NotDuydas(200)), "{error:?}"),
+        }
+    }
 }
 
 #[test]

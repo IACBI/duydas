@@ -36,6 +36,24 @@ fn next(waiter: &mut Waiter, buffer: &mut [u8]) -> (usize, usize) {
     }
 }
 
+/// Nothing ends a wait before its time.
+fn sleeps(waiter: &mut Waiter) {
+    // The first one may be for the room to write.
+    waiter
+        .wait(false, Some(Duration::from_millis(20)))
+        .expect("a wait");
+    let start = Instant::now();
+    waiter
+        .wait(false, Some(Duration::from_millis(200)))
+        .expect("a wait");
+    // Windows counts in ticks of up to 16 ms, and the one under way counts as a whole one.
+    assert!(
+        start.elapsed() >= Duration::from_millis(150),
+        "{:?}",
+        start.elapsed()
+    );
+}
+
 #[test]
 fn what_comes_and_the_end_are_noticed() {
     let (mut waiter, mut peer) = pair();
@@ -67,15 +85,7 @@ fn what_comes_and_the_end_are_noticed() {
 #[test]
 fn a_connection_with_nothing_to_say_is_not_ready() {
     let (mut waiter, _peer) = pair();
-    // The first one may be for the room to write.
-    waiter
-        .wait(false, Some(Duration::from_millis(20)))
-        .expect("a wait");
-    let start = Instant::now();
-    waiter
-        .wait(false, Some(Duration::from_millis(100)))
-        .expect("a wait");
-    assert!(start.elapsed() >= Duration::from_millis(100));
+    sleeps(&mut waiter);
 }
 
 #[test]
@@ -118,9 +128,8 @@ fn a_wake_ends_a_wait() {
     let start = Instant::now();
     waiter.wait(false, Some(LONG)).expect("a wait");
     assert!(start.elapsed() < Duration::from_secs(10));
-    waiter
-        .wait(false, Some(Duration::from_millis(20)))
-        .expect("a wait");
+    // One wake is for one wait.
+    sleeps(&mut waiter);
 
     let other = waker.clone();
     let ringer = thread::spawn(move || {

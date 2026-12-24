@@ -110,7 +110,7 @@ impl Waiter {
         timeout: Option<Duration>,
     ) -> io::Result<()> {
         let milliseconds = timeout.map_or(INFINITE, |timeout| {
-            // Rounded up, so that a wait does not end before its time, and cut to what fits.
+            // Rounded up, or the last part of a millisecond would be spent without sleeping.
             u32::try_from(timeout.as_nanos().div_ceil(1_000_000))
                 .map_or(INFINITE - 1, |ms| ms.min(INFINITE - 1))
         });

@@ -30,6 +30,11 @@ const LOOK_EVERY: Duration = Duration::from_millis(50);
 /// How long the server may take nothing of what is sent.
 const STUCK_AFTER: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 30 });
 
+/// How much is read at once. Less in tests, so that a record of TLS takes several reads.
+const PIECE: usize = if cfg!(test) { 1024 } else { 16 * 1024 };
+/// How often a connection that should be quiet is read before it is given up.
+const LOOKS: usize = 32;
+
 /// Why there is no connection. Nothing was asked of the server yet.
 #[derive(Debug)]
 #[non_exhaustive]
@@ -282,7 +287,6 @@ impl Wire {
 
     /// Waits until something came, or the end, but no longer than until then. Says whether it did.
     pub(crate) fn read(&mut self, until: Option<Instant>) -> Result<bool, Broken> {
-        let mut buffer = [0; 16 * 1024];
         loop {
             if self.interrupt.is_stopped() {
                 return Err(Broken::Stopped);
@@ -291,31 +295,15 @@ impl Wire {
             if self.ended {
                 return Ok(true);
             }
-            let read = match self.waiter.socket().read(&mut buffer) {
-                Ok(read) => Some(read),
-                Err(error) => match error.kind() {
-                    ErrorKind::Interrupted => continue,
-                    ErrorKind::WouldBlock => None,
-                    _ => {
-                        self.cut = true;
-                        Some(0)
-                    }
-                },
-            };
-            if let Some(read) = read {
-                let before = self.input().len();
-                let open = self.stream.is_open();
-                let came = self.came(&buffer[..read]);
-                if !self.secure {
-                    wipe(&mut buffer[..read]);
-                }
-                came?;
-                if self.ended || self.input().len() > before || self.stream.is_open() != open {
-                    return Ok(true);
-                }
-                // TLS has messages of its own, which are nobody else's business. But a server that
-                // sends nothing else must not get past the time.
+            let before = self.input().len();
+            let open = self.stream.is_open();
+            let read = self.take()?;
+            if read && (self.ended || self.input().len() > before || self.stream.is_open() != open)
+            {
+                return Ok(true);
             }
+            // TLS has messages of its own, which are nobody else's business. But a server that
+            // sends nothing else must not get past the time.
             let now = Instant::now();
             if until.is_some_and(|until| until <= now) {
                 return Ok(false);
@@ -323,10 +311,50 @@ impl Wire {
             if self.stuck.is_some_and(|stuck| stuck <= now) {
                 return Err(Broken::Stuck);
             }
-            if read.is_none() {
+            if !read {
                 self.wait(until, now)?;
             }
         }
+    }
+
+    /// Whether nothing came that waits here, and the server did not end the connection. It does not
+    /// wait itself. A part of a record is read to its end, as far as that is there.
+    pub(crate) fn is_quiet(&mut self) -> bool {
+        self.flush();
+        for _ in 0..LOOKS {
+            if self.ended || self.cut || !self.input().is_empty() {
+                return false;
+            }
+            match self.take() {
+                Ok(true) => {}
+                Ok(false) => return true,
+                Err(_) => return false,
+            }
+        }
+        false
+    }
+
+    /// Takes a piece of what is there, or the end. `false` if there is nothing right now.
+    fn take(&mut self) -> Result<bool, Broken> {
+        let mut buffer = [0; PIECE];
+        let read = loop {
+            match self.waiter.socket().read(&mut buffer) {
+                Ok(read) => break read,
+                Err(error) => match error.kind() {
+                    ErrorKind::Interrupted => {}
+                    ErrorKind::WouldBlock => return Ok(false),
+                    _ => {
+                        self.cut = true;
+                        break 0;
+                    }
+                },
+            }
+        };
+        let came = self.came(&buffer[..read]);
+        if !self.secure {
+            wipe(&mut buffer[..read]);
+        }
+        came.map(|()| true)
     }
 
     fn wait(&mut self, until: Option<Instant>, now: Instant) -> Result<(), Broken> {

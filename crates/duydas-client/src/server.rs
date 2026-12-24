@@ -337,8 +337,11 @@ impl Server {
         };
         let used_before = kept.is_some();
         let mut result = self.over(kept, &ask, body, longest)?;
-        if used_before && !self.interrupt.is_stopped() && matches!(result, Err(Trouble::Unseen)) {
-            result = self.over(None, &ask, body, longest)?;
+        if used_before && matches!(result, Err(Trouble::Unseen)) {
+            // Whatever keeps the second from going out, the first one did.
+            result = self
+                .over(None, &ask, body, longest)
+                .unwrap_or(Err(Trouble::Lost));
         }
         let answer = result.map_err(|trouble| match trouble {
             Trouble::Unseen | Trouble::Lost => Error::NoAnswer,
@@ -378,9 +381,8 @@ impl Line {
     /// The connection, unless the server closed it since the last answer, or sent something that
     /// nobody asked for, or it is too old to be sure.
     fn still_good(mut self, now: Instant) -> Option<Self> {
-        let quiet = matches!(self.wire.read(Some(Instant::now())), Ok(false));
         let young = self.http.deadline().is_none_or(|until| until > now);
-        (quiet && young && self.wire.input().is_empty()).then_some(self)
+        (young && self.wire.is_quiet()).then_some(self)
     }
 
     fn ask(&mut self, ask: &Ask<'_>, body: Option<&[u8]>, longest: u64) -> Result<Answer, Trouble> {

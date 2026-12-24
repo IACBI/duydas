@@ -53,6 +53,16 @@ impl fmt::Display for AddressError {
 impl std::error::Error for AddressError {}
 
 impl Address {
+    /// One without TLS, whoever it is for.
+    #[cfg(test)]
+    pub(crate) fn insecure(name: &str, port: u16) -> Self {
+        Self {
+            secure: false,
+            name: name.to_owned(),
+            port,
+        }
+    }
+
     /// Whether the connection has TLS.
     #[must_use]
     pub fn is_secure(&self) -> bool {

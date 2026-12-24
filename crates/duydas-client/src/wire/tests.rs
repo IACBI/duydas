@@ -184,6 +184,10 @@ fn a_password_does_not_leave_the_machine_without_tls() {
     assert_eq!(left, [six, here]);
     let none = only_here(vec![elsewhere]);
     assert!(matches!(none, Err(ConnectError::NotHere)), "{none:?}");
+    let server = StandIn::new(|_, _| Reply::Nothing);
+    let address = Address::insecure("192.0.2.1", 80);
+    let refused = Wire::open(&address, &server.trust(), &Interrupt::new());
+    assert!(matches!(refused, Err(ConnectError::NotHere)), "{refused:?}");
 }
 
 #[test]
@@ -242,6 +246,10 @@ fn a_server_that_takes_its_time_gets_all() {
     let mut wire = open(&server, &format!("http://127.0.0.1:{port}")).expect("a connection");
     for _ in 0..32 {
         wire.send(&vec![0; ALL / 32]);
+    }
+    // It must be woken once there is room, and not only look again when the time is over.
+    if wire.stuck.is_some() {
+        wire.stuck = Some(Instant::now() + Duration::from_secs(60));
     }
     let until = Instant::now() + Duration::from_secs(30);
     assert_eq!(wire.read(Some(until)), Ok(true));

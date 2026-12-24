@@ -29,9 +29,9 @@ ADR 0069 leaves the client one duty. A refresh token is used once, so a client t
 
 ### Requests
 
-- **A connection is kept for the next request.** Before that, it is looked at: if it was closed, or something came that nobody asked for, a new one is made.
+- **A connection is kept for the next request.** Before that, it is looked at: if it was closed, or something came that nobody asked for, a new one is made. A part of a TLS record counts as something until the rest of it is read.
 - **Only what does no harm twice goes out twice by itself**: reading, signing out, and refreshing with the same number. That happens once, and only if a kept connection ended without a byte of an answer. Passwords always go over a new connection. They go out again only if the server said that the access token does not hold, as it has not looked at them then.
-- **`NoAnswer` is an error of its own.** It says that nobody knows whether the server did it, which is something else than not reaching it. A stop after the request went out ends in it too.
+- **`NoAnswer` is an error of its own.** It says that nobody knows whether the server did it, which is something else than not reaching it. A stop after the request went out ends in it too, and so does a second try that finds no connection.
 - **Only the server itself can say that a token does not hold.** A 401 counts if it has the server's own error in it. A proxy that asks for a password of its own must not sign the user out. 5xx from a proxy counts as `INTERNAL`, and anything else that is not Duydaş's says so: probably the address is wrong.
 - **How long an answer may be depends on what was asked**: 16 KiB for tokens, 384 KiB for a page of the history, and 1 MiB for the list of channels. A message without content takes two bytes on the way and 72 in memory, so this also limits what a hostile server can make the client allocate, to some 30 MB for a moment.
 - **What comes is checked before it is used**: the order of the channels, and that a page of the history has only messages from before the place that was asked for. Otherwise a broken server could have the client page for ever.
@@ -66,8 +66,9 @@ ADR 0069 leaves the client one duty. A refresh token is used once, so a client t
 
 ## How it was tested
 
-- **41 tests, most with a stand-in server** that also does what no server should: it closes without an answer, in the middle of one at each place, sends two for one request, claims to be a proxy, gives pages in the wrong order or far too long ones, never says anything, or never stops. On Windows and Linux, and 4 more for the waiter.
+- **42 tests, most with a stand-in server** that also does what no server should: it closes without an answer, in the middle of one at each place, sends two for one request, claims to be a proxy, gives pages in the wrong order or far too long ones, never says anything, or never stops. On Windows and Linux, and 4 more for the waiter.
 - **3 tests against the real server and PostgreSQL 15 and 19 over TLS**: signing up, 250 messages page by page, a crash between new tokens and saving them, tokens that ran out, a new password that ends the other session, and a stop while the server is busy with a sign-in. They found that the server gave no type with an empty answer.
-- **Two independent reviews.** Both found that the first version could not work on Windows 10, that one poller for all connections woke only one of them and kept the others busy, and that a server which never pauses got past every limit of time. All of that is corrected, as are the smaller points, among them a third refresh for one request and an error that said the server had not been asked when it had.
+- **Two independent reviews.** Both found that the first version could not work on Windows 10, that one poller for all connections woke only one of them and kept the others busy, and that a server which never pauses got past every limit of time. All of that is corrected, as are the smaller points, among them a third refresh for one request and an error that said the server had not been asked when it had. A second look at the corrections found that one of them could have taken an answer nobody asked for as the next one's, if it came in a record longer than the buffer. That is corrected too, and has a test.
+- **Breakages on purpose.** The tests had missed 8 of the first 44, so tests were added for them. Of 30 in the corrected code, all that change what it does are caught, some only on Linux, whose sockets take less at once.
 
 Not tried: Windows 10 itself. The functions that the waiter uses are older than that by far, but the tests ran on Windows 11.
