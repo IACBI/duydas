@@ -1,0 +1,439 @@
+use super::*;
+use crate::stand_in::{Reply, StandIn, answer, refuse, written};
+use duydas_proto::requests::{Channel, HistoryMessage};
+use std::io::{Read, Write};
+use std::net::{Ipv4Addr, TcpListener};
+use std::thread;
+
+fn token() -> Secret {
+    Secret::new("duydas_a_1".to_owned())
+}
+
+fn channels() -> Channels {
+    Channels {
+        channels: vec![
+            Channel {
+                id: 3,
+                name: "genel".to_owned(),
+            },
+            Channel {
+                id: 7,
+                name: "oyun".to_owned(),
+            },
+        ],
+    }
+}
+
+fn page(sequences: &[u64], more: bool) -> Messages {
+    let message = |&sequence| HistoryMessage {
+        sequence,
+        author_id: 1,
+        created_at_ms: 1,
+        content: "selam".to_owned(),
+        send_id: vec![1; 16],
+    };
+    Messages {
+        messages: sequences.iter().map(message).collect(),
+        more,
+    }
+}
+
+#[test]
+fn requests_share_a_connection_and_are_well_formed() {
+    let stand_in = StandIn::with(true, |before, _| match before {
+        0 => answer(200, &channels()),
+        _ => answer(200, &page(&[9, 8], true)),
+    });
+    let mut server = stand_in.server();
+    assert_eq!(server.channels(&token()).expect("an answer"), channels());
+    let history = server.history(&token(), 3, Some(10), 1000);
+    assert_eq!(history.expect("an answer"), page(&[9, 8], true));
+    assert_eq!(
+        stand_in.lines(),
+        [
+            (0, "GET /v1/channels".to_owned()),
+            (
+                0,
+                "GET /v1/channels/3/messages?limit=100&before=10".to_owned()
+            ),
+        ]
+    );
+    let asked = stand_in.asked.lock().expect("no panic");
+    assert_eq!(asked[0].token(), Some("duydas_a_1"));
+    let host = format!("Host: localhost:{}", stand_in.port);
+    assert!(asked[0].head.lines().any(|line| line == host));
+    assert!(!asked[0].head.contains("Transfer-Encoding"));
+}
+
+#[test]
+fn what_a_refusal_means() {
+    type Case = (fn() -> Reply, Option<ErrorCode>, Option<u64>);
+    let replies: [Case; 8] = [
+        (
+            || refuse(401, ErrorCode::UNAUTHORIZED, None),
+            Some(ErrorCode::UNAUTHORIZED),
+            None,
+        ),
+        (
+            || refuse(429, ErrorCode::RATE_LIMITED, Some(1500)),
+            Some(ErrorCode::RATE_LIMITED),
+            Some(1500),
+        ),
+        // A wrong number does not silence the client for weeks.
+        (
+            || refuse(503, ErrorCode::INTERNAL, Some(u32::MAX)),
+            Some(ErrorCode::INTERNAL),
+            Some(3_600_000),
+        ),
+        (
+            || {
+                Reply::Say(written(
+                    502,
+                    "text/html",
+                    "Retry-After: 7\r\n",
+                    b"<p>no</p>",
+                ))
+            },
+            Some(ErrorCode::INTERNAL),
+            Some(7000),
+        ),
+        (
+            || Reply::Say(written(429, "text/html", "Retry-After: 99999999\r\n", b"")),
+            Some(ErrorCode::RATE_LIMITED),
+            Some(3_600_000),
+        ),
+        // However long the page is, or whether it comes at all.
+        (
+            || {
+                let mut page = written(504, "text/html", "", &vec![b' '; 2 << 20]);
+                page.truncate(1000);
+                Reply::Say(page)
+            },
+            Some(ErrorCode::INTERNAL),
+            None,
+        ),
+        // Only the server itself can say that a token does not hold.
+        (
+            || Reply::Say(written(401, "text/html", "", b"<p>log in</p>")),
+            None,
+            None,
+        ),
+        (
+            || {
+                Reply::Say(written(
+                    302,
+                    "text/html",
+                    "Location: https://example.org/\r\n",
+                    b"",
+                ))
+            },
+            None,
+            None,
+        ),
+    ];
+    for (index, (reply, code, wait)) in replies.into_iter().enumerate() {
+        let stand_in = StandIn::new(move |_, _| reply());
+        match (stand_in.server().channels(&token()), code) {
+            (
+                Err(Error::Refused {
+                    code: got,
+                    retry_after,
+                }),
+                Some(code),
+            ) => {
+                assert_eq!(got, code, "{index}");
+                assert_eq!(retry_after, wait.map(Duration::from_millis), "{index}");
+            }
+            (Err(Error::NotDuydas(_)), None) => {}
+            (other, _) => panic!("{index}: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn a_connection_that_was_closed_meanwhile_is_no_trouble() {
+    // It closes after each answer without saying so before.
+    let stand_in =
+        StandIn::new(|_, _| Reply::Last(written(200, PROTOBUF, "", &channels().encode())));
+    let mut server = stand_in.server();
+    for _ in 0..3 {
+        assert_eq!(server.channels(&token()).expect("an answer"), channels());
+        thread::sleep(Duration::from_millis(20));
+    }
+    let connections: Vec<usize> = stand_in.lines().iter().map(|line| line.0).collect();
+    assert_eq!(connections, [0, 1, 2]);
+}
+
+#[test]
+fn only_what_does_no_harm_is_asked_twice() {
+    // The second request over a connection meets its end.
+    let closes = |before: usize, _: &_| match before {
+        1 => Reply::Last(Vec::new()),
+        _ => answer(200, &channels()),
+    };
+    let stand_in = StandIn::new(closes);
+    let mut server = stand_in.server();
+    server.channels(&token()).expect("an answer");
+    server.channels(&token()).expect("an answer");
+    let connections: Vec<usize> = stand_in.lines().iter().map(|line| line.0).collect();
+    assert_eq!(connections, [0, 0, 1]);
+
+    // On a new connection it is not tried again: the server did get it.
+    let stand_in = StandIn::new(|_, _| Reply::Last(Vec::new()));
+    let lost = stand_in.server().channels(&token());
+    assert!(matches!(lost, Err(Error::NoAnswer)), "{lost:?}");
+    assert_eq!(stand_in.lines().len(), 1);
+
+    // A password always goes over a new connection, and once.
+    let stand_in = StandIn::new(closes);
+    let mut server = stand_in.server();
+    server.channels(&token()).expect("an answer");
+    let password = Secret::new("correct horse battery".to_owned());
+    let lost = server.sign_in("ada", &password, "laptop");
+    assert!(matches!(lost, Err(Error::NoAnswer)), "{lost:?}");
+    let connections: Vec<usize> = stand_in.lines().iter().map(|line| line.0).collect();
+    assert_eq!(connections, [0, 1]);
+}
+
+#[test]
+fn an_answer_nobody_asked_for_is_not_taken() {
+    // Also a long one, whose first piece says nothing yet.
+    for (secure, length) in [(false, 10), (true, 10), (true, 5_000), (true, 100_000)] {
+        let other = Channels {
+            channels: vec![Channel {
+                id: 1,
+                name: "x".repeat(length),
+            }],
+        };
+        let stand_in = StandIn::with(secure, move |_, _| {
+            Reply::Later(
+                written(200, PROTOBUF, "", &channels().encode()),
+                written(200, PROTOBUF, "", &other.encode()),
+            )
+        });
+        let mut server = stand_in.server();
+        server.channels(&token()).expect("an answer");
+        thread::sleep(Duration::from_millis(300));
+        assert_eq!(server.channels(&token()).expect("an answer"), channels());
+        let connections: Vec<usize> = stand_in.lines().iter().map(|line| line.0).collect();
+        assert_eq!(connections, [0, 1], "{length}");
+    }
+}
+
+#[test]
+fn a_part_of_an_answer_nobody_asked_for_is_noticed() {
+    let other = Channels {
+        channels: vec![Channel {
+            id: 1,
+            name: "x".to_owned(),
+        }],
+    };
+    for (length, at_once) in [(3, false), (3, true), (60, false), (60, true)] {
+        let other = other.encode();
+        let stand_in = StandIn::with(true, move |before, _| {
+            let good = written(200, PROTOBUF, "", &channels().encode());
+            let other = written(200, PROTOBUF, "", &other);
+            match before {
+                0 => Reply::Part(good, other, length, at_once),
+                _ => Reply::Say(good),
+            }
+        });
+        let mut server = stand_in.server();
+        server.channels(&token()).expect("an answer");
+        thread::sleep(Duration::from_millis(200));
+        assert_eq!(server.channels(&token()).expect("an answer"), channels());
+        let connections: Vec<usize> = stand_in.lines().iter().map(|line| line.0).collect();
+        assert_eq!(connections, [0, 1], "{length} {at_once}");
+    }
+}
+
+#[test]
+fn nothing_is_asked_after_a_stop() {
+    let stand_in = StandIn::new(|_, _| answer(200, &channels()));
+    let interrupt = Interrupt::new();
+    let mut server = Server::new(stand_in.address(), stand_in.trust(), interrupt.clone());
+    server.channels(&token()).expect("an answer");
+    interrupt.stop();
+    let stopped = server.channels(&token());
+    assert!(
+        matches!(stopped, Err(Error::Connect(ConnectError::Stopped))),
+        "{stopped:?}"
+    );
+    assert_eq!(stand_in.lines().len(), 1);
+}
+
+#[test]
+fn a_second_try_does_not_make_the_first_undone() {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a port");
+    let port = listener.local_addr().expect("an address").port();
+    let peer = thread::spawn(move || {
+        let (mut socket, _) = listener.accept().expect("a client");
+        // Nobody gets in after this one.
+        drop(listener);
+        let mut buffer = [0; 4096];
+        assert!(socket.read(&mut buffer).expect("a request") > 0);
+        let answer = written(200, PROTOBUF, "", &channels().encode());
+        socket.write_all(&answer).expect("sent");
+        socket.read(&mut buffer).expect("a second request")
+    });
+    let trust = StandIn::new(|_, _| Reply::Nothing).trust();
+    let address = Address::insecure("127.0.0.1", port);
+    let mut server = Server::new(address, trust, Interrupt::new());
+    server.channels(&token()).expect("an answer");
+    let lost = server.sign_out(&token());
+    assert!(peer.join().expect("no panic") > 0);
+    assert!(matches!(lost, Err(Error::NoAnswer)), "{lost:?}");
+}
+
+#[test]
+fn an_answer_that_is_not_whole_is_none() {
+    let whole = written(200, PROTOBUF, "", &channels().encode());
+    for end in 1..whole.len() {
+        let part = whole[..end].to_vec();
+        let stand_in = StandIn::new(move |_, _| Reply::Last(part.clone()));
+        let cut = stand_in.server().channels(&token());
+        assert!(matches!(cut, Err(Error::NoAnswer)), "{end}: {cut:?}");
+    }
+}
+
+#[test]
+fn an_answer_that_makes_no_sense_is_not_used() {
+    let twice = Channels {
+        channels: vec![
+            channels().channels[0].clone(),
+            channels().channels[0].clone(),
+        ],
+    };
+    for body in [twice.encode(), vec![0xff; 5]] {
+        let stand_in =
+            StandIn::new(move |_, _| Reply::Say(written(200, PROTOBUF, "", &body.clone())));
+        let refused = stand_in.server().channels(&token());
+        assert!(matches!(refused, Err(Error::NotDuydas(200))), "{refused:?}");
+    }
+    let stand_in = StandIn::new(|_, _| Reply::Say(written(200, "text/html", "", b"")));
+    let refused = stand_in.server().channels(&token());
+    assert!(matches!(refused, Err(Error::NotDuydas(200))), "{refused:?}");
+    let stand_in = StandIn::new(|_, _| Reply::Last(b"SSH-2.0-OpenSSH_9.9\r\n\r\n".to_vec()));
+    let refused = stand_in.server().channels(&token());
+    assert!(matches!(refused, Err(Error::NotDuydas(_))), "{refused:?}");
+
+    for (sequences, more, fits) in [
+        (&[9, 8, 5][..], true, true),
+        (&[], false, true),
+        // Paging back would not come to an end with these.
+        (&[], true, false),
+        (&[10, 9], true, false),
+        (&[8, 9], true, false),
+        (&[9, 9], true, false),
+        (&[9, 0], true, false),
+        (&[9, 8, 7, 6], true, false),
+    ] {
+        let reply = page(sequences, more);
+        let stand_in = StandIn::new(move |_, _| answer(200, &reply));
+        let got = stand_in.server().history(&token(), 3, Some(10), 3);
+        assert_eq!(got.is_ok(), fits, "{sequences:?}: {got:?}");
+    }
+}
+
+#[test]
+fn a_token_that_cannot_be_sent_is_not_taken() {
+    for bad in ["", "a b", "a\r\nX: y", &"a".repeat(513)] {
+        let tokens = Tokens {
+            access_token: bad.to_owned(),
+            refresh_token: "duydas_r_1".to_owned(),
+            access_for_ms: 1000,
+        };
+        let stand_in = StandIn::new(move |_, _| answer(200, &tokens));
+        let password = Secret::new("correct horse battery".to_owned());
+        let refused = stand_in.server().sign_in("ada", &password, "laptop");
+        assert!(matches!(refused, Err(Error::NotDuydas(200))), "{refused:?}");
+    }
+}
+
+#[test]
+fn an_answer_without_a_length_ends_when_the_server_says_so() {
+    let head = format!("HTTP/1.1 200 x\r\nContent-Type: {PROTOBUF}\r\n\r\n");
+    let whole = [head.as_bytes(), &channels().encode()].concat();
+    let ended = whole.clone();
+    let stand_in = StandIn::with(true, move |_, _| Reply::Last(ended.clone()));
+    let got = stand_in.server().channels(&token());
+    assert_eq!(got.expect("an answer"), channels());
+    // Without its word, someone on the way may have cut off the rest.
+    let stand_in = StandIn::with(true, move |_, _| Reply::Cut(whole.clone()));
+    let cut = stand_in.server().channels(&token());
+    assert!(matches!(cut, Err(Error::NoAnswer)), "{cut:?}");
+}
+
+#[test]
+fn an_answer_that_is_too_long_is_not_read() {
+    // Good in every other way: 100 messages, and 100 times the same tokens.
+    let page = |length: usize| Messages {
+        messages: (1..=100)
+            .rev()
+            .map(|sequence| HistoryMessage {
+                sequence,
+                author_id: 1,
+                created_at_ms: 1,
+                content: "x".repeat(length),
+                send_id: vec![1; 16],
+            })
+            .collect(),
+        more: true,
+    };
+    for (length, fits) in [(3_800, true), (4_000, false)] {
+        let page = page(length);
+        assert_eq!(page.encoded_len() as u64 <= PAGE, fits);
+        let stand_in = StandIn::new(move |_, _| answer(200, &page));
+        let got = stand_in.server().history(&token(), 3, None, 100);
+        match got {
+            Ok(_) => assert!(fits),
+            Err(error) => assert!(!fits && matches!(error, Error::NotDuydas(200)), "{error:?}"),
+        }
+    }
+    let tokens = Tokens {
+        access_token: "a".repeat(200),
+        refresh_token: "r".repeat(200),
+        access_for_ms: 1,
+    };
+    for (times, fits) in [(1, true), (100, false)] {
+        let tokens = tokens.encode().repeat(times);
+        let stand_in = StandIn::new(move |_, _| Reply::Say(written(200, PROTOBUF, "", &tokens)));
+        let got = stand_in.server().refresh(&token(), &[1; 16]).map(drop);
+        match got {
+            Ok(()) => assert!(fits),
+            Err(error) => assert!(!fits && matches!(error, Error::NotDuydas(200)), "{error:?}"),
+        }
+    }
+}
+
+#[test]
+fn an_old_connection_is_not_used_again() {
+    let stand_in = StandIn::new(|_, _| answer(200, &channels()));
+    let mut server = stand_in.server();
+    server.channels(&token()).expect("an answer");
+    let line = server.line.take().expect("it is kept");
+    let line = line.still_good(Instant::now()).expect("it is new");
+    let later = Instant::now() + Duration::from_secs(61);
+    assert!(line.still_good(later).is_none());
+}
+
+#[test]
+fn whoever_stops_does_not_know_what_was_done() {
+    let stand_in = StandIn::new(|_, _| Reply::Nothing);
+    let interrupt = Interrupt::new();
+    let mut server = Server::new(stand_in.address(), stand_in.trust(), interrupt.clone());
+    let password = Secret::new("correct horse battery".to_owned());
+    let client = thread::spawn(move || {
+        let first = server.sign_in("ada", &password, "laptop").map(drop);
+        (first, server.sign_in("ada", &password, "laptop").map(drop))
+    });
+    while stand_in.lines().is_empty() {
+        thread::sleep(Duration::from_millis(5));
+    }
+    interrupt.stop();
+    let (asked, not_asked) = client.join().expect("no panic");
+    assert!(matches!(asked, Err(Error::NoAnswer)), "{asked:?}");
+    let stopped = matches!(not_asked, Err(Error::Connect(ConnectError::Stopped)));
+    assert!(stopped, "{not_asked:?}");
+    assert_eq!(stand_in.lines().len(), 1);
+}

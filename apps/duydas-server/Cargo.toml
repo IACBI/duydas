@@ -16,5 +16,8 @@ duydas-postgres.workspace = true
 duydas-proto.workspace = true
 duydas-sys.workspace = true
 
+[dev-dependencies]
+duydas-client.workspace = true
+
 [lints]
 workspace = true
