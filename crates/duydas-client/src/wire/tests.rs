@@ -109,19 +109,65 @@ fn a_wait_has_an_end() {
 
 #[test]
 fn a_server_that_takes_nothing_is_given_up() {
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a port");
-    let port = listener.local_addr().expect("an address").port();
-    let server = StandIn::new(|_, _| Reply::Nothing);
-    let mut wire = open(&server, &format!("http://localhost:{port}")).expect("a connection");
-    let (_silent, _) = listener.accept().expect("the client");
-    // In pieces: Windows takes any one of them whole, as long as there is room for its first byte.
-    for _ in 0..64 {
-        wire.send(&vec![0; 1 << 20]);
+    // One that is silent, and one that has much to say itself.
+    for talks in [false, true] {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a port");
+        let port = listener.local_addr().expect("an address").port();
+        let server = StandIn::new(|_, _| Reply::Nothing);
+        let mut wire = open(&server, &format!("http://localhost:{port}")).expect("a connection");
+        let (mut client, _) = listener.accept().expect("the client");
+        // In pieces: Windows takes any one of them whole, as long as there is room for its first
+        // byte.
+        while wire.out.is_empty() {
+            wire.send(&vec![0; 256 * 1024]);
+        }
+        let over = Arc::new(AtomicBool::new(false));
+        let is_over = Arc::clone(&over);
+        let talk = thread::spawn(move || {
+            while talks && !is_over.load(Ordering::Acquire) {
+                let _ = client.write_all(b"more");
+                thread::sleep(Duration::from_millis(1));
+            }
+            client
+        });
+        let start = Instant::now();
+        let until = start + Duration::from_secs(30);
+        let end = loop {
+            match wire.read(Some(until)) {
+                Ok(true) => wire.consume(wire.input().len()),
+                end => break end,
+            }
+        };
+        assert_eq!(end, Err(Broken::Stuck));
+        assert!(start.elapsed() >= STUCK_AFTER / 2);
+        over.store(true, Ordering::Release);
+        talk.join().expect("no panic");
     }
-    let start = Instant::now();
-    let until = start + Duration::from_secs(30);
-    assert_eq!(wire.read(Some(until)), Err(Broken::Stuck));
-    assert!(start.elapsed() < Duration::from_secs(15));
+}
+
+#[test]
+fn a_nudge_ends_one_wait() {
+    let server = StandIn::new(|_, _| Reply::Nothing);
+    let mut wire = Wire::open(&server.address(), &server.trust(), &Interrupt::new()).expect("one");
+    let far = Instant::now() + Duration::from_secs(20);
+    // Before the wait and during it.
+    for wait in [0, 50] {
+        let nudge = wire.nudge();
+        let thread = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(wait));
+            nudge.wake();
+        });
+        assert_eq!(wire.read(Some(far)), Ok(false));
+        assert!(Instant::now() < far);
+        thread.join().expect("no panic");
+    }
+    let soon = Instant::now() + Duration::from_millis(50);
+    assert_eq!(wire.read(Some(soon)), Ok(false));
+    assert!(Instant::now() >= soon);
+    // One for a connection that is gone does nothing.
+    let nudge = wire.nudge();
+    drop(wire);
+    nudge.wake();
 }
 
 #[test]

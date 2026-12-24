@@ -5,7 +5,7 @@ use std::io::{self, ErrorKind, Read, Write};
 use std::net::{IpAddr, Shutdown, SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -26,7 +26,7 @@ const NEXT_AFTER: Duration = Duration::from_millis(250);
 /// The most of a name's addresses that are tried.
 const ADDRESSES: usize = 10;
 /// How soon a stop is noticed while connecting, where there is no socket to wait on yet.
-const LOOK_EVERY: Duration = Duration::from_millis(50);
+pub(crate) const LOOK_EVERY: Duration = Duration::from_millis(50);
 /// How long the server may take nothing of what is sent.
 const STUCK_AFTER: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 30 });
 
@@ -106,6 +106,22 @@ pub struct Interrupt(Arc<Shared>);
 struct Shared {
     stopped: AtomicBool,
     waiting: Mutex<Waiting>,
+    /// For those who wait without a connection.
+    changed: Condvar,
+}
+
+/// Has the [`read`](Wire::read) of one connection return, from any thread.
+pub(crate) struct Nudge {
+    given: Arc<AtomicBool>,
+    waker: Waker,
+}
+
+impl Nudge {
+    pub(crate) fn wake(&self) {
+        self.given.store(true, Ordering::Release);
+        // Without the wake it is noticed when the wait's time is over.
+        let _ = self.waker.wake();
+    }
 }
 
 /// Each connection has a waker of its own: one for all would wake only one of them.
@@ -138,6 +154,18 @@ impl Interrupt {
             // Without the wake it is noticed when the wait's time is over.
             let _ = waker.wake();
         }
+        self.0.changed.notify_all();
+    }
+
+    /// Waits so long. `false` if it was stopped, which ends the wait.
+    pub(crate) fn pause(&self, time: Duration) -> bool {
+        let waiting = self.waiting();
+        let waited = self
+            .0
+            .changed
+            .wait_timeout_while(waiting, time, |_| !self.is_stopped());
+        drop(waited);
+        !self.is_stopped()
     }
 
     fn waiting(&self) -> MutexGuard<'_, Waiting> {
@@ -220,13 +248,15 @@ pub(crate) struct Wire {
     ended: bool,
     /// The connection failed: nothing more can be sent, and nobody said that this is the end.
     cut: bool,
+    /// Someone wants the next read to return.
+    nudged: Arc<AtomicBool>,
 }
 
 impl fmt::Debug for Wire {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Wire")
             .field("stream", &self.stream)
-            .field("unsent", &(self.out.len() - self.gone))
+            .field("unsent", &self.unsent())
             .field("ended", &self.ended)
             .field("cut", &self.cut)
             .finish_non_exhaustive()
@@ -271,6 +301,7 @@ impl Wire {
             stuck: None,
             ended: false,
             cut: false,
+            nudged: Arc::default(),
         };
         while !wire.stream.is_open() {
             let until = wire.stream.deadline();
@@ -286,6 +317,18 @@ impl Wire {
             }
         }
         Ok(wire)
+    }
+
+    /// How much waits for the server to take it.
+    pub(crate) fn unsent(&self) -> usize {
+        self.out.len() - self.gone
+    }
+
+    pub(crate) fn nudge(&self) -> Nudge {
+        Nudge {
+            given: Arc::clone(&self.nudged),
+            waker: self.waiter.waker(),
+        }
     }
 
     /// What came and was not [used](Self::consume).
@@ -323,7 +366,8 @@ impl Wire {
         self.flush();
     }
 
-    /// Waits until something came, or the end, but no longer than until then. Says whether it did.
+    /// Waits until something came, or the end, but no longer than until then or a [`Nudge`]. Says
+    /// whether it did.
     pub(crate) fn read(&mut self, until: Option<Instant>) -> Result<bool, Broken> {
         loop {
             if self.interrupt.is_stopped() {
@@ -332,6 +376,10 @@ impl Wire {
             self.flush();
             if self.ended {
                 return Ok(true);
+            }
+            // Also while something comes: the server may send without an end and take nothing.
+            if self.stuck.is_some_and(|stuck| stuck <= Instant::now()) {
+                return Err(Broken::Stuck);
             }
             let before = self.input().len();
             let open = self.stream.is_open();
@@ -343,11 +391,9 @@ impl Wire {
             // TLS has messages of its own, which are nobody else's business. But a server that
             // sends nothing else must not get past the time.
             let now = Instant::now();
-            if until.is_some_and(|until| until <= now) {
+            if until.is_some_and(|until| until <= now) || self.nudged.swap(false, Ordering::AcqRel)
+            {
                 return Ok(false);
-            }
-            if self.stuck.is_some_and(|stuck| stuck <= now) {
-                return Err(Broken::Stuck);
             }
             if !read {
                 self.wait(until, now)?;
