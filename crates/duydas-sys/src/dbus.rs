@@ -254,6 +254,12 @@ impl Connection {
         read_message(&mut self.stream)
     }
 
+    /// The next message, or `None` in the place of one that is too large to read, so that whoever
+    /// waits can look at the clock.
+    pub(crate) fn receive_one(&mut self) -> io::Result<Option<Message>> {
+        read_one(&mut self.stream)
+    }
+
     /// How long each part of a message may take from now on, when receiving it.
     pub(crate) fn wait_at_most(&self, time: Duration) -> io::Result<()> {
         self.stream.set_read_timeout(Some(time))
@@ -275,21 +281,29 @@ impl Incoming {
 
 fn read_message(stream: &mut UnixStream) -> io::Result<Message> {
     loop {
-        let mut bytes = vec![0; 16];
-        stream.read_exact(&mut bytes)?;
-        if let Some(start) = Start::parse(&bytes) {
-            bytes.resize(start.total, 0);
-            stream.read_exact(&mut bytes[16..])?;
-            let message = Message::parse(&start, &bytes);
-            // It may be a secret.
-            wipe(&mut bytes);
-            return message.ok_or_else(invalid);
+        if let Some(message) = read_one(stream)? {
+            return Ok(message);
         }
-        // Too large to read, but not to send: passed over whole, so the next one is read.
-        let start = Start::within(&bytes, MAX_PROTOCOL).ok_or_else(invalid)?;
-        let rest = u64::try_from(start.total - 16).map_err(|_| invalid())?;
-        io::copy(&mut Read::by_ref(stream).take(rest), &mut io::sink())?;
     }
+}
+
+/// `None` in the place of a message that is too large to read, but not to send. It is passed over
+/// whole, so the next one can be read.
+fn read_one(stream: &mut UnixStream) -> io::Result<Option<Message>> {
+    let mut bytes = vec![0; 16];
+    stream.read_exact(&mut bytes)?;
+    if let Some(start) = Start::parse(&bytes) {
+        bytes.resize(start.total, 0);
+        stream.read_exact(&mut bytes[16..])?;
+        let message = Message::parse(&start, &bytes);
+        // It may be a secret.
+        wipe(&mut bytes);
+        return message.map(Some).ok_or_else(invalid);
+    }
+    let start = Start::within(&bytes, MAX_PROTOCOL).ok_or_else(invalid)?;
+    let rest = u64::try_from(start.total - 16).map_err(|_| invalid())?;
+    io::copy(&mut Read::by_ref(stream).take(rest), &mut io::sink())?;
+    Ok(None)
 }
 
 /// One line the bus sent while authenticating, without its end.
@@ -388,7 +402,7 @@ impl Writer {
         self.data.reserve(bytes);
     }
 
-    #[cfg(test)]
+    /// Where the values are, which changes when they move.
     pub(crate) fn start(&self) -> *const u8 {
         self.data.as_ptr()
     }

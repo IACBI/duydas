@@ -17,7 +17,7 @@ The session saves its refresh token before it uses it (ADR 0073), in a `Vault`. 
 | macOS | The login keychain: a generic password | `SecItemCopyMatching`, `SecItemUpdate`, `SecItemAdd`, `SecItemDelete` |
 | Linux | The desktop's [Secret Service](https://specifications.freedesktop.org/secret-service/), such as GNOME Keyring, KWallet or KeePassXC | the in-house D-Bus client (ADR 0040) |
 
-**If there is no store, the session lives until the app ends.** The app says so, and never writes a token to a file instead. That is so on a Linux desktop without a Secret Service. The vault's error tells this from a store that is locked. Signing out is done all the same then, as nothing was ever kept.
+**If there is no store, the session lives until the app ends.** The app says so, and never writes a token to a file instead. That is so on a Linux desktop without a Secret Service. The vault's error tells this from a store that is locked. Signing out is done all the same then, if nothing was ever kept. Otherwise the store may only be closed for now, as KeePassXC can be, and the app has to say that the entry is still in it.
 
 **Empty text is no secret.** Saving it deletes the entry. The file-based keychain of macOS says that it took empty text, and keeps what was there before.
 
@@ -30,16 +30,19 @@ The session saves its refresh token before it uses it (ADR 0073), in a `Vault`. 
 ### Linux
 
 - **Everything is in the default collection.** If there is none, reading finds nothing and nobody is asked anything. Saving has the service make one, for which it asks the user. If it is locked, the user is asked to open it also when there is nothing in it: what a search finds in a locked collection differs between services.
-- **The user is asked by the service, not by the app**, and has two minutes for each question. The rest has 25 seconds, and as long again after each question and for a service that started anew. The session's thread waits meanwhile, and the app goes on drawing.
-- **Whoever says no is not asked again** by the same `Keychain`, which the session has until it ends. The same goes for a question that nobody answers. Otherwise every refresh would ask, which is four times an hour.
-- **The connection to the service is kept.** KeePassXC remembers for each connection what the user allowed. With a new one for each save, it would ask twice for each refresh. If the service started anew meanwhile, there is a new connection.
+- **The user is asked by the service, not by the app**, and has two minutes for each question. Joining the bus and knowing the service has 25 seconds, and the work itself has 25 more, which begin anew after each question. If a connection that was kept is no good any more, there is a second try with a new one, but not after something took too long. The session's thread waits meanwhile, and the app goes on drawing.
+- **Whoever says no is not asked again** by the same `Keychain`, which the session has until it ends. The same goes for a question that nobody answers. Otherwise every refresh would ask, which is four times an hour. Only signing out may ask once more, as that is what the user wants.
+- **The connection to the service is kept.** KeePassXC remembers for each connection what the user allowed, unless they untick it there. With a new one for each save, it would ask twice for each refresh. If the service started anew meanwhile, there is a new connection.
 - **An item that is there gets the new secret** by `SetSecret`. To create it anew in its place would also work, but KeePassXC answers every `CreateItem` with a prompt.
-- **Only what the service itself says counts.** Any program on the bus can answer a call to someone else, or send a signal that looks like the user's answer. So the bus is asked whose name the service has, and everything goes to that one and has to come from there.
+- **Only what the service itself says counts.** Any program on the bus can answer a call to someone else, or send a signal that looks like the user's answer. So the bus is asked first whose name the service has, and starts one if there is none. Everything goes to that one and has to come from there. The bus also says when it goes away, so that nobody waits for an answer that cannot come.
+- **Whether the collection is open is asked, not believed.** Some services find nothing in one that is locked, and that would look like a user who never signed in.
+- **Of several entries, the first gets the new secret and the others are deleted.** Two apps that start at the same time may make one each, and an old token that is used again ends the session.
 - **Secrets go over the bus as they are** (the algorithm `plain`). The specification has an encryption for the way, which its own text says is not against someone who listens or changes messages, but against copies in memory and in swap. Whoever can listen on the user's bus can also ask the service for the secret. It would need a key exchange of 1024 bits that nothing else here uses.
 
 ## Limits
 
 - **Other programs of the same user may read the token.** On Windows and Linux, nothing keeps them from it once the store is open. macOS asks the user when another program wants it. The store protects against other users, and against whoever gets the disk, as far as the system encrypts it.
+- **If the service has no default collection for now**, such as while a database is closed, that looks as if there were no entry.
 - **KWallet writes to the disk up to five seconds later**, by its source. If the computer loses power in between, the next start may find a token that was used already, and the server ends the session.
 - **The copies are wiped where this code has them.** Those in the system, in the service and in Core Foundation's objects are beyond its reach.
 - **On macOS, a new version of an app without a developer's signature may count as another program**, so that the user is asked again. Not tried.
@@ -54,7 +57,7 @@ The session saves its refresh token before it uses it (ADR 0073), in a `Vault`. 
 ## How it was tested
 
 - **On every system's own store**, in CI: Windows, macOS on Apple silicon and Intel, and GNOME Keyring on Linux. Empty text, a secret of the full length, changing, deleting, and another entry beside it that stays.
-- **13 tests on Linux with a service that the tests play**, on a real bus: a store that is locked, one that is missing, items that are locked one by one, a user who says no or nothing, a service that asks each time or once for each connection, one that starts anew, and no service at all. In all of them, someone else answers each call before the service does.
-- **An independent review** found that KeePassXC would ask for each save, that signing out failed where there is no store, that a copy of the secret stayed in memory on Linux, and that answers to calls were believed from anyone. All are corrected and have tests.
+- **15 tests on Linux on a real bus**, 14 of them with a service that the tests play: a store that is locked, one that is missing, items that are locked one by one or are there twice, a user who says no or nothing, a service that asks each time or once for each connection, one that starts anew or goes away while it asks, and one that only says that it opened the store. In all of them, someone else answers each call before the service does. The last one has no service at all.
+- **Two independent reviews** found that KeePassXC would ask for each save, that signing out failed where there is no store and forgot an entry where the store was only closed, that a copy of the secret stayed in memory on Linux, that answers were believed from anyone, that a second entry could bring back an old token, and that a locked store could look like an empty one. All are corrected and have tests.
 
 Not tried: KWallet and KeePassXC themselves. What is said of them here is from their sources.

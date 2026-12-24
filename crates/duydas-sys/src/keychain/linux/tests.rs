@@ -35,8 +35,10 @@ struct Played {
     known: Vec<String>,
     /// Goes away with the next call.
     leaves: bool,
-    /// Someone else is faster with the answer to the first call.
-    is_forestalled: bool,
+    /// Goes away when it is to ask.
+    leaves_the_question: bool,
+    /// Says that it opened something, and did not.
+    pretends: bool,
     /// What was called, but for the beginning of each connection.
     calls: Vec<String>,
 }
@@ -81,7 +83,7 @@ fn respond(played: &mut Played, call: &Message, after: &mut Vec<Body>) -> Result
     let locked = || Err("org.freedesktop.Secret.Error.IsLocked".to_owned());
     let object = call.path.clone().expect("a path");
     let member = call.member.clone().expect("a member");
-    if member != "OpenSession" {
+    if member != "OpenSession" && member != "Get" {
         played.calls.push(member.clone());
     }
     let number = object
@@ -95,6 +97,13 @@ fn respond(played: &mut Played, call: &Message, after: &mut Vec<Body>) -> Result
                 w.variant("s", |w| w.str(""));
                 w.path(SESSION);
             })
+        }
+        "Get" => {
+            assert_eq!(object, MAIN);
+            let mut body = call.body("ss").expect("its types");
+            assert_eq!(body.str(), Some("org.freedesktop.Secret.Collection"));
+            assert_eq!(body.str(), Some("Locked"));
+            Body::with("v", |w| w.variant("b", |w| w.bool(played.locked)))
         }
         "ReadAlias" => {
             let mut body = call.body("s").expect("its types");
@@ -121,7 +130,7 @@ fn respond(played: &mut Played, call: &Message, after: &mut Vec<Body>) -> Result
             let unknown = played.asks_each_connection
                 && !played.known.contains(sender)
                 && objects.iter().any(|object| *object != MAIN);
-            let asks = played.locked || unknown;
+            let asks = (played.locked && !played.pretends) || unknown;
             let prompt = if asks { QUESTION } else { NONE };
             Body::with("aoo", |w| {
                 w.array("o", |w| {
@@ -135,6 +144,8 @@ fn respond(played: &mut Played, call: &Message, after: &mut Vec<Body>) -> Result
         "SearchItems" => {
             assert_eq!(object, MAIN);
             thread::sleep(played.searches_for);
+            // As with a database that is not even read yet.
+            assert!(!played.locked);
             let mut body = call.body("a{ss}").expect("its types");
             let account = text(&mut body, "account").expect("an account").to_owned();
             Body::with("ao", |w| {
@@ -231,26 +242,36 @@ fn play(bus: &Bus, played: Played) -> Shared {
             if message.kind != dbus::METHOD_CALL {
                 continue;
             }
-            let (leaves, is_forestalled) = {
-                let played = mine.lock().expect("no panic");
-                (played.leaves, played.is_forestalled)
-            };
-            if leaves {
-                return;
+            let is = |member| message.member.as_deref() == Some(member);
+            {
+                let mut played = mine.lock().expect("no panic");
+                if is("Prompt") && played.leaves_the_question {
+                    // It says that it asks, and then it is gone.
+                    played.calls.push("Prompt".to_owned());
+                    let nothing = Body::default();
+                    service.answer(&message, Ok(&nothing)).expect("sent");
+                    return;
+                }
+                if played.leaves {
+                    return;
+                }
+            }
+            if !message.wants_reply {
+                let member = message.member.expect("a member");
+                mine.lock().expect("no panic").calls.push(member);
+                continue;
             }
             // Anyone can answer a call on the bus. This one is always first.
-            if message.member.as_deref() != Some("OpenSession") || is_forestalled {
-                let answer = match is_forestalled {
-                    true => Body::with("vo", |w| {
-                        w.variant("s", |w| w.str(""));
-                        w.path(QUESTION);
-                    }),
-                    false => two(NONE, NONE),
-                };
-                stranger.answer(&message, Ok(&answer)).expect("sent");
-                let serial = stranger.call(BUS, "GetId", &Body::default());
-                stranger.reply(serial.expect("sent"));
-            }
+            let answer = match is("OpenSession") {
+                true => Body::with("vo", |w| {
+                    w.variant("s", |w| w.str(""));
+                    w.path(QUESTION);
+                }),
+                false => two(NONE, NONE),
+            };
+            stranger.answer(&message, Ok(&answer)).expect("sent");
+            let serial = stranger.call(BUS, "GetId", &Body::default());
+            stranger.reply(serial.expect("sent"));
             let mut after = Vec::new();
             let answer = respond(&mut mine.lock().expect("no panic"), &message, &mut after);
             // The signal first: a service may answer the call only afterwards.
@@ -364,9 +385,22 @@ fn whoever_said_no_is_not_asked_again() {
     let mut place = place(&bus);
     assert_eq!(place.load(), Err(Error::Refused));
     assert_eq!(place.save(b"new"), Err(Error::Refused));
+    let count = |calls: &[String], member| calls.iter().filter(|call| *call == member).count();
+    let so_far = calls(&shared);
+    assert_eq!(count(&so_far, "Prompt"), 1);
+    // What nobody is shown is not left with the service, which hears that a little later.
+    let start = Instant::now();
+    let mut dismissed = count(&so_far, "Dismiss");
+    while dismissed == 0 {
+        assert!(start.elapsed() < Duration::from_secs(10));
+        thread::sleep(Duration::from_millis(1));
+        dismissed = count(&calls(&shared), "Dismiss");
+    }
+    // Whoever signs out wants it gone, and is asked once more.
     assert_eq!(place.clear(), Err(Error::Refused));
-    let calls = calls(&shared);
-    assert_eq!(calls.iter().filter(|call| *call == "Prompt").count(), 1);
+    assert_eq!(count(&calls(&shared), "Prompt"), 1);
+    assert_eq!(place.load(), Err(Error::Refused));
+    assert_eq!(count(&calls(&shared), "Prompt"), 0);
     // But what the user opens by other means is used.
     shared.lock().expect("no panic").locked = false;
     assert_eq!(place.load(), Ok(Some(b"mine".to_vec())));
@@ -456,16 +490,54 @@ fn a_service_may_start_anew() {
     assert_eq!(place.load(), Ok(Some(b"after".to_vec())));
 }
 
+/// That was not the user's answer, so the next service may ask.
 #[test]
-fn whoever_only_says_to_be_the_service_is_not_believed() {
+fn a_question_that_went_away_is_asked_again() {
+    let Some(bus) = Bus::start() else { return };
+    let with = |leaves_the_question| Played {
+        collection: true,
+        locked: true,
+        leaves_the_question,
+        items: vec![(1, "session".to_owned(), b"mine".to_vec())],
+        ..Played::default()
+    };
+    play(&bus, with(true));
+    let mut place = place(&bus);
+    let start = Instant::now();
+    assert!(matches!(place.load(), Err(Error::System(_))));
+    assert!(start.elapsed() < Duration::from_secs(20));
+    play(&bus, with(false));
+    assert_eq!(place.load(), Ok(Some(b"mine".to_vec())));
+}
+
+/// Otherwise a store that is locked would look like an empty one.
+#[test]
+fn a_service_that_did_not_open_it_is_noticed() {
     let Some(bus) = Bus::start() else { return };
     let played = Played {
         collection: true,
-        is_forestalled: true,
+        locked: true,
+        pretends: true,
+        items: vec![(1, "session".to_owned(), b"mine".to_vec())],
         ..Played::default()
     };
     play(&bus, played);
-    assert_eq!(place(&bus).save(b"mine"), Err(nonsense()));
+    assert_eq!(place(&bus).load(), Err(Error::Refused));
+}
+
+#[test]
+fn no_old_secret_stays_beside_the_new_one() {
+    let Some(bus) = Bus::start() else { return };
+    let item = |number, secret: &[u8]| (number, "session".to_owned(), secret.to_vec());
+    let played = Played {
+        collection: true,
+        items: vec![item(1, b"one"), item(2, b"another"), item(3, b"a third")],
+        ..Played::default()
+    };
+    let shared = play(&bus, played);
+    place(&bus).save(b"new").expect("saved");
+    let left = &shared.lock().expect("no panic").items;
+    assert_eq!(*left, [item(1, b"new")]);
 }
 
 #[test]
@@ -473,9 +545,9 @@ fn no_copy_of_a_secret_stays_behind() {
     for length in 0..super::super::LONGEST {
         let secret = vec![b'x'; length];
         Body::with("(oayays)b", |w| {
-            w.reserve(SESSION.len() + length + 128);
-            let start = w.start();
+            // It looks at itself, up to its end.
             write_secret(w, SESSION, &secret);
+            let start = w.start();
             w.bool(true);
             assert_eq!(w.start(), start, "{length}");
         });
@@ -514,7 +586,8 @@ fn an_answer_that_only_someone_else_gives_does_not_count() {
     place.to_answer = Duration::from_secs(2);
     let client = thread::spawn(move || {
         let start = Instant::now();
-        (place.load(), start.elapsed())
+        let result = place.load();
+        (place, result, start.elapsed())
     });
     while !shared
         .lock()
@@ -534,10 +607,12 @@ fn an_answer_that_only_someone_else_gives_does_not_count() {
         .expect("sent");
     let name = shared.lock().expect("no panic").asked_by.clone();
     other.emit_to(&name, QUESTION, (PROMPT, "Completed"), &body);
-    let (result, took) = client.join().expect("no panic");
+    let (mut place, result, took) = client.join().expect("no panic");
     assert!(matches!(result, Err(Error::System(_))), "{result:?}");
     let waited = Duration::from_secs(1)..Duration::from_secs(15);
     assert!(waited.contains(&took), "{took:?}");
+    // Nobody is there to answer, so nobody is asked again.
+    assert_eq!(place.load(), Err(Error::Refused));
 }
 
 #[test]

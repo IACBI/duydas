@@ -53,7 +53,7 @@ pub trait Vault: Send {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum VaultError {
-    /// This system has none. So there is nothing in it, and there never was.
+    /// This system has none, or none that runs now.
     Missing,
     /// It is locked, and the user did not open it.
     Refused,
@@ -219,6 +219,8 @@ pub struct Session {
     access: Option<Access>,
     /// The vault has what is needed to go on.
     kept: bool,
+    /// It may have something, whether or not that is still good.
+    may_be_kept: bool,
     over: bool,
 }
 
@@ -292,6 +294,7 @@ impl Session {
             vault,
             access: None,
             kept: false,
+            may_be_kept: false,
             over: false,
         };
         session.take(tokens, asked);
@@ -325,6 +328,7 @@ impl Session {
             saved,
             access: None,
             kept: true,
+            may_be_kept: true,
             over: false,
         }))
     }
@@ -398,14 +402,15 @@ impl Session {
         Ok(())
     }
 
-    /// Signs out. Whatever the server says, the session is forgotten here.
+    /// Signs out. Whatever the server says, the session is forgotten here, and is
+    /// [over](Self::is_over).
     ///
     /// # Errors
     ///
     /// [`Error::Vault`] if what is in the vault could not be cleared. The others mean that the
     /// server does not know, such as because it could not be reached. The session ends there by
     /// itself when its time is over.
-    pub fn sign_out(mut self) -> Result<(), Error> {
+    pub fn sign_out(&mut self) -> Result<(), Error> {
         let told = self.with_token(Server::sign_out);
         self.end().map_err(Error::Vault)?;
         match told {
@@ -513,7 +518,10 @@ impl Session {
 
     fn save(&mut self) {
         let content = self.saved.write();
-        self.kept = self.vault.save(content.text().as_bytes()).is_ok();
+        let saved = self.vault.save(content.text().as_bytes());
+        self.kept = saved.is_ok();
+        // Without a store, nothing was saved either.
+        self.may_be_kept |= saved != Err(VaultError::Missing);
     }
 
     fn end(&mut self) -> Result<(), VaultError> {
@@ -523,7 +531,7 @@ impl Session {
         self.saved.forget_attempt();
         self.kept = false;
         match self.vault.clear() {
-            Err(VaultError::Missing) => Ok(()),
+            Err(VaultError::Missing) if !self.may_be_kept => Ok(()),
             cleared => cleared,
         }
     }

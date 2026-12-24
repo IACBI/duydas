@@ -16,6 +16,7 @@ const PATH: &str = "/org/freedesktop/secrets";
 const SERVICE_INTERFACE: &str = "org.freedesktop.Secret.Service";
 const COLLECTION: &str = "org.freedesktop.Secret.Collection";
 const ITEM: &str = "org.freedesktop.Secret.Item";
+const PROPERTIES: &str = "org.freedesktop.DBus.Properties";
 const PROMPT: &str = "org.freedesktop.Secret.Prompt";
 /// What the service gives in the place of a path that it does not have.
 const NONE: &str = "/";
@@ -114,14 +115,25 @@ impl Place {
             };
             // One that is there gets the new secret. To create it anew in its place is an action
             // that some services ask the user about.
-            match store.items(&collection)?.first() {
-                Some(item) => store.set_secret(item, secret),
-                None => store.create_item(&collection, secret),
+            let items = store.items(&collection)?;
+            let Some((item, others)) = items.split_first() else {
+                store.create_item(&collection, secret)?;
+                let made = !store.search(&collection)?.is_empty();
+                return made.then_some(()).ok_or_else(nonsense);
+            };
+            store.set_secret(item, secret)?;
+            // Two apps may have made one each, or the database was put together from two. The
+            // next time, one with an old secret might be the first.
+            for other in others {
+                store.delete(other)?;
             }
+            Ok(())
         })
     }
 
     pub(super) fn clear(&mut self) -> Result<(), Error> {
+        // To sign out is what the user wants, so they may be asked once more.
+        self.refused = false;
         self.with(|store| {
             let Some(collection) = store.default_collection()? else {
                 return Ok(());
@@ -137,15 +149,14 @@ impl Place {
     /// time, which only shows once it is asked.
     fn with<T>(&mut self, ask: impl Fn(&mut Store<'_>) -> Result<T, Error>) -> Result<T, Error> {
         if let Some(link) = self.link.take() {
-            let start = Instant::now();
-            let result = self.over(link, &ask);
-            let timed_out = start.elapsed() >= PATIENCE.min(self.to_answer);
+            let mut timed_out = false;
+            let result = self.over(link, &ask, &mut timed_out);
             if self.link.is_some() || timed_out {
                 return result;
             }
         }
         let link = self.open()?;
-        self.over(link, &ask)
+        self.over(link, &ask, &mut false)
     }
 
     /// Keeps the connection if it is still good.
@@ -153,13 +164,16 @@ impl Place {
         &mut self,
         link: Link,
         ask: impl Fn(&mut Store<'_>) -> Result<T, Error>,
+        timed_out: &mut bool,
     ) -> Result<T, Error> {
         let mut store = Store {
             place: self,
             link,
             until: Instant::now() + PATIENCE,
+            timed_out: false,
         };
         let result = ask(&mut store);
+        *timed_out = store.timed_out;
         let link = store.link;
         if matches!(result, Ok(_) | Err(Error::Refused)) {
             self.link = Some(link);
@@ -187,31 +201,34 @@ impl Place {
                 session: String::new(),
             },
             until: Instant::now() + PATIENCE,
+            timed_out: false,
         };
+        // Only the bus knows whose name this is, and anyone can answer a call to someone else.
+        let owner = match store.owner() {
+            Err(Error::Missing) => {
+                let start = Body::default().str(SERVICE).u32(0);
+                store.call(BUS, "StartServiceByName", &start)?;
+                store.owner()?
+            }
+            owner => owner?,
+        };
+        let from_service = format!("type='signal',sender='{owner}',interface='{PROMPT}'");
+        // Its name goes away with it.
+        let end = format!(
+            "type='signal',sender='{0}',interface='{0}',member='NameOwnerChanged',arg0='{owner}'",
+            BUS.name
+        );
+        for rule in [from_service, end] {
+            store.call(BUS, "AddMatch", &Body::default().str(&rule))?;
+        }
+        store.link.owner = owner;
         let plain = Body::default()
             .str("plain")
             .and("v", |w| w.variant("s", |w| w.str("")));
-        // By the name that has the bus start the service if there is none yet.
-        let first = Target {
-            name: SERVICE,
-            path: PATH,
-            interface: SERVICE_INTERFACE,
-        };
-        let answer = store.call(first, "OpenSession", &plain, None)?;
+        let answer = store.service("OpenSession", &plain)?;
         let mut body = answer.body("vo").ok_or_else(nonsense)?;
         body.pass("v").ok_or_else(nonsense)?;
         store.link.session = body.str().ok_or_else(nonsense)?.to_owned();
-        // The bus lets anyone answer a call. From here on, only the service counts.
-        let name = Body::default().str(SERVICE);
-        let owner = store.call(BUS, "GetNameOwner", &name, Some(BUS.name))?;
-        let owner = owner.body("s").and_then(|mut body| body.str());
-        if owner.is_none() || owner != answer.sender.as_deref() {
-            return Err(nonsense());
-        }
-        store.link.owner = owner.unwrap_or_default().to_owned();
-        let rule = format!("type='signal',sender='{SERVICE}',interface='{PROMPT}'");
-        let rule = Body::default().str(&rule);
-        store.call(BUS, "AddMatch", &rule, Some(BUS.name))?;
         Ok(store.link)
     }
 }
@@ -221,32 +238,47 @@ struct Store<'a> {
     place: &'a mut Place,
     link: Link,
     until: Instant,
+    /// Something did not come in time.
+    timed_out: bool,
 }
 
 impl Store<'_> {
     fn receive(&mut self) -> Result<Message, Error> {
         let left = self.until.saturating_duration_since(Instant::now());
         if left.is_zero() {
+            self.timed_out = true;
             return Err(io::Error::from(io::ErrorKind::TimedOut).into());
         }
         self.link.bus.wait_at_most(left)?;
-        Ok(self.link.bus.receive()?)
+        let received = self.link.bus.receive_one().inspect_err(|error| {
+            let kind = error.kind();
+            self.timed_out = matches!(kind, io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut);
+        });
+        // One that is too large is nobody's answer.
+        let message = received?.unwrap_or_default();
+        if message.is_signal(BUS.interface, "NameOwnerChanged")
+            && message.sender.as_deref() == Some(BUS.name)
+        {
+            return Err(Error::System("the service went away".to_owned()));
+        }
+        Ok(message)
     }
 
-    /// Calls and waits for the answer. With `from`, it counts only from there, or from the bus,
-    /// which answers for those who cannot.
-    fn call(
-        &mut self,
-        target: Target<'_>,
-        member: &str,
-        body: &Body,
-        from: Option<&str>,
-    ) -> Result<Message, Error> {
+    /// The name that the service has for itself.
+    fn owner(&mut self) -> Result<String, Error> {
+        let answer = self.call(BUS, "GetNameOwner", &Body::default().str(SERVICE))?;
+        let owner = answer.body("s").and_then(|mut body| body.str());
+        Ok(owner.ok_or_else(nonsense)?.to_owned())
+    }
+
+    /// Calls someone by the name that they have for themselves, and waits for the answer. It counts
+    /// only from there, or from the bus, which answers for those who cannot.
+    fn call(&mut self, target: Target<'_>, member: &str, body: &Body) -> Result<Message, Error> {
         let serial = self.link.bus.call(target, member, body)?;
         loop {
             let message = self.receive()?;
             let sender = message.sender.as_deref();
-            let counts = from.is_none() || sender == from || sender == Some(BUS.name);
+            let counts = sender == Some(target.name) || sender == Some(BUS.name);
             if message.reply_to != Some(serial) || !counts {
                 continue;
             }
@@ -270,7 +302,7 @@ impl Store<'_> {
             path,
             interface,
         };
-        self.call(target, member, body, Some(&owner))
+        self.call(target, member, body)
     }
 
     fn service(&mut self, member: &str, body: &Body) -> Result<Message, Error> {
@@ -302,6 +334,29 @@ impl Store<'_> {
     /// The items of this place, opened.
     fn items(&mut self, collection: &str) -> Result<Vec<String>, Error> {
         self.unlock(&[collection])?;
+        if self.is_locked(collection)? {
+            // What it finds then may be nothing, although there is something.
+            return Err(Error::Refused);
+        }
+        let items = self.search(collection)?;
+        if !items.is_empty() {
+            // Some services lock each item for itself.
+            let items: Vec<&str> = items.iter().map(String::as_str).collect();
+            self.unlock(&items)?;
+        }
+        Ok(items)
+    }
+
+    fn is_locked(&mut self, collection: &str) -> Result<bool, Error> {
+        let property = Body::default().str(COLLECTION).str("Locked");
+        let answer = self.ask(collection, PROPERTIES, "Get", &property)?;
+        let mut body = answer.body("v").ok_or_else(nonsense)?;
+        let is_bool = body.variant() == Some("b");
+        let locked = is_bool.then(|| body.bool()).flatten();
+        locked.ok_or_else(nonsense)
+    }
+
+    fn search(&mut self, collection: &str) -> Result<Vec<String>, Error> {
         let (service, account) = (&self.place.service, &self.place.account);
         let body = Body::with("a{ss}", |w| attributes(w, service, account));
         let answer = self.ask(collection, COLLECTION, "SearchItems", &body)?;
@@ -310,11 +365,6 @@ impl Store<'_> {
         let mut items = Vec::new();
         while body.at() < end {
             items.push(body.str().ok_or_else(nonsense)?.to_owned());
-        }
-        if !items.is_empty() {
-            // Some services lock each item for itself.
-            let items: Vec<&str> = items.iter().map(String::as_str).collect();
-            self.unlock(&items)?;
         }
         Ok(items)
     }
@@ -339,15 +389,17 @@ impl Store<'_> {
         if prompt == NONE {
             return Ok(());
         }
-        if self.place.refused {
-            return Err(Error::Refused);
-        }
         let owner = self.link.owner.clone();
         let target = Target {
             name: &owner,
             path: prompt,
             interface: PROMPT,
         };
+        if self.place.refused {
+            // The service would keep it for as long as there is a connection.
+            self.link.bus.notify(target, "Dismiss", &Body::default())?;
+            return Err(Error::Refused);
+        }
         // No window of the app's to show it with.
         let no_window = Body::default().str("");
         let serial = self.link.bus.call(target, "Prompt", &no_window)?;
@@ -356,8 +408,11 @@ impl Store<'_> {
             let message = match self.receive() {
                 Ok(message) => message,
                 Err(error) => {
-                    // The question goes away with the connection. Nobody was there to answer it.
-                    self.place.refused = self.until <= Instant::now();
+                    if self.timed_out {
+                        // Nobody is there to answer it.
+                        self.place.refused = true;
+                        self.link.bus.notify(target, "Dismiss", &Body::default())?;
+                    }
                     return Err(error);
                 }
             };
@@ -449,12 +504,14 @@ fn attributes(w: &mut Writer, service: &str, account: &str) {
 fn write_secret(w: &mut Writer, session: &str, secret: &[u8]) {
     // Enough for what follows, also after this. If it had to move, a copy would stay behind.
     w.reserve(session.len() + secret.len() + 128);
+    let start = w.start();
     w.structure(|w| {
         w.path(session);
         w.bytes(&[]);
         w.bytes(secret);
         w.str("text/plain; charset=utf8");
     });
+    debug_assert_eq!(w.start(), start);
 }
 
 #[cfg(test)]

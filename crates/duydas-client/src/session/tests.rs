@@ -358,7 +358,7 @@ fn signing_out_leaves_nothing() {
 
     // Nobody is told that it is gone if it is not.
     let stand_in = StandIn::new(gone);
-    let session = signed_in(&stand_in, &vault);
+    let mut session = signed_in(&stand_in, &vault);
     *vault.broken.lock().expect("no panic") = true;
     let left = session.sign_out();
     assert!(matches!(left, Err(Error::Vault(_))), "{left:?}");
@@ -395,12 +395,30 @@ fn where_there_is_no_vault_signing_out_is_done_all_the_same() {
             (Some(_), true) => answer(status, &Channels::default()),
             (Some(_), false) => refuse(status, ErrorCode::INTERNAL, None),
         });
-        let session = signed_in(&stand_in, &vault);
+        let mut session = signed_in(&stand_in, &vault);
         assert!(!session.is_kept());
         let told = session.sign_out();
         // What the server said is not hidden behind the vault.
         let refused = matches!(told, Err(Error::Refused { .. }));
         assert_eq!((told.is_ok(), refused), (done, !done), "{told:?}");
+    }
+}
+
+/// The store may only be closed, and have the session again the next time.
+#[test]
+fn a_vault_that_went_away_is_not_an_empty_one() {
+    let vault = Glass::default();
+    let stand_in = StandIn::new(|_, asked| match asked.token() {
+        None => answer(200, &tokens(1, QUARTER)),
+        Some(_) => answer(204, &Channels::default()),
+    });
+    let mut signed_in = signed_in(&stand_in, &vault);
+    let mut resumed = resumed(&stand_in, &vault);
+    *vault.missing.lock().expect("no panic") = true;
+    for session in [&mut signed_in, &mut resumed] {
+        let told = session.sign_out();
+        let missing = matches!(told, Err(Error::Vault(VaultError::Missing)));
+        assert!(missing, "{told:?}");
     }
 }
 
