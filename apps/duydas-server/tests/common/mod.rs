@@ -1,6 +1,11 @@
 //! What the tests that need a database share.
 
-#![allow(dead_code, reason = "each test program uses a part")]
+#![allow(
+    dead_code,
+    unused_imports,
+    unused_macros,
+    reason = "each test program uses a part"
+)]
 
 pub(crate) mod wire;
 

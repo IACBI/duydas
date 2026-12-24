@@ -1,9 +1,148 @@
 # Self-hosting
 
-Not available yet. The server arrives in Phase 1. This guide will cover the supported topology (one `duydas-server` binary + PostgreSQL behind a TLS-terminating reverse proxy, or with TLS of its own), ports, certificates, backup and restore, upgrades, going back by restoring a backup, and version skew between clients and servers.
+`duydas-server` is one program that needs a PostgreSQL database. **There is no release yet, and the app cannot connect to a server yet either.** This guide is for trying the server out, and for what comes.
 
-The database will have to be PostgreSQL 15 or later, with UTF-8 as its encoding and the password stored as SCRAM-SHA-256, which has been the default since version 14 (ADR 0064). A password that an older version stored as MD5 has to be set again. It has to be ASCII, and should be long and random. If the server is to reach the database with TLS, the database has to offer TLS 1.3 and have a certificate for its name.
+## What you need
 
-The server will make and change its tables itself when it starts, in the schema `public` (ADR 0065). The simplest way to allow that is to make its user the owner of the database: since PostgreSQL 15, other users may not make tables there by default. It does not start if the database is from a newer version, and there is no way to undo a change. So stop the older server and make a backup before each upgrade. It opens 16 connections by default, which have to fit into PostgreSQL's `max_connections`.
+- **Linux, macOS, or Windows 11 or Windows Server 2022 and later** (ADR 0057).
+- **PostgreSQL 15 or later**, with UTF-8 as the database's encoding.
+- **A certificate**, either for the server itself or for a reverse proxy in front of it. The server speaks TLS 1.3 only.
+- To build it: Rust and a C compiler, as in the [README](../README.md#english).
 
-On Windows, the server will need Windows 11 or Windows Server 2022, or later (ADR 0057).
+```sh
+cargo build --release -p duydas-server
+```
+
+The program is `target/release/duydas-server`, or `duydas-server.exe` on Windows.
+
+## The database
+
+Make a user and a database that belongs to it. The server makes its tables itself, in the schema `public`, for which its user has to own the database (ADR 0065).
+
+```sql
+CREATE USER duydas PASSWORD '…';
+CREATE DATABASE duydas OWNER duydas ENCODING 'UTF8' TEMPLATE template0;
+```
+
+The password has to be ASCII, and should be long and random. It has to be stored as SCRAM-SHA-256, which has been the default since PostgreSQL 14. One that an older version stored as MD5 has to be set again (ADR 0064).
+
+The server opens 21 connections: 20 that `DUYDAS_DATABASE_CONNECTIONS` sets, and one of its own. They have to fit into PostgreSQL's `max_connections`.
+
+## Settings
+
+They are in the environment, or `NAME=value` lines in a file that you name with `--settings`. The environment comes first. Lines that begin with `#` are left out, and values have no quotes.
+
+| Name | What it is | If it is not set |
+|---|---|---|
+| `DUYDAS_LISTEN` | Addresses with ports, with commas between them | `127.0.0.1:8080` |
+| `DUYDAS_TLS_CERTIFICATE` | A file with the certificate and those that lead to an authority, in PEM (`fullchain.pem`) | No TLS |
+| `DUYDAS_TLS_KEY` | A file with its private key, in PEM (`privkey.pem`) | No TLS |
+| `DUYDAS_BEHIND_PROXY` | `yes` if all clients come through a reverse proxy | `no` |
+| `DUYDAS_SIGN_UP` | `yes` if anyone who reaches the server may make an account | `no` |
+| `DUYDAS_DATABASE_HOST` | A name or an address, or the folder of a Unix socket, such as `/run/postgresql` | `localhost` |
+| `DUYDAS_DATABASE_PORT` | | `5432` |
+| `DUYDAS_DATABASE_NAME` | | `duydas` |
+| `DUYDAS_DATABASE_USER` | | `duydas` |
+| `DUYDAS_DATABASE_PASSWORD_FILE` | A file with the password as its only line | |
+| `DUYDAS_DATABASE_PASSWORD` | The password itself. A file is better: the environment can be seen by more programs | |
+| `DUYDAS_DATABASE_TLS` | `yes` or `no` | `no` on the same machine, otherwise `yes` |
+| `DUYDAS_DATABASE_AUTHORITY` | A file with the authority that signed the database's certificate, in PEM | The system's authorities |
+| `DUYDAS_DATABASE_CONNECTIONS` | 18 to 1000 | `20` |
+
+With TLS, the database has to offer TLS 1.3 and have a certificate for the name in `DUYDAS_DATABASE_HOST`. `DUYDAS_DATABASE_TLS=no` lets everyone on the way read everything, so it is only for a network that nobody else is on, such as one between two containers.
+
+## Starting it
+
+```sh
+duydas-server --settings /etc/duydas/server.conf serve
+```
+
+It makes its tables, or brings them up to date, and then says where it is serving. Only one server can run on a database.
+
+With systemd, as `/etc/systemd/system/duydas-server.service`:
+
+```ini
+[Unit]
+Description=Duydaş server
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/duydas-server --settings /etc/duydas/server.conf serve
+User=duydas
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target
+```
+
+`server.conf`, the password's file and the key should be readable for that user only. `systemctl stop` and Ctrl+C let the server finish what it is doing. That takes up to about 10 seconds, or longer if the database is slow.
+
+## With its own certificate
+
+Set `DUYDAS_TLS_CERTIFICATE` and `DUYDAS_TLS_KEY`, and `DUYDAS_LISTEN` to `0.0.0.0:443,[::]:443`. On Linux, a port below 1024 needs `AmbientCapabilities=CAP_NET_BIND_SERVICE` in the service. If `[::]` takes IPv4 as well, as it does on Linux by default, `[::]:443` alone is enough, and both together do not start.
+
+When the files change, the server notices within a minute. Nobody is disconnected for it.
+
+## Behind a reverse proxy
+
+Let the server listen on `127.0.0.1`, and set `DUYDAS_BEHIND_PROXY=yes`. The proxy has to add the client's address to the end of `X-Forwarded-For`, and pass WebSockets on. For nginx:
+
+```nginx
+map $http_upgrade $duydas_connection {
+    default upgrade;
+    ''      '';
+}
+
+server {
+    listen 443 ssl;
+    server_name chat.example.org;
+    ssl_certificate     /etc/letsencrypt/live/chat.example.org/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/chat.example.org/privkey.pem;
+
+    location / {
+        proxy_pass http://127.0.0.1:8080;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $duydas_connection;
+        proxy_read_timeout 5m;
+        proxy_send_timeout 5m;
+    }
+}
+```
+
+**Nobody but the proxy may reach the server then.** Otherwise clients can make up where they come from, and the limits on wrong passwords for each address do not hold. If the server listens on an address that others can reach, a firewall or a network of its own has to see to that.
+
+If the proxy does not send the address, the server says so in its log.
+
+## Users and channels
+
+These commands need the same settings as the server, and it can be running meanwhile. It has to have been started once.
+
+```sh
+duydas-server --settings /etc/duydas/server.conf user add ada
+duydas-server --settings /etc/duydas/server.conf channel add "Genel sohbet" ada
+duydas-server --settings /etc/duydas/server.conf channel list
+duydas-server --settings /etc/duydas/server.conf channel join 1 bob
+```
+
+`user add` asks for the password. It has at least 15 characters. `user password` sets another one and signs the user out everywhere. `channel leave` takes someone out of a channel, which a running server notices within a second or two. `duydas-server help` lists all commands.
+
+## Upgrades and backups
+
+There is no way to undo a change to the tables, and an older server does not start on a newer database. So stop the server and make a backup before each upgrade, for example with `pg_dump`. To go back, restore that backup and start the older version.
+
+What clients do after a restored backup is not settled yet (ADR 0066).
+
+## Not there yet
+
+- Releases, packages and container images.
+- An address to ask whether the server is well, and figures on how it does.
+- Invites, roles, and deleting users or channels.

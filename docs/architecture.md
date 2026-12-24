@@ -41,7 +41,7 @@ This is the planned shape: application boundaries and protocols, not current beh
 | `duydas-toolkit` | In-house UI toolkit: Elm-style apps, layout, widgets, event routing and focus, and the update loop on `duydas-sys`, `duydas-render` and `duydas-text`. No `unsafe` (ADR 0031 to 0034). | Core and basic widgets (text, container, row, column, space, rule, button, scrollable), text editing, pop-ups and the virtual list, headless and in a window on Windows, Linux and macOS, with the system's fonts (ADR 0039) and color scheme (ADR 0040) |
 | `duydas-ui` | Design system: what the app's screens share on top of the toolkit. | Spacing, type and radius tokens; the choice of theme |
 | `apps/duydas-desktop` | The desktop application (ADR 0041). | Phase 0 shell |
-| `apps/duydas-server` | Self-hostable server binary. | The store: channels, members, messages and event logs in PostgreSQL (ADR 0067), accounts and sessions (ADR 0069), the gateway, which passes messages on to those who are connected (ADR 0070), and the requests to sign up and in and to load channels and their history (ADR 0071). The program itself only prints a notice; Phase 1 |
+| `apps/duydas-server` | Self-hostable server binary. | The store: channels, members, messages and event logs in PostgreSQL (ADR 0067), accounts and sessions (ADR 0069), the gateway, which passes messages on to those who are connected (ADR 0070), and the requests to sign up and in and to load channels and their history (ADR 0071). The program that serves, with its settings and the operator's commands (ADR 0072); Phase 1 |
 | `xtask` | `i18n-check`, `perf`, benchmarks, generators, later release helpers. | i18n-check, perf, render-bench, proto-gen, unicode-gen, wayland-gen |
 
 ## Key invariants
@@ -66,7 +66,7 @@ These phases are product milestones. ADR 0021 tracks the in-house replacements s
 |---|---|
 | 0 | Foundations: workspace, i18n, CI, governance, feasibility spikes with go/no-go decisions |
 | 1 | Vertical slice: minimal server, durable send/replay, real client shell, cache and logout policy |
-| 2 | Invite-only text alpha: roles, invites, moderation basics, TOTP, self-hosting guide |
+| 2 | Invite-only text alpha: roles, invites, moderation basics, TOTP |
 | 3 | Messaging completeness: replies, reactions, uploads, notifications, Turkish/Japanese search |
 | 4 | Voice beta: SFU, devices, push-to-talk, noise suppression, echo cancellation, TURN |
 | 5 | End-to-end encryption track: MLS direct messages, SFrame calls, passkeys, external review |

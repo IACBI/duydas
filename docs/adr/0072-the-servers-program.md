@@ -1,0 +1,72 @@
+# 0072. The server's program: settings by name, one server for a database, and commands beside it
+
+- Status: Accepted
+- Date: 2026-12-24
+
+## Context
+
+All parts of the server are there (ADR 0067 to 0071), but nothing starts them. The program needs settings, and ways to stop, to renew its certificate and to make the first user. Three of its parts also left something for it to do:
+
+- The gateway hears of a member who leaves only if someone tells it, or after 15 minutes (ADR 0070). A command that the operator runs is another process.
+- Two servers on one database would miss each other's events (ADR 0070).
+- If a proxy does not say where requests come from, all clients share the limits of one address, and nobody notices (ADR 0071).
+
+## Decision
+
+### Settings
+
+- **Each setting is a name that begins with `DUYDAS_`**, in the environment or as a `NAME=value` line in a file that `--settings` names. The environment comes first. That fits containers and systemd as well as someone who runs a command by hand. The names are listed in [the guide](../self-hosting.md).
+- **Mistakes keep the server from starting.** An unknown name in the file is an error. In the environment it is only told, as Kubernetes, for example, puts names there that begin with a service's own.
+- **The safe choice is the default, and what is unsafe has to be said:**
+  - It listens on `127.0.0.1`. For an address that others can reach, it wants a certificate, or `DUYDAS_BEHIND_PROXY=yes`.
+  - Nobody may sign up.
+  - A database on another machine is reached with TLS unless `DUYDAS_DATABASE_TLS=no`.
+  - A database over TCP needs a password.
+- **The database's password can be in a file of its own**, as Docker's and systemd's secrets are. No message shows it, nor the line of a file that has a mistake.
+
+### One server for a database
+
+**The server has a connection of its own on which it holds an advisory lock** for as long as it runs. A second one waits 15 seconds for it, in case the first has just ended, and then gives up. The lock comes before the tables are changed, so a new version cannot change them under an old one that is still running.
+
+If that connection breaks, the lock is gone too. The server connects anew and takes it again. If it cannot, it says so and goes on, as most often its own old connection is still there.
+
+### Commands
+
+`user add`, `user password`, `user list`, `channel add`, `channel list`, `channel members`, `channel join` and `channel leave` **work on the database directly**, with the server's settings. So whoever has the database's password may use them, and nobody else. There is no network port for operators, and no user with special rights yet.
+
+**Changes leave a note in the table `changed_users`, in the same transaction.** The server looks there every second, tells the gateway, and then takes the note away. The note has a count, so that one which changed again meanwhile stays. A command that ran while no server was there leaves its note for the next one, which does no harm.
+
+**Commands do not change the tables.** They refuse if the tables are not up to date, and the server has to be started first.
+
+**Passwords are typed twice and not shown, or are one line from the standard input.** They are no argument, as others on the machine can see those.
+
+### Stopping and renewing
+
+- **`SIGTERM`, `SIGINT` and the console's events on Windows** make the server stop: clients are told that it is going away, requests that are being done are answered, and what is being written is finished. A second one ends it at once. All threads block the signals and one waits for them, so nothing runs in a signal handler.
+- **The certificate's files are read every minute.** If they changed, new connections get the new certificate, and those that are open stay. If the two files do not fit together, for example because only one was replaced yet, the server keeps the old one and tries again.
+- **Sessions that ran out are deleted every hour.** Nobody can use them, but those of users who never come back stayed in the table (ADR 0069).
+
+### What it says
+
+The log is the standard error, one line for each thing, without the time, which systemd and Docker add. It has no names of users, addresses or messages. What happens again and again is said once an hour, and what goes wrong for a while when it begins, when it changes, and when it is over.
+
+## Limits
+
+- **No sign of life for others.** There is no address that a proxy or an orchestrator can ask whether the server is well, and there are no figures.
+- **No command deletes a user or a channel, or renames one.** That needs a decision on what becomes of the messages.
+- **If two servers do run**, because the first one's connection broke and the second took the lock meanwhile, the first says so and goes on. It could end instead, but then a network failure between it and its database would end it too.
+- **The password's characters are hidden, but Ctrl+C while typing leaves the terminal so.** Usual shells set it back.
+- **The files with secrets are read whoever may read them.** The program does not look at their permissions.
+- **How many threads check passwords is not a setting**: half as many as there are processors, and at most 4.
+
+## Alternatives
+
+- **A configuration format such as TOML.** It would need a parser of our own for 14 settings, and containers would need a file.
+- **`LISTEN` and `NOTIFY` for the notes.** They come at once, but are lost while the server is not connected. It would have to look at a table after connecting anyway, and one small query a second costs less than another way for the client to be spoken to.
+- **An address for operators on the running server.** It needs its own permissions and tokens before the first user exists. Roles come in Phase 2, and the app will do most of this then.
+- **`SIGHUP` to renew the certificate.** Windows has none, and whoever forgets to send it finds out when the certificate has run out.
+- **Making a random first password and printing it.** It would stay in the terminal's history and in logs.
+
+## How it was tested
+
+REVIEW

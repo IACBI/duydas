@@ -141,7 +141,8 @@ All notable changes to this project are documented here. The format follows [Kee
 - `duydas-sys::crypto::password`: passwords hashed with Argon2id (ADR 0068), from a vendored part of libsodium 1.0.22.
 - `duydas-server`: accounts and sessions (ADR 0069). A refresh token is used once: an old one that comes back ends the session, but a request that is repeated because the answer got lost does not. Passwords are checked on threads of their own, only so many at once. The program does not use it yet.
 - `duydas-server`: the gateway (ADR 0070). Clients connect with their access token over WebSocket, send messages and get those of their channels in order. One that was away or is slow gets what it missed, or is told to load the channel anew if that is too much. The program does not start it yet.
-- `duydas-server`: requests over HTTPS (ADR 0071) to sign up and in, refresh, sign out, change the password, and load the channels and their history. Wrong passwords and tokens, new users and requests are limited. Nobody may sign up unless the operator allows it. The program does not answer them yet.
+- `duydas-server`: requests over HTTPS (ADR 0071) to sign up and in, refresh, sign out, change the password, and load the channels and their history. Wrong passwords and tokens, new users and requests are limited. Nobody may sign up unless the operator allows it.
+- `duydas-server`: the program itself (ADR 0072). It reads its settings from the environment or a file, brings the tables up to date, serves with a certificate of its own or behind a reverse proxy, takes renewed certificates without a restart, and stops in order. Commands make users and channels and set passwords, also while it runs. There is a [guide](docs/self-hosting.md).
 
 ### Changed
 

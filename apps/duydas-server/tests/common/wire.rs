@@ -44,6 +44,7 @@ impl Running {
             Passwords::new(1, 1).expect("threads"),
             tls,
             rules,
+            |_| {},
         )
         .expect("a server");
         let handle = server.handle();

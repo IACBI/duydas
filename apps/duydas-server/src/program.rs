@@ -1,0 +1,516 @@
+//! The program that the operator starts (ADR 0072): it serves, and has the commands for users and
+//! channels. What it writes is in English, for operators only.
+
+use std::env;
+use std::ffi::OsString;
+use std::fs;
+use std::io::{self, BufRead as _, IsTerminal as _, Write as _};
+use std::net::TcpListener;
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use duydas_net::server::Handle;
+use duydas_net::tls::ServerConfig;
+use duydas_postgres::{self as postgres, Connection, Pool, missing};
+use duydas_sys::crypto::{sha256, wipe};
+use duydas_sys::stop;
+use duydas_sys::terminal::Hidden;
+
+use crate::account;
+use crate::keeper::Keeper;
+use crate::password::{Chosen, Passwords, Stored};
+use crate::serve::{News, Notice, server};
+use crate::settings::{IdentityFiles, Settings};
+use crate::store::{self, MIGRATIONS};
+
+const HELP: &str = "\
+Usage: duydas-server [--settings FILE] COMMAND
+
+  serve                     serve until asked to stop
+  user add NAME             make a user, and ask for the password
+  user password NAME        set a user's password, and end all their sessions
+  user list                 the users' names
+  channel add NAME USER     make a channel with this user in it
+  channel list              the channels' numbers, how many users each has, and their names
+  channel members NUMBER    who is in a channel
+  channel join NUMBER USER  take a user into a channel
+  channel leave NUMBER USER take a user out of a channel
+  help                      this
+  version                   the version
+
+Settings are DUYDAS_... in the environment, or NAME=value lines in FILE. They are listed in
+docs/self-hosting.md. A password is read from the terminal, or as one line from the standard input.
+";
+
+/// How many passwords may wait. One address may have 100 requests under way (ADR 0071), so these
+/// are from more than one.
+const PASSWORDS_WAITING: usize = 256;
+/// Each password takes a processor for about 30 ms, and the rest of the server needs some too.
+const MOST_PASSWORD_THREADS: usize = 4;
+
+/// How often the server looks for what commands changed.
+const LOOK_EVERY: Duration = Duration::from_secs(1);
+const CLEAR_EVERY: Duration = Duration::from_secs(60 * 60);
+/// How often it looks whether the certificate was renewed.
+const RENEW_EVERY: Duration = Duration::from_secs(60);
+/// What comes again and again is written down only so often.
+const SAY_EVERY: Duration = Duration::from_secs(60 * 60);
+
+type Failure = Box<dyn std::error::Error + Send + Sync>;
+
+/// Runs the program with the arguments and the environment that it was started with.
+pub fn main() -> ExitCode {
+    let command = match Command::parse(env::args_os().skip(1)) {
+        Ok(command) => command,
+        Err(why) => {
+            say(&format!("{why}\n\n{HELP}"));
+            return ExitCode::from(2);
+        }
+    };
+    match command.run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            say(&format!("{error}"));
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Writes to the log, which is the standard error. Whoever runs the program adds the time.
+fn say(text: &str) {
+    // There is nobody left to tell if this fails.
+    let _ = writeln!(io::stderr(), "duydas-server: {}", text.trim_end());
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Command {
+    Help,
+    Version,
+    Serve(Option<PathBuf>),
+    Change(Option<PathBuf>, Change),
+}
+
+/// What a command does in the database.
+#[derive(Debug, PartialEq, Eq)]
+enum Change {
+    AddUser(String),
+    SetPassword(String),
+    Users,
+    AddChannel(String, String),
+    Channels,
+    Members(i64),
+    Join(i64, String),
+    Leave(i64, String),
+}
+
+impl Command {
+    fn parse(words: impl Iterator<Item = OsString>) -> Result<Self, String> {
+        let mut words = words
+            .map(|word| {
+                word.into_string()
+                    .map_err(|_| "an argument is not UTF-8".to_owned())
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut file = None;
+        if words.first().is_some_and(|word| word == "--settings") {
+            if words.len() < 2 {
+                return Err("--settings needs a file".to_owned());
+            }
+            file = words.drain(..2).nth(1).map(PathBuf::from);
+        }
+        let number = |text: &str| {
+            text.parse()
+                .map_err(|_| format!("\"{text}\" is not a channel's number"))
+        };
+        let words: Vec<&str> = words.iter().map(String::as_str).collect();
+        let change = match words[..] {
+            ["help" | "--help" | "-h"] => return Ok(Self::Help),
+            ["version" | "--version" | "-V"] => return Ok(Self::Version),
+            ["serve"] => return Ok(Self::Serve(file)),
+            ["user", "add", name] => Change::AddUser(name.to_owned()),
+            ["user", "password", name] => Change::SetPassword(name.to_owned()),
+            ["user", "list"] => Change::Users,
+            ["channel", "add", name, user] => Change::AddChannel(name.to_owned(), user.to_owned()),
+            ["channel", "list"] => Change::Channels,
+            ["channel", "members", channel] => Change::Members(number(channel)?),
+            ["channel", "join", channel, user] => Change::Join(number(channel)?, user.to_owned()),
+            ["channel", "leave", channel, user] => Change::Leave(number(channel)?, user.to_owned()),
+            [] => return Err("a command is missing".to_owned()),
+            _ => return Err("there is no such command".to_owned()),
+        };
+        Ok(Self::Change(file, change))
+    }
+
+    fn run(self) -> Result<(), Failure> {
+        let (file, change) = match self {
+            Self::Help => return print(HELP),
+            Self::Version => {
+                return print(&format!(
+                    "duydas-server {} (protocol {})\n",
+                    env!("CARGO_PKG_VERSION"),
+                    duydas_proto::PROTOCOL_VERSION
+                ));
+            }
+            Self::Serve(file) => (file, None),
+            Self::Change(file, change) => (file, Some(change)),
+        };
+        let settings = Settings::read(file.as_deref(), env::vars_os())?;
+        for name in &settings.unknown {
+            say(&format!("there is no setting {name}, which is ignored"));
+        }
+        match change {
+            None => serve(settings),
+            Some(change) => change.make(&settings),
+        }
+    }
+}
+
+fn print(text: &str) -> Result<(), Failure> {
+    io::stdout().write_all(text.as_bytes())?;
+    Ok(())
+}
+
+impl Change {
+    fn make(self, settings: &Settings) -> Result<(), Failure> {
+        let connection = &mut Connection::open(&settings.database)?;
+        // It is the server that changes the tables, once no older one is running.
+        if missing(connection, MIGRATIONS)? > 0 {
+            return Err(
+                "the tables are not up to date: start the server of this version first".into(),
+            );
+        }
+        match self {
+            Self::AddUser(name) => {
+                duydas_core::check_user_name(&name)?;
+                if account::user_named(connection, &name)?.is_some() {
+                    return Err(format!("there is a user {name} already").into());
+                }
+                account::create(connection, &name, &new_password()?)?;
+                print(&format!("{name} can sign in now\n"))
+            }
+            Self::SetPassword(name) => {
+                let user = named(connection, &name)?;
+                account::set_password(connection, user, &new_password()?)?;
+                print(&format!("{name} has to sign in again everywhere\n"))
+            }
+            Self::Users => {
+                let mut text = account::user_names(connection)?.join("\n");
+                if !text.is_empty() {
+                    text.push('\n');
+                }
+                print(&text)
+            }
+            Self::AddChannel(name, user) => {
+                let user = named(connection, &user)?;
+                let channel = store::create_channel(connection, user, &name)?;
+                print(&format!("{channel}\n"))
+            }
+            Self::Channels => {
+                let mut text = String::new();
+                for (channel, name, users) in store::all_channels(connection)? {
+                    text += &format!("{channel}\t{users}\t{name}\n");
+                }
+                print(&text)
+            }
+            Self::Members(channel) => {
+                let mut text = String::new();
+                for name in members(connection, channel)? {
+                    text += &format!("{name}\n");
+                }
+                print(&text)
+            }
+            Self::Join(channel, name) => {
+                members(connection, channel)?;
+                let user = named(connection, &name)?;
+                print(if store::add_member(connection, channel, user)? {
+                    "done\n"
+                } else {
+                    "the user was in the channel already\n"
+                })
+            }
+            Self::Leave(channel, name) => {
+                members(connection, channel)?;
+                let user = named(connection, &name)?;
+                print(if store::remove_member(connection, channel, user)? {
+                    "done\n"
+                } else {
+                    "the user was not in the channel\n"
+                })
+            }
+        }
+    }
+}
+
+fn named(connection: &mut Connection, name: &str) -> Result<i64, Failure> {
+    account::user_named(connection, name)?.ok_or_else(|| format!("there is no user {name}").into())
+}
+
+fn members(connection: &mut Connection, channel: i64) -> Result<Vec<String>, Failure> {
+    store::member_names(connection, channel)?
+        .ok_or_else(|| format!("there is no channel {channel}").into())
+}
+
+/// Asks for a password, twice if someone types it, and hashes it.
+fn new_password() -> Result<Stored, Failure> {
+    let password = if io::stdin().is_terminal() {
+        let first = typed("Password: ")?;
+        let mut second = typed("Again: ")?.into_bytes();
+        let same = first.as_bytes() == second;
+        wipe(&mut second);
+        let first = Chosen::new(first)?;
+        if !same {
+            return Err("the two are not the same".into());
+        }
+        first
+    } else {
+        Chosen::new(line()?)?
+    };
+    let (tell, told) = channel();
+    Passwords::new(1, 1)?.hash(password, move |stored| {
+        let _ = tell.send(stored);
+    })?;
+    Ok(told.recv()??)
+}
+
+fn typed(prompt: &str) -> Result<String, Failure> {
+    let hidden = Hidden::new()?;
+    write!(io::stderr(), "{prompt}")?;
+    let line = line();
+    drop(hidden);
+    writeln!(io::stderr())?;
+    line
+}
+
+fn line() -> Result<String, Failure> {
+    let mut line = String::new();
+    io::stdin().lock().read_line(&mut line)?;
+    line.truncate(line.trim_end_matches(['\r', '\n']).len());
+    Ok(line)
+}
+
+fn serve(settings: Settings) -> Result<(), Failure> {
+    // The first thing, as it has to come before any other thread.
+    let (give_handle, handle) = channel::<Handle<News>>();
+    stop::on_request(move || {
+        say("stopping");
+        // This waits if the server is still starting. If it does not start, the program ends.
+        if let Ok(handle) = handle.recv() {
+            handle.stop();
+        }
+    })?;
+    let mut listeners = Vec::new();
+    for address in &settings.listen {
+        let listener = TcpListener::bind(address)
+            .map_err(|error| format!("cannot listen on {address}: {error}"))?;
+        listeners.push(listener);
+    }
+    let mut identity = settings.tls.clone().map(Identity::new);
+    let tls = match &mut identity {
+        Some(identity) => identity.renewed()?,
+        None => None,
+    };
+    let (keeper, made) = Keeper::begin(&settings.database)?;
+    if made > 0 {
+        say(&format!("the tables were brought up to date, {made} steps"));
+    }
+    let options = postgres::Options {
+        connections: settings.connections,
+        ..postgres::Options::default()
+    };
+    let pool = Pool::new(settings.database, options, |news| match news {
+        postgres::News::Failed { error, left, .. } => say(&format!(
+            "cannot connect to the database, {left} other connections are there or on their way: \
+             {error}"
+        )),
+        postgres::News::Connected => say("connected to the database again"),
+        _ => {}
+    })?;
+    let processors = thread::available_parallelism().map_or(1, usize::from);
+    let threads = (processors / 2).clamp(1, MOST_PASSWORD_THREADS);
+    let passwords = Passwords::new(threads, PASSWORDS_WAITING)?;
+    let addresses: Result<Vec<_>, _> = listeners.iter().map(TcpListener::local_addr).collect();
+    let addresses = addresses?;
+    let scheme = if tls.is_some() { "https" } else { "http" };
+    let server = server(listeners, pool, passwords, tls, settings.rules, notices())?;
+
+    let handle = server.handle();
+    let _ = give_handle.send(handle.clone());
+    let (ended, end) = channel::<()>();
+    let chores = thread::Builder::new().name("keeper".to_owned());
+    chores.spawn(move || look_after(keeper, identity, &handle, &end))?;
+    for address in addresses {
+        say(&format!("serving on {scheme}://{address}"));
+    }
+    // What is being written to the database is finished when this drops the pool.
+    drop(server.run()?);
+    drop(ended);
+    say("stopped");
+    Ok(())
+}
+
+/// Writes down what the server wants the operator to know, but the same only now and then.
+fn notices() -> impl FnMut(Notice<'_>) + Send + 'static {
+    let (mut no_address, mut not_accepted) = (Seldom::default(), Seldom::default());
+    move |notice| match notice {
+        Notice::NoAddress => {
+            if no_address.may() {
+                say("a request came without a readable X-Forwarded-For, though \
+                     DUYDAS_BEHIND_PROXY is yes. The proxy has to set it, or all clients share \
+                     the limits of one address");
+            }
+        }
+        Notice::NotAccepted(error) => {
+            if not_accepted.may() {
+                say(&format!("a connection was not accepted: {error}"));
+            }
+        }
+    }
+}
+
+/// Lets something through at most once every [`SAY_EVERY`].
+#[derive(Debug, Default)]
+struct Seldom(Option<Instant>);
+
+impl Seldom {
+    fn may(&mut self) -> bool {
+        let may = self.0.is_none_or(|last| last.elapsed() >= SAY_EVERY);
+        if may {
+            self.0 = Some(Instant::now());
+        }
+        may
+    }
+}
+
+/// Does what is to be done now and then, until the server has stopped.
+fn look_after(
+    mut keeper: Keeper,
+    mut identity: Option<Identity>,
+    handle: &Handle<News>,
+    end: &Receiver<()>,
+) {
+    let (mut cleared, mut renewed) = (None::<Instant>, Instant::now());
+    let mut trouble = Trouble::new("what commands change is noticed again");
+    let mut other = Trouble::new("no other server is running on the database");
+    while end.recv_timeout(LOOK_EVERY) == Err(RecvTimeoutError::Timeout) {
+        let looked = keeper.look(|user| {
+            let _ = handle.send(News::changed(user));
+        });
+        trouble.now(looked.err().map(|error| {
+            format!("cannot look for what commands changed in the database: {error}")
+        }));
+        let alone = keeper.is_alone() || trouble.is_there();
+        other.now((!alone).then(|| {
+            "the database may still have this server's old connection, or another server is \
+             running on it, which must not be"
+                .to_owned()
+        }));
+        if !trouble.is_there() && cleared.is_none_or(|at| at.elapsed() >= CLEAR_EVERY) {
+            cleared = Some(Instant::now());
+            if let Err(error) = keeper.clear() {
+                say(&format!("cannot clear old sessions: {error}"));
+            }
+        }
+        if let Some(identity) = &mut identity
+            && renewed.elapsed() >= RENEW_EVERY
+        {
+            renewed = Instant::now();
+            identity.renew(handle);
+        }
+    }
+}
+
+/// Something that goes wrong for a while. It is written down when it begins or changes, and when it
+/// is over.
+#[derive(Debug)]
+struct Trouble {
+    what: Option<String>,
+    over: &'static str,
+}
+
+impl Trouble {
+    fn new(over: &'static str) -> Self {
+        Self { what: None, over }
+    }
+
+    fn now(&mut self, what: Option<String>) {
+        if self.what != what {
+            say(what.as_deref().unwrap_or(self.over));
+            self.what = what;
+        }
+    }
+
+    fn is_there(&self) -> bool {
+        self.what.is_some()
+    }
+}
+
+/// The server's certificate and key, as they were read last.
+struct Identity {
+    files: IdentityFiles,
+    /// Of both files, so that the key does not stay here.
+    hash: Option<[u8; 32]>,
+    trouble: Trouble,
+}
+
+impl Identity {
+    fn new(files: IdentityFiles) -> Self {
+        Self {
+            files,
+            hash: None,
+            trouble: Trouble::new("the certificate's files can be used again"),
+        }
+    }
+
+    /// Reads the files, and gives what is in them if that changed.
+    fn renewed(&mut self) -> Result<Option<Arc<ServerConfig>>, Failure> {
+        let IdentityFiles { chain, key } = &self.files;
+        let certificates =
+            fs::read(chain).map_err(|error| format!("{}: {error}", chain.display()))?;
+        let mut secret = fs::read(key).map_err(|error| format!("{}: {error}", key.display()))?;
+        let result = Self::made(self.hash, &certificates, &secret);
+        wipe(&mut secret);
+        let made = result
+            .map_err(|error| format!("{} with {}: {error}", chain.display(), key.display()))?;
+        Ok(made.map(|(hash, config)| {
+            self.hash = Some(hash);
+            Arc::new(config)
+        }))
+    }
+
+    fn made(
+        before: Option<[u8; 32]>,
+        chain: &[u8],
+        key: &[u8],
+    ) -> Result<Option<([u8; 32], ServerConfig)>, Failure> {
+        let mut hashes = [0; 64];
+        hashes[..32].copy_from_slice(&sha256(chain)?);
+        hashes[32..].copy_from_slice(&sha256(key)?);
+        let hash = sha256(&hashes)?;
+        if before == Some(hash) {
+            return Ok(None);
+        }
+        Ok(Some((hash, ServerConfig::new(chain, key)?)))
+    }
+
+    /// Gives the server a renewed certificate. If there is something wrong with it, the server
+    /// keeps the old one, and this tries again the next time: the files may be half replaced.
+    fn renew(&mut self, handle: &Handle<News>) {
+        let trouble = match self.renewed() {
+            Ok(None) => None,
+            Ok(Some(tls)) => {
+                say("the certificate was renewed");
+                let _ = handle.send(News::certificate(tls));
+                None
+            }
+            Err(error) => Some(format!("cannot renew the certificate: {error}")),
+        };
+        self.trouble.now(trouble);
+    }
+}
+
+#[cfg(test)]
+mod tests;

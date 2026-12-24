@@ -99,7 +99,9 @@ fn send<C>(
     let sent = sent.map_err(|error| match error {
         StoreError::NotAllowed => Unwritten::Refused(ErrorCode::NOT_ALLOWED),
         StoreError::Content(ContentError::TooLong) => Unwritten::Refused(ErrorCode::TOO_LONG),
-        StoreError::Content(_) => Unwritten::Refused(ErrorCode::INVALID),
+        StoreError::Content(_) | StoreError::ChannelName(_) => {
+            Unwritten::Refused(ErrorCode::INVALID)
+        }
         StoreError::Database(_) => Unwritten::Failed(Failure::Unknown),
     })?;
     let event = sent.new.then(|| Event {

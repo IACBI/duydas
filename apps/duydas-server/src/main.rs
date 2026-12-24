@@ -1,10 +1,6 @@
-//! Duydaş server (Phase 1): auth, gateway, REST, voice SFU and media modules in one binary.
+//! Duydaş server: accounts, channels, messages and the gateway in one program. What it does is in
+//! [`duydas_server::program`].
 
-fn main() {
-    // Operator-facing CLI output is English-only by design; end-user text is localized on clients.
-    eprintln!(
-        "duydas-server {} (protocol v{}): not implemented yet, see docs/architecture.md",
-        env!("CARGO_PKG_VERSION"),
-        duydas_proto::PROTOCOL_VERSION
-    );
+fn main() -> std::process::ExitCode {
+    duydas_server::program::main()
 }

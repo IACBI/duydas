@@ -111,6 +111,42 @@ fn error(wire: &mut Wire) -> Error {
     }
 }
 
+/// Those who come after it was renewed get the new one, and nobody has to leave.
+#[test]
+fn a_certificate_can_be_renewed() {
+    in_database!("duydas_g_renewed", |config| {
+        let database = &mut open(config);
+        let ada = user(database);
+        let channel = store::create_channel(database, ada, "genel").expect("a channel");
+        let sessions = [(); 2].map(|()| sign_in(database, ada).access.text());
+        let made = || {
+            let own = issue(&Request::default(), None).expect("a certificate");
+            let tls = ServerConfig::new(own.certificate.as_bytes(), own.key.as_bytes());
+            let trust = ClientConfig::new(own.certificate.as_bytes()).expect("trust");
+            (Arc::new(tls.expect("an identity")), Arc::new(trust))
+        };
+        let ((old, trust_old), (new, trust_new)) = (made(), made());
+        let running = Running::new(config, Some(old));
+        let enter = |trust, token: &str| {
+            let wire = Wire::open(running.address, Some(trust), GATEWAY, Some(token));
+            let mut wire = wire.expect("let in");
+            wire.send(hello(&[])).expect("sent");
+            assert!(matches!(wire.next(), Ok(ServerFrameKind::Ready(_))));
+            wire
+        };
+        let mut before = enter(&trust_old, &sessions[0]);
+        assert_eq!(resync(&mut before), (channel, 0));
+        running.tell(News::certificate(new));
+        // The event loop has taken the certificate by the second answer.
+        for id in 1..=2 {
+            before.send(message(channel, id, "selam")).expect("sent");
+            assert!(matches!(before.next(), Ok(ServerFrameKind::MessageSent(_))));
+            event(&mut before);
+        }
+        enter(&trust_new, &sessions[1]);
+    });
+}
+
 #[test]
 fn a_message_goes_to_everyone_in_the_channel() {
     in_database!("duydas_g_message", |config| {
