@@ -116,11 +116,6 @@ fn a_server_that_takes_nothing_is_given_up() {
         let server = StandIn::new(|_, _| Reply::Nothing);
         let mut wire = open(&server, &format!("http://localhost:{port}")).expect("a connection");
         let (mut client, _) = listener.accept().expect("the client");
-        // In pieces: Windows takes any one of them whole, as long as there is room for its first
-        // byte.
-        while wire.out.is_empty() {
-            wire.send(&vec![0; 256 * 1024]);
-        }
         let over = Arc::new(AtomicBool::new(false));
         let is_over = Arc::clone(&over);
         let talk = thread::spawn(move || {
@@ -131,10 +126,15 @@ fn a_server_that_takes_nothing_is_given_up() {
             client
         });
         let start = Instant::now();
-        let until = start + Duration::from_secs(30);
         let end = loop {
-            match wire.read(Some(until)) {
+            // In pieces: Windows takes any one of them whole, as long as there is room for its
+            // first byte. And again and again: it makes more room when it likes.
+            while wire.unsent() == 0 {
+                wire.send(&vec![0; 256 * 1024]);
+            }
+            match wire.read(Some(Instant::now() + Duration::from_millis(50))) {
                 Ok(true) => wire.consume(wire.input().len()),
+                Ok(false) if start.elapsed() < Duration::from_secs(30) => {}
                 end => break end,
             }
         };
