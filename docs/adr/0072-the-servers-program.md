@@ -22,14 +22,14 @@ All parts of the server are there (ADR 0067 to 0071), but nothing starts them. T
   - Nobody may sign up.
   - A database on another machine is reached with TLS unless `DUYDAS_DATABASE_TLS=no`.
   - A database over TCP needs a password.
-- **It listens once the tables are ready**, as clients would otherwise wait for an answer all that time.
+- **It listens once the tables are ready**, as clients would otherwise wait for an answer all that time. Whether it can listen is tried before the tables are changed, as the older version could not go on with them.
 - **The database's password can be in a file of its own**, as Docker's and systemd's secrets are. No message shows it, nor the line of a file that has a mistake.
 
 ### One server for a database
 
-**The server has a connection of its own on which it holds an advisory lock** for as long as it runs. A second one waits 30 seconds for it, in case the first is just gone, and then gives up. The server asks the database something every second on that connection, and the database ends it after 20 seconds of silence. Otherwise a server whose machine or network failed would keep the lock for as long as the database's system keeps the connection, which is hours by default. The lock comes before the tables are changed, so a new version cannot change them under an old one that is still running.
+**The server has a connection of its own on which it holds an advisory lock** for as long as it runs. A second one waits 30 seconds for it, in case the first is just gone, and then gives up. The server asks the database something every second on that connection, and the database ends it after 20 seconds of silence. While the tables are changed it may be silent, and the systems check the connection instead (TCP keepalive). Otherwise a server whose machine or network failed would keep the lock for as long as the database's system keeps the connection, which is hours by default. The lock comes before the tables are changed, so a new version cannot change them under an old one that is still running.
 
-If that connection breaks, the lock is gone too. The server connects anew and takes it again. If it cannot, it says so and goes on, as its own old connection may still be there. After 30 seconds that cannot be the reason any more: another server took over, and this one stops. A database that cannot be reached does not count.
+If that connection breaks, the lock is gone too. The server connects anew and takes it again. If it cannot, it says so and goes on, as its own old connection may still be there. After 30 seconds that cannot be the reason any more: another server took over, and this one stops. Only what the database has just answered counts, so one that cannot be reached does not stop the server. A server that gets the lock back looks again at what everyone who is connected may read, as another one may have taken notes away meanwhile.
 
 ### Commands
 
@@ -56,7 +56,7 @@ The log is the standard error, one line for each thing, without the time, which 
 - **No sign of life for others.** There is no address that a proxy or an orchestrator can ask whether the server is well, and there are no figures.
 - **No command deletes a user or a channel, or renames one.** That needs a decision on what becomes of the messages.
 - **Two servers can run together for about half a minute**, if the first one's connection broke and the second took the lock meanwhile. Until the first stops, it may not pass on messages that were written through the other, and what commands change may reach only one of them.
-- **While the tables are changed, the lock's connection may be silent**, as that can take long. If the server's machine fails just then, the lock stays until the database's system gives the connection up.
+- **If the database has no room for the lock's connection**, because the second server took the last places, the first does not learn that it was replaced, and both go on. It says all the time that it cannot look for changes. `max_connections` has to have room to spare.
 - **The password's characters are hidden, but Ctrl+C while typing leaves the terminal so.** Usual shells set it back.
 - **The files with secrets are read whoever may read them.** The program does not look at their permissions.
 - **How many threads check passwords is not a setting**: half as many as there are processors, and at most 4.
@@ -75,7 +75,7 @@ The log is the standard error, one line for each thing, without the time, which 
 - **Stopping** has a test that is a program of its own, as the signals have to be blocked before the first thread. A second request also ends one whose first is still being worked on. As the first process of a container it was tried by hand, with Docker.
 - **nginx** with the configuration in the guide, tried by hand: signing in, the list of channels and the gateway's WebSocket went through with `curl`, and the server took the client's address from the proxy.
 - **Tried by hand on Linux:** a password that is typed in a terminal does not show, and two that differ are refused; the server also serves with a database over a Unix socket. On Windows, it took a database over TLS, and refused one whose certificate nobody vouches for.
-- **30 defects put into the code on purpose.** The tests found 29. The last one, a server that starts without the lock, was hidden as such a server now stops by itself later. The test was made stricter for it.
-- **Two independent reviews** of the code and the documents. What they found is corrected: among other things, the lock stayed for hours after a failure of the server's machine, a server that had lost it took the notes away from the one that had it, a second signal did nothing in a container, and a proxy that the settings do not name went unnoticed.
+- **30 defects put into the code on purpose.** The tests found 29. The last one, a server that starts without the lock, was hidden as such a server now stops by itself later. The test was made stricter, and finds it now.
+- **Two independent reviews** of the code and the documents. What they found is corrected: among other things, the lock stayed for hours after a failure of the server's machine, a server that had lost it took the notes away from the one that had it, a second signal did nothing in a container, and a proxy that the settings do not name went unnoticed. A second look at the corrections found that a network which fails twice in a short time could make a server stop that was the only one. That, too, is corrected, but has no test of its own.
 
 Not tried: typing a password on macOS and in a Windows console, systemd with the unit in the guide, and Certbot with its script.

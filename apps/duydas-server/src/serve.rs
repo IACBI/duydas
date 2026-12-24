@@ -49,6 +49,7 @@ enum Inner {
     Done(Done<Id>),
     Ended(Vec<SessionId>),
     Changed(i64),
+    AllChanged,
     Certificate(Arc<ServerConfig>),
     /// What follows for a request, and whether the database was busy with it until now.
     Step(Id, Ticket, Step, bool),
@@ -68,6 +69,12 @@ impl News {
         Self(Inner::Changed(user))
     }
 
+    /// Nobody knows what changed, and for whom. All who are connected are looked up again.
+    #[must_use]
+    pub fn all_changed() -> Self {
+        Self(Inner::AllChanged)
+    }
+
     /// The server's certificate from now on. Connections that are open keep theirs, and a server
     /// without TLS stays without.
     #[must_use]
@@ -82,6 +89,7 @@ impl fmt::Debug for News {
             Inner::Done(_) => "News(Done)",
             Inner::Ended(_) => "News(Ended)",
             Inner::Changed(_) => "News(Changed)",
+            Inner::AllChanged => "AllChanged",
             Inner::Certificate(_) => "News(Certificate)",
             Inner::Step(..) => "News(Step)",
         })
@@ -866,6 +874,7 @@ impl Service for Site {
             Inner::Done(done) => self.gateway.done(done, Instant::now()),
             Inner::Ended(sessions) => self.gateway.ended(&sessions),
             Inner::Changed(user) => self.gateway.changed(user),
+            Inner::AllChanged => self.gateway.all_changed(),
             Inner::Certificate(tls) => {
                 if self.tls.is_some() {
                     self.tls = Some(tls);

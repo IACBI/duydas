@@ -3,7 +3,7 @@
 mod common;
 
 use std::io::{BufRead as _, BufReader, Write as _};
-use std::net::SocketAddr;
+use std::net::{SocketAddr, TcpListener};
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::mpsc::{Receiver, channel};
 use std::thread;
@@ -11,7 +11,7 @@ use std::time::Instant;
 
 use common::wire::{Browser, Reply, Wire};
 use common::{PATIENCE, open};
-use duydas_postgres::{Config, Host};
+use duydas_postgres::{Config, Connection, Host};
 use duydas_proto::Message;
 use duydas_proto::requests::{SignIn, SignUp, Tokens};
 use duydas_proto::v1::{ClientFrameKind, EventKind, Hello, SendMessage, ServerFrameKind};
@@ -335,16 +335,8 @@ fn is_replaced(mut server: Serving) {
     assert_eq!(server.child.wait().expect("ended").code(), Some(1));
 }
 
-#[test]
-fn a_server_whose_lock_was_taken_leaves_the_notes_and_stops() {
-    let Some(config) = &empty_database!("duydas_p_replaced") else {
-        return;
-    };
-    let server = Serving::new(&mut program(config));
-    done(config, &["user", "add", "ada"], &format!("{PASSWORD}\n"));
-    heard(config);
-
-    // Someone else waits for the lock, and gets it when the server's connection ends.
+/// Waits for the lock as another server does, and breaks the connection that has it.
+fn take_lock(config: &Config) -> Connection {
     let (mut other, connection) = (open(config), &mut open(config));
     let waiting = thread::spawn(move || {
         let sql = "SELECT pg_advisory_lock(x'6475796461732073'::bigint)";
@@ -362,7 +354,19 @@ fn a_server_whose_lock_was_taken_leaves_the_notes_and_stops() {
         connection.query(sql, &[]).expect("ended");
         thread::sleep(std::time::Duration::from_millis(50));
     }
-    let other = waiting.join().expect("the lock");
+    waiting.join().expect("the lock")
+}
+
+#[test]
+fn a_server_whose_lock_was_taken_leaves_the_notes_and_stops() {
+    let Some(config) = &empty_database!("duydas_p_replaced") else {
+        return;
+    };
+    let server = Serving::new(&mut program(config));
+    done(config, &["user", "add", "ada"], &format!("{PASSWORD}\n"));
+    heard(config);
+
+    let (other, connection) = (take_lock(config), &mut open(config));
 
     done(config, &["channel", "add", "Genel", "ada"], "");
     server.says("this one will stop");
@@ -370,6 +374,42 @@ fn a_server_whose_lock_was_taken_leaves_the_notes_and_stops() {
     let notes = duydas_server::store::changed_users(connection).expect("read");
     assert_eq!(notes.len(), 1, "the other one has not heard of it");
     drop(other);
+}
+
+/// The other one took a note away, and then went.
+#[test]
+fn a_server_that_has_the_lock_again_looks_at_everyone() {
+    let Some(config) = &empty_database!("duydas_p_again") else {
+        return;
+    };
+    let server = Serving::new(&mut program(config));
+    let typed = &format!("{PASSWORD}\n");
+    for name in ["ada", "bob"] {
+        done(config, &["user", "add", name], typed);
+    }
+    let channel = done(config, &["channel", "add", "Genel", "ada"], "");
+    done(config, &["channel", "join", channel.trim(), "bob"], "");
+    heard(config);
+    let mut bob = connect(server.address, "bob");
+
+    let (other, connection) = (take_lock(config), &mut open(config));
+    server.says("this one will stop");
+    // As one step, or this server hears of it.
+    let sql = "WITH gone AS (DELETE FROM channel_members
+             WHERE user_id = (SELECT id FROM users WHERE name = 'bob') RETURNING 1)
+         SELECT count(*) FROM gone";
+    connection.query(sql, &[]).expect("out");
+    drop(other);
+    server.says("no other server is running");
+    loop {
+        match bob.next().expect("a frame") {
+            ServerFrameKind::ChannelGone(gone) => {
+                assert_eq!(gone.channel_id.to_string(), channel.trim());
+                break;
+            }
+            frame => assert!(event(frame).is_none(), "bob is not in the channel"),
+        }
+    }
 }
 
 /// As after a failure of its machine or the network, when nothing tells the database.
@@ -389,6 +429,24 @@ fn a_server_that_is_silent_loses_the_lock() {
     let _second = Serving::new(&mut program(config));
     signal("-CONT");
     is_replaced(first);
+}
+
+/// So that the older version can go on if an upgrade has a mistake in its settings.
+#[test]
+fn an_address_that_is_taken_leaves_the_tables_alone() {
+    let Some(config) = &empty_database!("duydas_p_taken") else {
+        return;
+    };
+    let taken = TcpListener::bind("127.0.0.1:0").expect("a port");
+    let address = taken.local_addr().expect("an address").to_string();
+    let output = program(config)
+        .env("DUYDAS_LISTEN", address)
+        .arg("serve")
+        .output()
+        .expect("ended");
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("cannot listen"));
+    assert!(refused(config, &["user", "list"], "").contains("not up to date"));
 }
 
 #[test]

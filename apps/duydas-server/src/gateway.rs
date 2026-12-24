@@ -497,6 +497,14 @@ impl<C: Copy + Eq + Hash> Gateway<C> {
         }
     }
 
+    /// Anything may have changed for anyone.
+    pub(crate) fn all_changed(&mut self) {
+        let users: Vec<_> = self.users.keys().copied().collect();
+        for user in users {
+            self.changed(user);
+        }
+    }
+
     /// This session may be over, or not.
     pub(crate) fn doubt_session(&mut self, session: SessionId) {
         if let Some(&connection) = self.sessions.get(&session)

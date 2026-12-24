@@ -61,10 +61,12 @@ duydas-server --settings /etc/duydas/server.conf serve
 
 It makes its tables, or brings them up to date, and then says where it is serving. Only one server can run on a database. If the last one's machine or network failed, the database lets the next one in after about 20 seconds.
 
-With systemd, the server gets a user of its own:
+With systemd, the server gets a user of its own, and a folder for its settings:
 
 ```sh
 sudo useradd --system --user-group --shell /usr/sbin/nologin duydas
+sudo install target/release/duydas-server /usr/local/bin/
+sudo install -d -o duydas -g duydas -m 700 /etc/duydas
 ```
 
 And this is `/etc/systemd/system/duydas-server.service`:
@@ -95,10 +97,11 @@ WantedBy=multi-user.target
 
 Set `DUYDAS_TLS_CERTIFICATE` and `DUYDAS_TLS_KEY`, and `DUYDAS_LISTEN` to `[::]:443`. On Linux that takes IPv4 as well, unless `net.ipv6.bindv6only` is set. On Windows it does not, so there it is `0.0.0.0:443,[::]:443`. A port below 1024 needs `AmbientCapabilities=CAP_NET_BIND_SERVICE` in the systemd service.
 
-The server's user has to be able to read both files. Certbot usually keeps them for root only, so let it copy them, with this as an executable file in `/etc/letsencrypt/renewal-hooks/deploy/`. Run it once by hand for the first certificate, with `RENEWED_LINEAGE` set to its folder in `/etc/letsencrypt/live/`.
+The server's user has to be able to read both files. Certbot usually keeps them for root only, so let it copy them, with this as an executable file in `/etc/letsencrypt/renewal-hooks/deploy/`. Certbot runs it for every certificate that it renews, so the first line leaves out all but the server's. Run it once by hand for the first certificate, with `RENEWED_LINEAGE` set to that folder.
 
 ```sh
 #!/bin/sh
+[ "$RENEWED_LINEAGE" = /etc/letsencrypt/live/chat.example.org ] || exit 0
 install -o duydas -g duydas -m 600 "$RENEWED_LINEAGE/fullchain.pem" "$RENEWED_LINEAGE/privkey.pem" /etc/duydas/
 ```
 
@@ -143,10 +146,10 @@ If the proxy does not send the address, or `DUYDAS_BEHIND_PROXY` was forgotten f
 These commands need the same settings as the server, so run them as its user. It can be running meanwhile, and has to have been started once.
 
 ```sh
-sudo -u duydas duydas-server --settings /etc/duydas/server.conf user add ada
-sudo -u duydas duydas-server --settings /etc/duydas/server.conf user add bob
-sudo -u duydas duydas-server --settings /etc/duydas/server.conf channel add "Genel sohbet" ada
-sudo -u duydas duydas-server --settings /etc/duydas/server.conf channel join 1 bob
+sudo -u duydas /usr/local/bin/duydas-server --settings /etc/duydas/server.conf user add ada
+sudo -u duydas /usr/local/bin/duydas-server --settings /etc/duydas/server.conf user add bob
+sudo -u duydas /usr/local/bin/duydas-server --settings /etc/duydas/server.conf channel add "Genel sohbet" ada
+sudo -u duydas /usr/local/bin/duydas-server --settings /etc/duydas/server.conf channel join 1 bob
 ```
 
 `user add` asks for the password. It has at least 15 characters. `channel add` says the channel's number, which the other commands want, and `channel list` shows all of them. `user password` sets another one and signs the user out everywhere. `channel leave` takes someone out of a channel, which a running server notices within a second or two. `duydas-server help` lists all commands.

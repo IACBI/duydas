@@ -15,7 +15,14 @@ const LOCK: i64 = 0x6475_7964_6173_2073;
 /// If nothing comes from the server for so long, the database ends the connection, and with it the
 /// lock. Otherwise it would keep them for hours after the server's machine or the network failed.
 const QUIET: &str = "SET idle_session_timeout = '20s'";
-/// How long the lock of a server that is gone may stay: longer than [`QUIET`].
+/// While the tables are changed nothing comes from the server. Then the systems keep the connection
+/// alive, and the database's notices within half a minute if the server's is gone.
+const ALIVE: &str = "SET tcp_keepalives_idle = 10; SET tcp_keepalives_interval = 5;
+     SET tcp_keepalives_count = 3";
+/// How long a statement on the connection with the lock may take.
+const STATEMENT_WITHIN: Duration = Duration::from_secs(5);
+/// How long the lock of a server that is gone may stay: longer than its last statement and
+/// [`QUIET`] together.
 const LOCK_WITHIN: Duration = Duration::from_secs(30);
 const LOCK_AGAIN: Duration = Duration::from_millis(250);
 /// How long a change to the tables may take, and wait for others. Nobody is served meanwhile.
@@ -59,6 +66,11 @@ pub(crate) struct Keeper {
     alone: bool,
     /// Since when this server is connected, and someone else has the lock.
     other_since: Option<Instant>,
+    /// Whether the database has just said so for longer than this server's own old connection can
+    /// have it. If it does not answer, nobody knows.
+    replaced: bool,
+    /// Whether the lock was away. The server that had it may have taken notes away.
+    missed: bool,
 }
 
 impl Keeper {
@@ -73,7 +85,10 @@ impl Keeper {
             connection: None,
             alone: false,
             other_since: None,
+            replaced: false,
+            missed: false,
         };
+        keeper.config.statement_within = STATEMENT_WITHIN;
         loop {
             keeper.connect()?;
             if asked.load(Ordering::Relaxed) {
@@ -99,16 +114,20 @@ impl Keeper {
         if let Some(connection) = &mut keeper.connection {
             connection.batch(QUIET)?;
         }
+        // Nobody is connected to this server yet.
+        keeper.missed = false;
         Ok((keeper, made))
     }
 
     /// Connects anew if the connection was lost, and takes the lock again, which was lost with it.
     fn connect(&mut self) -> Result<&mut Connection, Error> {
+        self.replaced = false;
         if self.connection.as_ref().is_none_or(|open| !open.is_open()) {
             self.alone = false;
             self.other_since = None;
             self.connection = None;
             let mut connection = Connection::open(&self.config)?;
+            connection.batch(ALIVE)?;
             connection.batch(QUIET)?;
             self.connection = Some(connection);
         }
@@ -120,11 +139,13 @@ impl Keeper {
             self.alone = connection
                 .query_optional(sql, &[LOCK.into()], |row| row.get(0))?
                 .unwrap_or(false);
-            self.other_since = match self.other_since {
-                _ if self.alone => None,
-                None => Some(Instant::now()),
-                since => since,
-            };
+            if self.alone {
+                self.other_since = None;
+                self.missed = true;
+            } else {
+                let since = self.other_since.get_or_insert_with(Instant::now);
+                self.replaced = since.elapsed() > LOCK_WITHIN;
+            }
         }
         Ok(connection)
     }
@@ -137,8 +158,13 @@ impl Keeper {
 
     /// Whether another server took the lock: this one's old connection cannot have it any more.
     pub(crate) fn is_replaced(&self) -> bool {
-        self.other_since
-            .is_some_and(|since| since.elapsed() > LOCK_WITHIN)
+        self.replaced
+    }
+
+    /// Whether another server may have heard of changes that this one did not, since this was asked
+    /// last.
+    pub(crate) fn has_missed(&mut self) -> bool {
+        std::mem::take(&mut self.missed)
     }
 
     /// Gives `tell` the users that something else changed, and then takes the notes away. If that

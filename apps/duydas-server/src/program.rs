@@ -5,7 +5,7 @@ use std::env;
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, BufRead as _, IsTerminal as _, Write as _};
-use std::net::TcpListener;
+use std::net::{SocketAddr, TcpListener};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -316,6 +316,9 @@ fn serve(settings: Settings) -> Result<(), Failure> {
         Some(identity) => identity.renewed()?,
         None => None,
     };
+    // Before the tables are changed, as the older version could not go on with them. It is opened
+    // for good after that, or clients would wait for an answer all that time.
+    drop(listen(&settings.listen)?);
     let (keeper, made) = match Keeper::begin(&settings.database, &asked) {
         Err(BeginError::Stopped) => {
             say("stopped");
@@ -326,13 +329,7 @@ fn serve(settings: Settings) -> Result<(), Failure> {
     if made > 0 {
         say(&format!("the tables were brought up to date, {made} steps"));
     }
-    // Not before, as clients would wait for an answer all that time.
-    let mut listeners = Vec::new();
-    for address in &settings.listen {
-        let listener = TcpListener::bind(address)
-            .map_err(|error| format!("cannot listen on {address}: {error}"))?;
-        listeners.push(listener);
-    }
+    let listeners = listen(&settings.listen)?;
     let options = postgres::Options {
         connections: settings.connections,
         ..postgres::Options::default()
@@ -375,6 +372,14 @@ fn serve(settings: Settings) -> Result<(), Failure> {
     }
     say("stopped");
     Ok(())
+}
+
+fn listen(addresses: &[SocketAddr]) -> Result<Vec<TcpListener>, Failure> {
+    let open = |address: &SocketAddr| {
+        TcpListener::bind(address)
+            .map_err(|error| format!("cannot listen on {address}: {error}").into())
+    };
+    addresses.iter().map(open).collect()
 }
 
 /// Writes down what the server wants the operator to know, but the same only now and then.
@@ -446,6 +451,9 @@ fn look_after(
         }
         if keeper.is_replaced() {
             return true;
+        }
+        if keeper.has_missed() {
+            let _ = handle.send(News::all_changed());
         }
         if !trouble.is_there() && cleared.is_none_or(|at| at.elapsed() >= CLEAR_EVERY) {
             cleared = Some(Instant::now());
