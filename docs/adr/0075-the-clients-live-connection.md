@@ -46,6 +46,6 @@ The gateway answered a token that does not hold with a bare 401. The client beli
 
 ## How it was tested
 
-- **26 tests against a server that the tests play**: order, gaps, repeated events and nonsense, tokens that run out or do not hold, a session that is over or that someone else holds, a server that is silent, floods the client, refuses or is something else, and a stop in each place.
+- **27 tests, most of them against a server that the tests play**: order, gaps, repeated events and nonsense, tokens that run out or do not hold, a session that is over or that someone else holds, a server that is silent, floods the client, refuses or is something else, and a stop in each place.
 - **Against the real server on PostgreSQL 15 and 19.** The connection is cut and the token does not hold any more, while 30 messages are written. The client gets each one once and in order. This test found the bare 401.
 - **Two independent reviews** found that a renewal waited for the session and held up messages and a stop, that someone with thousands of channels could not come back, that a server could fill the client's memory with pings, that the first bytes of a frame counted as a sign of life again and again, and that a request that came late could end the connection for good. All are corrected and have tests.

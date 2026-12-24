@@ -1,3 +1,4 @@
+use std::net::{Ipv4Addr, TcpListener};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, TryRecvError};
 use std::thread::{self, JoinHandle};
@@ -847,6 +848,28 @@ fn a_server_that_only_asks_is_left() {
     assert_eq!(client.next(), ONLINE);
     assert_eq!(client.lost().0, Reason::Unreachable);
     client.stop();
+}
+
+/// However little it takes at a time, and however often.
+#[test]
+fn only_so_much_waits_for_the_server() {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a port");
+    let port = listener.local_addr().expect("an address").port();
+    let address = format!("http://localhost:{port}").parse().expect("one");
+    let trust = StandIn::new(|_, _| Reply::Nothing).trust();
+    let mut wire = Wire::open(&address, &trust, &Interrupt::new()).expect("a connection");
+    let mut line = Line {
+        websocket: Connection::client(Limits::default(), Instant::now()),
+        wire: &mut wire,
+        token: Secret::default(),
+        out: Vec::new(),
+    };
+    assert_eq!(line.wait(Some(Instant::now())), Ok(false));
+    while line.wire.unsent() <= MOST_UNSENT {
+        line.wire.send(&vec![0; 256 * 1024]);
+    }
+    let left = Err(Reason::Unreachable.into());
+    assert_eq!(line.wait(Some(Instant::now())), left);
 }
 
 /// One that answers pings is there, however little happens.
