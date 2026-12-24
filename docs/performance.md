@@ -319,3 +319,16 @@ Through a pool of 16 connections, in two runs on Windows and three on Linux:
 | 64 threads ask, p99 | 41–47 ms | 22–41 ms |
 
 Three earlier runs were slower, with a p99 of up to 460 ms, and the cause is not known. Details: [ADR 0065](adr/0065-pool-and-migrations.md).
+
+## Baseline: gateway (2026-12-22)
+
+`cargo run --release -p duydas-server --example gateway` connects 1,000 clients that read one channel, and sends 100 messages to it, 5 a second. The times go from sending a message to the last of its receipts, so they are longer than the budget counts, which begins with the commit. Database, server and clients shared one computer that was nearly idle otherwise. Two runs each:
+
+| | Windows 11 | Linux container |
+|---|---|---|
+| Without TLS, p50 | 24–27 ms | 12–13 ms |
+| Without TLS, p99 | 29–55 ms | 17–21 ms |
+| With TLS, p50 | 28–30 ms | 16 ms |
+| With TLS, p99 | 32–38 ms | 23 ms |
+
+The budget is less than 50 ms at p99. With other programs in use, the p99 went up to 51 ms on Linux and 96 ms on Windows. A machine with 2 processors and 4 GB, as in the budget, was not measured. Details: [ADR 0070](adr/0070-gateway.md).

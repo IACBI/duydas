@@ -11,8 +11,10 @@ publish.workspace = true
 
 [dependencies]
 duydas-core.workspace = true
+duydas-net.workspace = true
 duydas-postgres.workspace = true
 duydas-proto.workspace = true
+duydas-sys.workspace = true
 
 [lints]
 workspace = true

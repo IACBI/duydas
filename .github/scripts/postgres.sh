@@ -1,7 +1,7 @@
 #!/bin/sh
 # Runs the tests against the oldest and the newest PostgreSQL that is supported, each in a
-# container of its own: over TCP, over TCP with TLS, and over a Unix socket. The server's store is
-# tested over TCP only.
+# container of its own: over TCP, over TCP with TLS, and over a Unix socket. The server is tested
+# over TCP only.
 #
 #     bash .github/scripts/postgres.sh
 #
@@ -60,9 +60,9 @@ for version in 15 19; do
     echo "PostgreSQL $version over TCP"
     DUYDAS_TEST_POSTGRES="localhost 15432 duydas duydas" \
         cargo test --locked -p duydas-postgres --test database
-    echo "The server's store on PostgreSQL $version"
+    echo "The server on PostgreSQL $version"
     DUYDAS_TEST_POSTGRES="localhost 15432 duydas duydas" \
-        cargo test --locked -p duydas-server --test store
+        cargo test --locked -p duydas-server --test store --test account --test gateway --test web
     echo "PostgreSQL $version over TLS"
     DUYDAS_TEST_POSTGRES="localhost 15432 duydas duydas" \
         DUYDAS_TEST_POSTGRES_AUTHORITY="$folder/server.crt" \

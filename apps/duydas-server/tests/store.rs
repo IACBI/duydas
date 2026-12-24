@@ -3,79 +3,22 @@
 //! one, they pass without doing anything. Each makes a database of its own, and drops it if it
 //! passes.
 
+mod common;
+
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Barrier, mpsc};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use common::{PATIENCE, in_database, open, user, waiting};
 use duydas_core::ContentError;
-use duydas_postgres::{Config, Connection, Host, Isolation, Password, migrate};
+use duydas_postgres::{Connection, Isolation, migrate};
 use duydas_proto::v1::{Event, EventKind};
 use duydas_server::store::{self, MIGRATIONS, StoreError};
 
 const ALL: u32 = store::LONGEST_PAGE;
 const LONGEST: usize = 8000;
-/// More than a busy computer needs, so that a test fails and does not hang.
-const PATIENCE: Duration = Duration::from_secs(60);
-
-fn config() -> Option<Config> {
-    let place = std::env::var("DUYDAS_TEST_POSTGRES");
-    assert!(
-        place.is_ok() || std::env::var_os("DUYDAS_REQUIRE_POSTGRES").is_none(),
-        "DUYDAS_TEST_POSTGRES is missing"
-    );
-    let place = place.ok()?;
-    let parts: Vec<&str> = place.split(' ').collect();
-    let [host, port, user, database] = parts[..] else {
-        panic!("DUYDAS_TEST_POSTGRES is not four words");
-    };
-    let port = port.parse().expect("a port");
-    let mut config = Config::new(Host::Tcp(host.to_owned(), port), user, database);
-    let password = std::env::var("DUYDAS_TEST_POSTGRES_PASSWORD");
-    config.password = password.ok().map(Password::new);
-    Some(config)
-}
-
-fn open(config: &Config) -> Connection {
-    Connection::open(config).expect("a connection")
-}
-
-/// Runs a test in a database of its own, which has the server's tables.
-macro_rules! in_database {
-    ($name:literal, |$config:ident| $test:block) => {
-        if let Some(mut $config) = config() {
-            // Dropping a database can take long, as it writes everything to the disk.
-            let mut slow = $config.clone();
-            slow.statement_within = PATIENCE;
-            let mut maker = open(&slow);
-            let drop = concat!("DROP DATABASE IF EXISTS ", $name, " WITH (FORCE)");
-            maker.batch(drop).expect("none");
-            let create = concat!("CREATE DATABASE ", $name);
-            maker.batch(create).expect("a database");
-            $config.database = $name.to_owned();
-            let made = migrate(&mut open(&$config), MIGRATIONS).expect("the tables");
-            assert_eq!(made, MIGRATIONS.len());
-            let $config = &$config;
-            $test
-            maker.batch(drop).expect("none");
-        }
-    };
-}
-
-/// Waits until someone waits for a lock in the database, whom `sql` counts.
-fn waiting(config: &Config, sql: &'static str) {
-    let watcher = &mut open(config);
-    let start = Instant::now();
-    while start.elapsed() < PATIENCE {
-        let rows = watcher.query(sql, &[]).expect("rows");
-        if rows.get(0).expect("a row").get::<i64>(0).expect("a number") > 0 {
-            return;
-        }
-        thread::sleep(Duration::from_millis(10));
-    }
-    panic!("nobody waited");
-}
 
 fn text(event: &Event) -> &str {
     match &event.kind {
@@ -105,7 +48,7 @@ fn is_whole(connection: &mut Connection, channel: i64, last: i64) {
 fn a_message_is_written_and_read_again() {
     in_database!("duydas_s_written", |config| {
         let connection = &mut open(config);
-        let ada = store::create_user(connection).expect("a user");
+        let ada = user(connection);
         let channel = store::create_channel(connection, ada, "genel").expect("a channel");
         let other = store::create_channel(connection, ada, "genel").expect("a channel");
         let before = SystemTime::now();
@@ -153,7 +96,7 @@ fn a_message_is_written_and_read_again() {
 fn a_log_is_read_in_parts() {
     in_database!("duydas_s_parts", |config| {
         let connection = &mut open(config);
-        let ada = store::create_user(connection).expect("a user");
+        let ada = user(connection);
         let channel = store::create_channel(connection, ada, "genel").expect("a channel");
         let nothing = store::events_after(connection, ada, channel, 0, ALL).expect("events");
         assert_eq!(nothing, []);
@@ -210,7 +153,7 @@ fn a_log_is_read_in_parts() {
 fn the_order_is_not_that_of_the_table() {
     in_database!("duydas_s_order", |config| {
         let connection = &mut open(config);
-        let ada = store::create_user(connection).expect("a user");
+        let ada = user(connection);
         let channel = store::create_channel(connection, ada, "genel").expect("a channel");
         connection
             .batch(
@@ -234,8 +177,8 @@ fn the_order_is_not_that_of_the_table() {
 fn only_members_read_and_write() {
     in_database!("duydas_s_members", |config| {
         let connection = &mut open(config);
-        let ada = store::create_user(connection).expect("a user");
-        let bora = store::create_user(connection).expect("a user");
+        let ada = user(connection);
+        let bora = user(connection);
         let channel = store::create_channel(connection, ada, "genel").expect("a channel");
         store::send_message(connection, ada, channel, [1; 16], "bir", LONGEST).expect("sent");
         // A channel that is there and one that is not look the same from outside.
@@ -291,8 +234,8 @@ fn only_members_read_and_write() {
 fn a_message_sent_again_is_written_once() {
     in_database!("duydas_s_again", |config| {
         let connection = &mut open(config);
-        let ada = store::create_user(connection).expect("a user");
-        let bora = store::create_user(connection).expect("a user");
+        let ada = user(connection);
+        let bora = user(connection);
         let channel = store::create_channel(connection, ada, "genel").expect("a channel");
         let other = store::create_channel(connection, ada, "öteki").expect("a channel");
         store::add_member(connection, channel, bora).expect("in");
@@ -325,7 +268,7 @@ fn a_message_sent_again_is_written_once() {
 fn the_same_message_from_many_connections_is_written_once() {
     in_database!("duydas_s_race", |config| {
         let connection = &mut open(config);
-        let ada = store::create_user(connection).expect("a user");
+        let ada = user(connection);
         let channels =
             ["a", "b"].map(|name| store::create_channel(connection, ada, name).expect("one"));
         let barrier = Barrier::new(6);
@@ -381,7 +324,7 @@ fn a_reader_never_sees_a_gap() {
         const WRITERS: u8 = 6;
         const EACH: u8 = 60;
         let connection = &mut open(config);
-        let ada = store::create_user(connection).expect("a user");
+        let ada = user(connection);
         let channel = store::create_channel(connection, ada, "genel").expect("a channel");
         let total = usize::from(WRITERS) * usize::from(EACH);
         thread::scope(|scope| {
@@ -426,8 +369,8 @@ fn a_reader_never_sees_a_gap() {
 fn who_is_taken_out_writes_nothing_more() {
     in_database!("duydas_s_out", |config| {
         let connection = &mut open(config);
-        let ada = store::create_user(connection).expect("a user");
-        let bora = store::create_user(connection).expect("a user");
+        let ada = user(connection);
+        let bora = user(connection);
         let channel = store::create_channel(connection, ada, "genel").expect("a channel");
         for round in 0..20_u8 {
             store::add_member(connection, channel, bora).expect("in");
@@ -470,7 +413,7 @@ fn who_is_taken_out_writes_nothing_more() {
 fn what_is_written_is_never_refused() {
     in_database!("duydas_s_late", |config| {
         let connection = &mut open(config);
-        let ada = store::create_user(connection).expect("a user");
+        let ada = user(connection);
         let channel = store::create_channel(connection, ada, "genel").expect("a channel");
         // While a message that was sent again waits to know whether its author is in the channel,
         // the first try is written and the author is taken out.
@@ -508,7 +451,7 @@ fn what_is_written_is_never_refused() {
 fn a_message_that_was_not_finished_leaves_nothing() {
     in_database!("duydas_s_broken", |config| {
         let connection = &mut open(config);
-        let ada = store::create_user(connection).expect("a user");
+        let ada = user(connection);
         let channel = store::create_channel(connection, ada, "genel").expect("a channel");
         store::send_message(connection, ada, channel, [1; 16], "bir", LONGEST).expect("sent");
         // The database refuses it at the message, when the number is raised and the event is made.
@@ -568,7 +511,7 @@ fn a_user_has_to_be_there() {
 fn a_message_that_cannot_be_one_is_refused() {
     in_database!("duydas_s_content", |config| {
         let connection = &mut open(config);
-        let ada = store::create_user(connection).expect("a user");
+        let ada = user(connection);
         let channel = store::create_channel(connection, ada, "genel").expect("a channel");
         for (content, reason) in [
             ("  \n", ContentError::Empty),
@@ -596,7 +539,7 @@ fn someone_who_never_stops_writing_can_be_taken_out() {
     in_database!("duydas_s_flood", |config| {
         const WRITERS: usize = 8;
         let connection = &mut open(config);
-        let ada = store::create_user(connection).expect("a user");
+        let ada = user(connection);
         let channel = store::create_channel(connection, ada, "genel").expect("a channel");
         let (began, has_begun) = mpsc::channel();
         let stop = &AtomicBool::new(false);
@@ -638,7 +581,7 @@ fn someone_who_never_stops_writing_can_be_taken_out() {
 fn an_event_whose_message_is_gone_keeps_nobody_from_the_next() {
     in_database!("duydas_s_gone", |config| {
         let connection = &mut open(config);
-        let ada = store::create_user(connection).expect("a user");
+        let ada = user(connection);
         let channel = store::create_channel(connection, ada, "genel").expect("a channel");
         for n in 1..=3_u8 {
             store::send_message(connection, ada, channel, [n; 16], "x", LONGEST).expect("sent");
@@ -677,7 +620,7 @@ fn read(connection: &mut Connection) -> i64 {
 fn no_more_is_read_than_is_asked_for() {
     in_database!("duydas_s_page", |config| {
         let connection = &mut open(config);
-        let ada = store::create_user(connection).expect("a user");
+        let ada = user(connection);
         let channel = store::create_channel(connection, ada, "genel").expect("a channel");
         connection
             .batch(

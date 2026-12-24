@@ -7,6 +7,7 @@
 //!
 //! It knows neither sockets nor clocks. The cryptography is Mbed TLS's.
 
+use std::fmt;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -20,7 +21,6 @@ use duydas_sys::crypto::tls::{State, Tls};
 mod tests;
 
 /// One end of a connection, with TLS or without.
-#[derive(Debug)]
 pub struct Stream {
     tls: Option<Tls>,
     /// What came and was opened, and how much of it was used.
@@ -29,6 +29,19 @@ pub struct Stream {
     /// When the handshake has to be done.
     until: Option<Instant>,
     closed: bool,
+}
+
+impl fmt::Debug for Stream {
+    /// Without what the peer sent: it may be secret, such as a token.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Stream")
+            .field("tls", &self.tls)
+            .field("input", &format_args!("{} bytes", self.input.len()))
+            .field("used", &self.used)
+            .field("until", &self.until)
+            .field("closed", &self.closed)
+            .finish()
+    }
 }
 
 impl Stream {

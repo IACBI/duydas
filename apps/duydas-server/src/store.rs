@@ -11,14 +11,20 @@ use std::fmt;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use duydas_core::{ContentError, check_content};
-use duydas_postgres::{Connection, Error, Isolation, Migration, Row, Transaction};
+use duydas_postgres::{Connection, Error, Isolation, Migration, Row, Rows, Transaction};
 use duydas_proto::v1::{Event, EventKind, MessageCreated};
 
 /// The server's tables, for [`migrate`](duydas_postgres::migrate).
-pub const MIGRATIONS: &[Migration] = &[Migration {
-    name: "channels, their members, messages and events",
-    sql: include_str!("store/001_channels.sql"),
-}];
+pub const MIGRATIONS: &[Migration] = &[
+    Migration {
+        name: "channels, their members, messages and events",
+        sql: include_str!("store/001_channels.sql"),
+    },
+    Migration {
+        name: "accounts and sessions",
+        sql: include_str!("store/002_accounts.sql"),
+    },
+];
 
 /// The kinds of events in the log. The numbers are in the database and never change.
 const MESSAGE_CREATED: i16 = 1;
@@ -191,6 +197,27 @@ pub fn channels(connection: &mut Connection, user: i64) -> Result<Vec<(i64, i64)
     Ok(channels?)
 }
 
+/// The channels that `user` is in, by their number, with the name of each.
+///
+/// # Errors
+///
+/// If the database fails.
+pub fn channel_names(
+    connection: &mut Connection,
+    user: i64,
+) -> Result<Vec<(i64, String)>, StoreError> {
+    let rows = connection.query(
+        "SELECT id, name FROM channels
+         JOIN channel_members ON channel_id = id WHERE user_id = $1 ORDER BY id",
+        &[user.into()],
+    )?;
+    let channels: Result<_, Error> = rows
+        .iter()
+        .map(|row| Ok((row.get(0)?, row.get(1)?)))
+        .collect();
+    Ok(channels?)
+}
+
 /// Up to `most` events of a channel after `after`, the oldest first. `most` is taken as at least 1
 /// and at most [`LONGEST_PAGE`].
 ///
@@ -225,6 +252,49 @@ pub fn events_after(
     if rows.is_empty() {
         return Err(StoreError::NotAllowed);
     }
+    events(channel, &rows)
+}
+
+/// The last number of a channel, and what comes after `after`, if that is there. It is for the
+/// server itself, which passes the events on to those who may read them. `None` if there is no
+/// such channel.
+///
+/// It waits for those who are writing to the channel. One of them may be a connection that broke
+/// during its commit, which can still go through.
+///
+/// # Errors
+///
+/// If the database fails.
+pub(crate) fn log_after(
+    connection: &mut Connection,
+    channel: i64,
+    after: Option<i64>,
+    most: u32,
+) -> Result<Option<(i64, Vec<Event>)>, StoreError> {
+    // A writer changes this row, and so keeps this lock out until its end.
+    let last = "SELECT last_sequence FROM channels WHERE id = $1 FOR SHARE";
+    let last: Option<i64> = connection.query_optional(last, &[channel.into()], |row| row.get(0))?;
+    let Some(last) = last else {
+        return Ok(None);
+    };
+    let Some(after) = after else {
+        return Ok(Some((last, Vec::new())));
+    };
+    let end = after.saturating_add(i64::from(most.clamp(1, LONGEST_PAGE)));
+    let rows = connection.query(
+        "SELECT e.sequence, e.kind, m.author_id, m.created_at, m.content, m.send_id
+         FROM events AS e
+         LEFT JOIN LATERAL (
+             SELECT * FROM messages
+             WHERE channel_id = e.channel_id AND sequence = e.sequence LIMIT 1
+         ) AS m ON true
+         WHERE e.channel_id = $1 AND e.sequence > $2 AND e.sequence <= $3 ORDER BY e.sequence",
+        &[channel.into(), after.into(), end.into()],
+    )?;
+    Ok(Some((last, events(channel, &rows)?)))
+}
+
+fn events(channel: i64, rows: &Rows) -> Result<Vec<Event>, StoreError> {
     let mut events = Vec::with_capacity(rows.len());
     for row in rows.iter() {
         let Some(sequence) = row.get::<Option<i64>>(0)? else {
@@ -304,17 +374,6 @@ fn message(row: &Row<'_>, at: usize) -> Result<MessageCreated, Error> {
 fn milliseconds(time: SystemTime) -> u64 {
     time.duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.as_millis() as u64)
-}
-
-/// Makes a user, who is in no channel, and gives the user's number.
-///
-/// # Errors
-///
-/// If the database fails.
-pub fn create_user(connection: &mut Connection) -> Result<i64, StoreError> {
-    let sql = "INSERT INTO users DEFAULT VALUES RETURNING id";
-    let id = connection.query_optional(sql, &[], |row| row.get(0))?;
-    Ok(id.ok_or(Error::Count)?)
 }
 
 /// Makes a channel with `user` in it, and gives its number.

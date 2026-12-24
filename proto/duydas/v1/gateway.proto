@@ -16,6 +16,7 @@ message ClientFrame {
   oneof kind {
     Hello hello = 1;
     SendMessage send_message = 2;
+    Renew renew = 3;
   }
 }
 
@@ -29,7 +30,8 @@ message Hello {
   string client_version = 3;
   // Up to where the client has the events of the channels it knows. The server goes on from
   // there, or sends Resync if it cannot. For a channel that the user may read and that is not
-  // here it sends Resync as well, and for one that the user may not read ChannelGone.
+  // here it sends Resync as well, and for one that the user may not read ChannelGone. It looks at
+  // the first 1,000 of them, and does as if the others were not here.
   repeated ChannelPosition positions = 4;
 }
 
@@ -43,11 +45,20 @@ message ChannelPosition {
 // Asks the server to write a message.
 message SendMessage {
   uint64 channel_id = 1;
-  // 16 random bytes made by the client. For each user and send_id the server writes one message,
-  // however often it is sent, and answers with that one. It looks for it before anything else,
-  // so a message that is written is not refused when it is sent again.
+  // 16 random bytes made by the client; with another length, the server closes the WebSocket. For
+  // each user and send_id the server writes one message, however often it is sent, and answers with
+  // that one. It looks for it before it checks the message, so one that is written is not refused
+  // when it is sent again. Only RATE_LIMITED can come first, which does not tell whether the
+  // message is written.
   bytes send_id = 2;
   string content = 3 [debug_redact = true];
+}
+
+// Lets the connection go on after the access token that opened it has run out. The client sends it
+// with a new token of the same session before that. There is no answer: with a token that does not
+// hold, the server closes the WebSocket.
+message Renew {
+  string access_token = 1 [debug_redact = true];
 }
 
 // What the server sends.
@@ -134,7 +145,7 @@ enum ErrorCode {
   // The server failed, and a message may have been written nevertheless. Sending it again with
   // the same send_id is safe and tells.
   ERROR_CODE_INTERNAL = 1;
-  // The request makes no sense, such as an empty message or a send_id of the wrong length.
+  // The request makes no sense, such as an empty message.
   ERROR_CODE_INVALID = 2;
   // The user may not do this, or there is no such thing: the server does not say which.
   ERROR_CODE_NOT_ALLOWED = 3;
@@ -146,4 +157,8 @@ enum ErrorCode {
   ERROR_CODE_CLIENT_TOO_OLD = 6;
   // The server does not speak any version of the protocol yet that the client speaks.
   ERROR_CODE_SERVER_TOO_OLD = 7;
+  // The name or the password is wrong, or the token does not hold. Only in answers over HTTPS.
+  ERROR_CODE_UNAUTHORIZED = 8;
+  // Someone has the name already. Only in answers over HTTPS.
+  ERROR_CODE_NAME_TAKEN = 9;
 }

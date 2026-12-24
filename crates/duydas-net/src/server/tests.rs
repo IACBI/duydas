@@ -14,6 +14,8 @@ enum Said {
     Connected(Id),
     Closed(Id, Closed),
     Room(Id),
+    /// Everything was sent, except for so many bytes.
+    Sent(usize),
     /// Whether as many bytes fit.
     Fits(bool),
     /// A message came for a connection that is not there.
@@ -94,6 +96,10 @@ impl Service for Lines {
                     let fits = link.send(&vec![b'x'; number() as usize]).is_ok();
                     let _ = self.said.send(Said::Fits(fits));
                 }
+                "told" => {
+                    link.send(&vec![b'x'; number() as usize]).expect("room");
+                    link.tell_when_sent();
+                }
                 "hold" => talk.hold = true,
                 "lazy" => talk.lazy = true,
                 "quit" => {
@@ -130,6 +136,11 @@ impl Service for Lines {
     fn room(&mut self, talk: &mut Talk, link: &mut Link<'_>) {
         let _ = self.said.send(Said::Room(link.id()));
         Self::stream(talk, link);
+    }
+
+    fn sent(&mut self, _talk: &mut Talk, link: &mut Link<'_>) {
+        let _ = self.said.send(Said::Sent(link.unsent()));
+        link.send(b"sent\n").expect("room");
     }
 
     fn message(&mut self, connections: &mut Connections<'_, Talk>, message: Self::Message) {
@@ -414,6 +425,36 @@ fn output_has_a_limit_and_room_is_told() {
     // A call fills the queue at most twice, as it is written once to make room. The first call is
     // the one with the input.
     assert!(rooms >= 5_000_000 / 200_000 - 1, "told {rooms} times");
+}
+
+#[test]
+fn a_service_is_told_once_that_everything_was_sent() {
+    let server = Running::start(Options {
+        unsent: 50_000_000,
+        ..Options::default()
+    });
+    let (mut peer, _) = server.connect_named();
+    // Also if there is nothing, and if it asks when it goes on after a pause.
+    for ask in ["told 0\n", "yield\ntold 0\n"] {
+        peer.say(ask);
+        assert_eq!(peer.line(), "sent");
+        assert!(matches!(server.said(), Said::Sent(0)));
+    }
+    peer.say("told 50000000\n");
+    let early = server.said.recv_timeout(Duration::from_millis(200));
+    assert!(matches!(early, Err(RecvTimeoutError::Timeout)), "{early:?}");
+    assert_eq!(peer.line().len(), 50_000_000 + "sent".len());
+    assert!(matches!(server.said(), Said::Sent(0)));
+    // What was asked once is not told again, nor when it closes.
+    peer.say("echo hello\ntold 100\nquit\n");
+    assert_eq!(peer.line(), "hello");
+    assert!(peer.rest().ends_with(b"bye\n"));
+    drop(peer);
+    let said = server.said();
+    assert!(
+        matches!(said, Said::Closed(_, Closed::Finished)),
+        "{said:?}"
+    );
 }
 
 #[test]

@@ -138,7 +138,10 @@ All notable changes to this project are documented here. The format follows [Kee
 - `duydas-postgres::Pool`: connections with a thread each, which do jobs for the server's event loop (ADR 0065). The queue has a limit, lost connections come back by themselves, and a job that cannot get a connection is told why. `migrate` brings the database's tables up to date, each change in a transaction, and refuses a database that is newer than the program or whose changes were altered.
 - `duydas-proto`: the gateway's first messages, in Protobuf (ADR 0066). `cargo xtask proto-gen` generates the types from the schema in `proto/`, and `--check` fails if they are out of date. Nothing sends them yet.
 - `duydas-server`: the store, with the first tables: users, channels, their members, messages and event logs (ADR 0067). A message that is sent again with the same id is written once, and a channel's events have no gaps. The program does not use it yet.
-- `duydas-sys::crypto::password`: passwords hashed with Argon2id (ADR 0068), from a vendored part of libsodium 1.0.22. Nothing uses it yet.
+- `duydas-sys::crypto::password`: passwords hashed with Argon2id (ADR 0068), from a vendored part of libsodium 1.0.22.
+- `duydas-server`: accounts and sessions (ADR 0069). A refresh token is used once: an old one that comes back ends the session, but a request that is repeated because the answer got lost does not. Passwords are checked on threads of their own, only so many at once. The program does not use it yet.
+- `duydas-server`: the gateway (ADR 0070). Clients connect with their access token over WebSocket, send messages and get those of their channels in order. One that was away or is slow gets what it missed, or is told to load the channel anew if that is too much. The program does not start it yet.
+- `duydas-server`: requests over HTTPS (ADR 0071) to sign up and in, refresh, sign out, change the password, and load the channels and their history. Wrong passwords and tokens, new users and requests are limited. Nobody may sign up unless the operator allows it. The program does not answer them yet.
 
 ### Changed
 

@@ -26,6 +26,7 @@ impl Message for ClientFrame {
         len += match &self.kind {
             Some(ClientFrameKind::Hello(value)) => wire::message_len(1, value),
             Some(ClientFrameKind::SendMessage(value)) => wire::message_len(2, value),
+            Some(ClientFrameKind::Renew(value)) => wire::message_len(3, value),
             None => 0,
         };
         len
@@ -35,6 +36,7 @@ impl Message for ClientFrame {
         match &self.kind {
             Some(ClientFrameKind::Hello(value)) => wire::put_message(out, 1, value),
             Some(ClientFrameKind::SendMessage(value)) => wire::put_message(out, 2, value),
+            Some(ClientFrameKind::Renew(value)) => wire::put_message(out, 3, value),
             None => {}
         }
     }
@@ -49,6 +51,10 @@ impl Message for ClientFrame {
                 Some(ClientFrameKind::SendMessage(message)) => message.merge(value)?,
                 _ => self.kind = Some(ClientFrameKind::SendMessage(SendMessage::decode(value)?)),
             },
+            (3, Value::Bytes(value)) => match &mut self.kind {
+                Some(ClientFrameKind::Renew(message)) => message.merge(value)?,
+                _ => self.kind = Some(ClientFrameKind::Renew(Renew::decode(value)?)),
+            },
             _ => {}
         }
         Ok(())
@@ -60,6 +66,7 @@ impl Message for ClientFrame {
 pub enum ClientFrameKind {
     Hello(Hello),
     SendMessage(SendMessage),
+    Renew(Renew),
 }
 
 /// The first frame of a client. Who the user is, the server knows from the request that opened
@@ -73,7 +80,8 @@ pub struct Hello {
     pub client_version: String,
     /// Up to where the client has the events of the channels it knows. The server goes on from
     /// there, or sends Resync if it cannot. For a channel that the user may read and that is not
-    /// here it sends Resync as well, and for one that the user may not read ChannelGone.
+    /// here it sends Resync as well, and for one that the user may not read ChannelGone. It looks at
+    /// the first 1,000 of them, and does as if the others were not here.
     pub positions: Vec<ChannelPosition>,
 }
 
@@ -165,9 +173,11 @@ impl Message for ChannelPosition {
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct SendMessage {
     pub channel_id: u64,
-    /// 16 random bytes made by the client. For each user and send_id the server writes one message,
-    /// however often it is sent, and answers with that one. It looks for it before anything else,
-    /// so a message that is written is not refused when it is sent again.
+    /// 16 random bytes made by the client; with another length, the server closes the WebSocket. For
+    /// each user and send_id the server writes one message, however often it is sent, and answers with
+    /// that one. It looks for it before it checks the message, so one that is written is not refused
+    /// when it is sent again. Only RATE_LIMITED can come first, which does not tell whether the
+    /// message is written.
     pub send_id: Vec<u8>,
     pub content: String,
 }
@@ -216,6 +226,46 @@ impl fmt::Debug for SendMessage {
             .field("channel_id", &self.channel_id)
             .field("send_id", &self.send_id)
             .field("content", &wire::Redacted(self.content.len()))
+            .finish()
+    }
+}
+
+/// Lets the connection go on after the access token that opened it has run out. The client sends it
+/// with a new token of the same session before that. There is no answer: with a token that does not
+/// hold, the server closes the WebSocket.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Renew {
+    pub access_token: String,
+}
+
+impl Message for Renew {
+    fn encoded_len(&self) -> usize {
+        let mut len = 0;
+        if !self.access_token.is_empty() {
+            len += wire::bytes_len(1, self.access_token.len());
+        }
+        len
+    }
+
+    fn encode_to(&self, out: &mut Vec<u8>) {
+        if !self.access_token.is_empty() {
+            wire::put_bytes(out, 1, self.access_token.as_bytes());
+        }
+    }
+
+    fn merge_field(&mut self, number: u32, value: Value<'_>) -> Result<(), DecodeError> {
+        match (number, value) {
+            (1, Value::Bytes(value)) => self.access_token = wire::text(value)?,
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+impl fmt::Debug for Renew {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Renew")
+            .field("access_token", &wire::Redacted(self.access_token.len()))
             .finish()
     }
 }
@@ -666,7 +716,7 @@ impl ErrorCode {
     /// The server failed, and a message may have been written nevertheless. Sending it again with
     /// the same send_id is safe and tells.
     pub const INTERNAL: Self = Self(1);
-    /// The request makes no sense, such as an empty message or a send_id of the wrong length.
+    /// The request makes no sense, such as an empty message.
     pub const INVALID: Self = Self(2);
     /// The user may not do this, or there is no such thing: the server does not say which.
     pub const NOT_ALLOWED: Self = Self(3);
@@ -678,6 +728,10 @@ impl ErrorCode {
     pub const CLIENT_TOO_OLD: Self = Self(6);
     /// The server does not speak any version of the protocol yet that the client speaks.
     pub const SERVER_TOO_OLD: Self = Self(7);
+    /// The name or the password is wrong, or the token does not hold. Only in answers over HTTPS.
+    pub const UNAUTHORIZED: Self = Self(8);
+    /// Someone has the name already. Only in answers over HTTPS.
+    pub const NAME_TAKEN: Self = Self(9);
 }
 
 impl fmt::Debug for ErrorCode {
@@ -691,6 +745,8 @@ impl fmt::Debug for ErrorCode {
             Self::RATE_LIMITED => f.write_str("RATE_LIMITED"),
             Self::CLIENT_TOO_OLD => f.write_str("CLIENT_TOO_OLD"),
             Self::SERVER_TOO_OLD => f.write_str("SERVER_TOO_OLD"),
+            Self::UNAUTHORIZED => f.write_str("UNAUTHORIZED"),
+            Self::NAME_TAKEN => f.write_str("NAME_TAKEN"),
             Self(number) => write!(f, "ErrorCode({number})"),
         }
     }

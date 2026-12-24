@@ -11,12 +11,24 @@ fn refused(body: &str) -> String {
 
 #[test]
 fn the_schemas_are_taken() {
+    let mut enums = 0;
     for source in &SOURCES {
         let path = crate::workspace_root().join(source.schema);
         let text = std::fs::read_to_string(path).expect("the schema");
         let schema = parse(&text, source.package).expect("parsed");
-        assert!(!schema.messages.is_empty() && !schema.enums.is_empty());
+        // Nothing is left out. A schema need not have an enum.
+        let count = |word: &str| text.lines().filter(|line| line.starts_with(word)).count();
+        assert_eq!(
+            schema.messages.len(),
+            count("message "),
+            "{}",
+            source.schema
+        );
+        assert_eq!(schema.enums.len(), count("enum "), "{}", source.schema);
+        assert!(!schema.messages.is_empty());
+        enums += schema.enums.len();
     }
+    assert!(enums > 0);
 }
 
 #[test]

@@ -64,8 +64,10 @@ name = "duydas-server"
 version = "0.0.1"
 dependencies = [
  "duydas-core",
+ "duydas-net",
  "duydas-postgres",
  "duydas-proto",
+ "duydas-sys",
 ]
 
 [[package]]

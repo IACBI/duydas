@@ -33,8 +33,9 @@ Client cache (target): an OS-protected profile directory. Encryption and backup 
 
 ## Planned controls
 
-- Short-lived access tokens (15 min) and rotating refresh tokens with reuse detection; revocation closes live connections within 5 s.
+- Short-lived access tokens (15 min) and rotating refresh tokens with reuse detection; a live connection gets nothing new once the gateway is told that its session ended, and is gone within about 30 s (ADR 0070).
 - Passwords hashed with Argon2id; concurrent verifications are capped to bound the memory password checks can use.
+- Wrong passwords are limited for each name and each address, and wrong tokens, new users and requests for each address or session (ADR 0071). Someone who keeps trying a name can keep its user from signing in anew, but not end their sessions.
 - No arbitrary URL fetching on the server until SSRF controls (egress allowlist, redirect limits, decode budgets) exist.
 - Updates are accepted only with signed metadata binding version, channel, platform, architecture, digest and size, with expiry and downgrade protection (see ADR 0010).
 - No telemetry. Crash reports are opt-in and shown to the user before sending.
