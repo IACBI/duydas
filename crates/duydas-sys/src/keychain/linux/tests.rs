@@ -240,8 +240,14 @@ fn play(bus: &Bus, played: Played) -> Shared {
             }
             // Anyone can answer a call on the bus. This one is always first.
             if message.member.as_deref() != Some("OpenSession") || is_forestalled {
-                let nothing = two(NONE, NONE);
-                stranger.answer(&message, Ok(&nothing)).expect("sent");
+                let answer = match is_forestalled {
+                    true => Body::with("vo", |w| {
+                        w.variant("s", |w| w.str(""));
+                        w.path(QUESTION);
+                    }),
+                    false => two(NONE, NONE),
+                };
+                stranger.answer(&message, Ok(&answer)).expect("sent");
                 let serial = stranger.call(BUS, "GetId", &Body::default());
                 stranger.reply(serial.expect("sent"));
             }
