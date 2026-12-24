@@ -10,7 +10,7 @@
 use std::fmt;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use duydas_core::{ContentError, check_content};
+use duydas_core::{ChannelNameError, ContentError, check_channel_name, check_content};
 use duydas_postgres::{Connection, Error, Isolation, Migration, Row, Rows, Transaction};
 use duydas_proto::v1::{Event, EventKind, MessageCreated};
 
@@ -23,6 +23,10 @@ pub const MIGRATIONS: &[Migration] = &[
     Migration {
         name: "accounts and sessions",
         sql: include_str!("store/002_accounts.sql"),
+    },
+    Migration {
+        name: "users whose access was changed",
+        sql: include_str!("store/003_changed_users.sql"),
     },
 ];
 
@@ -41,6 +45,8 @@ pub enum StoreError {
     NotAllowed,
     /// The message cannot be one.
     Content(ContentError),
+    /// The channel's name cannot be one.
+    ChannelName(ChannelNameError),
     /// The database did not do it, or the connection broke. If it broke while a change was being
     /// committed, nobody knows whether the change was made.
     Database(Error),
@@ -51,6 +57,7 @@ impl fmt::Display for StoreError {
         match self {
             Self::NotAllowed => f.write_str("not allowed, or there is no such thing"),
             Self::Content(error) => error.fmt(f),
+            Self::ChannelName(error) => error.fmt(f),
             Self::Database(error) => error.fmt(f),
         }
     }
@@ -61,6 +68,7 @@ impl std::error::Error for StoreError {
         match self {
             Self::NotAllowed => None,
             Self::Content(error) => Some(error),
+            Self::ChannelName(error) => Some(error),
             Self::Database(error) => Some(error),
         }
     }
@@ -376,16 +384,96 @@ fn milliseconds(time: SystemTime) -> u64 {
         .map_or(0, |since| since.as_millis() as u64)
 }
 
-/// Makes a channel with `user` in it, and gives its number.
+/// All channels by their number, with the name of each and how many users are in it.
 ///
 /// # Errors
 ///
-/// If the database fails, also because there is no such user.
+/// If the database fails.
+pub fn all_channels(connection: &mut Connection) -> Result<Vec<(i64, String, i64)>, StoreError> {
+    let rows = connection.query(
+        "SELECT id, name, (SELECT count(*) FROM channel_members WHERE channel_id = id)
+         FROM channels ORDER BY id",
+        &[],
+    )?;
+    let channels: Result<_, Error> = rows
+        .iter()
+        .map(|row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+        .collect();
+    Ok(channels?)
+}
+
+/// The names of the users who are in a channel, or `None` if there is no such channel.
+///
+/// # Errors
+///
+/// If the database fails.
+pub fn member_names(
+    connection: &mut Connection,
+    channel: i64,
+) -> Result<Option<Vec<String>>, StoreError> {
+    // One row without a name if nobody is in it.
+    let rows = connection.query(
+        "SELECT users.name FROM channels
+         LEFT JOIN channel_members ON channel_id = channels.id
+         LEFT JOIN users ON users.id = user_id
+         WHERE channels.id = $1 ORDER BY users.name",
+        &[channel.into()],
+    )?;
+    if rows.is_empty() {
+        return Ok(None);
+    }
+    let names: Result<Vec<Option<String>>, Error> = rows.iter().map(|row| row.get(0)).collect();
+    Ok(Some(names?.into_iter().flatten().collect()))
+}
+
+/// The users whose channels or sessions were changed by something else than the running server,
+/// with a count to give to [`forget_change`].
+///
+/// # Errors
+///
+/// If the database fails.
+pub fn changed_users(connection: &mut Connection) -> Result<Vec<(i64, i64)>, StoreError> {
+    let rows = connection.query("SELECT user_id, changes FROM changed_users", &[])?;
+    let changed: Result<_, Error> = rows
+        .iter()
+        .map(|row| Ok((row.get(0)?, row.get(1)?)))
+        .collect();
+    Ok(changed?)
+}
+
+/// The server has heard of this user's changes up to `changes`. If there was another since, it
+/// will be told again.
+///
+/// # Errors
+///
+/// If the database fails.
+pub fn forget_change(
+    connection: &mut Connection,
+    user: i64,
+    changes: i64,
+) -> Result<(), StoreError> {
+    connection.execute(
+        "DELETE FROM changed_users WHERE user_id = $1 AND changes = $2",
+        &[user.into(), changes.into()],
+    )?;
+    Ok(())
+}
+
+/// Makes a channel with `user` in it, and gives its number.
+///
+/// This, [`add_member`] and [`remove_member`] leave a note for the running server, which
+/// [`changed_users`] gives.
+///
+/// # Errors
+///
+/// - [`StoreError::ChannelName`] if it cannot be one.
+/// - [`StoreError::Database`] if the database fails, also because there is no such user.
 pub fn create_channel(
     connection: &mut Connection,
     user: i64,
     name: &str,
 ) -> Result<i64, StoreError> {
+    check_channel_name(name).map_err(StoreError::ChannelName)?;
     let mut transaction = connection.begin(Isolation::ReadCommitted)?;
     let sql = "INSERT INTO channels (name) VALUES ($1) RETURNING id";
     let id: Option<i64> = transaction.query_optional(sql, &[name.into()], |row| row.get(0))?;
@@ -394,6 +482,7 @@ pub fn create_channel(
         "INSERT INTO channel_members (channel_id, user_id) VALUES ($1, $2)",
         &[id.into(), user.into()],
     )?;
+    note_change(&mut transaction, user)?;
     transaction.commit()?;
     Ok(id)
 }
@@ -409,10 +498,15 @@ pub fn add_member(
     channel: i64,
     user: i64,
 ) -> Result<bool, StoreError> {
-    let added = connection.execute(
+    let mut transaction = connection.begin(Isolation::ReadCommitted)?;
+    let added = transaction.execute(
         "INSERT INTO channel_members (channel_id, user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
         &[channel.into(), user.into()],
     )?;
+    if added > 0 {
+        note_change(&mut transaction, user)?;
+    }
+    transaction.commit()?;
     Ok(added > 0)
 }
 
@@ -427,11 +521,25 @@ pub fn remove_member(
     channel: i64,
     user: i64,
 ) -> Result<bool, StoreError> {
-    let removed = connection.execute(
+    let mut transaction = connection.begin(Isolation::ReadCommitted)?;
+    let removed = transaction.execute(
         "DELETE FROM channel_members WHERE channel_id = $1 AND user_id = $2",
         &[channel.into(), user.into()],
     )?;
+    if removed > 0 {
+        note_change(&mut transaction, user)?;
+    }
+    transaction.commit()?;
     Ok(removed > 0)
+}
+
+/// Lets the running server know, once the transaction is committed, that it has to look at this
+/// user again.
+pub(crate) fn note_change(transaction: &mut Transaction<'_>, user: i64) -> Result<(), Error> {
+    let sql = "INSERT INTO changed_users (user_id) VALUES ($1)
+         ON CONFLICT (user_id) DO UPDATE SET changes = changed_users.changes + 1";
+    transaction.execute(sql, &[user.into()])?;
+    Ok(())
 }
 
 #[cfg(test)]

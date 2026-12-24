@@ -75,3 +75,4 @@ Each ADR records one decision: context, decision, consequences. Copy [`template.
 | [0069](0069-accounts-and-sessions.md) | Accounts and sessions: two tokens, and one that is used once | Accepted |
 | [0070](0070-gateway.md) | The gateway: one state machine that knows what each client was sent | Accepted |
 | [0071](0071-requests-over-https.md) | Requests over HTTPS: Protobuf bodies, steps beside the event loop, and limits | Accepted |
+| [0072](0072-the-servers-program.md) | The server's program: settings by name, one server for a database, and commands beside it | Accepted |

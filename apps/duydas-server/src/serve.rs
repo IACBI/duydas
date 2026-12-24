@@ -49,6 +49,8 @@ enum Inner {
     Done(Done<Id>),
     Ended(Vec<SessionId>),
     Changed(i64),
+    AllChanged,
+    Certificate(Arc<ServerConfig>),
     /// What follows for a request, and whether the database was busy with it until now.
     Step(Id, Ticket, Step, bool),
 }
@@ -66,6 +68,19 @@ impl News {
     pub fn changed(user: i64) -> Self {
         Self(Inner::Changed(user))
     }
+
+    /// Nobody knows what changed, and for whom. All who are connected are looked up again.
+    #[must_use]
+    pub fn all_changed() -> Self {
+        Self(Inner::AllChanged)
+    }
+
+    /// The server's certificate from now on. Connections that are open keep theirs, and a server
+    /// without TLS stays without.
+    #[must_use]
+    pub fn certificate(tls: Arc<ServerConfig>) -> Self {
+        Self(Inner::Certificate(tls))
+    }
 }
 
 impl fmt::Debug for News {
@@ -74,10 +89,29 @@ impl fmt::Debug for News {
             Inner::Done(_) => "News(Done)",
             Inner::Ended(_) => "News(Ended)",
             Inner::Changed(_) => "News(Changed)",
+            Inner::AllChanged => "AllChanged",
+            Inner::Certificate(_) => "News(Certificate)",
             Inner::Step(..) => "News(Step)",
         })
     }
 }
+
+/// What the operator should know. It can come with every request, so whoever writes it down does
+/// so now and then only.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum Notice<'a> {
+    /// The proxy did not say, or not readably, where a request came from. All such requests count
+    /// as from one address.
+    NoAddress,
+    /// A request from this machine says that it came through a proxy, but
+    /// [`Rules::behind_proxy`] is off. All clients count as one address then.
+    UnknownProxy,
+    /// The system did not let the server accept a connection, or wait on it.
+    NotAccepted(&'a io::Error),
+}
+
+type Tell = Box<dyn FnMut(Notice<'_>) + Send>;
 
 /// Makes the server. Other parts reach it with [`Server::handle`].
 ///
@@ -86,6 +120,8 @@ impl fmt::Debug for News {
 ///
 /// The gateway and the requests use up to 18 of the pool's connections at once. With fewer, they
 /// wait for each other.
+///
+/// `tell` is called in the event loop's thread, so it has to return quickly.
 ///
 /// # Errors
 ///
@@ -96,6 +132,7 @@ pub fn server(
     passwords: Passwords,
     tls: Option<Arc<ServerConfig>>,
     rules: Rules,
+    tell: impl FnMut(Notice<'_>) + Send + 'static,
 ) -> io::Result<Server<Site>> {
     let handle = Arc::new(OnceLock::new());
     let site = Site {
@@ -105,6 +142,7 @@ pub fn server(
         passwords,
         tls,
         handle: Arc::clone(&handle),
+        tell: Box::new(tell),
     };
     let options = server::Options {
         unsent: UNSENT,
@@ -124,6 +162,7 @@ pub struct Site {
     passwords: Passwords,
     tls: Option<Arc<ServerConfig>>,
     handle: Arc<OnceLock<Handle<News>>>,
+    tell: Tell,
 }
 
 impl fmt::Debug for Site {
@@ -509,8 +548,11 @@ impl Site {
                         let mut next = None;
                         match event {
                             Some(http::Event::Request(request)) if request.path == GATEWAY => {
-                                let place = self.web.place(visitor.peer, &request.fields);
+                                let (place, notice) = self.web.place(visitor.peer, &request.fields);
                                 visitor.place = place;
+                                if let Some(notice) = notice {
+                                    (self.tell)(notice);
+                                }
                                 let wait = self.web.take_token(place, link.now());
                                 let taken = wait.is_none();
                                 let entering = enter(http, &request, wait, &mut out);
@@ -523,7 +565,11 @@ impl Site {
                                 });
                             }
                             Some(http::Event::Request(request)) => {
-                                visitor.place = self.web.place(visitor.peer, &request.fields);
+                                let (place, notice) = self.web.place(visitor.peer, &request.fields);
+                                visitor.place = place;
+                                if let Some(notice) = notice {
+                                    (self.tell)(notice);
+                                }
                                 match self.web.ask(&request, visitor.place, link.now()) {
                                     Ok(request) => {
                                         http.limit_body(request.longest_body() as u64);
@@ -828,6 +874,12 @@ impl Service for Site {
             Inner::Done(done) => self.gateway.done(done, Instant::now()),
             Inner::Ended(sessions) => self.gateway.ended(&sessions),
             Inner::Changed(user) => self.gateway.changed(user),
+            Inner::AllChanged => self.gateway.all_changed(),
+            Inner::Certificate(tls) => {
+                if self.tls.is_some() {
+                    self.tls = Some(tls);
+                }
+            }
             Inner::Step(id, ticket, step, database) => {
                 if database {
                     self.web.done();
@@ -890,5 +942,9 @@ impl Service for Site {
         self.taken(&mut visitor);
         self.gateway.closed(id);
         self.follow(&mut Reach::None);
+    }
+
+    fn accept_failed(&mut self, error: &io::Error) {
+        (self.tell)(Notice::NotAccepted(error));
     }
 }

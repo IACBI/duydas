@@ -77,14 +77,13 @@ Each is a number at once, and then one more in each time. What the server fails 
 - **Whoever has many addresses gets past the limits for addresses**, such as someone with a /48 of IPv6, who has 65,536 networks. What is left then are the limits for names, the 1,000 places in the queue, and the number of threads for passwords.
 - **The list of channels has no pages.** It is as long as the number of channels that a user is in. So far only the operator makes channels.
 - **With two proxies in a row, the outer one counts as the client.**
-- **A proxy whose field cannot be read is not noticed.** All clients are one address then. The program has to tell the operator.
+- **If a proxy's field cannot be read, all clients are one address.** The program tells the operator (ADR 0072).
 - **What the system took for a client may still be in its buffers.** So the server's own memory is limited by this, and the system's by its settings for each connection.
 - **The limits are in memory** and begin anew when the server starts.
 - **Whether a name is taken can be found out by signing up**, if that is allowed.
 - **If the database breaks off just as a user is made**, the client gets 503, and perhaps 409 when it tries again. It can sign in then.
 - **To sign out, the access token has to hold.** A client whose token ran out refreshes first.
 - **Copies of passwords and tokens** can stay in the memory of the TLS and HTTP layers for a while, and so can those of a body that makes no sense. Otherwise the body, the password in it and the tokens in the answer are wiped.
-- **The program does not start any of this yet.** That comes next, with its configuration.
 
 ## How it was tested
 

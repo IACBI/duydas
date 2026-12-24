@@ -17,4 +17,6 @@ pub mod locale;
 mod objc;
 pub mod opus;
 pub mod poll;
+pub mod stop;
+pub mod terminal;
 pub mod window;

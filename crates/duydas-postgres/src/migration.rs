@@ -102,6 +102,22 @@ pub fn migrate(
     }
 }
 
+/// How many changes [`migrate`] would make. It makes none, but waits for a program that is making
+/// some.
+///
+/// # Errors
+///
+/// See [`MigrationError`].
+pub fn missing(
+    connection: &mut Connection,
+    migrations: &[Migration],
+) -> Result<usize, MigrationError> {
+    let mut transaction = connection.begin(Isolation::ReadCommitted)?;
+    let at = version(&mut transaction, migrations)?;
+    transaction.rollback()?;
+    Ok(migrations.len() - at)
+}
+
 /// Takes the lock, which the transaction's end gives back, and then looks at which version the
 /// tables are.
 fn version(

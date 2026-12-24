@@ -1,0 +1,87 @@
+use super::*;
+
+fn parsed(words: &str) -> Result<Command, String> {
+    Command::parse(words.split_whitespace().map(OsString::from))
+}
+
+fn change(words: &str) -> Change {
+    match parsed(words) {
+        Ok(Command::Change(None, change)) => change,
+        other => panic!("{words}: {other:?}"),
+    }
+}
+
+#[test]
+fn commands_are_understood() {
+    let ada = || "ada".to_owned();
+    assert_eq!(parsed("help"), Ok(Command::Help));
+    assert_eq!(parsed("--version"), Ok(Command::Version));
+    assert_eq!(parsed("serve"), Ok(Command::Serve(None)));
+    let file = Some("a.conf".into());
+    assert_eq!(parsed("--settings a.conf serve"), Ok(Command::Serve(file)));
+    assert_eq!(change("user add ada"), Change::AddUser(ada()));
+    assert_eq!(change("user password ada"), Change::SetPassword(ada()));
+    assert_eq!(change("user list"), Change::Users);
+    let genel = Change::AddChannel("genel".to_owned(), ada());
+    assert_eq!(change("channel add genel ada"), genel);
+    assert_eq!(change("channel list"), Change::Channels);
+    assert_eq!(change("channel members 7"), Change::Members(7));
+    assert_eq!(change("channel join 7 ada"), Change::Join(7, ada()));
+    assert_eq!(change("channel leave 7 ada"), Change::Leave(7, ada()));
+}
+
+#[test]
+fn other_commands_are_refused() {
+    for words in [
+        "",
+        "--settings",
+        "--settings a.conf",
+        "serve now",
+        "serve --settings a.conf",
+        "user",
+        "user add",
+        "user add ada lovelace",
+        "channel join genel ada",
+        "channel leave 1",
+    ] {
+        assert!(parsed(words).is_err(), "{words}");
+    }
+}
+
+#[test]
+fn the_same_is_said_seldom() {
+    let mut seldom = Seldom::default();
+    assert!(seldom.may());
+    assert!(!seldom.may());
+    seldom.0 = Instant::now().checked_sub(SAY_EVERY);
+    assert!(seldom.0.is_none() || seldom.may());
+}
+
+/// A renewed certificate is noticed once, and one that is half there is no harm.
+#[test]
+fn a_renewed_certificate_is_noticed() {
+    use duydas_sys::crypto::issue::{Request, issue};
+    let folder = env::temp_dir().join(format!("duydas-identity-{}", std::process::id()));
+    fs::create_dir_all(&folder).expect("a folder");
+    let files = IdentityFiles {
+        chain: folder.join("chain.pem"),
+        key: folder.join("key.pem"),
+    };
+    let write = |chain: &str, key: &str| {
+        fs::write(&files.chain, chain).expect("written");
+        fs::write(&files.key, key).expect("written");
+    };
+    let made = || issue(&Request::default(), None).expect("a certificate");
+    let (first, second) = (made(), made());
+    let mut identity = Identity::new(files.clone());
+    assert!(identity.renewed().is_err(), "there are no files");
+    write(&first.certificate, &first.key);
+    assert!(matches!(identity.renewed(), Ok(Some(_))));
+    assert!(matches!(identity.renewed(), Ok(None)));
+    write(&second.certificate, &first.key);
+    assert!(identity.renewed().is_err(), "not its key");
+    write(&second.certificate, &second.key);
+    assert!(matches!(identity.renewed(), Ok(Some(_))));
+    assert!(matches!(identity.renewed(), Ok(None)));
+    fs::remove_dir_all(&folder).expect("removed");
+}

@@ -366,6 +366,33 @@ fn a_user_has_only_so_many_sessions() {
     });
 }
 
+/// Those that nobody can use any more go, and one that someone is busy with is not waited for.
+#[test]
+fn sessions_that_ran_out_are_cleared() {
+    in_database!("duydas_a_clear", |config| {
+        let connection = &mut open(config);
+        let (user, _) = ada(connection);
+        for _ in 0..2 {
+            sign_in(connection, user, "one").expect("signed in");
+        }
+        assert_eq!(account::clear_sessions(connection).expect("none"), 0);
+        connection
+            .batch(
+                "UPDATE sessions SET refresh_until = now() - interval '1 second'
+                 WHERE id IN (SELECT id FROM sessions ORDER BY id LIMIT 2)",
+            )
+            .expect("later");
+        let busy = &mut open(config);
+        let mut transaction = busy.begin(Isolation::ReadCommitted).expect("begun");
+        let sql = "SELECT id FROM sessions ORDER BY id LIMIT 1 FOR UPDATE";
+        transaction.query(sql, &[]).expect("locked");
+        assert_eq!(account::clear_sessions(connection).expect("one"), 1);
+        transaction.commit().expect("let go");
+        assert_eq!(account::clear_sessions(connection).expect("one"), 1);
+        assert_eq!(sessions(connection), 1);
+    });
+}
+
 /// The session that was not refreshed for longest is being refreshed when one too many begins.
 #[test]
 fn a_session_that_is_being_refreshed_is_not_the_oldest() {

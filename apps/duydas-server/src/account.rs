@@ -15,6 +15,7 @@ use duydas_postgres::{Connection, Error, Isolation, Row, Transaction};
 use duydas_sys::crypto::{self, HmacSha256};
 
 use crate::password::Stored;
+use crate::store::note_change;
 
 /// How long an access token holds.
 pub const ACCESS_FOR: Duration = Duration::from_secs(15 * 60);
@@ -395,6 +396,67 @@ pub fn change_password(
     let begun = begin(&mut transaction, user, device, 0)?;
     transaction.commit()?;
     Ok(begun)
+}
+
+/// The number of the user with this name.
+///
+/// # Errors
+///
+/// If the database fails.
+pub fn user_named(connection: &mut Connection, name: &str) -> Result<Option<i64>, AccountError> {
+    let sql = "SELECT id FROM users WHERE name = $1";
+    Ok(connection.query_optional(sql, &[name.into()], |row| row.get(0))?)
+}
+
+/// The names of all users.
+///
+/// # Errors
+///
+/// If the database fails.
+pub fn user_names(connection: &mut Connection) -> Result<Vec<String>, AccountError> {
+    let rows = connection.query("SELECT name FROM users ORDER BY name", &[])?;
+    let names: Result<_, Error> = rows.iter().map(|row| row.get(0)).collect();
+    Ok(names?)
+}
+
+/// Gives a user another password without asking for the old one, and ends all their sessions. That
+/// is for the operator. The running server is left a note, which
+/// [`changed_users`](crate::store::changed_users) gives.
+///
+/// # Errors
+///
+/// - [`AccountError::Refused`] if there is no such user.
+/// - [`AccountError::Database`] if the database fails.
+pub fn set_password(
+    connection: &mut Connection,
+    user: i64,
+    new: &Stored,
+) -> Result<(), AccountError> {
+    let mut transaction = connection.begin(Isolation::ReadCommitted)?;
+    let sql = "UPDATE users SET password = $2 WHERE id = $1";
+    if transaction.execute(sql, &[user.into(), new.as_str().into()])? == 0 {
+        return Err(AccountError::Refused);
+    }
+    // The user's row is locked by now, so no session begins until this is done.
+    let sql = "DELETE FROM sessions WHERE user_id = $1";
+    transaction.execute(sql, &[user.into()])?;
+    note_change(&mut transaction, user)?;
+    transaction.commit()?;
+    Ok(())
+}
+
+/// Takes away the sessions that ran out, and says how many. Nobody can use them any more.
+///
+/// # Errors
+///
+/// If the database fails.
+pub fn clear_sessions(connection: &mut Connection) -> Result<u64, AccountError> {
+    // Without waiting for those that someone else has locked, as a sign-in locks a user's sessions
+    // in another order. What is left goes the next time.
+    let sql = "DELETE FROM sessions WHERE id IN (
+         SELECT id FROM sessions WHERE refresh_until <= clock_timestamp()
+         FOR UPDATE SKIP LOCKED)";
+    Ok(connection.execute(sql, &[])?)
 }
 
 /// Begins a session, and ends the others of the user but for the `keep` that were refreshed last.

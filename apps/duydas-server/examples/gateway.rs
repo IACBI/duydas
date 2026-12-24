@@ -168,6 +168,7 @@ fn measure(config: &Config, channel: i64, tokens: &[String], secure: bool) -> Re
         Passwords::new(1, 1)?,
         secure.then(|| Arc::new(tls)),
         Rules::default(),
+        |notice| println!("  {notice:?}"),
     )?;
     let handle = server.handle();
     let running = thread::spawn(move || server.run().map(drop));

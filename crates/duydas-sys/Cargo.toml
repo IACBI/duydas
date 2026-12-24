@@ -14,6 +14,11 @@ publish.workspace = true
 name = "cocoa"
 harness = false
 
+# A program that is asked to stop has to say so before its first thread, and the harness has some.
+[[test]]
+name = "stop"
+harness = false
+
 # Not `workspace = true`: the workspace forbids unsafe, and this crate is where FFI lives. Every
 # unsafe block must carry a SAFETY comment and do exactly one unsafe operation.
 [lints.rust]

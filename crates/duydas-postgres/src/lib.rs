@@ -28,7 +28,7 @@
 pub use config::{Config, Host, Password};
 pub use connection::{Connection, Isolation, Transaction};
 pub use error::{DatabaseError, Error};
-pub use migration::{Migration, MigrationError, migrate};
+pub use migration::{Migration, MigrationError, migrate, missing};
 pub use pool::{News, Options, Pool, Refused};
 pub use value::{FromSql, Param, Row, Rows};
 

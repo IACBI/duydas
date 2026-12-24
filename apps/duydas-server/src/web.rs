@@ -20,6 +20,7 @@ use duydas_sys::crypto;
 use crate::account::{self, ACCESS_FOR, AccountError, Attempt, Kind, SessionId, Token, Tokens};
 use crate::limit::Limit;
 use crate::password::{Checked, Chosen, Stored, Typed};
+use crate::serve::Notice;
 use crate::store::{self, StoreError};
 
 /// The type of every body.
@@ -65,21 +66,18 @@ impl Place {
         }
     }
 
-    /// Of the request that came from `peer`. A proxy adds the address that it saw at the end of
+    /// What a proxy says about a request. It adds the address that it saw at the end of
     /// `X-Forwarded-For`, and some add the port. What comes before is what the client made of it.
-    fn of(peer: SocketAddr, fields: &Fields<'_>, behind_proxy: bool) -> Self {
-        let told = || {
-            let last = fields.all("x-forwarded-for").last()?;
-            let last = std::str::from_utf8(last).ok()?.rsplit(',').next()?;
-            let last = last.trim();
-            let bare = last
-                .strip_prefix('[')
-                .and_then(|last| last.strip_suffix(']'));
-            let with_port = || last.parse().ok().map(|address: SocketAddr| address.ip());
-            bare.unwrap_or(last).parse().ok().or_else(with_port)
-        };
-        let address = behind_proxy.then(told).flatten();
-        Self::new(address.unwrap_or_else(|| peer.ip()))
+    fn told(fields: &Fields<'_>) -> Option<Self> {
+        let last = fields.all("x-forwarded-for").last()?;
+        let last = std::str::from_utf8(last).ok()?.rsplit(',').next()?;
+        let last = last.trim();
+        let bare = last
+            .strip_prefix('[')
+            .and_then(|last| last.strip_suffix(']'));
+        let with_port = || last.parse().ok().map(|address: SocketAddr| address.ip());
+        let address = bare.unwrap_or(last).parse().ok().or_else(with_port)?;
+        Some(Self::new(address))
     }
 }
 
@@ -501,8 +499,23 @@ impl<C> Web<C> {
         step
     }
 
-    pub(crate) fn place(&self, peer: SocketAddr, fields: &Fields<'_>) -> Place {
-        Place::of(peer, fields, self.rules.behind_proxy)
+    /// Where a request came from, and what the operator should know about that. If the proxy does
+    /// not say where, it is taken to be from the proxy.
+    pub(crate) fn place(
+        &self,
+        peer: SocketAddr,
+        fields: &Fields<'_>,
+    ) -> (Place, Option<Notice<'static>>) {
+        let (from_peer, told) = (Place::new(peer.ip()), Place::told(fields));
+        match (self.rules.behind_proxy, told) {
+            (true, Some(told)) => (told, None),
+            (true, None) => (from_peer, Some(Notice::NoAddress)),
+            // Anyone can send the field, but only from this machine it looks like a proxy.
+            (false, Some(_)) if peer.ip().to_canonical().is_loopback() => {
+                (from_peer, Some(Notice::UnknownProxy))
+            }
+            (false, _) => (from_peer, None),
+        }
     }
 
     /// How long this address has to wait before another of its tokens is looked at, if it has to.
@@ -1164,14 +1177,22 @@ mod tests {
     #[test]
     fn a_client_cannot_say_where_it_is() {
         let peer = PEER.parse().expect("an address");
-        let of = |fields: &str, proxy: bool| {
+        let of = |fields: &str, behind_proxy: bool| {
+            let rules = Rules {
+                behind_proxy,
+                ..Rules::default()
+            };
+            let web = Web::<u8>::new(rules);
             let head = format!("GET / HTTP/1.1{fields}");
-            with(&head, |request| Place::of(peer, &request.fields, proxy))
+            with(&head, |request| {
+                let (place, notice) = web.place(peer, &request.fields);
+                (place, notice.map(|notice| format!("{notice:?}")))
+            })
         };
-        let place = |address: &str| Place::new(address.parse().expect("an address"));
+        let place = |address: &str| (Place::new(address.parse().expect("an address")), None);
         let here = Place::new(peer.ip());
         let said = "\nX-Forwarded-For: 10.0.0.1, 192.0.2.1";
-        assert_eq!(of(said, false), here);
+        assert_eq!(of(said, false), (here, None));
         assert_eq!(of(said, true), place("192.0.2.1"));
         let twice = "\nX-Forwarded-For: 10.0.0.1\nx-forwarded-for: 2001:db8::1";
         assert_eq!(of(twice, true), place("2001:db8::1"));
@@ -1188,7 +1209,8 @@ mod tests {
             "\nX-Forwarded-For: unknown",
             "\nX-Forwarded-For: 192.0.2.1,",
         ] {
-            assert_eq!(of(nothing, true), here, "{nothing}");
+            let notice = Some("NoAddress".to_owned());
+            assert_eq!(of(nothing, true), (here, notice), "{nothing}");
         }
     }
 
