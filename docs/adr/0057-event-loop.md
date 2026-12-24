@@ -32,7 +32,7 @@ Socket notifications avoid all that, and are documented, unlike the AFD driver's
 - **The end of what the peer sends is not input on Windows.** It comes only to who asks for hang-ups, so reading asks for both.
 - **epoll reports failures of every socket it has**, asked or not. One that waits for nothing is taken out of it until it waits again. On Windows it is registered but disabled, and on macOS it has no filter.
 
-The price is the version: on Windows 10, `Poller::new` gives `Unsupported`. The function is loaded at run time, so the desktop app, which shares the crate and does not use the poller, still starts there. Only a server hosted on Windows needs Windows 11 or Server 2022.
+The price is the version: on Windows 10, `Poller::new` gives `Unsupported`. The function is loaded at run time, so the desktop app, which shares the crate and does not use the poller there but a waiter of its own (ADR 0073), still starts there. Only a server hosted on Windows needs Windows 11 or Server 2022.
 
 ### What is left to the caller
 

@@ -6,6 +6,9 @@ version = 4
 name = "duydas-client"
 version = "0.0.1"
 dependencies = [
+ "duydas-core",
+ "duydas-net",
+ "duydas-proto",
  "duydas-sys",
  "duydas-voice",
 ]
@@ -63,6 +66,7 @@ dependencies = [
 name = "duydas-server"
 version = "0.0.1"
 dependencies = [
+ "duydas-client",
  "duydas-core",
  "duydas-net",
  "duydas-postgres",

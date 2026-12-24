@@ -1,0 +1,515 @@
+//! A signed-in user: the tokens, and what can be asked with them (ADR 0069).
+
+use std::fmt;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use duydas_core::check_user_name;
+use duydas_net::tls::ClientConfig;
+use duydas_proto::requests::{Channels, Messages, Tokens};
+use duydas_proto::v1::ErrorCode;
+use duydas_sys::crypto::{fill_random, wipe};
+
+use crate::address::Address;
+use crate::secret::Secret;
+use crate::server::{Error, Server};
+use crate::wire::Interrupt;
+
+#[cfg(test)]
+mod tests;
+
+/// An access token is not used any more when it has so little time left: the request has to get
+/// there too.
+const MARGIN: Duration = Duration::from_secs(60);
+/// The first line of what is saved.
+const VERSION: &str = "duydas 1";
+
+/// Where a session is kept while the app does not run, such as the system's store for secrets.
+/// It keeps one thing, up to 2 KiB, and nobody else can read it.
+pub trait Vault: Send {
+    /// What was saved last. `None` if there is nothing.
+    ///
+    /// # Errors
+    ///
+    /// If nobody knows whether there is something.
+    fn load(&mut self) -> Result<Option<Vec<u8>>, VaultError>;
+
+    /// Puts this in the place of what is there. It is there for good when this returns.
+    ///
+    /// # Errors
+    ///
+    /// If it could not be saved. What was there before may still be.
+    fn save(&mut self, content: &[u8]) -> Result<(), VaultError>;
+
+    /// Forgets what is there. It is no error if there is nothing.
+    ///
+    /// # Errors
+    ///
+    /// If it may still be there.
+    fn clear(&mut self) -> Result<(), VaultError>;
+}
+
+/// The vault cannot be used, for this reason. It has nothing secret in it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VaultError(pub String);
+
+impl fmt::Display for VaultError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "the store for secrets: {}", self.0)
+    }
+}
+
+impl std::error::Error for VaultError {}
+
+/// A vault that forgets everything when the app ends, for a system without a store for secrets.
+#[derive(Default)]
+pub struct Memory(Option<Vec<u8>>);
+
+impl fmt::Debug for Memory {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Memory").finish_non_exhaustive()
+    }
+}
+
+impl Drop for Memory {
+    fn drop(&mut self) {
+        let _ = self.clear();
+    }
+}
+
+impl Vault for Memory {
+    fn load(&mut self) -> Result<Option<Vec<u8>>, VaultError> {
+        Ok(self.0.clone())
+    }
+
+    fn save(&mut self, content: &[u8]) -> Result<(), VaultError> {
+        self.clear()?;
+        self.0 = Some(content.to_vec());
+        Ok(())
+    }
+
+    fn clear(&mut self) -> Result<(), VaultError> {
+        if let Some(mut content) = self.0.take() {
+            wipe(&mut content);
+        }
+        Ok(())
+    }
+}
+
+/// What is saved of a session.
+struct Saved {
+    address: Address,
+    user: String,
+    refresh: Secret,
+    /// The number of a refresh whose answer has not come yet.
+    attempt: Option<[u8; 16]>,
+}
+
+impl Saved {
+    fn write(&self) -> Secret {
+        let mut text = String::with_capacity(2048);
+        for line in [
+            VERSION,
+            &self.address.to_string(),
+            &self.user,
+            self.refresh.text(),
+        ] {
+            text.push_str(line);
+            text.push('\n');
+        }
+        for byte in self.attempt.iter().flatten() {
+            for digit in [byte >> 4, byte & 15] {
+                text.push(char::from(b"0123456789abcdef"[usize::from(digit)]));
+            }
+        }
+        text.push('\n');
+        Secret::new(text)
+    }
+
+    /// `None` if this is not what [`write`](Self::write) gives.
+    fn read(content: &[u8]) -> Option<Self> {
+        let text = std::str::from_utf8(content).ok()?;
+        let mut lines = text.strip_suffix('\n')?.split('\n');
+        if lines.next()? != VERSION {
+            return None;
+        }
+        let address = lines.next()?.parse().ok()?;
+        let user = lines.next()?;
+        check_user_name(user).ok()?;
+        let token = lines.next()?;
+        let attempt = lines.next()?;
+        if token.is_empty() || !token.bytes().all(|b| b.is_ascii_graphic()) {
+            return None;
+        }
+        let attempt = if attempt.is_empty() {
+            None
+        } else {
+            Some(hexadecimal(attempt)?)
+        };
+        lines.next().is_none().then(|| Self {
+            address,
+            user: user.to_owned(),
+            refresh: Secret::new(token.to_owned()),
+            attempt,
+        })
+    }
+}
+
+impl Saved {
+    fn forget_attempt(&mut self) {
+        // In its place, not a copy of it.
+        if let Some(attempt) = &mut self.attempt {
+            wipe(attempt);
+        }
+        self.attempt = None;
+    }
+}
+
+impl Drop for Saved {
+    fn drop(&mut self) {
+        self.forget_attempt();
+    }
+}
+
+/// How long an access token is used that holds for so long: up to a minute before its end, or half
+/// of the time if that is longer.
+fn used_for(holds: Duration) -> Duration {
+    holds.saturating_sub(MARGIN).max(holds / 2)
+}
+
+fn hexadecimal(text: &str) -> Option<[u8; 16]> {
+    let mut bytes = [0; 16];
+    let (pairs, []) = text.as_bytes().as_chunks::<2>() else {
+        return None;
+    };
+    if pairs.len() != bytes.len() {
+        return None;
+    }
+    for (byte, [high, low]) in bytes.iter_mut().zip(pairs) {
+        let digit = |digit: u8| char::from(digit).to_digit(16);
+        *byte = u8::try_from(digit(*high)? * 16 + digit(*low)?).ok()?;
+    }
+    Some(bytes)
+}
+
+/// A signed-in user on a server.
+///
+/// It keeps itself alive: when the access token has run out, or the server says that it does not
+/// hold, it gets new tokens before it goes on. What it needs for that is in the [`Vault`] before
+/// the server is asked, so neither a lost answer nor a crash ends the session.
+///
+/// Only one may use what is in a vault. If two did, both would refresh with the same token, and
+/// the server ends a session for that.
+pub struct Session {
+    server: Server,
+    vault: Box<dyn Vault>,
+    saved: Saved,
+    access: Option<Access>,
+    /// The vault has what is needed to go on.
+    kept: bool,
+    over: bool,
+}
+
+struct Access {
+    token: Secret,
+    until: Instant,
+}
+
+impl fmt::Debug for Session {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Session")
+            .field("server", &self.server)
+            .field("user", &self.saved.user)
+            .field("kept", &self.kept)
+            .field("over", &self.over)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Session {
+    /// Signs in with a password. `device` is what the user will know the session by.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Refused`] with `UNAUTHORIZED` if the name or the password is wrong.
+    pub fn sign_in(
+        mut server: Server,
+        vault: Box<dyn Vault>,
+        name: &str,
+        password: &Secret,
+        device: &str,
+    ) -> Result<Self, Error> {
+        let asked = Instant::now();
+        let tokens = server.sign_in(name, password, device)?;
+        Ok(Self::begin(server, vault, name, tokens, asked))
+    }
+
+    /// Makes a user and signs in.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Refused`] with `NAME_TAKEN`, or `NOT_ALLOWED` if the server does not let people
+    /// sign up by themselves. After [`Error::NoAnswer`] the user may be there: signing in tells.
+    pub fn sign_up(
+        mut server: Server,
+        vault: Box<dyn Vault>,
+        name: &str,
+        password: &Secret,
+        device: &str,
+    ) -> Result<Self, Error> {
+        let asked = Instant::now();
+        let tokens = server.sign_up(name, password, device)?;
+        Ok(Self::begin(server, vault, name, tokens, asked))
+    }
+
+    fn begin(
+        server: Server,
+        vault: Box<dyn Vault>,
+        name: &str,
+        tokens: Tokens,
+        asked: Instant,
+    ) -> Self {
+        let mut session = Self {
+            saved: Saved {
+                address: server.address().clone(),
+                user: name.to_owned(),
+                refresh: Secret::default(),
+                attempt: None,
+            },
+            server,
+            vault,
+            access: None,
+            kept: false,
+            over: false,
+        };
+        session.take(tokens, asked);
+        if !session.kept {
+            // Or the next start would go on with whoever was signed in before.
+            let _ = session.vault.clear();
+        }
+        session
+    }
+
+    /// Goes on with what the vault has, without asking the server yet. `None` if there is nothing
+    /// that this version can read.
+    ///
+    /// # Errors
+    ///
+    /// If the vault cannot be read. The session may still be there, such as when the user has not
+    /// unlocked the store yet.
+    pub fn resume(
+        mut vault: Box<dyn Vault>,
+        trust: Arc<ClientConfig>,
+        interrupt: Interrupt,
+    ) -> Result<Option<Self>, VaultError> {
+        let Some(mut content) = vault.load()? else {
+            return Ok(None);
+        };
+        let saved = Saved::read(&content);
+        wipe(&mut content);
+        Ok(saved.map(|saved| Self {
+            server: Server::new(saved.address.clone(), trust, interrupt),
+            vault,
+            saved,
+            access: None,
+            kept: true,
+            over: false,
+        }))
+    }
+
+    /// The name that the user signed in with.
+    #[must_use]
+    pub fn user(&self) -> &str {
+        &self.saved.user
+    }
+
+    /// Where the server is.
+    #[must_use]
+    pub fn address(&self) -> &Address {
+        self.server.address()
+    }
+
+    /// Whether the vault has the session. If not, the user has to sign in again after the app
+    /// ended.
+    #[must_use]
+    pub fn is_kept(&self) -> bool {
+        self.kept
+    }
+
+    /// Whether the session is over, so that the user has to sign in again.
+    #[must_use]
+    pub fn is_over(&self) -> bool {
+        self.over
+    }
+
+    /// The channels the user is in, by their number.
+    ///
+    /// # Errors
+    ///
+    /// See [`Error`].
+    pub fn channels(&mut self) -> Result<Channels, Error> {
+        self.with_token(Server::channels)
+    }
+
+    /// The last messages of a channel before that sequence, or its last ones, the newest first.
+    /// There are at most [`LONGEST_PAGE`](crate::server::LONGEST_PAGE), and fewer if they are long.
+    ///
+    /// # Errors
+    ///
+    /// See [`Error`].
+    pub fn history(
+        &mut self,
+        channel: u64,
+        before: Option<u64>,
+        limit: u32,
+    ) -> Result<Messages, Error> {
+        self.with_token(|server, token| server.history(token, channel, before, limit))
+    }
+
+    /// Changes the password. All other sessions of the user end, and this one goes on.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Refused`] with `NOT_ALLOWED` if the old password is wrong. After
+    /// [`Error::NoAnswer`] it may have been changed. Then the session is over at the next request,
+    /// and the user signs in with the new one.
+    pub fn change_password(
+        &mut self,
+        old: &Secret,
+        new: &Secret,
+        device: &str,
+    ) -> Result<(), Error> {
+        let asked = Instant::now();
+        let tokens =
+            self.with_token(|server, token| server.change_password(token, old, new, device))?;
+        self.take(tokens, asked);
+        Ok(())
+    }
+
+    /// Signs out. Whatever the server says, the session is forgotten here.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Vault`] if what is in the vault could not be cleared. The others mean that the
+    /// server does not know, such as because it could not be reached. The session ends there by
+    /// itself when its time is over.
+    pub fn sign_out(mut self) -> Result<(), Error> {
+        let told = self.with_token(Server::sign_out);
+        self.end().map_err(Error::Vault)?;
+        match told {
+            // It was over already.
+            Err(Error::SignedOut) => Ok(()),
+            told => told,
+        }
+    }
+
+    /// Asks something with an access token that holds.
+    fn with_token<T>(
+        &mut self,
+        mut ask: impl FnMut(&mut Server, &Secret) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        // After a refresh whose answer had been lost, the first token may be too old already. So
+        // there are two refreshes.
+        let mut refreshes = 0;
+        loop {
+            if !self.has_access(Instant::now()) {
+                refreshes += 1;
+            }
+            let token = self.access_token()?;
+            match ask(&mut self.server, &token) {
+                Err(Error::Refused {
+                    code: ErrorCode::UNAUTHORIZED,
+                    ..
+                }) if refreshes < 2 => self.access = None,
+                answer => return answer,
+            }
+        }
+    }
+
+    fn has_access(&self, now: Instant) -> bool {
+        self.access
+            .as_ref()
+            .is_some_and(|access| access.until > now)
+    }
+
+    /// An access token, a new one if the last has less than a minute left. It may have run out
+    /// already if it comes from a refresh that had to be repeated.
+    ///
+    /// # Errors
+    ///
+    /// If a new one is needed and the server gives none. [`Error::SignedOut`] if it says that the
+    /// session is over.
+    pub fn access_token(&mut self) -> Result<Secret, Error> {
+        let now = Instant::now();
+        match &self.access {
+            Some(access) if access.until > now => Ok(access.token.clone()),
+            _ => self.refresh(),
+        }
+    }
+
+    fn refresh(&mut self) -> Result<Secret, Error> {
+        if self.over {
+            return Err(Error::SignedOut);
+        }
+        let attempt = match self.saved.attempt {
+            // An answer was lost: the same number gets the same tokens.
+            Some(attempt) => attempt,
+            None => {
+                let mut attempt = [0; 16];
+                fill_random(&mut attempt).map_err(Error::Random)?;
+                self.saved.attempt = Some(attempt);
+                attempt
+            }
+        };
+        // If this fails, the app goes on, and only a crash before the next refresh signs out.
+        self.save();
+        let asked = Instant::now();
+        match self.server.refresh(&self.saved.refresh, &attempt) {
+            Ok(tokens) => {
+                let access = Secret::new(tokens.access_token.clone());
+                self.take(tokens, asked);
+                Ok(access)
+            }
+            Err(Error::Refused {
+                code: ErrorCode::UNAUTHORIZED,
+                ..
+            }) => {
+                // What stays in the vault if this fails holds nowhere any more.
+                let _ = self.end();
+                Err(Error::SignedOut)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Goes on with these tokens, which were asked for at that time.
+    fn take(&mut self, tokens: Tokens, asked: Instant) {
+        let Tokens {
+            access_token,
+            refresh_token,
+            access_for_ms,
+        } = tokens;
+        let used = used_for(Duration::from_millis(access_for_ms.into()));
+        self.access = asked.checked_add(used).map(|until| Access {
+            token: Secret::new(access_token),
+            until,
+        });
+        self.saved.refresh = Secret::new(refresh_token);
+        self.saved.forget_attempt();
+        self.save();
+    }
+
+    fn save(&mut self) {
+        let content = self.saved.write();
+        self.kept = self.vault.save(content.text().as_bytes()).is_ok();
+    }
+
+    fn end(&mut self) -> Result<(), VaultError> {
+        self.over = true;
+        self.access = None;
+        self.saved.refresh = Secret::default();
+        self.saved.forget_attempt();
+        self.kept = false;
+        self.vault.clear()
+    }
+}
