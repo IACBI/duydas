@@ -77,6 +77,10 @@ impl Place {
         }
     }
 
+    /// It never asks.
+    #[expect(clippy::unused_self, reason = "other systems do")]
+    pub(super) fn may_ask_again(&mut self) {}
+
     pub(super) fn load(&mut self) -> Result<Option<Vec<u8>>, Error> {
         let mut found = ptr::null_mut();
         // SAFETY: the name ends with a NUL, and the result is written through a pointer to a local.

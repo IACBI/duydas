@@ -41,6 +41,10 @@ pub trait Vault: Send {
     /// If it could not be saved. What was there before may still be.
     fn save(&mut self, content: &[u8]) -> Result<(), VaultError>;
 
+    /// If the user did not want to open the vault, they may be asked once more: what comes next is
+    /// something that they want themselves.
+    fn may_ask_again(&mut self) {}
+
     /// Forgets what is there. It is no error if there is nothing.
     ///
     /// # Errors
@@ -412,6 +416,7 @@ impl Session {
     /// itself when its time is over.
     pub fn sign_out(&mut self) -> Result<(), Error> {
         let told = self.with_token(Server::sign_out);
+        self.vault.may_ask_again();
         self.end().map_err(Error::Vault)?;
         match told {
             // It was over already.

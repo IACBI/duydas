@@ -95,6 +95,10 @@ impl Place {
         }
     }
 
+    pub(super) fn may_ask_again(&mut self) {
+        self.refused = false;
+    }
+
     pub(super) fn load(&mut self) -> Result<Option<Vec<u8>>, Error> {
         self.with(|store| {
             let Some(collection) = store.default_collection()? else {
@@ -132,8 +136,6 @@ impl Place {
     }
 
     pub(super) fn clear(&mut self) -> Result<(), Error> {
-        // To sign out is what the user wants, so they may be asked once more.
-        self.refused = false;
         self.with(|store| {
             let Some(collection) = store.default_collection()? else {
                 return Ok(());
@@ -151,7 +153,7 @@ impl Place {
         if let Some(link) = self.link.take() {
             let mut timed_out = false;
             let result = self.over(link, &ask, &mut timed_out);
-            if self.link.is_some() || timed_out {
+            if matches!(result, Ok(_) | Err(Error::Refused)) || timed_out {
                 return result;
             }
         }
@@ -171,13 +173,13 @@ impl Place {
             link,
             until: Instant::now() + PATIENCE,
             timed_out: false,
+            leaves_question: false,
         };
         let result = ask(&mut store);
         *timed_out = store.timed_out;
+        let is_good = matches!(result, Ok(_) | Err(Error::Refused)) && !store.leaves_question;
         let link = store.link;
-        if matches!(result, Ok(_) | Err(Error::Refused)) {
-            self.link = Some(link);
-        }
+        self.link = is_good.then_some(link);
         result
     }
 
@@ -202,6 +204,7 @@ impl Place {
             },
             until: Instant::now() + PATIENCE,
             timed_out: false,
+            leaves_question: false,
         };
         // Only the bus knows whose name this is, and anyone can answer a call to someone else.
         let owner = match store.owner() {
@@ -240,6 +243,10 @@ struct Store<'a> {
     until: Instant,
     /// Something did not come in time.
     timed_out: bool,
+    /// The service made a question that nobody was shown. It keeps that for as long as there is a
+    /// connection. To dismiss it would bring down GNOME Keyring before version 51, and later ones
+    /// while another program asks.
+    leaves_question: bool,
 }
 
 impl Store<'_> {
@@ -333,10 +340,15 @@ impl Store<'_> {
 
     /// The items of this place, opened.
     fn items(&mut self, collection: &str) -> Result<Vec<String>, Error> {
-        self.unlock(&[collection])?;
         if self.is_locked(collection)? {
-            // What it finds then may be nothing, although there is something.
-            return Err(Error::Refused);
+            if self.place.refused {
+                return Err(Error::Refused);
+            }
+            self.unlock(&[collection])?;
+            if self.is_locked(collection)? {
+                // What it finds then may be nothing, although there is something.
+                return Err(Error::Refused);
+            }
         }
         let items = self.search(collection)?;
         if !items.is_empty() {
@@ -396,8 +408,7 @@ impl Store<'_> {
             interface: PROMPT,
         };
         if self.place.refused {
-            // The service would keep it for as long as there is a connection.
-            self.link.bus.notify(target, "Dismiss", &Body::default())?;
+            self.leaves_question = true;
             return Err(Error::Refused);
         }
         // No window of the app's to show it with.
@@ -411,7 +422,6 @@ impl Store<'_> {
                     if self.timed_out {
                         // Nobody is there to answer it.
                         self.place.refused = true;
-                        self.link.bus.notify(target, "Dismiss", &Body::default())?;
                     }
                     return Err(error);
                 }

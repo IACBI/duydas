@@ -13,6 +13,8 @@ struct Glass {
     broken: Arc<Mutex<bool>>,
     /// The system has none.
     missing: Arc<Mutex<bool>>,
+    /// How often it was told that it may ask again.
+    may_ask: Arc<Mutex<u32>>,
     /// Nothing can be saved, but the rest works.
     full: Arc<Mutex<bool>>,
 }
@@ -47,6 +49,10 @@ impl Vault for Glass {
         }
         *self.content.lock().expect("no panic") = Some(content.to_vec());
         Ok(())
+    }
+
+    fn may_ask_again(&mut self) {
+        *self.may_ask.lock().expect("no panic") += 1;
     }
 
     fn clear(&mut self) -> Result<(), VaultError> {
@@ -414,12 +420,15 @@ fn a_vault_that_went_away_is_not_an_empty_one() {
     });
     let mut signed_in = signed_in(&stand_in, &vault);
     let mut resumed = resumed(&stand_in, &vault);
+    // Only whoever signs out is asked again about a store that they did not open.
+    assert_eq!(*vault.may_ask.lock().expect("no panic"), 0);
     *vault.missing.lock().expect("no panic") = true;
     for session in [&mut signed_in, &mut resumed] {
         let told = session.sign_out();
         let missing = matches!(told, Err(Error::Vault(VaultError::Missing)));
         assert!(missing, "{told:?}");
     }
+    assert_eq!(*vault.may_ask.lock().expect("no panic"), 2);
 }
 
 #[test]

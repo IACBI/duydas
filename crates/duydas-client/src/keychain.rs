@@ -42,6 +42,10 @@ impl Vault for Keychain {
         Ok(self.0.save(text)?)
     }
 
+    fn may_ask_again(&mut self) {
+        self.0.may_ask_again();
+    }
+
     fn clear(&mut self) -> Result<(), VaultError> {
         Ok(self.0.clear()?)
     }

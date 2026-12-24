@@ -90,6 +90,12 @@ impl Keychain {
         self.0.save(secret.as_bytes())
     }
 
+    /// Whoever said no, or nothing, when the system asked them to open the store, may be asked once
+    /// more. That is for something that they want themselves; otherwise nobody is asked again.
+    pub fn may_ask_again(&mut self) {
+        self.0.may_ask_again();
+    }
+
     /// Deletes the secret. It is no error if there is none.
     ///
     /// # Errors

@@ -202,6 +202,10 @@ impl Place {
         ))
     }
 
+    pub(super) fn may_ask_again(&mut self) {
+        self.refused = false;
+    }
+
     pub(super) fn save(&mut self, secret: &[u8]) -> Result<(), Error> {
         if self.refused {
             return Err(Error::Refused);

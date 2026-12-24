@@ -256,11 +256,6 @@ fn play(bus: &Bus, played: Played) -> Shared {
                     return;
                 }
             }
-            if !message.wants_reply {
-                let member = message.member.expect("a member");
-                mine.lock().expect("no panic").calls.push(member);
-                continue;
-            }
             // Anyone can answer a call on the bus. This one is always first.
             let answer = match is("OpenSession") {
                 true => Body::with("vo", |w| {
@@ -388,15 +383,10 @@ fn whoever_said_no_is_not_asked_again() {
     let count = |calls: &[String], member| calls.iter().filter(|call| *call == member).count();
     let so_far = calls(&shared);
     assert_eq!(count(&so_far, "Prompt"), 1);
-    // What nobody is shown is not left with the service, which hears that a little later.
-    let start = Instant::now();
-    let mut dismissed = count(&so_far, "Dismiss");
-    while dismissed == 0 {
-        assert!(start.elapsed() < Duration::from_secs(10));
-        thread::sleep(Duration::from_millis(1));
-        dismissed = count(&calls(&shared), "Dismiss");
-    }
+    // The service was not even asked to open it, which would have made another question.
+    assert_eq!(count(&so_far, "Unlock"), 1);
     // Whoever signs out wants it gone, and is asked once more.
+    place.may_ask_again();
     assert_eq!(place.clear(), Err(Error::Refused));
     assert_eq!(count(&calls(&shared), "Prompt"), 1);
     assert_eq!(place.load(), Err(Error::Refused));
@@ -424,6 +414,27 @@ fn a_service_that_asks_each_time_works_too() {
     shared.lock().expect("no panic").dismisses = true;
     assert_eq!(place.clear(), Err(Error::Refused));
     assert_eq!(place.load(), Ok(Some(b"second".to_vec())));
+}
+
+/// The service keeps a question until it is answered or the connection ends.
+#[test]
+fn no_question_stays_that_nobody_is_shown() {
+    let Some(bus) = Bus::start() else { return };
+    let played = Played {
+        collection: true,
+        asks: true,
+        dismisses: true,
+        ..Played::default()
+    };
+    let shared = play(&bus, played);
+    let mut place = place(&bus);
+    assert_eq!(place.save(b"first"), Err(Error::Refused));
+    assert!(place.link.is_some(), "this one was answered");
+    assert_eq!(place.save(b"first"), Err(Error::Refused));
+    assert!(place.link.is_none());
+    let calls = calls(&shared);
+    let count = |member| calls.iter().filter(|call| *call == member).count();
+    assert_eq!((count("CreateItem"), count("Prompt")), (2, 1));
 }
 
 #[test]
