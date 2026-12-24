@@ -9,6 +9,14 @@ $P = [System.Windows.Automation.PropertyCondition]
 
 function Check($what, $ok) { if (-not $ok) { throw "screen reader: $what" } }
 function Settle { Start-Sleep -Milliseconds 300 }
+# For what the app does after an action: a busy machine takes its time.
+function Await($what, [scriptblock]$ok) {
+  $until = (Get-Date).AddSeconds(10)
+  while (-not (& $ok)) {
+    Check $what ((Get-Date) -lt $until)
+    Start-Sleep -Milliseconds 50
+  }
+}
 
 $process = Get-Process -Id $ProcessId
 for ($i = 0; $i -lt 100 -and $process.MainWindowHandle -eq 0; $i++) { Start-Sleep -Milliseconds 100; $process.Refresh() }
@@ -49,9 +57,9 @@ if ($foreground) {
   Check 'no focus claimed in the background' (-not $edit.Current.HasKeyboardFocus)
 }
 $message = "Merhaba d$([char]0xFC)nya, $([char]0x65E5)$([char]0x672C)$([char]0x8A9E)"
-(Pattern $edit ([System.Windows.Automation.ValuePattern])).SetValue($message); Settle
+(Pattern $edit ([System.Windows.Automation.ValuePattern])).SetValue($message)
 $text = Pattern $edit ([System.Windows.Automation.TextPattern])
-Check 'the text written' ($text.DocumentRange.GetText(-1) -ceq $message)
+Await 'the text written' { $text.DocumentRange.GetText(-1) -ceq $message }
 $word = $text.DocumentRange.Clone()
 $Start = [System.Windows.Automation.Text.TextPatternRangeEndpoint]::Start
 $word.MoveEndpointByRange([System.Windows.Automation.Text.TextPatternRangeEndpoint]::End, $word, $Start)
@@ -60,21 +68,22 @@ Check 'the first word' ($word.GetText(-1) -ceq 'Merhaba ')
 Check 'a move by a word' ($word.Move([System.Windows.Automation.Text.TextUnit]::Word, 1) -eq 1)
 Check 'the second word' ($word.GetText(-1) -ceq "d$([char]0xFC)nya")
 Check 'the word on screen' (@($word.GetBoundingRectangles()).Count -eq 1)
-$word.Select(); Settle
-Check 'the word selected' ($text.GetSelection()[0].GetText(-1) -ceq "d$([char]0xFC)nya")
+$word.Select()
+Await 'the word selected' { $text.GetSelection()[0].GetText(-1) -ceq "d$([char]0xFC)nya" }
 
-(Pattern $send ([System.Windows.Automation.InvokePattern])).Invoke(); Settle
-Check 'the composer emptied' ((Pattern $edit ([System.Windows.Automation.ValuePattern])).Current.Value -ceq '')
+(Pattern $send ([System.Windows.Automation.InvokePattern])).Invoke()
+Await 'the composer emptied' { (Pattern $edit ([System.Windows.Automation.ValuePattern])).Current.Value -ceq '' }
+Await 'a message in the history' { (All $list $C::ListItem).Count -ge 1 }
 $items = All $list $C::ListItem
 Check 'the message in the history' ($items.Count -eq 1 -and $items[0].Current.Name -ceq $message)
-$items[0].SetFocus(); Settle
-if ($foreground) { Check 'focus on the message' (Same $A::FocusedElement $items[0]) }
+$items[0].SetFocus()
+if ($foreground) { Await 'focus on the message' { Same $A::FocusedElement $items[0] } }
 
 $language = (Pattern $combo ([System.Windows.Automation.ValuePattern])).Current.Value
 $label = $send.Current.Name
 $expand = Pattern $combo ([System.Windows.Automation.ExpandCollapsePattern])
-$expand.Expand(); Settle
-Check 'the menu open' ($expand.Current.ExpandCollapseState -eq 'Expanded')
+$expand.Expand()
+Await 'the menu open' { $expand.Current.ExpandCollapseState -eq 'Expanded' }
 $options = All $combo $C::ListItem
 Check 'the languages' ($options.Count -ge 3)
 $selected = @($options | Where-Object { (Pattern $_ ([System.Windows.Automation.SelectionItemPattern])).Current.IsSelected })
@@ -82,8 +91,8 @@ Check 'the language selected' ($selected.Count -eq 1 -and $selected[0].Current.N
 # Not the pseudo-locale of debug builds, whose name is in brackets.
 $other = @($options | Where-Object { $_.Current.Name -cne $language -and -not $_.Current.Name.StartsWith('[') })[0]
 $picked = $other.Current.Name
-(Pattern $other ([System.Windows.Automation.SelectionItemPattern])).Select(); Settle
-Check 'the menu closed' ($expand.Current.ExpandCollapseState -eq 'Collapsed')
-Check 'the language changed' ((Pattern $combo ([System.Windows.Automation.ValuePattern])).Current.Value -ceq $picked)
-Check 'the button in the new language' ((One $C::Button).Current.Name -cne $label)
+(Pattern $other ([System.Windows.Automation.SelectionItemPattern])).Select()
+Await 'the menu closed' { $expand.Current.ExpandCollapseState -eq 'Collapsed' }
+Await 'the language changed' { (Pattern $combo ([System.Windows.Automation.ValuePattern])).Current.Value -ceq $picked }
+Await 'the button in the new language' { (One $C::Button).Current.Name -cne $label }
 Check 'the app still running' (-not $process.HasExited)
