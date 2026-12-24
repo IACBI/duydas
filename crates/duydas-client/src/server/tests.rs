@@ -66,7 +66,7 @@ fn requests_share_a_connection_and_are_well_formed() {
 #[test]
 fn what_a_refusal_means() {
     type Case = (fn() -> Reply, Option<ErrorCode>, Option<u64>);
-    let replies: [Case; 6] = [
+    let replies: [Case; 8] = [
         (
             || refuse(401, ErrorCode::UNAUTHORIZED, None),
             Some(ErrorCode::UNAUTHORIZED),
@@ -94,6 +94,21 @@ fn what_a_refusal_means() {
             },
             Some(ErrorCode::INTERNAL),
             Some(7000),
+        ),
+        (
+            || Reply::Say(written(429, "text/html", "Retry-After: 99999999\r\n", b"")),
+            Some(ErrorCode::RATE_LIMITED),
+            Some(3_600_000),
+        ),
+        // However long the page is, or whether it comes at all.
+        (
+            || {
+                let mut page = written(504, "text/html", "", &vec![b' '; 2 << 20]);
+                page.truncate(1000);
+                Reply::Say(page)
+            },
+            Some(ErrorCode::INTERNAL),
+            None,
         ),
         // Only the server itself can say that a token does not hold.
         (
@@ -263,4 +278,64 @@ fn a_token_that_cannot_be_sent_is_not_taken() {
         let refused = stand_in.server().sign_in("ada", &password, "laptop");
         assert!(matches!(refused, Err(Error::NotDuydas(200))), "{refused:?}");
     }
+}
+
+#[test]
+fn an_answer_without_a_length_ends_when_the_server_says_so() {
+    let head = format!("HTTP/1.1 200 x\r\nContent-Type: {PROTOBUF}\r\n\r\n");
+    let whole = [head.as_bytes(), &channels().encode()].concat();
+    let ended = whole.clone();
+    let stand_in = StandIn::with(true, move |_, _| Reply::Last(ended.clone()));
+    let got = stand_in.server().channels(&token());
+    assert_eq!(got.expect("an answer"), channels());
+    // Without its word, someone on the way may have cut off the rest.
+    let stand_in = StandIn::with(true, move |_, _| Reply::Cut(whole.clone()));
+    let cut = stand_in.server().channels(&token());
+    assert!(matches!(cut, Err(Error::NoAnswer)), "{cut:?}");
+}
+
+#[test]
+fn an_answer_that_is_too_long_is_not_read() {
+    // Two bytes for a message without anything in it, which takes 72 once it is read.
+    let empty = |bytes: u64| [0x0a, 0].repeat(usize::try_from(bytes / 2).expect("few"));
+    let page = empty(PAGE + 2);
+    let stand_in = StandIn::new(move |_, _| Reply::Say(written(200, PROTOBUF, "", &page)));
+    let long = stand_in.server().history(&token(), 3, None, 100);
+    assert!(matches!(long, Err(Error::NotDuydas(200))), "{long:?}");
+    let tokens = empty(SHORT + 2);
+    let stand_in = StandIn::new(move |_, _| Reply::Say(written(200, PROTOBUF, "", &tokens)));
+    let long = stand_in.server().refresh(&token(), &[1; 16]);
+    assert!(matches!(long, Err(Error::NotDuydas(200))), "{long:?}");
+}
+
+#[test]
+fn an_old_connection_is_not_used_again() {
+    let stand_in = StandIn::new(|_, _| answer(200, &channels()));
+    let mut server = stand_in.server();
+    server.channels(&token()).expect("an answer");
+    let line = server.line.take().expect("it is kept");
+    let line = line.still_good(Instant::now()).expect("it is new");
+    let later = Instant::now() + Duration::from_secs(61);
+    assert!(line.still_good(later).is_none());
+}
+
+#[test]
+fn whoever_stops_does_not_know_what_was_done() {
+    let stand_in = StandIn::new(|_, _| Reply::Nothing);
+    let interrupt = Interrupt::new();
+    let mut server = Server::new(stand_in.address(), stand_in.trust(), interrupt.clone());
+    let password = Secret::new("correct horse battery".to_owned());
+    let client = thread::spawn(move || {
+        let first = server.sign_in("ada", &password, "laptop").map(drop);
+        (first, server.sign_in("ada", &password, "laptop").map(drop))
+    });
+    while stand_in.lines().is_empty() {
+        thread::sleep(Duration::from_millis(5));
+    }
+    interrupt.stop();
+    let (asked, not_asked) = client.join().expect("no panic");
+    assert!(matches!(asked, Err(Error::NoAnswer)), "{asked:?}");
+    let stopped = matches!(not_asked, Err(Error::Connect(ConnectError::Stopped)));
+    assert!(stopped, "{not_asked:?}");
+    assert_eq!(stand_in.lines().len(), 1);
 }

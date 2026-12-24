@@ -13,9 +13,9 @@ use duydas_proto::v1::{self, ErrorCode};
 use duydas_sys::crypto::{self, wipe};
 
 use crate::address::Address;
-use crate::secret::{Secret, wipe_text};
+use crate::secret::{Secret, append, wipe_text};
 use crate::session::VaultError;
-use crate::wire::{Broken, ConnectError, Interrupt, Wire};
+use crate::wire::{ConnectError, Interrupt, Wire};
 
 #[cfg(test)]
 mod tests;
@@ -23,6 +23,12 @@ mod tests;
 const PROTOBUF: &str = "application/x-protobuf";
 /// The most messages that a page of the history has.
 pub const LONGEST_PAGE: u32 = 100;
+/// Bytes of the longest answer that is only tokens or an error, and by far.
+const SHORT: u64 = 16 * 1024;
+/// Bytes of the longest page of the history. The server ends one at 256 KiB of text.
+const PAGE: u64 = 384 * 1024;
+/// Bytes of the longest list of channels, which is about ten thousand of them.
+const LIST: u64 = 1024 * 1024;
 /// No token is longer, by far.
 const LONGEST_TOKEN: usize = 512;
 /// The longest wait that a server can ask for: a wrong number must not silence the client for days.
@@ -34,7 +40,8 @@ const LONGEST_WAIT: Duration = Duration::from_secs(60 * 60);
 pub enum Error {
     /// There is no connection, so the server was not asked.
     Connect(ConnectError),
-    /// The server was asked, or may have been, and nobody knows whether it did it.
+    /// The server was asked, or may have been, and nobody knows whether it did it. That is also so
+    /// if [`Interrupt::stop`] ended the wait for the answer.
     NoAnswer,
     /// The server says no, or, with [`ErrorCode::INTERNAL`], does not know itself whether it did it.
     Refused {
@@ -133,7 +140,6 @@ impl Drop for Answer {
 
 /// How asking over one connection failed.
 enum Trouble {
-    Stopped,
     /// The connection had been closed, so most likely nobody saw the request.
     Unseen,
     Lost,
@@ -224,7 +230,7 @@ impl Server {
 
     pub(crate) fn sign_out(&mut self, token: &Secret) -> Result<(), Error> {
         let path = "/v1/sessions/current";
-        let answer = self.ask("DELETE", path, Some(token), None, Again::Harmless)?;
+        let answer = self.ask("DELETE", path, Some(token), None, SHORT, Again::Harmless)?;
         match answer.status {
             Status::NO_CONTENT => Ok(()),
             status => Err(Error::NotDuydas(status.0)),
@@ -232,7 +238,14 @@ impl Server {
     }
 
     pub(crate) fn channels(&mut self, token: &Secret) -> Result<Channels, Error> {
-        let answer = self.ask("GET", "/v1/channels", Some(token), None, Again::Harmless)?;
+        let answer = self.ask(
+            "GET",
+            "/v1/channels",
+            Some(token),
+            None,
+            LIST,
+            Again::Harmless,
+        )?;
         let channels: Channels = read(&answer)?;
         let known = channels.channels.iter().all(|channel| channel.id != 0);
         let ordered = channels.channels.is_sorted_by(|a, b| a.id < b.id);
@@ -255,7 +268,7 @@ impl Server {
         if let Some(before) = before {
             path.push_str(&format!("&before={before}"));
         }
-        let answer = self.ask("GET", &path, Some(token), None, Again::Harmless)?;
+        let answer = self.ask("GET", &path, Some(token), None, PAGE, Again::Harmless)?;
         let page: Messages = read(&answer)?;
         // Whoever pages back goes on from the last one, and would do so for ever otherwise.
         let messages = &page.messages;
@@ -281,18 +294,20 @@ impl Server {
         again: Again,
     ) -> Result<Answer, Error> {
         let mut body = body.encode();
-        let answer = self.ask("POST", path, token, Some(&body), again);
+        let answer = self.ask("POST", path, token, Some(&body), SHORT, again);
         wipe(&mut body);
         answer
     }
 
-    /// Asks, and gives the answer if it is one of success.
+    /// Asks, and gives the answer if it is one of success. A body of more than `longest` bytes is
+    /// not read: a small one can take far more room once it is decoded.
     fn ask(
         &mut self,
         method: &str,
         path: &str,
         token: Option<&Secret>,
         body: Option<&[u8]>,
+        longest: u64,
         again: Again,
     ) -> Result<Answer, Error> {
         let host = self.address.host();
@@ -311,19 +326,21 @@ impl Server {
             fields: &fields,
         };
         let kept = match again {
-            Again::Harmless => self.line.take().and_then(Line::still_good),
+            Again::Harmless => self
+                .line
+                .take()
+                .and_then(|line| line.still_good(Instant::now())),
             Again::Never => {
                 self.line = None;
                 None
             }
         };
         let used_before = kept.is_some();
-        let mut result = self.over(kept, &ask, body)?;
-        if used_before && matches!(result, Err(Trouble::Unseen)) {
-            result = self.over(None, &ask, body)?;
+        let mut result = self.over(kept, &ask, body, longest)?;
+        if used_before && !self.interrupt.is_stopped() && matches!(result, Err(Trouble::Unseen)) {
+            result = self.over(None, &ask, body, longest)?;
         }
         let answer = result.map_err(|trouble| match trouble {
-            Trouble::Stopped => Error::Connect(ConnectError::Stopped),
             Trouble::Unseen | Trouble::Lost => Error::NoAnswer,
             Trouble::Nonsense(status) => Error::NotDuydas(status),
         })?;
@@ -340,6 +357,7 @@ impl Server {
         line: Option<Line>,
         ask: &Ask<'_>,
         body: Option<&[u8]>,
+        longest: u64,
     ) -> Result<Result<Answer, Trouble>, ConnectError> {
         let mut line = match line {
             Some(line) => line,
@@ -348,7 +366,7 @@ impl Server {
                 http: Client::new(client::Limits::default()),
             },
         };
-        let answer = line.ask(ask, body);
+        let answer = line.ask(ask, body, longest);
         if answer.is_ok() && line.http.is_idle() && !line.http.closes() && !line.wire.has_ended() {
             self.line = Some(line);
         }
@@ -359,32 +377,33 @@ impl Server {
 impl Line {
     /// The connection, unless the server closed it since the last answer, or sent something that
     /// nobody asked for, or it is too old to be sure.
-    fn still_good(mut self) -> Option<Self> {
-        let now = Instant::now();
-        let quiet = matches!(self.wire.read(Some(now)), Ok(false));
+    fn still_good(mut self, now: Instant) -> Option<Self> {
+        let quiet = matches!(self.wire.read(Some(Instant::now())), Ok(false));
         let young = self.http.deadline().is_none_or(|until| until > now);
         (quiet && young && self.wire.input().is_empty()).then_some(self)
     }
 
-    fn ask(&mut self, ask: &Ask<'_>, body: Option<&[u8]>) -> Result<Answer, Trouble> {
+    fn ask(&mut self, ask: &Ask<'_>, body: Option<&[u8]>, longest: u64) -> Result<Answer, Trouble> {
         let mut out = Vec::with_capacity(4096 + body.map_or(0, <[u8]>::len));
         let now = Instant::now();
         let written = self
             .http
             .request(&mut out, now, ask, body.unwrap_or_default());
-        if let Err(misuse) = written {
-            debug_assert!(false, "{misuse}");
-            return Err(match misuse {
-                Misuse::NoRequest => Trouble::Unseen,
-                _ => Trouble::Lost,
-            });
+        match written {
+            Ok(()) => {}
+            // It has been idle for too long, just now.
+            Err(Misuse::NoRequest) => return Err(Trouble::Unseen),
+            Err(misuse) => {
+                debug_assert!(false, "{misuse}");
+                return Err(Trouble::Lost);
+            }
         }
         self.wire.send(&out);
         wipe(&mut out);
-        self.answer()
+        self.answer(longest)
     }
 
-    fn answer(&mut self) -> Result<Answer, Trouble> {
+    fn answer(&mut self, longest: u64) -> Result<Answer, Trouble> {
         let mut answer = Answer {
             status: Status(0),
             protobuf: false,
@@ -394,7 +413,7 @@ impl Line {
         loop {
             let received = self.http.receive(self.wire.input(), Instant::now());
             let (used, event) = received.map_err(|error| trouble(error, answer.status))?;
-            let (mut done, mut waits) = (false, false);
+            let (mut done, mut waits, mut limited) = (false, false, false);
             match event {
                 Some(Event::Response(response)) => {
                     answer.status = response.status;
@@ -405,6 +424,11 @@ impl Line {
                         .get("retry-after")
                         .and_then(|seconds| seconds.parse().ok())
                         .map(|seconds| Duration::from_secs(seconds).min(LONGEST_WAIT));
+                    if !answer.protobuf && !(200..300).contains(&answer.status.0) {
+                        // Someone else's page, however long, whose status says all.
+                        return Ok(answer);
+                    }
+                    limited = true;
                 }
                 Some(Event::Body(piece)) => append(&mut answer.body, piece),
                 Some(Event::End) => done = true,
@@ -412,6 +436,9 @@ impl Line {
                 None => waits = true,
             }
             self.wire.consume(used);
+            if limited {
+                self.http.limit_body(longest);
+            }
             if waits && self.wire.has_ended() {
                 let end = self.http.end_of_input(self.wire.said_so());
                 done = end
@@ -423,10 +450,7 @@ impl Line {
             } else if waits {
                 match self.wire.read(self.http.deadline()) {
                     Ok(true) => {}
-                    Ok(false) | Err(Broken::Stuck | Broken::System | Broken::Tls(_)) => {
-                        return Err(Trouble::Lost);
-                    }
-                    Err(Broken::Stopped) => return Err(Trouble::Stopped),
+                    Ok(false) | Err(_) => return Err(Trouble::Lost),
                 }
             }
             if done {
@@ -434,17 +458,6 @@ impl Line {
             }
         }
     }
-}
-
-/// Adds to what may be secret: when it has to move, what stays behind is wiped.
-fn append(body: &mut Vec<u8>, piece: &[u8]) {
-    if body.capacity() - body.len() < piece.len() {
-        let mut larger = Vec::with_capacity((body.len() + piece.len()).next_power_of_two());
-        larger.extend_from_slice(body);
-        wipe(body);
-        *body = larger;
-    }
-    body.extend_from_slice(piece);
 }
 
 fn trouble(error: client::Error, status: Status) -> Trouble {

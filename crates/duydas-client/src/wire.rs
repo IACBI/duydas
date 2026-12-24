@@ -3,16 +3,18 @@
 use std::fmt;
 use std::io::{self, ErrorKind, Read, Write};
 use std::net::{IpAddr, Shutdown, SocketAddr, TcpStream, ToSocketAddrs};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 use duydas_net::tls::{ClientConfig, Failure, Stream};
-use duydas_sys::poll::{Events, Interest, Poller};
+use duydas_sys::crypto::wipe;
+use duydas_sys::wait::{Waiter, Waker};
 
 use crate::address::Address;
+use crate::secret::append;
 
 #[cfg(test)]
 mod tests;
@@ -89,14 +91,23 @@ pub(crate) enum Broken {
 
 /// Stops the connections that were made with it, from any thread and for good: whoever waits for
 /// one returns at once.
-#[derive(Clone)]
+///
+/// What was asked already may be done all the same. A wait for the system cannot be ended while it
+/// checks a certificate, which on Windows can take seconds if the authority does not answer.
+#[derive(Clone, Default)]
 pub struct Interrupt(Arc<Shared>);
 
+#[derive(Default)]
 struct Shared {
-    poller: Poller,
     stopped: AtomicBool,
-    /// The next socket's key.
-    next: AtomicUsize,
+    waiting: Mutex<Waiting>,
+}
+
+/// Each connection has a waker of its own: one for all would wake only one of them.
+#[derive(Default)]
+struct Waiting {
+    next: u64,
+    wakers: Vec<(u64, Waker)>,
 }
 
 impl fmt::Debug for Interrupt {
@@ -109,23 +120,39 @@ impl fmt::Debug for Interrupt {
 
 impl Interrupt {
     /// One that stops nothing yet.
-    ///
-    /// # Errors
-    ///
-    /// The system's, when it cannot wait on sockets.
-    pub fn new() -> io::Result<Self> {
-        Ok(Self(Arc::new(Shared {
-            poller: Poller::new()?,
-            stopped: AtomicBool::new(false),
-            next: AtomicUsize::new(0),
-        })))
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
     }
 
     /// Stops everything, now and later.
     pub fn stop(&self) {
+        // Before the lock: whoever adds a waker after this looks at it before the first wait.
         self.0.stopped.store(true, Ordering::Release);
-        // Without the wake it is noticed when the wait's time is over.
-        let _ = self.0.poller.wake();
+        for (_, waker) in &self.waiting().wakers {
+            // Without the wake it is noticed when the wait's time is over.
+            let _ = waker.wake();
+        }
+    }
+
+    fn waiting(&self) -> MutexGuard<'_, Waiting> {
+        // Nothing in there can be left half done.
+        self.0
+            .waiting
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn add(&self, waker: Waker) -> u64 {
+        let mut waiting = self.waiting();
+        let id = waiting.next;
+        waiting.next += 1;
+        waiting.wakers.push((id, waker));
+        id
+    }
+
+    fn remove(&self, id: u64) {
+        self.waiting().wakers.retain(|(other, _)| *other != id);
     }
 
     /// Whether [`stop`](Self::stop) was called.
@@ -138,10 +165,9 @@ impl Interrupt {
 /// A connection to the server, with TLS unless the server is on this machine and wants none.
 pub(crate) struct Wire {
     interrupt: Interrupt,
-    socket: TcpStream,
-    key: usize,
-    interest: Interest,
-    events: Events,
+    /// The number of its waker there.
+    id: u64,
+    waiter: Waiter,
     stream: Stream,
     secure: bool,
     /// What goes to the server, and how much of it went.
@@ -171,31 +197,30 @@ impl Wire {
         trust: &Arc<ClientConfig>,
         interrupt: &Interrupt,
     ) -> Result<Self, ConnectError> {
-        let socket = dial(address, interrupt, CONNECT_WITHIN)?;
+        Self::open_within(address, trust, interrupt, CONNECT_WITHIN)
+    }
+
+    fn open_within(
+        address: &Address,
+        trust: &Arc<ClientConfig>,
+        interrupt: &Interrupt,
+        within: Duration,
+    ) -> Result<Self, ConnectError> {
+        let socket = dial(address, interrupt, within)?;
         socket.set_nodelay(true).map_err(ConnectError::Network)?;
-        socket
-            .set_nonblocking(true)
-            .map_err(ConnectError::Network)?;
+        let waiter = Waiter::new(socket).map_err(ConnectError::Network)?;
         let mut out = Vec::new();
         let stream = if address.is_secure() {
             let (date, now) = (SystemTime::now(), Instant::now());
-            Stream::client(trust, address.name(), date, now, CONNECT_WITHIN, &mut out)
+            Stream::client(trust, address.name(), date, now, within, &mut out)
                 .map_err(ConnectError::Crypto)?
         } else {
             Stream::plain()
         };
-        let key = interrupt.0.next.fetch_add(1, Ordering::Relaxed);
-        interrupt
-            .0
-            .poller
-            .add(&socket, key, Interest::READ)
-            .map_err(ConnectError::Network)?;
         let mut wire = Self {
             interrupt: interrupt.clone(),
-            socket,
-            key,
-            interest: Interest::READ,
-            events: Events::with_capacity(4),
+            id: interrupt.add(waiter.waker()),
+            waiter,
             stream,
             secure: address.is_secure(),
             out,
@@ -246,7 +271,10 @@ impl Wire {
     /// Sends this, now or during the next [`read`](Self::read)s. If the connection failed, a read
     /// tells: there may still be an answer in it.
     pub(crate) fn send(&mut self, data: &[u8]) {
-        if self.stream.send(data, &mut self.out).is_err() {
+        if !self.secure {
+            // As it is, and without leaving a copy behind where it was.
+            append(&mut self.out, data);
+        } else if self.stream.send(data, &mut self.out).is_err() {
             self.fail();
         }
         self.flush();
@@ -263,7 +291,7 @@ impl Wire {
             if self.ended {
                 return Ok(true);
             }
-            let read = match self.socket.read(&mut buffer) {
+            let read = match self.waiter.socket().read(&mut buffer) {
                 Ok(read) => Some(read),
                 Err(error) => match error.kind() {
                     ErrorKind::Interrupted => continue,
@@ -277,12 +305,16 @@ impl Wire {
             if let Some(read) = read {
                 let before = self.input().len();
                 let open = self.stream.is_open();
-                self.came(&buffer[..read])?;
-                // TLS has messages of its own, which are nobody else's business.
+                let came = self.came(&buffer[..read]);
+                if !self.secure {
+                    wipe(&mut buffer[..read]);
+                }
+                came?;
                 if self.ended || self.input().len() > before || self.stream.is_open() != open {
                     return Ok(true);
                 }
-                continue;
+                // TLS has messages of its own, which are nobody else's business. But a server that
+                // sends nothing else must not get past the time.
             }
             let now = Instant::now();
             if until.is_some_and(|until| until <= now) {
@@ -291,26 +323,16 @@ impl Wire {
             if self.stuck.is_some_and(|stuck| stuck <= now) {
                 return Err(Broken::Stuck);
             }
-            self.wait(until, now)?;
+            if read.is_none() {
+                self.wait(until, now)?;
+            }
         }
     }
 
     fn wait(&mut self, until: Option<Instant>, now: Instant) -> Result<(), Broken> {
-        let interest = if self.stuck.is_some() {
-            Interest::BOTH
-        } else {
-            Interest::READ
-        };
-        let poller = &self.interrupt.0.poller;
-        if interest != self.interest {
-            poller
-                .modify(&self.socket, self.key, interest)
-                .map_err(|_| Broken::System)?;
-            self.interest = interest;
-        }
         let next = [until, self.stuck].into_iter().flatten().min();
         let left = next.map(|next| next.saturating_duration_since(now));
-        match poller.wait(&mut self.events, left) {
+        match self.waiter.wait(self.stuck.is_some(), left) {
             Err(error) if error.kind() != ErrorKind::Interrupted => Err(Broken::System),
             _ => Ok(()),
         }
@@ -334,7 +356,7 @@ impl Wire {
 
     fn flush(&mut self) {
         while !self.cut && self.gone < self.out.len() {
-            match self.socket.write(&self.out[self.gone..]) {
+            match self.waiter.socket().write(&self.out[self.gone..]) {
                 Ok(0) => self.fail(),
                 Ok(written) => {
                     self.gone += written;
@@ -352,14 +374,22 @@ impl Wire {
                 },
             }
         }
-        self.out = Vec::new();
+        self.forget();
         self.gone = 0;
         self.stuck = None;
     }
 
+    fn forget(&mut self) {
+        if !self.secure {
+            // Without TLS it is what was asked, such as a password.
+            wipe(&mut self.out);
+        }
+        self.out = Vec::new();
+    }
+
     fn fail(&mut self) {
         self.cut = true;
-        let _ = self.socket.shutdown(Shutdown::Write);
+        let _ = self.waiter.socket().shutdown(Shutdown::Write);
     }
 }
 
@@ -368,12 +398,12 @@ impl Drop for Wire {
         // With TLS the server is told that this is the end, if there is room for it right now.
         self.stream.close(&mut self.out);
         self.flush();
-        let _ = self.interrupt.0.poller.remove(&self.socket);
+        self.forget();
+        self.interrupt.remove(self.id);
     }
 }
 
-/// Connects to whichever of the server's addresses answers first. They are tried in the system's
-/// order, but each a little after the one before and not only when that one failed (RFC 8305).
+/// Connects to whichever of the server's addresses answers first.
 fn dial(
     address: &Address,
     interrupt: &Interrupt,
@@ -382,18 +412,32 @@ fn dial(
     let until = Instant::now() + within;
     let mut addresses = find(address, interrupt, until)?;
     if !address.is_secure() {
-        // Whatever `localhost` stands for here: a password must not leave the machine like this.
-        addresses.retain(|address| address.ip().is_loopback());
-        if addresses.is_empty() {
-            return Err(ConnectError::NotHere);
-        }
+        addresses = only_here(addresses)?;
     }
-    let mut waiting = in_turns(addresses).into_iter().take(ADDRESSES);
+    race(in_turns(addresses), interrupt, until)
+}
+
+/// Whatever `localhost` stands for on this machine: a password must not leave it without TLS.
+fn only_here(mut addresses: Vec<SocketAddr>) -> Result<Vec<SocketAddr>, ConnectError> {
+    addresses.retain(|address| address.ip().is_loopback());
+    if addresses.is_empty() {
+        return Err(ConnectError::NotHere);
+    }
+    Ok(addresses)
+}
+
+/// Tries the addresses in this order, but each a little after the one before and not only when
+/// that one failed (RFC 8305). The first that answers is taken.
+fn race(
+    addresses: Vec<SocketAddr>,
+    interrupt: &Interrupt,
+    until: Instant,
+) -> Result<TcpStream, ConnectError> {
+    let mut waiting = addresses.into_iter().take(ADDRESSES).peekable();
     let (sender, receiver) = mpsc::channel();
     let mut under_way = 0;
     let mut first = None;
     let mut next = Instant::now();
-    let mut more = true;
     loop {
         let now = Instant::now();
         if interrupt.is_stopped() {
@@ -402,18 +446,17 @@ fn dial(
         if now >= until {
             return Err(ConnectError::TimedOut);
         }
-        if more && now >= next {
-            if let Some(address) = waiting.next() {
-                let sender = sender.clone();
-                let left = until - now;
-                // If another address was faster, nobody takes this one and it closes.
-                spawn(move || drop(sender.send(TcpStream::connect_timeout(&address, left))))?;
-                under_way += 1;
-                next = now + NEXT_AFTER;
-            } else {
-                more = false;
-            }
+        if now >= next
+            && let Some(address) = waiting.next()
+        {
+            let sender = sender.clone();
+            let left = until - now;
+            // If another address was faster, nobody takes this one and it closes.
+            spawn(move || drop(sender.send(TcpStream::connect_timeout(&address, left))))?;
+            under_way += 1;
+            next = now + NEXT_AFTER;
         }
+        let more = waiting.peek().is_some();
         if !more && under_way == 0 {
             let error = first.unwrap_or_else(|| ErrorKind::AddrNotAvailable.into());
             return Err(ConnectError::Network(error));
@@ -442,6 +485,9 @@ fn find(
 ) -> Result<Vec<SocketAddr>, ConnectError> {
     if let Ok(ip) = address.name().parse::<IpAddr>() {
         return Ok(vec![SocketAddr::new(ip, address.port())]);
+    }
+    if interrupt.is_stopped() {
+        return Err(ConnectError::Stopped);
     }
     // The system gives no way to end this, so a thread waits for it.
     let (sender, receiver) = mpsc::channel();

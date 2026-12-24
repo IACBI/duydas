@@ -155,12 +155,26 @@ impl Saved {
     }
 }
 
-impl Drop for Saved {
-    fn drop(&mut self) {
+impl Saved {
+    fn forget_attempt(&mut self) {
+        // In its place, not a copy of it.
         if let Some(attempt) = &mut self.attempt {
             wipe(attempt);
         }
+        self.attempt = None;
     }
+}
+
+impl Drop for Saved {
+    fn drop(&mut self) {
+        self.forget_attempt();
+    }
+}
+
+/// How long an access token is used that holds for so long: up to a minute before its end, or half
+/// of the time if that is longer.
+fn used_for(holds: Duration) -> Duration {
+    holds.saturating_sub(MARGIN).max(holds / 2)
 }
 
 fn hexadecimal(text: &str) -> Option<[u8; 16]> {
@@ -269,6 +283,10 @@ impl Session {
             over: false,
         };
         session.take(tokens, asked);
+        if !session.kept {
+            // Or the next start would go on with whoever was signed in before.
+            let _ = session.vault.clear();
+        }
         session
     }
 
@@ -394,21 +412,28 @@ impl Session {
         // there are two refreshes.
         let mut refreshes = 0;
         loop {
+            if !self.has_access(Instant::now()) {
+                refreshes += 1;
+            }
             let token = self.access_token()?;
             match ask(&mut self.server, &token) {
                 Err(Error::Refused {
                     code: ErrorCode::UNAUTHORIZED,
                     ..
-                }) if refreshes < 2 => {
-                    refreshes += 1;
-                    self.access = None;
-                }
+                }) if refreshes < 2 => self.access = None,
                 answer => return answer,
             }
         }
     }
 
-    /// An access token that holds for a while.
+    fn has_access(&self, now: Instant) -> bool {
+        self.access
+            .as_ref()
+            .is_some_and(|access| access.until > now)
+    }
+
+    /// An access token, a new one if the last has less than a minute left. It may have run out
+    /// already if it comes from a refresh that had to be repeated.
     ///
     /// # Errors
     ///
@@ -464,17 +489,13 @@ impl Session {
             refresh_token,
             access_for_ms,
         } = tokens;
-        let holds = Duration::from_millis(access_for_ms.into());
-        // Half of it, if that is less than the margin leaves.
-        let used = holds.saturating_sub(MARGIN).max(holds / 2);
+        let used = used_for(Duration::from_millis(access_for_ms.into()));
         self.access = asked.checked_add(used).map(|until| Access {
             token: Secret::new(access_token),
             until,
         });
         self.saved.refresh = Secret::new(refresh_token);
-        if let Some(mut attempt) = self.saved.attempt.take() {
-            wipe(&mut attempt);
-        }
+        self.saved.forget_attempt();
         self.save();
     }
 
@@ -487,7 +508,7 @@ impl Session {
         self.over = true;
         self.access = None;
         self.saved.refresh = Secret::default();
-        self.saved.attempt = None;
+        self.saved.forget_attempt();
         self.kept = false;
         self.vault.clear()
     }

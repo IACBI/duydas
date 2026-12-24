@@ -11,6 +11,8 @@ type Content = Arc<Mutex<Option<Vec<u8>>>>;
 struct Glass {
     content: Content,
     broken: Arc<Mutex<bool>>,
+    /// Nothing can be saved, but the rest works.
+    full: Arc<Mutex<bool>>,
 }
 
 impl Glass {
@@ -35,6 +37,9 @@ impl Vault for Glass {
 
     fn save(&mut self, content: &[u8]) -> Result<(), VaultError> {
         self.check()?;
+        if *self.full.lock().expect("no panic") {
+            return Err(VaultError("full".to_owned()));
+        }
         *self.content.lock().expect("no panic") = Some(content.to_vec());
         Ok(())
     }
@@ -75,7 +80,7 @@ fn signed_in(stand_in: &StandIn, vault: &Glass) -> Session {
 }
 
 fn resumed(stand_in: &StandIn, vault: &Glass) -> Session {
-    let interrupt = Interrupt::new().expect("a poller");
+    let interrupt = Interrupt::new();
     Session::resume(Box::new(vault.clone()), stand_in.trust(), interrupt)
         .expect("a vault")
         .expect("a session")
@@ -198,6 +203,61 @@ fn a_token_that_ran_out_is_replaced() {
 }
 
 #[test]
+fn a_session_that_goes_on_refreshes_twice_at_most() {
+    let vault = Glass::default();
+    let stand_in = StandIn::new(|_, asked| match asked.token() {
+        Some(_) => refuse(401, ErrorCode::UNAUTHORIZED, None),
+        None => answer(200, &tokens(1, QUARTER)),
+    });
+    drop(signed_in(&stand_in, &vault));
+    let refused = resumed(&stand_in, &vault).channels();
+    assert!(matches!(refused, Err(Error::Refused { .. })), "{refused:?}");
+    let lines = stand_in.lines();
+    let refreshes = lines.iter().filter(|line| line.1.ends_with("/refresh"));
+    assert_eq!((refreshes.count(), lines.len()), (2, 5));
+}
+
+#[test]
+fn a_refresh_that_nobody_saw_goes_out_again() {
+    let vault = Glass::default();
+    let stand_in = StandIn::new(|before, asked| match (before, asked.token()) {
+        (0, _) => answer(200, &tokens(1, 0)),
+        // The connection from the sign-in ends just now.
+        (1, _) => Reply::Last(Vec::new()),
+        (_, None) => answer(200, &tokens(2, QUARTER)),
+        _ => answer(200, &channels()),
+    });
+    let mut session = signed_in(&stand_in, &vault);
+    session.channels().expect("an answer");
+    let asked = stand_in.asked.lock().expect("no panic");
+    assert_eq!(refresh_of(&asked[1]), refresh_of(&asked[2]));
+    assert_eq!((asked[1].connection, asked[2].connection), (0, 1));
+}
+
+#[test]
+fn a_token_is_not_used_to_its_last_second() {
+    let seconds = Duration::from_secs;
+    assert_eq!(used_for(seconds(15 * 60)), seconds(14 * 60));
+    assert_eq!(used_for(seconds(120)), seconds(60));
+    assert_eq!(used_for(seconds(60)), seconds(30));
+    assert_eq!(used_for(seconds(0)), seconds(0));
+}
+
+#[test]
+fn nobody_comes_back_as_someone_else() {
+    let vault = Glass::default();
+    let stand_in = StandIn::new(|before, _| {
+        let number = u32::try_from(before).expect("few");
+        answer(200, &tokens(number, QUARTER))
+    });
+    drop(signed_in(&stand_in, &vault));
+    assert!(vault.text().is_some());
+    *vault.full.lock().expect("no panic") = true;
+    assert!(!signed_in(&stand_in, &vault).is_kept());
+    assert_eq!(vault.text(), None);
+}
+
+#[test]
 fn a_session_that_the_server_ended_is_over() {
     let vault = Glass::default();
     let stand_in = StandIn::new(|before, _| match before {
@@ -315,7 +375,7 @@ fn without_a_vault_it_goes_on_until_the_app_ends() {
     assert!(session.is_kept());
 
     *vault.broken.lock().expect("no panic") = true;
-    let interrupt = Interrupt::new().expect("a poller");
+    let interrupt = Interrupt::new();
     let locked = Session::resume(Box::new(vault), stand_in.trust(), interrupt);
     assert!(locked.is_err(), "a locked vault is not an empty one");
 }

@@ -41,6 +41,8 @@ pub(crate) enum Reply {
     Say(Vec<u8>),
     /// These bytes, and then the end.
     Last(Vec<u8>),
+    /// These bytes, and then the connection is cut, without a word of TLS.
+    Cut(Vec<u8>),
     /// These bytes a while later, although no request came.
     Later(Vec<u8>, Vec<u8>),
     /// Nothing, for as long as the client waits.
@@ -139,7 +141,7 @@ impl StandIn {
     }
 
     pub(crate) fn server(&self) -> Server {
-        let interrupt = Interrupt::new().expect("a poller");
+        let interrupt = Interrupt::new();
         Server::new(self.address(), self.trust(), interrupt)
     }
 
@@ -179,6 +181,11 @@ impl Peer {
                     let mut out = Vec::new();
                     self.stream.close(&mut out);
                     let _ = self.socket.write_all(&out);
+                    let _ = self.socket.shutdown(Shutdown::Both);
+                    return;
+                }
+                Reply::Cut(bytes) => {
+                    self.say(&bytes);
                     let _ = self.socket.shutdown(Shutdown::Both);
                     return;
                 }

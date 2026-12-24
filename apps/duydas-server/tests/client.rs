@@ -9,10 +9,10 @@ use std::time::{Duration, Instant};
 
 use common::wire::Running;
 use common::{in_database, open, waiting};
+use duydas_client::Interrupt;
 use duydas_client::secret::Secret;
 use duydas_client::server::{Error, Server};
 use duydas_client::session::{Session, Vault, VaultError};
-use duydas_client::{ConnectError, Interrupt};
 use duydas_net::tls::{ClientConfig, ServerConfig};
 use duydas_postgres::{Config, Isolation};
 use duydas_proto::v1::ErrorCode;
@@ -125,7 +125,7 @@ impl Site {
 }
 
 fn interrupt() -> Interrupt {
-    Interrupt::new().expect("a poller")
+    Interrupt::new()
 }
 
 fn refused(error: &Error) -> Option<ErrorCode> {
@@ -257,10 +257,8 @@ fn a_wait_for_the_server_can_be_ended() {
         let start = Instant::now();
         stop.stop();
         let stopped = client.join().expect("no panic");
-        assert!(
-            matches!(stopped, Err(Error::Connect(ConnectError::Stopped))),
-            "{stopped:?}"
-        );
+        // The server is at it already, so nobody knows what becomes of it.
+        assert!(matches!(stopped, Err(Error::NoAnswer)), "{stopped:?}");
         assert!(start.elapsed() < Duration::from_secs(5));
         held.rollback().expect("the end");
     });

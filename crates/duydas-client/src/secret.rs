@@ -32,6 +32,17 @@ impl fmt::Debug for Secret {
     }
 }
 
+/// Adds to what may be secret: when it has to move, what stays behind is wiped.
+pub(crate) fn append(bytes: &mut Vec<u8>, piece: &[u8]) {
+    if bytes.capacity() - bytes.len() < piece.len() {
+        let mut larger = Vec::with_capacity((bytes.len() + piece.len()).next_power_of_two());
+        larger.extend_from_slice(bytes);
+        wipe(bytes);
+        *bytes = larger;
+    }
+    bytes.extend_from_slice(piece);
+}
+
 /// Overwrites the text and leaves it empty.
 pub(crate) fn wipe_text(text: &mut String) {
     wipe(&mut std::mem::take(text).into_bytes());

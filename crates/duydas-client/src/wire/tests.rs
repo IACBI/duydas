@@ -1,9 +1,11 @@
 use super::*;
 use crate::stand_in::{Reply, StandIn, nobody, written};
+use duydas_net::tls::ServerConfig;
+use duydas_sys::crypto::issue::{Request, issue};
 use std::net::{Ipv4Addr, TcpListener};
 
 fn open(server: &StandIn, address: &str) -> Result<Wire, ConnectError> {
-    let interrupt = Interrupt::new().expect("a poller");
+    let interrupt = Interrupt::new();
     Wire::open(
         &address.parse().expect("an address"),
         &server.trust(),
@@ -44,7 +46,7 @@ fn only_the_right_server_is_talked_to() {
         "{named:?}"
     );
     let other = StandIn::with(true, |_, _| Reply::Nothing);
-    let interrupt = Interrupt::new().expect("a poller");
+    let interrupt = Interrupt::new();
     let untrusted = Wire::open(&server.address(), &other.trust(), &interrupt);
     assert!(
         matches!(untrusted, Err(ConnectError::Tls(Failure::Untrusted))),
@@ -76,7 +78,7 @@ fn a_server_that_is_not_there_is_told() {
 #[test]
 fn a_stop_ends_every_wait() {
     let server = StandIn::new(|_, _| Reply::Nothing);
-    let interrupt = Interrupt::new().expect("a poller");
+    let interrupt = Interrupt::new();
     let mut wire =
         Wire::open(&server.address(), &server.trust(), &interrupt).expect("a connection");
     let other = interrupt.clone();
@@ -120,4 +122,159 @@ fn a_server_that_takes_nothing_is_given_up() {
     let until = start + Duration::from_secs(30);
     assert_eq!(wire.read(Some(until)), Err(Broken::Stuck));
     assert!(start.elapsed() < Duration::from_secs(15));
+}
+
+#[test]
+fn a_stop_reaches_everyone_who_waits() {
+    let server = StandIn::new(|_, _| Reply::Nothing);
+    let interrupt = Interrupt::new();
+    let threads: Vec<_> = (0..4)
+        .map(|_| {
+            let mut wire =
+                Wire::open(&server.address(), &server.trust(), &interrupt).expect("a connection");
+            thread::spawn(move || wire.read(None))
+        })
+        .collect();
+    // One that is gone is none of them.
+    drop(Wire::open(&server.address(), &server.trust(), &interrupt));
+    assert_eq!(interrupt.waiting().wakers.len(), 4);
+    thread::sleep(Duration::from_millis(100));
+    let start = Instant::now();
+    interrupt.stop();
+    for thread in threads {
+        assert_eq!(thread.join().expect("no panic"), Err(Broken::Stopped));
+    }
+    assert!(start.elapsed() < Duration::from_secs(5));
+    assert!(interrupt.waiting().wakers.is_empty());
+}
+
+#[test]
+fn a_server_that_never_pauses_does_not_get_past_the_time() {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a port");
+    let port = listener.local_addr().expect("an address").port();
+    let sender = thread::spawn(move || {
+        let (mut socket, _) = listener.accept().expect("a client");
+        // A record that TLS 1.3 passes over, without end.
+        let flood = [0x14, 3, 3, 0, 1, 1].repeat(4096);
+        while socket.write_all(&flood).is_ok() {}
+    });
+    let server = StandIn::with(true, |_, _| Reply::Nothing);
+    let address = format!("https://localhost:{port}").parse();
+    let start = Instant::now();
+    let endless = Wire::open_within(
+        &address.expect("an address"),
+        &server.trust(),
+        &Interrupt::new(),
+        Duration::from_secs(2),
+    );
+    assert!(
+        matches!(endless, Err(ConnectError::TimedOut)),
+        "{endless:?}"
+    );
+    assert!(start.elapsed() < Duration::from_secs(15));
+    sender.join().expect("no panic");
+}
+
+#[test]
+fn a_password_does_not_leave_the_machine_without_tls() {
+    let here = SocketAddr::from(([127, 0, 0, 1], 80));
+    let six = SocketAddr::from(([0, 0, 0, 0, 0, 0, 0, 1], 80));
+    let elsewhere = SocketAddr::from(([192, 0, 2, 1], 80));
+    let left = only_here(vec![elsewhere, six, here]).expect("two");
+    assert_eq!(left, [six, here]);
+    let none = only_here(vec![elsewhere]);
+    assert!(matches!(none, Err(ConnectError::NotHere)), "{none:?}");
+}
+
+#[test]
+fn an_address_that_leads_nowhere_costs_little() {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a port");
+    let good = listener.local_addr().expect("an address");
+    // For documentation only (RFC 5737): nobody is there, and most often nobody says so.
+    let silent = SocketAddr::from(([192, 0, 2, 1], 443));
+    let start = Instant::now();
+    let socket = race(
+        vec![silent, good],
+        &Interrupt::new(),
+        start + CONNECT_WITHIN,
+    );
+    assert_eq!(
+        socket
+            .expect("a connection")
+            .peer_addr()
+            .expect("an address"),
+        good
+    );
+    assert!(start.elapsed() < Duration::from_secs(5));
+
+    // One that says no is not waited for. Windows itself takes two seconds to hear it.
+    if cfg!(not(windows)) {
+        let mut addresses: Vec<_> = (0..9).map(|_| nobody()).collect();
+        addresses.push(good);
+        let start = Instant::now();
+        race(addresses, &Interrupt::new(), start + CONNECT_WITHIN).expect("a connection");
+        assert!(start.elapsed() < NEXT_AFTER * 4, "{:?}", start.elapsed());
+    }
+    let interrupt = Interrupt::new();
+    interrupt.stop();
+    let stopped = race(vec![silent], &interrupt, start + CONNECT_WITHIN);
+    assert!(matches!(stopped, Err(ConnectError::Stopped)), "{stopped:?}");
+}
+
+#[test]
+fn a_server_that_takes_its_time_gets_all() {
+    const ALL: usize = 32 << 20;
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a port");
+    let port = listener.local_addr().expect("an address").port();
+    let taker = thread::spawn(move || {
+        let (mut socket, _) = listener.accept().expect("the client");
+        let mut buffer = vec![0; 1 << 20];
+        let mut left = ALL;
+        // For longer than it may take nothing, all in all.
+        while left > 0 {
+            thread::sleep(Duration::from_millis(40));
+            left -= socket.read(&mut buffer).expect("more");
+        }
+        socket.write_all(b"thanks").expect("sent");
+        let _ = socket.read(&mut buffer);
+    });
+    let server = StandIn::new(|_, _| Reply::Nothing);
+    let mut wire = open(&server, &format!("http://127.0.0.1:{port}")).expect("a connection");
+    for _ in 0..32 {
+        wire.send(&vec![0; ALL / 32]);
+    }
+    let until = Instant::now() + Duration::from_secs(30);
+    assert_eq!(wire.read(Some(until)), Ok(true));
+    assert_eq!(wire.input(), b"thanks");
+    drop(wire);
+    taker.join().expect("no panic");
+}
+
+#[test]
+fn the_server_is_told_of_the_end() {
+    let own = issue(&Request::default(), None).expect("a certificate");
+    let config = ServerConfig::new(own.certificate.as_bytes(), own.key.as_bytes());
+    let config = Arc::new(config.expect("they fit"));
+    let trust = Arc::new(ClientConfig::new(own.certificate.as_bytes()).expect("an authority"));
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a port");
+    let port = listener.local_addr().expect("an address").port();
+    let peer = thread::spawn(move || {
+        let (mut socket, _) = listener.accept().expect("a client");
+        let mut stream =
+            Stream::server(&config, Instant::now(), CONNECT_WITHIN).expect("a session");
+        let mut buffer = [0; 4096];
+        loop {
+            let read = socket.read(&mut buffer).unwrap_or(0);
+            let mut out = Vec::new();
+            stream.receive(&buffer[..read], &mut out);
+            let _ = socket.write_all(&out);
+            if read == 0 || stream.has_ended() {
+                return stream.has_ended();
+            }
+        }
+    });
+    let address = format!("https://localhost:{port}").parse();
+    let address = address.expect("an address");
+    drop(Wire::open(&address, &trust, &Interrupt::new()).expect("a connection"));
+    assert!(peer.join().expect("no panic"));
 }
