@@ -12,6 +12,7 @@ pub mod crypto;
 #[cfg(target_os = "linux")]
 mod dbus;
 pub mod fonts;
+pub mod keychain;
 pub mod locale;
 #[cfg(target_os = "macos")]
 mod objc;

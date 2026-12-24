@@ -1,6 +1,6 @@
 //! A small D-Bus client, for what the app asks of the Linux desktop (ADR 0040) and what screen
-//! readers ask of it (ADR 0042): connecting to a bus, calling methods, answering calls, sending
-//! signals, and receiving messages.
+//! readers ask of it (ADR 0042), and for secrets (ADR 0074): connecting to a bus, calling methods,
+//! answering calls, sending signals, and receiving messages.
 //!
 //! Everything read is checked: a message that breaks the protocol ends the connection.
 
@@ -10,6 +10,9 @@ use std::os::linux::net::SocketAddrExt;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::net::{SocketAddr, UnixStream};
 use std::path::Path;
+use std::time::Duration;
+
+use crate::crypto::wipe;
 
 /// The largest message taken, far above what the app asks for.
 const MAX_MESSAGE: usize = 1 << 20;
@@ -238,14 +241,28 @@ impl Connection {
     ) -> io::Result<u32> {
         // Serials are never zero.
         self.serial = self.serial.checked_add(1).unwrap_or(1);
-        let bytes = encode(kind, flags, self.serial, fields, body)?;
-        self.stream.write_all(&bytes)?;
+        let mut bytes = encode(kind, flags, self.serial, fields, body)?;
+        let written = self.stream.write_all(&bytes);
+        // It may have been a secret.
+        wipe(&mut bytes);
+        written?;
         Ok(self.serial)
     }
 
     /// The next message, waiting for it.
     pub(crate) fn receive(&mut self) -> io::Result<Message> {
         read_message(&mut self.stream)
+    }
+
+    /// The next message, or `None` in the place of one that is too large to read, so that whoever
+    /// waits can look at the clock.
+    pub(crate) fn receive_one(&mut self) -> io::Result<Option<Message>> {
+        read_one(&mut self.stream)
+    }
+
+    /// How long each part of a message may take from now on, when receiving it.
+    pub(crate) fn wait_at_most(&self, time: Duration) -> io::Result<()> {
+        self.stream.set_read_timeout(Some(time))
     }
 }
 
@@ -264,18 +281,29 @@ impl Incoming {
 
 fn read_message(stream: &mut UnixStream) -> io::Result<Message> {
     loop {
-        let mut bytes = vec![0; 16];
-        stream.read_exact(&mut bytes)?;
-        if let Some(start) = Start::parse(&bytes) {
-            bytes.resize(start.total, 0);
-            stream.read_exact(&mut bytes[16..])?;
-            return Message::parse(&start, &bytes).ok_or_else(invalid);
+        if let Some(message) = read_one(stream)? {
+            return Ok(message);
         }
-        // Too large to read, but not to send: passed over whole, so the next one is read.
-        let start = Start::within(&bytes, MAX_PROTOCOL).ok_or_else(invalid)?;
-        let rest = u64::try_from(start.total - 16).map_err(|_| invalid())?;
-        io::copy(&mut Read::by_ref(stream).take(rest), &mut io::sink())?;
     }
+}
+
+/// `None` in the place of a message that is too large to read, but not to send. It is passed over
+/// whole, so the next one can be read.
+fn read_one(stream: &mut UnixStream) -> io::Result<Option<Message>> {
+    let mut bytes = vec![0; 16];
+    stream.read_exact(&mut bytes)?;
+    if let Some(start) = Start::parse(&bytes) {
+        bytes.resize(start.total, 0);
+        stream.read_exact(&mut bytes[16..])?;
+        let message = Message::parse(&start, &bytes);
+        // It may be a secret.
+        wipe(&mut bytes);
+        return message.map(Some).ok_or_else(invalid);
+    }
+    let start = Start::within(&bytes, MAX_PROTOCOL).ok_or_else(invalid)?;
+    let rest = u64::try_from(start.total - 16).map_err(|_| invalid())?;
+    io::copy(&mut Read::by_ref(stream).take(rest), &mut io::sink())?;
+    Ok(None)
 }
 
 /// One line the bus sent while authenticating, without its end.
@@ -344,6 +372,11 @@ impl Body {
         self.and("u", |w| w.u32(value))
     }
 
+    /// Overwrites the values, for one that is a secret.
+    pub(crate) fn wipe(&mut self) {
+        wipe(&mut self.data);
+    }
+
     /// A number inside as many variants as `depth`.
     #[cfg(test)]
     pub(crate) fn variant(mut self, depth: usize, value: u32) -> Self {
@@ -364,6 +397,16 @@ pub(crate) struct Writer {
 }
 
 impl Writer {
+    /// Makes room for so many more bytes, which then do not move what is there.
+    pub(crate) fn reserve(&mut self, bytes: usize) {
+        self.data.reserve(bytes);
+    }
+
+    /// Where the values are, which changes when they move.
+    pub(crate) fn start(&self) -> *const u8 {
+        self.data.as_ptr()
+    }
+
     pub(crate) fn bool(&mut self, value: bool) {
         put_u32(&mut self.data, u32::from(value));
     }
@@ -398,6 +441,11 @@ impl Writer {
     /// An object path, written as a string is.
     pub(crate) fn path(&mut self, path: &str) {
         put_str(&mut self.data, path);
+    }
+
+    /// An array of bytes.
+    pub(crate) fn bytes(&mut self, bytes: &[u8]) {
+        self.array("y", |w| w.data.extend(bytes));
     }
 
     /// An array of values of type `element`, which `write` writes.
@@ -643,6 +691,11 @@ impl Message {
         })
     }
 
+    /// Overwrites the arguments, for one that is a secret.
+    pub(crate) fn wipe(&mut self) {
+        wipe(&mut self.body);
+    }
+
     pub(crate) fn is_signal(&self, interface: &str, member: &str) -> bool {
         self.kind == SIGNAL
             && self.interface.as_deref() == Some(interface)
@@ -705,6 +758,12 @@ impl<'a> Reader<'a> {
         self.align(alignment(element))?;
         let end = self.at.checked_add(length)?;
         (end <= self.data.len()).then_some(end)
+    }
+
+    /// An array of bytes.
+    pub(crate) fn bytes(&mut self) -> Option<&'a [u8]> {
+        let end = self.array("y")?;
+        self.take(end - self.at)
     }
 
     /// Where the reader is, to compare with where an array ends.

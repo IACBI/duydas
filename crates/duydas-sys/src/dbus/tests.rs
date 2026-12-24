@@ -18,6 +18,17 @@ impl Connection {
         assert_eq!(reply.kind, METHOD_RETURN, "{reply:?}");
     }
 
+    /// A signal to one connection, whatever that asked the bus for.
+    pub(crate) fn emit_to(&mut self, name: &str, path: &str, signal: (&str, &str), body: &Body) {
+        let fields = [
+            (FIELD_PATH, Field::Path(path)),
+            (FIELD_INTERFACE, Field::Str(signal.0)),
+            (FIELD_MEMBER, Field::Str(signal.1)),
+            (FIELD_DESTINATION, Field::Str(name)),
+        ];
+        self.send(SIGNAL, 0, &fields, body).expect("sent");
+    }
+
     pub(crate) fn reply(&mut self, serial: u32) -> Message {
         loop {
             let message = self.receive().expect("a message");
@@ -48,8 +59,27 @@ pub(crate) struct Bus {
 impl Bus {
     /// None without `dbus-daemon`.
     pub(crate) fn start() -> Option<Self> {
+        Self::with("--session")
+    }
+
+    /// One that starts no program that is asked for, whatever is installed. None without
+    /// `dbus-daemon`.
+    pub(crate) fn without_services() -> Option<Self> {
+        const CONFIG: &str = "<busconfig><type>session</type>\
+            <listen>unix:tmpdir=/tmp</listen><auth>EXTERNAL</auth><policy context=\"default\">\
+            <allow send_destination=\"*\" eavesdrop=\"true\"/><allow eavesdrop=\"true\"/><allow own=\"*\"/>\
+            </policy></busconfig>";
+        let file = format!("duydas-bus-{}.conf", std::process::id());
+        let file = std::env::temp_dir().join(file);
+        std::fs::write(&file, CONFIG).expect("written");
+        let bus = Self::with(&format!("--config-file={}", file.display()));
+        std::fs::remove_file(&file).expect("removed");
+        bus
+    }
+
+    fn with(config: &str) -> Option<Self> {
         let daemon = Command::new("dbus-daemon")
-            .args(["--session", "--nofork", "--print-address=1"])
+            .args([config, "--nofork", "--print-address=1"])
             .stdout(Stdio::piped())
             .spawn();
         let mut daemon = match daemon {

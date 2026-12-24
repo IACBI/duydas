@@ -11,6 +11,10 @@ type Content = Arc<Mutex<Option<Vec<u8>>>>;
 struct Glass {
     content: Content,
     broken: Arc<Mutex<bool>>,
+    /// The system has none.
+    missing: Arc<Mutex<bool>>,
+    /// How often it was told that it may ask again.
+    may_ask: Arc<Mutex<u32>>,
     /// Nothing can be saved, but the rest works.
     full: Arc<Mutex<bool>>,
 }
@@ -23,7 +27,10 @@ impl Glass {
 
     fn check(&self) -> Result<(), VaultError> {
         if *self.broken.lock().expect("no panic") {
-            return Err(VaultError("locked".to_owned()));
+            return Err(VaultError::Refused);
+        }
+        if *self.missing.lock().expect("no panic") {
+            return Err(VaultError::Missing);
         }
         Ok(())
     }
@@ -38,10 +45,14 @@ impl Vault for Glass {
     fn save(&mut self, content: &[u8]) -> Result<(), VaultError> {
         self.check()?;
         if *self.full.lock().expect("no panic") {
-            return Err(VaultError("full".to_owned()));
+            return Err(VaultError::Other("full".to_owned()));
         }
         *self.content.lock().expect("no panic") = Some(content.to_vec());
         Ok(())
+    }
+
+    fn may_ask_again(&mut self) {
+        *self.may_ask.lock().expect("no panic") += 1;
     }
 
     fn clear(&mut self) -> Result<(), VaultError> {
@@ -353,7 +364,7 @@ fn signing_out_leaves_nothing() {
 
     // Nobody is told that it is gone if it is not.
     let stand_in = StandIn::new(gone);
-    let session = signed_in(&stand_in, &vault);
+    let mut session = signed_in(&stand_in, &vault);
     *vault.broken.lock().expect("no panic") = true;
     let left = session.sign_out();
     assert!(matches!(left, Err(Error::Vault(_))), "{left:?}");
@@ -378,6 +389,46 @@ fn without_a_vault_it_goes_on_until_the_app_ends() {
     let interrupt = Interrupt::new();
     let locked = Session::resume(Box::new(vault), stand_in.trust(), interrupt);
     assert!(locked.is_err(), "a locked vault is not an empty one");
+}
+
+#[test]
+fn where_there_is_no_vault_signing_out_is_done_all_the_same() {
+    for (status, done) in [(204, true), (503, false)] {
+        let vault = Glass::default();
+        *vault.missing.lock().expect("no panic") = true;
+        let stand_in = StandIn::new(move |_, asked| match (asked.token(), done) {
+            (None, _) => answer(200, &tokens(1, QUARTER)),
+            (Some(_), true) => answer(status, &Channels::default()),
+            (Some(_), false) => refuse(status, ErrorCode::INTERNAL, None),
+        });
+        let mut session = signed_in(&stand_in, &vault);
+        assert!(!session.is_kept());
+        let told = session.sign_out();
+        // What the server said is not hidden behind the vault.
+        let refused = matches!(told, Err(Error::Refused { .. }));
+        assert_eq!((told.is_ok(), refused), (done, !done), "{told:?}");
+    }
+}
+
+/// The store may only be closed, and have the session again the next time.
+#[test]
+fn a_vault_that_went_away_is_not_an_empty_one() {
+    let vault = Glass::default();
+    let stand_in = StandIn::new(|_, asked| match asked.token() {
+        None => answer(200, &tokens(1, QUARTER)),
+        Some(_) => answer(204, &Channels::default()),
+    });
+    let mut signed_in = signed_in(&stand_in, &vault);
+    let mut resumed = resumed(&stand_in, &vault);
+    // Only whoever signs out is asked again about a store that they did not open.
+    assert_eq!(*vault.may_ask.lock().expect("no panic"), 0);
+    *vault.missing.lock().expect("no panic") = true;
+    for session in [&mut signed_in, &mut resumed] {
+        let told = session.sign_out();
+        let missing = matches!(told, Err(Error::Vault(VaultError::Missing)));
+        assert!(missing, "{told:?}");
+    }
+    assert_eq!(*vault.may_ask.lock().expect("no panic"), 2);
 }
 
 #[test]

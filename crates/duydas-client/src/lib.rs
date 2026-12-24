@@ -3,12 +3,14 @@
 //! - [`address`], [`server`] and [`session`]: a server is found, asked, and kept signed in to
 //!   (ADR 0073). The calls wait for the network, so they belong on a thread of their own, and
 //!   [`Interrupt`] ends the wait from any other.
+//! - [`keychain`] keeps the session in the system's store for secrets (ADR 0074).
 //! - [`voice`] runs a call: the devices, the sockets and the thread between them (ADR 0056).
 //!
 //! The connection to the gateway, the messages that are still to be sent and the local cache come
 //! next. The SDK does not know the user interface, so it is testable without a window.
 
 pub mod address;
+pub mod keychain;
 pub mod secret;
 pub mod server;
 pub mod session;

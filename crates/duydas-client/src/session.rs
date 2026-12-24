@@ -41,6 +41,10 @@ pub trait Vault: Send {
     /// If it could not be saved. What was there before may still be.
     fn save(&mut self, content: &[u8]) -> Result<(), VaultError>;
 
+    /// If the user did not want to open the vault, they may be asked once more: what comes next is
+    /// something that they want themselves.
+    fn may_ask_again(&mut self) {}
+
     /// Forgets what is there. It is no error if there is nothing.
     ///
     /// # Errors
@@ -49,13 +53,25 @@ pub trait Vault: Send {
     fn clear(&mut self) -> Result<(), VaultError>;
 }
 
-/// The vault cannot be used, for this reason. It has nothing secret in it.
+/// Why the vault did not do what it was asked for. It has nothing secret in it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct VaultError(pub String);
+#[non_exhaustive]
+pub enum VaultError {
+    /// This system has none, or none that runs now.
+    Missing,
+    /// It is locked, and the user did not open it.
+    Refused,
+    /// For another reason, in the system's own words.
+    Other(String),
+}
 
 impl fmt::Display for VaultError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "the store for secrets: {}", self.0)
+        match self {
+            Self::Missing => f.write_str("there is no store for secrets"),
+            Self::Refused => f.write_str("the store for secrets is locked"),
+            Self::Other(reason) => write!(f, "the store for secrets: {reason}"),
+        }
     }
 }
 
@@ -207,6 +223,8 @@ pub struct Session {
     access: Option<Access>,
     /// The vault has what is needed to go on.
     kept: bool,
+    /// It may have something, whether or not that is still good.
+    may_be_kept: bool,
     over: bool,
 }
 
@@ -280,6 +298,7 @@ impl Session {
             vault,
             access: None,
             kept: false,
+            may_be_kept: false,
             over: false,
         };
         session.take(tokens, asked);
@@ -313,6 +332,7 @@ impl Session {
             saved,
             access: None,
             kept: true,
+            may_be_kept: true,
             over: false,
         }))
     }
@@ -386,15 +406,17 @@ impl Session {
         Ok(())
     }
 
-    /// Signs out. Whatever the server says, the session is forgotten here.
+    /// Signs out. Whatever the server says, the session is forgotten here, and is
+    /// [over](Self::is_over).
     ///
     /// # Errors
     ///
     /// [`Error::Vault`] if what is in the vault could not be cleared. The others mean that the
     /// server does not know, such as because it could not be reached. The session ends there by
     /// itself when its time is over.
-    pub fn sign_out(mut self) -> Result<(), Error> {
+    pub fn sign_out(&mut self) -> Result<(), Error> {
         let told = self.with_token(Server::sign_out);
+        self.vault.may_ask_again();
         self.end().map_err(Error::Vault)?;
         match told {
             // It was over already.
@@ -501,7 +523,10 @@ impl Session {
 
     fn save(&mut self) {
         let content = self.saved.write();
-        self.kept = self.vault.save(content.text().as_bytes()).is_ok();
+        let saved = self.vault.save(content.text().as_bytes());
+        self.kept = saved.is_ok();
+        // Without a store, nothing was saved either.
+        self.may_be_kept |= saved != Err(VaultError::Missing);
     }
 
     fn end(&mut self) -> Result<(), VaultError> {
@@ -510,6 +535,9 @@ impl Session {
         self.saved.refresh = Secret::default();
         self.saved.forget_attempt();
         self.kept = false;
-        self.vault.clear()
+        match self.vault.clear() {
+            Err(VaultError::Missing) if !self.may_be_kept => Ok(()),
+            cleared => cleared,
+        }
     }
 }

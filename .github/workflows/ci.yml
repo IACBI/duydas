@@ -77,7 +77,7 @@ jobs:
           tool: cargo-nextest
       - name: Install an X server, Wayland compositors, Japanese fonts and AT-SPI for the tests
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends xvfb libxtst6 ibus x11-utils sway weston fonts-ipaexfont-gothic at-spi2-core gir1.2-atspi-2.0 python3-gi
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends xvfb libxtst6 ibus x11-utils sway weston fonts-ipaexfont-gothic at-spi2-core gir1.2-atspi-2.0 python3-gi gnome-keyring
       # -noreset: Xvfb would otherwise reset, refusing connections, each time a test process
       # (its last client) exits.
       - if: runner.os == 'Linux'
@@ -114,6 +114,17 @@ jobs:
             cargo nextest run -p duydas-desktop --locked -E 'test(a_screen_reader_reads_writes_and_sends)'
         env:
           DUYDAS_TEST_ATSPI: "1"
+      # An empty HOME, so that the keyring is a new one.
+      - name: Secrets in GNOME Keyring
+        if: runner.os == 'Linux'
+        run: |
+          OLD_HOME="$HOME" HOME="$(mktemp -d)" dbus-run-session -- bash -ec '
+            echo -n test | gnome-keyring-daemon --unlock --components=secrets > /dev/null
+            CARGO_HOME="$OLD_HOME/.cargo" RUSTUP_HOME="$OLD_HOME/.rustup" \
+              cargo nextest run -p duydas-sys -p duydas-client --locked -E "test(keychain::)"'
+        env:
+          DUYDAS_REQUIRE_DBUS: "1"
+          DUYDAS_TEST_KEYCHAIN: "1"
       - name: PostgreSQL client and the server's store against the oldest and the newest version
         if: runner.os == 'Linux'
         run: bash .github/scripts/postgres.sh
@@ -244,6 +255,8 @@ jobs:
         run: bash .github/scripts/install-blackhole.sh
       - if: runner.os != 'Linux'
         run: cargo nextest run --workspace --locked
+        env:
+          DUYDAS_TEST_KEYCHAIN: "1"
       # Not among the others, as it needs the authorities of the machine it runs on (ADR 0062).
       - name: A public server's certificate, judged by the system
         run: cargo nextest run -p duydas-sys --locked --run-ignored only -E 'test(the_system_trusts_a_public_server)'
@@ -265,6 +278,7 @@ jobs:
     runs-on: macos-15-intel
     env:
       DUYDAS_TEST_CLIPBOARD: "1"
+      DUYDAS_TEST_KEYCHAIN: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
