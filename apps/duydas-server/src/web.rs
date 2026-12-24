@@ -1,0 +1,1643 @@
+//! The requests over HTTPS beside the gateway (ADR 0071): what they are, and the steps in which
+//! they are done. It knows neither sockets nor threads: `serve` hands each step to the database or
+//! to the threads for passwords, and comes back with what follows.
+
+use std::collections::{HashMap, VecDeque};
+use std::fmt;
+use std::net::{IpAddr, SocketAddr};
+use std::time::{Duration, Instant};
+
+use duydas_core::{check_device_name, check_user_name};
+use duydas_net::http::{Fields, Request, Status};
+use duydas_postgres::Connection;
+use duydas_proto::requests::{
+    ChangePassword, Channel, Channels, HistoryMessage, Messages, Refresh, SignIn, SignUp,
+};
+use duydas_proto::v1::{Error, ErrorCode, MessageCreated};
+use duydas_proto::{Message, requests};
+use duydas_sys::crypto;
+
+use crate::account::{self, ACCESS_FOR, AccountError, Attempt, Kind, SessionId, Token, Tokens};
+use crate::limit::Limit;
+use crate::password::{Checked, Chosen, Stored, Typed};
+use crate::store::{self, StoreError};
+
+/// The type of every body.
+const PROTOBUF: &str = "application/x-protobuf";
+/// The longest body of a request: twice a password, as long as it may be, and names.
+pub(crate) const LONGEST_BODY: usize = 4096;
+/// Requests that are with the database at once, and those that may wait for it. The gateway has
+/// connections of its own.
+const RUNNING: usize = 4;
+const WAITING: usize = 1000;
+/// Messages of a page of history: at most, and if the client does not say.
+const LONGEST_PAGE: u32 = 100;
+const PAGE: u32 = 50;
+/// The most bytes that the contents of a page have together, if it is more than one message.
+const PAGE_BYTES: usize = 256 * 1024;
+/// Requests of one address that are being done at once, together with its connections for which much
+/// waits. Otherwise one could take all the room there is.
+const FOR_PLACE: u32 = 100;
+/// When a client may try again after the server could not do something.
+const RETRY: Duration = Duration::from_secs(1);
+/// Of so many addresses, names and sessions each limit remembers what they did.
+const REMEMBERED: usize = 100_000;
+
+/// Where a client is, as far as its limits go: an IPv4 address, or the 64 bits of an IPv6 address
+/// that a network has at least, as whoever has one of its addresses has them all.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum Place {
+    V4(u32),
+    V6(u64),
+}
+
+impl Default for Place {
+    fn default() -> Self {
+        Self::V4(0)
+    }
+}
+
+impl Place {
+    pub(crate) fn new(address: IpAddr) -> Self {
+        match address.to_canonical() {
+            IpAddr::V4(address) => Self::V4(address.to_bits()),
+            IpAddr::V6(address) => Self::V6((address.to_bits() >> 64) as u64),
+        }
+    }
+
+    /// Of the request that came from `peer`. A proxy adds the address that it saw at the end of
+    /// `X-Forwarded-For`, and some add the port. What comes before is what the client made of it.
+    fn of(peer: SocketAddr, fields: &Fields<'_>, behind_proxy: bool) -> Self {
+        let told = || {
+            let last = fields.all("x-forwarded-for").last()?;
+            let last = std::str::from_utf8(last).ok()?.rsplit(',').next()?;
+            let last = last.trim();
+            let bare = last
+                .strip_prefix('[')
+                .and_then(|last| last.strip_suffix(']'));
+            let with_port = || last.parse().ok().map(|address: SocketAddr| address.ip());
+            bare.unwrap_or(last).parse().ok().or_else(with_port)
+        };
+        let address = behind_proxy.then(told).flatten();
+        Self::new(address.unwrap_or_else(|| peer.ip()))
+    }
+}
+
+/// What the operator decides.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Rules {
+    /// Whether anyone who reaches the server may make themselves a user.
+    pub sign_up: bool,
+    /// Whether all connections come from a reverse proxy, which says in `X-Forwarded-For` where
+    /// each request is from. If that is not so, clients can make up where they are, and no limit
+    /// for addresses holds.
+    pub behind_proxy: bool,
+}
+
+/// What a request is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Route {
+    SignUp,
+    SignIn,
+    Refresh,
+    SignOut,
+    ChangePassword,
+    Channels,
+    Messages {
+        channel: i64,
+        before: i64,
+        most: u32,
+    },
+}
+
+/// A request whose body is still to come.
+pub(crate) struct Asked {
+    route: Route,
+    place: Place,
+    token: Option<Token>,
+    body: Vec<u8>,
+}
+
+impl Asked {
+    /// The most its body may have.
+    pub(crate) fn longest_body(&self) -> usize {
+        match self.route {
+            Route::SignOut | Route::Channels | Route::Messages { .. } => 0,
+            _ => LONGEST_BODY,
+        }
+    }
+
+    pub(crate) fn body(&mut self, piece: &[u8]) {
+        if self.body.is_empty() {
+            // It may have a password, which would stay behind each time it had to grow.
+            self.body.reserve_exact(LONGEST_BODY);
+        }
+        self.body.extend_from_slice(piece);
+    }
+}
+
+impl Drop for Asked {
+    fn drop(&mut self) {
+        crypto::wipe(&mut self.body);
+    }
+}
+
+impl fmt::Debug for Asked {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Asked({:?}, ..)", self.route)
+    }
+}
+
+/// What a request took off the limits. It gets that back unless something was found wrong.
+#[derive(Debug, Default)]
+pub(crate) struct Ticket {
+    place: Place,
+    /// It brought a token, which may be wrong.
+    token: bool,
+    new_user: bool,
+    name: Option<String>,
+    /// Whose password was right.
+    user: Option<i64>,
+    /// For its old password, and for its refresh token.
+    session: Option<SessionId>,
+    refresh: Option<SessionId>,
+}
+
+/// Bytes that are wiped when they are dropped.
+struct Secret(Vec<u8>);
+
+impl Drop for Secret {
+    fn drop(&mut self) {
+        crypto::wipe(&mut self.0);
+    }
+}
+
+/// What comes next for a request.
+pub(crate) enum Step {
+    Database(Query),
+    /// Without a user, the password is wrong, but only after as long as for one.
+    Check {
+        user: Option<(i64, Stored)>,
+        password: Typed,
+        then: Then,
+    },
+    Hash {
+        password: Chosen,
+        then: Store,
+    },
+    Answer(Answer),
+}
+
+/// What a right password is for.
+pub(crate) enum Then {
+    Begin { device: String },
+    Change { new: Chosen, device: String },
+}
+
+/// What the hash of a new password is for.
+pub(crate) enum Store {
+    Create {
+        name: String,
+        device: String,
+    },
+    Change {
+        user: i64,
+        checked: Stored,
+        device: String,
+    },
+}
+
+/// What the database is to do.
+pub(crate) enum Query {
+    PasswordOf {
+        name: String,
+        password: Typed,
+        device: String,
+    },
+    Begin {
+        user: i64,
+        checked: Stored,
+        renewed: Option<Stored>,
+        device: String,
+    },
+    Create {
+        name: String,
+        password: Stored,
+        device: String,
+    },
+    Refresh {
+        token: Token,
+        attempt: Attempt,
+    },
+    SignOut(Token),
+    OldPassword {
+        token: Token,
+        old: Typed,
+        new: Chosen,
+        device: String,
+    },
+    Change {
+        user: i64,
+        checked: Stored,
+        new: Stored,
+        device: String,
+    },
+    Channels(Token),
+    Messages {
+        token: Token,
+        channel: i64,
+        before: i64,
+        most: u32,
+    },
+}
+
+impl Step {
+    /// Whether this makes a session, of which only the client that asked for it can know.
+    pub(crate) fn begins_session(&self) -> bool {
+        matches!(
+            self,
+            Self::Check { .. }
+                | Self::Hash { .. }
+                | Self::Database(Query::Begin { .. } | Query::Create { .. } | Query::Change { .. })
+        )
+    }
+}
+
+impl fmt::Debug for Query {
+    /// Without passwords, tokens and names.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Query(..)")
+    }
+}
+
+impl fmt::Debug for Step {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Database(_) => "Step(Database)",
+            Self::Check { .. } => "Step(Check)",
+            Self::Hash { .. } => "Step(Hash)",
+            Self::Answer(_) => "Step(Answer)",
+        })
+    }
+}
+
+/// What a client is answered, and what the server's other parts have to hear.
+pub(crate) struct Answer {
+    status: Status,
+    body: Secret,
+    retry_after: Option<Duration>,
+    allow: Option<&'static str>,
+    pub(crate) ended: Vec<SessionId>,
+    pub(crate) changed: Option<i64>,
+    /// It may have ended, or not.
+    pub(crate) doubtful: Option<SessionId>,
+    /// A token did not hold, which counts for the address that it came from.
+    wrong_token: bool,
+    /// The password was right.
+    right: bool,
+    /// The server failed, so the client has to ask again and that must not cost it anything.
+    failed: bool,
+}
+
+impl Answer {
+    fn new(status: Status, body: Vec<u8>) -> Self {
+        Self {
+            status,
+            body: Secret(body),
+            retry_after: None,
+            allow: None,
+            ended: Vec::new(),
+            changed: None,
+            doubtful: None,
+            wrong_token: false,
+            right: false,
+            failed: false,
+        }
+    }
+
+    fn error(status: Status, code: ErrorCode, retry_after: Option<Duration>) -> Self {
+        let error = Error {
+            code,
+            send_id: None,
+            retry_after_ms: retry_after.map(|wait| wait.as_millis() as u32),
+        };
+        Self {
+            retry_after,
+            ..Self::new(status, error.encode())
+        }
+    }
+
+    fn invalid() -> Self {
+        Self::error(Status::BAD_REQUEST, ErrorCode::INVALID, None)
+    }
+
+    pub(crate) fn wait(wait: Duration) -> Self {
+        let status = Status::TOO_MANY_REQUESTS;
+        Self::error(status, ErrorCode::RATE_LIMITED, Some(wait))
+    }
+
+    pub(crate) fn unauthorized() -> Self {
+        Self::error(Status::UNAUTHORIZED, ErrorCode::UNAUTHORIZED, None)
+    }
+
+    fn wrong_token() -> Self {
+        Self {
+            wrong_token: true,
+            ..Self::unauthorized()
+        }
+    }
+
+    /// The server could not do it, or does not know whether it did.
+    pub(crate) fn failed() -> Self {
+        let status = Status::SERVICE_UNAVAILABLE;
+        Self {
+            failed: true,
+            ..Self::error(status, ErrorCode::INTERNAL, Some(RETRY))
+        }
+    }
+
+    /// The same, and it may have changed something about this user's sessions.
+    fn failed_for(user: i64) -> Self {
+        Self {
+            changed: Some(user),
+            ..Self::failed()
+        }
+    }
+
+    fn tokens(tokens: &Tokens) -> Self {
+        let tokens = requests::Tokens {
+            access_token: tokens.access.text(),
+            refresh_token: tokens.refresh.text(),
+            access_for_ms: ACCESS_FOR.as_millis() as u32,
+        };
+        let body = tokens.encode();
+        drop(Secret(tokens.access_token.into_bytes()));
+        drop(Secret(tokens.refresh_token.into_bytes()));
+        Self::new(Status::OK, body)
+    }
+
+    pub(crate) fn status(&self) -> Status {
+        self.status
+    }
+
+    pub(crate) fn body(&self) -> &[u8] {
+        &self.body.0
+    }
+
+    /// Gives `write` the fields of the answer.
+    pub(crate) fn with_fields<R>(&self, write: impl FnOnce(&[(&str, &str)]) -> R) -> R {
+        // Tokens and messages are for this client alone, and nobody on the way may keep them.
+        let mut fields = vec![("Cache-Control", "no-store")];
+        if !self.body.0.is_empty() {
+            fields.push(("Content-Type", PROTOBUF));
+        }
+        if self.status == Status::UNAUTHORIZED {
+            fields.push(("WWW-Authenticate", "Bearer"));
+        }
+        if let Some(allow) = self.allow {
+            fields.push(("Allow", allow));
+        }
+        let seconds = self
+            .retry_after
+            .map(|wait| (wait.as_millis().div_ceil(1000)).to_string());
+        if let Some(seconds) = &seconds {
+            fields.push(("Retry-After", seconds));
+        }
+        write(&fields)
+    }
+}
+
+impl fmt::Debug for Answer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Answer({}, {} bytes)", self.status.0, self.body.0.len())
+    }
+}
+
+/// The limits, and the requests that wait for the database.
+pub(crate) struct Web<C> {
+    rules: Rules,
+    /// Tokens that did not hold, for each address.
+    wrong_tokens: Limit<Place>,
+    /// Wrong passwords for each address, and for each name whether there is such a user or not.
+    from: Limit<Place>,
+    names: Limit<String>,
+    /// Right passwords for each user, as they cost as much. Only who knows it can use this up.
+    right: Limit<i64>,
+    /// New users of each address.
+    new_users: Limit<Place>,
+    /// Requests with a token, refreshes, and wrong old passwords, for each session.
+    requests: Limit<SessionId>,
+    refreshes: Limit<SessionId>,
+    old_passwords: Limit<SessionId>,
+    /// Requests that are being done, and connections for which much waits.
+    busy: HashMap<Place, u32>,
+    waiting: VecDeque<(C, Ticket, Query)>,
+    running: usize,
+}
+
+impl<C> Web<C> {
+    pub(crate) fn new(rules: Rules) -> Self {
+        let (second, minute) = (Duration::from_secs(1), Duration::from_secs(60));
+        Self {
+            rules,
+            wrong_tokens: Limit::new(100, second, REMEMBERED),
+            from: Limit::new(30, second * 5, REMEMBERED),
+            names: Limit::new(10, minute, REMEMBERED),
+            right: Limit::new(30, second * 10, REMEMBERED),
+            new_users: Limit::new(10, minute, REMEMBERED),
+            requests: Limit::new(100, second / 20, REMEMBERED),
+            refreshes: Limit::new(10, second * 30, REMEMBERED),
+            old_passwords: Limit::new(5, minute, REMEMBERED),
+            busy: HashMap::new(),
+            waiting: VecDeque::new(),
+            running: 0,
+        }
+    }
+
+    /// What becomes of a step that would begin a session for a client that has gone. It keeps what
+    /// it took, or going away would make everything free, but not if its password was right.
+    pub(crate) fn left(&mut self, ticket: &mut Ticket, step: Step, now: Instant) -> Answer {
+        let right = !matches!(step, Step::Check { .. });
+        match self.limit(ticket, step, now) {
+            Step::Answer(answer) => answer,
+            _ => Answer {
+                failed: false,
+                right,
+                ..Answer::failed()
+            },
+        }
+    }
+
+    /// One more of this address.
+    pub(crate) fn stay(&mut self, place: Place) {
+        *self.busy.entry(place).or_default() += 1;
+    }
+
+    /// One less of this address.
+    pub(crate) fn leave(&mut self, place: Place) {
+        if let Some(busy) = self.busy.get_mut(&place) {
+            *busy -= 1;
+            if *busy == 0 {
+                self.busy.remove(&place);
+            }
+        }
+    }
+
+    /// The step, unless a password was right and its user brings it all the time: that would have
+    /// the server do nothing else. It counts like a wrong one then.
+    pub(crate) fn limit(&mut self, ticket: &mut Ticket, step: Step, now: Instant) -> Step {
+        let user = match &step {
+            Step::Database(Query::Begin { user, .. })
+            | Step::Hash {
+                then: Store::Change { user, .. },
+                ..
+            } => *user,
+            _ => return step,
+        };
+        if let Some(wait) = self.right.take(user, now) {
+            return Step::Answer(Answer::wait(wait));
+        }
+        ticket.user = Some(user);
+        step
+    }
+
+    pub(crate) fn place(&self, peer: SocketAddr, fields: &Fields<'_>) -> Place {
+        Place::of(peer, fields, self.rules.behind_proxy)
+    }
+
+    /// How long this address has to wait before another of its tokens is looked at, if it has to.
+    pub(crate) fn wait(&self, place: Place, now: Instant) -> Option<Duration> {
+        self.wrong_tokens.wait(&place, now)
+    }
+
+    /// The same, and a token is looked at now. It counts as wrong until it is known not to be, or
+    /// many could be looked at in the time that takes.
+    pub(crate) fn take_token(&mut self, place: Place, now: Instant) -> Option<Duration> {
+        self.wrong_tokens.take(place, now)
+    }
+
+    pub(crate) fn token_was_not_wrong(&mut self, place: Place) {
+        self.wrong_tokens.give_back(&place);
+    }
+
+    /// What the head of a request asks for, or how it is refused.
+    pub(crate) fn ask(
+        &mut self,
+        request: &Request<'_>,
+        place: Place,
+        now: Instant,
+    ) -> Result<Asked, Answer> {
+        let (route, method) = route(request)?;
+        if request.method != method {
+            let status = Status::METHOD_NOT_ALLOWED;
+            return Err(Answer {
+                allow: Some(method),
+                ..Answer::error(status, ErrorCode::INVALID, None)
+            });
+        }
+        // A browser asks before it sends this type for a page of another site, and is not answered.
+        if method == "POST" && !is_protobuf(&request.fields) {
+            let status = Status::UNSUPPORTED_MEDIA_TYPE;
+            return Err(Answer::error(status, ErrorCode::INVALID, None));
+        }
+        let mut token = None;
+        match route {
+            Route::SignUp if !self.rules.sign_up => {
+                return Err(Answer::error(
+                    Status::FORBIDDEN,
+                    ErrorCode::NOT_ALLOWED,
+                    None,
+                ));
+            }
+            Route::SignUp | Route::SignIn => {}
+            Route::Refresh => {
+                if let Some(wait) = self.wait(place, now) {
+                    return Err(Answer::wait(wait));
+                }
+            }
+            _ => {
+                let bearer = bearer(&request.fields).ok_or_else(Answer::unauthorized)?;
+                let wait = self.wait(place, now);
+                let wait = wait.or_else(|| self.requests.take(bearer.session(), now));
+                if let Some(wait) = wait {
+                    return Err(Answer::wait(wait));
+                }
+                token = Some(bearer);
+            }
+        }
+        Ok(Asked {
+            route,
+            place,
+            token,
+            body: Vec::new(),
+        })
+    }
+
+    /// The request is there with its body. Gives the first step of doing it.
+    pub(crate) fn begin(&mut self, asked: Asked, now: Instant) -> Result<(Ticket, Step), Answer> {
+        let place = asked.place;
+        if self.busy.get(&place).is_some_and(|busy| *busy >= FOR_PLACE) {
+            return Err(Answer::wait(RETRY));
+        }
+        let token = asked.token.is_some() || asked.route == Route::Refresh;
+        if token && let Some(wait) = self.take_token(place, now) {
+            return Err(Answer::wait(wait));
+        }
+        match self.first(asked, now) {
+            Ok((mut ticket, step)) => {
+                ticket.token = token;
+                self.stay(place);
+                Ok((ticket, step))
+            }
+            Err(answer) => {
+                if token && !answer.wrong_token {
+                    self.token_was_not_wrong(place);
+                }
+                Err(answer)
+            }
+        }
+    }
+
+    fn first(&mut self, mut asked: Asked, now: Instant) -> Result<(Ticket, Step), Answer> {
+        let mut ticket = Ticket {
+            place: asked.place,
+            ..Ticket::default()
+        };
+        let step = match (asked.route, asked.token.take()) {
+            (Route::SignUp, _) => {
+                let SignUp {
+                    name,
+                    password,
+                    device,
+                } = read(&asked.body)?;
+                let password = Chosen::new(password);
+                if check_user_name(&name).is_err() || check_device_name(&device).is_err() {
+                    return Err(Answer::invalid());
+                }
+                let password = password.map_err(|_| Answer::invalid())?;
+                if let Some(wait) = self.new_users.take(asked.place, now) {
+                    return Err(Answer::wait(wait));
+                }
+                ticket.new_user = true;
+                Step::Hash {
+                    password,
+                    then: Store::Create { name, device },
+                }
+            }
+            (Route::SignIn, _) => {
+                let SignIn {
+                    name,
+                    password,
+                    device,
+                } = read(&asked.body)?;
+                let password = Typed::new(password);
+                if check_user_name(&name).is_err() || check_device_name(&device).is_err() {
+                    return Err(Answer::invalid());
+                }
+                let password = password.map_err(|_| Answer::invalid())?;
+                let wait = self.from.wait(&asked.place, now);
+                let wait = wait.or_else(|| self.names.take(name.clone(), now));
+                if let Some(wait) = wait {
+                    return Err(Answer::wait(wait));
+                }
+                self.from.take(asked.place, now);
+                ticket.name = Some(name.clone());
+                Step::Database(Query::PasswordOf {
+                    name,
+                    password,
+                    device,
+                })
+            }
+            (Route::Refresh, _) => {
+                let mut refresh: Refresh = read(&asked.body)?;
+                let text = Secret(refresh.refresh_token.into_bytes());
+                let text = std::str::from_utf8(&text.0).unwrap_or_default();
+                let token = Token::parse(Kind::Refresh, text);
+                let attempt = <[u8; 16]>::try_from(&refresh.attempt[..]).map(Attempt::new);
+                crypto::wipe(&mut refresh.attempt);
+                let attempt = attempt.map_err(|_| Answer::invalid())?;
+                // One that no session can have is not worth a look, but counts.
+                let token = token.ok_or_else(Answer::wrong_token)?;
+                let session = token.session();
+                if let Some(wait) = self.refreshes.take(session, now) {
+                    return Err(Answer::wait(wait));
+                }
+                ticket.refresh = Some(session);
+                Step::Database(Query::Refresh { token, attempt })
+            }
+            (Route::SignOut, Some(token)) => Step::Database(Query::SignOut(token)),
+            (Route::ChangePassword, Some(token)) => {
+                let change: ChangePassword = read(&asked.body)?;
+                let old = Typed::new(change.old_password);
+                let new = Chosen::new(change.new_password);
+                let (Ok(old), Ok(new)) = (old, new) else {
+                    return Err(Answer::invalid());
+                };
+                if check_device_name(&change.device).is_err() {
+                    return Err(Answer::invalid());
+                }
+                let session = token.session();
+                if let Some(wait) = self.old_passwords.take(session, now) {
+                    return Err(Answer::wait(wait));
+                }
+                ticket.session = Some(session);
+                Step::Database(Query::OldPassword {
+                    token,
+                    old,
+                    new,
+                    device: change.device,
+                })
+            }
+            (Route::Channels, Some(token)) => Step::Database(Query::Channels(token)),
+            (
+                Route::Messages {
+                    channel,
+                    before,
+                    most,
+                },
+                Some(token),
+            ) => Step::Database(Query::Messages {
+                token,
+                channel,
+                before,
+                most,
+            }),
+            // They were not let in without one.
+            (_, None) => return Err(Answer::unauthorized()),
+        };
+        Ok((ticket, step))
+    }
+
+    /// Lines a request up for the database. It is given back if too many wait.
+    pub(crate) fn wait_for_database(
+        &mut self,
+        connection: C,
+        ticket: Ticket,
+        query: Query,
+    ) -> Result<(), (C, Ticket)> {
+        if self.waiting.len() >= WAITING {
+            return Err((connection, ticket));
+        }
+        self.waiting.push_back((connection, ticket, query));
+        Ok(())
+    }
+
+    /// The next request that the database may have.
+    pub(crate) fn next(&mut self) -> Option<(C, Ticket, Query)> {
+        if self.running >= RUNNING {
+            return None;
+        }
+        let next = self.waiting.pop_front()?;
+        self.running += 1;
+        Some(next)
+    }
+
+    /// The database is done with one.
+    pub(crate) fn done(&mut self) {
+        self.running -= 1;
+    }
+
+    /// The request is done.
+    pub(crate) fn finish(&mut self, ticket: &Ticket, answer: &Answer) {
+        self.leave(ticket.place);
+        if ticket.token && !answer.wrong_token {
+            self.token_was_not_wrong(ticket.place);
+        }
+        if answer.right || answer.failed {
+            if let Some(name) = &ticket.name {
+                self.names.give_back(name);
+                self.from.give_back(&ticket.place);
+            }
+            if let Some(session) = &ticket.session {
+                self.old_passwords.give_back(session);
+            }
+        }
+        if answer.failed {
+            if ticket.new_user {
+                self.new_users.give_back(&ticket.place);
+            }
+            if let Some(user) = &ticket.user {
+                self.right.give_back(user);
+            }
+            if let Some(session) = &ticket.refresh {
+                self.refreshes.give_back(session);
+            }
+        }
+    }
+}
+
+/// What a path is for, and the method that it takes.
+fn route(request: &Request<'_>) -> Result<(Route, &'static str), Answer> {
+    let not_found = || Answer::error(Status::NOT_FOUND, ErrorCode::NOT_ALLOWED, None);
+    Ok(match request.path {
+        "/v1/accounts" => (Route::SignUp, "POST"),
+        "/v1/sessions" => (Route::SignIn, "POST"),
+        "/v1/sessions/refresh" => (Route::Refresh, "POST"),
+        "/v1/sessions/current" => (Route::SignOut, "DELETE"),
+        "/v1/password" => (Route::ChangePassword, "POST"),
+        "/v1/channels" => (Route::Channels, "GET"),
+        path => {
+            let channel = path.strip_prefix("/v1/channels/");
+            let channel = channel.and_then(|rest| rest.strip_suffix("/messages"));
+            let channel = channel.and_then(number).ok_or_else(not_found)?;
+            let (mut before, mut most) = (i64::MAX, PAGE);
+            for pair in request.query.unwrap_or("").split('&') {
+                // Others are for a newer server.
+                match pair.split_once('=') {
+                    Some(("before", value)) => {
+                        before = number(value).ok_or_else(Answer::invalid)?;
+                    }
+                    Some(("limit", value)) => {
+                        let value = number(value).ok_or_else(Answer::invalid)?;
+                        most = value.clamp(1, i64::from(LONGEST_PAGE)) as u32;
+                    }
+                    _ => {}
+                }
+            }
+            let route = Route::Messages {
+                channel,
+                before,
+                most,
+            };
+            (route, "GET")
+        }
+    })
+}
+
+/// A number with nothing but digits.
+fn number(text: &str) -> Option<i64> {
+    let plain = !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
+    plain.then(|| text.parse().ok()).flatten()
+}
+
+fn is_protobuf(fields: &Fields<'_>) -> bool {
+    let kind = fields.get("content-type").unwrap_or("");
+    let kind = kind.split(';').next().unwrap_or("");
+    kind.trim().eq_ignore_ascii_case(PROTOBUF)
+}
+
+/// The access token of a request (RFC 6750 §2.1).
+pub(crate) fn bearer(fields: &Fields<'_>) -> Option<Token> {
+    let (scheme, token) = fields.get("authorization")?.split_once(' ')?;
+    if !scheme.eq_ignore_ascii_case("bearer") {
+        return None;
+    }
+    Token::parse(Kind::Access, token.trim_start_matches(' '))
+}
+
+fn read<M: Message>(body: &[u8]) -> Result<M, Answer> {
+    M::decode(body).map_err(|_| Answer::invalid())
+}
+
+/// What follows from a check of a password.
+pub(crate) fn checked(
+    user: Option<(i64, Stored)>,
+    then: Then,
+    result: Result<Checked, crypto::Error>,
+) -> Step {
+    let (user, stored, renewed) = match (result, user) {
+        (Ok(Checked::Right { renewed }), Some((user, stored))) => (user, stored, renewed),
+        (Ok(_), _) => {
+            return Step::Answer(match then {
+                Then::Begin { .. } => Answer::unauthorized(),
+                // The token is good, so the client is not to throw it away.
+                Then::Change { .. } => {
+                    Answer::error(Status::FORBIDDEN, ErrorCode::NOT_ALLOWED, None)
+                }
+            });
+        }
+        (Err(_), _) => return Step::Answer(Answer::failed()),
+    };
+    match then {
+        Then::Begin { device } => Step::Database(Query::Begin {
+            user,
+            checked: stored,
+            renewed,
+            device,
+        }),
+        Then::Change { new, device } => Step::Hash {
+            password: new,
+            then: Store::Change {
+                user,
+                checked: stored,
+                device,
+            },
+        },
+    }
+}
+
+/// What follows once a new password is hashed.
+pub(crate) fn hashed(then: Store, result: Result<Stored, crypto::Error>) -> Step {
+    let Ok(new) = result else {
+        return Step::Answer(Answer::failed());
+    };
+    Step::Database(match then {
+        Store::Create { name, device } => Query::Create {
+            name,
+            password: new,
+            device,
+        },
+        Store::Change {
+            user,
+            checked,
+            device,
+        } => Query::Change {
+            user,
+            checked,
+            new,
+            device,
+        },
+    })
+}
+
+/// Does what the database is to do.
+pub(crate) fn perform(query: Query, database: &mut Connection) -> Step {
+    step(query, database).unwrap_or_else(Step::Answer)
+}
+
+/// The user of a token, or how the request is refused.
+fn user_of(database: &mut Connection, token: &Token) -> Result<i64, Answer> {
+    match account::user_of(database, token) {
+        Ok(access) => Ok(access.user),
+        Err(AccountError::Refused) => Err(Answer::wrong_token()),
+        Err(_) => Err(Answer::failed()),
+    }
+}
+
+fn step(query: Query, database: &mut Connection) -> Result<Step, Answer> {
+    let answer = match query {
+        Query::PasswordOf {
+            name,
+            password,
+            device,
+        } => {
+            let user = account::password_of(database, &name).map_err(|_| Answer::failed())?;
+            return Ok(Step::Check {
+                user,
+                password,
+                then: Then::Begin { device },
+            });
+        }
+        Query::OldPassword {
+            token,
+            old,
+            new,
+            device,
+        } => {
+            let user = user_of(database, &token)?;
+            let stored = account::password_of_user(database, user);
+            let stored = stored.map_err(|_| Answer::failed())?;
+            return Ok(Step::Check {
+                user: Some((user, stored)),
+                password: old,
+                then: Then::Change { new, device },
+            });
+        }
+        Query::Begin {
+            user,
+            checked,
+            renewed,
+            device,
+        } => {
+            let begun = account::sign_in(database, user, &checked, renewed.as_ref(), &device);
+            begun_or_not(user, begun)
+        }
+        Query::Create {
+            name,
+            password,
+            device,
+        } => match account::sign_up(database, &name, &password, &device) {
+            Ok(begun) => Answer::tokens(&begun.tokens),
+            Err(AccountError::NameTaken) => {
+                Answer::error(Status::CONFLICT, ErrorCode::NAME_TAKEN, None)
+            }
+            Err(_) => Answer::failed(),
+        },
+        Query::Change {
+            user,
+            checked,
+            new,
+            device,
+        } => {
+            let begun = account::change_password(database, user, &checked, &new, &device);
+            begun_or_not(user, begun)
+        }
+        Query::Refresh { token, attempt } => {
+            let session = token.session();
+            match account::refresh(database, &token, &attempt) {
+                Ok(tokens) => Answer::tokens(&tokens),
+                Err(AccountError::Refused) => Answer::wrong_token(),
+                Err(AccountError::Reused(session)) => Answer {
+                    ended: vec![session],
+                    ..Answer::wrong_token()
+                },
+                // The client asks again, with the same attempt. If the token was used before, the
+                // session may be over.
+                Err(_) => Answer {
+                    doubtful: Some(session),
+                    ..Answer::failed()
+                },
+            }
+        }
+        Query::SignOut(token) => {
+            let user = user_of(database, &token)?;
+            match account::sign_out(database, token.session()) {
+                Ok(_) => Answer {
+                    ended: vec![token.session()],
+                    ..Answer::new(Status::NO_CONTENT, Vec::new())
+                },
+                Err(_) => Answer::failed_for(user),
+            }
+        }
+        Query::Channels(token) => {
+            let user = user_of(database, &token)?;
+            let channels = store::channel_names(database, user).map_err(|_| Answer::failed())?;
+            let channels = channels.into_iter().map(|(id, name)| Channel {
+                id: id.cast_unsigned(),
+                name,
+            });
+            let channels = channels.collect();
+            Answer::new(Status::OK, Channels { channels }.encode())
+        }
+        Query::Messages {
+            token,
+            channel,
+            before,
+            most,
+        } => {
+            let user = user_of(database, &token)?;
+            // One more than asked for tells whether there are older ones.
+            match store::messages_before(database, user, channel, before, most + 1) {
+                Ok(messages) => Answer::new(Status::OK, history(messages, most).encode()),
+                Err(StoreError::NotAllowed) => {
+                    Answer::error(Status::NOT_FOUND, ErrorCode::NOT_ALLOWED, None)
+                }
+                Err(_) => Answer::failed(),
+            }
+        }
+    };
+    Ok(Step::Answer(answer))
+}
+
+fn begun_or_not(user: i64, begun: Result<account::Begun, AccountError>) -> Answer {
+    match begun {
+        Ok(begun) => Answer {
+            ended: begun.ended,
+            right: true,
+            ..Answer::tokens(&begun.tokens)
+        },
+        // Someone was faster. The client tries again, with what is stored now.
+        Err(AccountError::Changed) => Answer::failed(),
+        Err(_) => Answer::failed_for(user),
+    }
+}
+
+/// At most so many of the messages, and not too many bytes, but at least one.
+fn history(mut messages: Vec<(i64, MessageCreated)>, most: u32) -> Messages {
+    let mut bytes = 0;
+    let fit = messages
+        .iter()
+        .take(most as usize)
+        .take_while(|(_, message)| {
+            let first = bytes == 0;
+            bytes += message.content.len();
+            first || bytes <= PAGE_BYTES
+        });
+    let fit = fit.count();
+    let more = fit < messages.len();
+    messages.truncate(fit);
+    let messages = messages
+        .into_iter()
+        .map(|(sequence, message)| HistoryMessage {
+            sequence: sequence.cast_unsigned(),
+            author_id: message.author_id,
+            created_at_ms: message.created_at_ms,
+            content: message.content,
+            send_id: message.send_id,
+        });
+    Messages {
+        messages: messages.collect(),
+        more,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use duydas_net::http::{self, Event};
+
+    const PEER: &str = "198.51.100.7:4000";
+
+    /// Hands the head of a request to `test`.
+    fn with<R>(head: &str, test: impl FnOnce(&Request<'_>) -> R) -> R {
+        let mut http = http::Connection::new(http::Limits::default());
+        let text = format!("{}\r\nHost: x\r\n\r\n", head.replace('\n', "\r\n"));
+        let (_, event) = http.receive(text.as_bytes(), Instant::now()).expect("HTTP");
+        let Some(Event::Request(request)) = event else {
+            panic!("no request");
+        };
+        test(&request)
+    }
+
+    fn token(kind: char, n: u8) -> String {
+        format!(
+            "duydas_{kind}_{}{}",
+            format!("{n:02x}").repeat(16),
+            "00".repeat(32)
+        )
+    }
+
+    fn body(web: &mut Web<u8>, route: Route, body: &impl Message, now: Instant) -> u16 {
+        let asked = Asked {
+            route,
+            place: Place::V4(1),
+            token: (route == Route::ChangePassword)
+                .then(|| Token::parse(Kind::Access, &token('a', 1)).expect("one")),
+            body: body.encode(),
+        };
+        web.begin(asked, now)
+            .map_or_else(|answer| answer.status.0, |_| 0)
+    }
+
+    fn sign_in(name: &str) -> SignIn {
+        SignIn {
+            name: name.to_owned(),
+            password: "gizli".to_owned(),
+            device: "x".to_owned(),
+        }
+    }
+
+    #[test]
+    fn a_path_is_for_one_thing() {
+        let of = |target: &str| {
+            with(&format!("GET {target} HTTP/1.1"), |request| {
+                route(request)
+                    .map(|(route, _)| route)
+                    .map_err(|a| a.status.0)
+            })
+        };
+        let messages = |channel, before, most| {
+            Ok(Route::Messages {
+                channel,
+                before,
+                most,
+            })
+        };
+        assert_eq!(of("/v1/channels"), Ok(Route::Channels));
+        assert_eq!(of("/v1/channels/7/messages"), messages(7, i64::MAX, 50));
+        assert_eq!(of("/v1/channels/7/messages?"), messages(7, i64::MAX, 50));
+        let far = "/v1/channels/7/messages?limit=99999999&x&before=9";
+        assert_eq!(of(far), messages(7, 9, 100));
+        for path in [
+            "/",
+            "/v1/channels/",
+            "/v1/channels//messages",
+            "/v1/channels/+7/messages",
+            "/v1/channels/-7/messages",
+            "/v1/channels/7/messages/",
+            "/v1/channels/99999999999999999999/messages",
+            "/V1/channels",
+        ] {
+            assert_eq!(of(path), Err(404), "{path}");
+        }
+        for query in [
+            "before=",
+            "limit=x",
+            "before=1%30",
+            "limit=99999999999999999999",
+        ] {
+            let path = format!("/v1/channels/7/messages?{query}");
+            assert_eq!(of(&path), Err(400), "{query}");
+        }
+    }
+
+    #[test]
+    fn a_network_is_one_place() {
+        let of = |address: &str| Place::new(address.parse().expect("an address"));
+        assert_eq!(of("192.0.2.1"), of("::ffff:192.0.2.1"));
+        assert_ne!(of("192.0.2.1"), of("192.0.2.2"));
+        assert_eq!(of("2001:db8:1:2::1"), of("2001:db8:1:2:ffff::9"));
+        assert_ne!(of("2001:db8:1:2::1"), of("2001:db8:1:3::1"));
+    }
+
+    /// Only the proxy's own word counts, and only if there is one.
+    #[test]
+    fn a_client_cannot_say_where_it_is() {
+        let peer = PEER.parse().expect("an address");
+        let of = |fields: &str, proxy: bool| {
+            let head = format!("GET / HTTP/1.1{fields}");
+            with(&head, |request| Place::of(peer, &request.fields, proxy))
+        };
+        let place = |address: &str| Place::new(address.parse().expect("an address"));
+        let here = Place::new(peer.ip());
+        let said = "\nX-Forwarded-For: 10.0.0.1, 192.0.2.1";
+        assert_eq!(of(said, false), here);
+        assert_eq!(of(said, true), place("192.0.2.1"));
+        let twice = "\nX-Forwarded-For: 10.0.0.1\nx-forwarded-for: 2001:db8::1";
+        assert_eq!(of(twice, true), place("2001:db8::1"));
+        for (said, place) in [
+            ("192.0.2.1:51234", place("192.0.2.1")),
+            ("[2001:db8::1]:443", place("2001:db8::1")),
+            ("[2001:db8::1]", place("2001:db8::1")),
+        ] {
+            let field = format!("\nX-Forwarded-For: {said}");
+            assert_eq!(of(&field, true), place, "{said}");
+        }
+        for nothing in [
+            "",
+            "\nX-Forwarded-For: unknown",
+            "\nX-Forwarded-For: 192.0.2.1,",
+        ] {
+            assert_eq!(of(nothing, true), here, "{nothing}");
+        }
+    }
+
+    #[test]
+    fn a_session_asks_only_so_often() {
+        let mut web = Web::<u8>::new(Rules::default());
+        let (here, now) = (Place::V4(1), Instant::now());
+        let mut ask = |n: u8, now: Instant| {
+            let head = format!(
+                "GET /v1/channels HTTP/1.1\nAuthorization: bearer {}",
+                token('a', n)
+            );
+            with(&head, |request| {
+                web.ask(request, here, now)
+                    .map_or_else(|answer| answer.status.0, |_| 200)
+            })
+        };
+        for _ in 0..100 {
+            assert_eq!(ask(1, now), 200);
+        }
+        assert_eq!(ask(1, now), 429);
+        assert_eq!(ask(2, now), 200);
+        assert_eq!(ask(1, now + Duration::from_millis(50)), 200);
+        // One for something else is no token here.
+        let head = format!(
+            "GET /v1/channels HTTP/1.1\nAuthorization: Bearer {}",
+            token('r', 1)
+        );
+        let answer = with(&head, |request| web.ask(request, here, now).map(|_| ()));
+        assert_eq!(answer.map_err(|answer| answer.status.0), Err(401));
+    }
+
+    #[test]
+    fn the_head_decides_what_is_looked_at() {
+        let mut web = Web::<u8>::new(Rules::default());
+        let (here, now) = (Place::V4(1), Instant::now());
+        let good = token('a', 1);
+        let ask = |web: &mut Web<u8>, head: &str| {
+            with(head, |request| {
+                web.ask(request, here, now)
+                    .map_or_else(|answer| (answer.status.0, answer.allow), |_| (200, None))
+            })
+        };
+        let channels = format!("GET /v1/channels HTTP/1.1\nAuthorization: Bearer {good}");
+        let refresh =
+            "POST /v1/sessions/refresh HTTP/1.1\nContent-Type: Application/X-Protobuf; x=y";
+        let wrong = [
+            (channels.replace("GET", "POST"), (405, Some("GET"))),
+            (refresh.replace("POST", "PUT"), (405, Some("POST"))),
+            // A page of another site can send these without asking.
+            (
+                refresh.replace("Application/X-Protobuf", "text/plain"),
+                (415, None),
+            ),
+            ("POST /v1/sessions HTTP/1.1".to_owned(), (415, None)),
+            (channels.replace("Bearer", "Basic"), (401, None)),
+            ("GET /v1/channels HTTP/1.1".to_owned(), (401, None)),
+        ];
+        for (head, answer) in wrong {
+            assert_eq!(ask(&mut web, &head), answer, "{head}");
+        }
+        assert_eq!(ask(&mut web, &channels), (200, None));
+        assert_eq!(ask(&mut web, refresh), (200, None));
+        // An address with too many wrong tokens waits, whatever the next one is.
+        for _ in 0..100 {
+            assert_eq!(web.take_token(here, now), None);
+        }
+        assert_eq!(ask(&mut web, &channels), (429, None));
+        assert_eq!(ask(&mut web, refresh), (429, None));
+    }
+
+    /// Whoever comes back after that long is let in.
+    #[test]
+    fn the_time_to_wait_is_rounded_up() {
+        for (wait, told) in [(1, "1"), (1000, "1"), (1001, "2"), (59_999, "60")] {
+            Answer::wait(Duration::from_millis(wait)).with_fields(|fields| {
+                assert!(fields.contains(&("Retry-After", told)), "{fields:?}");
+            });
+        }
+    }
+
+    #[test]
+    fn each_thing_has_its_limit() {
+        let now = Instant::now();
+        let rules = Rules {
+            sign_up: true,
+            ..Rules::default()
+        };
+        let mut web = Web::<u8>::new(rules);
+        // From one address, whatever the names are.
+        for n in 0..30 {
+            assert_eq!(
+                body(&mut web, Route::SignIn, &sign_in(&format!("user{n}")), now),
+                0
+            );
+        }
+        assert_eq!(body(&mut web, Route::SignIn, &sign_in("ada"), now), 429);
+        // What is refused does not count for the name.
+        let name = "ada".to_owned();
+        assert_eq!(web.names.wait(&name, now), None);
+        for _ in 0..10 {
+            assert_eq!(web.names.take(name.clone(), now), None);
+        }
+        assert!(web.names.wait(&name, now).is_some());
+
+        let up = |n: u8, password: &str| SignUp {
+            name: format!("user{n}"),
+            password: password.to_owned(),
+            device: "x".to_owned(),
+        };
+        // What cannot be a password costs nothing.
+        assert_eq!(body(&mut web, Route::SignUp, &up(0, "kısa"), now), 400);
+        for n in 0..10 {
+            assert_eq!(
+                body(&mut web, Route::SignUp, &up(n, "uzun bir parola işte"), now),
+                0
+            );
+        }
+        assert_eq!(
+            body(
+                &mut web,
+                Route::SignUp,
+                &up(11, "uzun bir parola işte"),
+                now
+            ),
+            429
+        );
+
+        let change = ChangePassword {
+            old_password: "eski".to_owned(),
+            new_password: "uzun bir parola işte".to_owned(),
+            device: "x".to_owned(),
+        };
+        for _ in 0..5 {
+            assert_eq!(body(&mut web, Route::ChangePassword, &change, now), 0);
+        }
+        assert_eq!(body(&mut web, Route::ChangePassword, &change, now), 429);
+
+        let refresh = |token: String, attempt: usize| Refresh {
+            refresh_token: token,
+            attempt: vec![1; attempt],
+        };
+        assert_eq!(
+            body(&mut web, Route::Refresh, &refresh(token('r', 1), 16), now),
+            0
+        );
+        assert_eq!(
+            body(&mut web, Route::Refresh, &refresh(token('r', 1), 15), now),
+            400
+        );
+        // The five changes and the refresh from before are still being done, so they count too, but
+        // what made no sense does not.
+        for _ in 0..94 {
+            assert_eq!(
+                body(&mut web, Route::Refresh, &refresh(token('a', 1), 16), now),
+                401
+            );
+        }
+        assert!(web.wait(Place::V4(1), now).is_some());
+    }
+
+    #[test]
+    fn a_right_password_gives_back_what_it_took() {
+        let now = Instant::now();
+        let mut web = Web::<u8>::new(Rules::default());
+        let right = || Answer {
+            right: true,
+            ..Answer::new(Status::OK, Vec::new())
+        };
+        for n in 0..200 {
+            let asked = Asked {
+                route: Route::SignIn,
+                place: Place::V4(1),
+                token: None,
+                body: sign_in("ada").encode(),
+            };
+            let (ticket, _) = web.begin(asked, now).expect("room");
+            // A server that fails costs the client nothing either.
+            let answer = if n % 2 == 0 {
+                right()
+            } else {
+                Answer::failed()
+            };
+            web.finish(&ticket, &answer);
+        }
+        assert!(web.busy.is_empty());
+    }
+
+    /// Those that are still being looked at count, or many could be tried at the same time.
+    #[test]
+    fn tokens_are_tried_only_so_often() {
+        let now = Instant::now();
+        let mut web = Web::<u8>::new(Rules::default());
+        let begin = |web: &mut Web<u8>, n: u8| {
+            let asked = Asked {
+                route: Route::Channels,
+                place: Place::V4(1),
+                token: Token::parse(Kind::Access, &token('a', n)),
+                body: Vec::new(),
+            };
+            let begun = web.begin(asked, now);
+            begun.map(|(ticket, _)| ticket).map_err(|a| a.status.0)
+        };
+        for answer in [Answer::new(Status::OK, Vec::new()), Answer::failed()] {
+            for n in 0..200 {
+                let ticket = begin(&mut web, n).expect("a good one costs nothing");
+                web.finish(&ticket, &answer);
+            }
+        }
+        let under_way: Vec<_> = (0..60).map(|n| begin(&mut web, n).expect("room")).collect();
+        for n in 0..40 {
+            let ticket = begin(&mut web, n).expect("room");
+            web.finish(&ticket, &Answer::wrong_token());
+        }
+        assert_eq!(begin(&mut web, 1).err(), Some(429));
+        for ticket in under_way {
+            web.finish(&ticket, &Answer::new(Status::OK, Vec::new()));
+        }
+        assert!(begin(&mut web, 1).is_ok());
+    }
+
+    /// So do an old password and a refresh token, unless something was wrong with them.
+    #[test]
+    fn a_server_that_fails_costs_nothing() {
+        let now = Instant::now();
+        let mut web = Web::<u8>::new(Rules::default());
+        let session = Token::parse(Kind::Access, &token('a', 1))
+            .expect("one")
+            .session();
+        let ticket = |refreshes: bool| Ticket {
+            session: (!refreshes).then_some(session),
+            refresh: refreshes.then_some(session),
+            ..Ticket::default()
+        };
+        let right = Answer {
+            right: true,
+            ..Answer::new(Status::OK, Vec::new())
+        };
+        for _ in 0..5 {
+            assert_eq!(web.old_passwords.take(session, now), None);
+        }
+        for answer in [&right, &Answer::failed()] {
+            assert!(web.old_passwords.wait(&session, now).is_some());
+            web.finish(&ticket(false), answer);
+            assert_eq!(web.old_passwords.take(session, now), None);
+        }
+        web.finish(&ticket(false), &Answer::invalid());
+        assert!(web.old_passwords.wait(&session, now).is_some());
+
+        for _ in 0..10 {
+            assert_eq!(web.refreshes.take(session, now), None);
+        }
+        web.finish(&ticket(true), &Answer::new(Status::OK, Vec::new()));
+        assert!(web.refreshes.wait(&session, now).is_some());
+        web.finish(&ticket(true), &Answer::failed());
+        assert_eq!(web.refreshes.wait(&session, now), None);
+
+        let new = Ticket {
+            new_user: true,
+            ..Ticket::default()
+        };
+        for _ in 0..10 {
+            assert_eq!(web.new_users.take(new.place, now), None);
+        }
+        web.finish(&new, &Answer::new(Status::OK, Vec::new()));
+        assert!(web.new_users.wait(&new.place, now).is_some());
+        web.finish(&new, &Answer::failed());
+        assert_eq!(web.new_users.wait(&new.place, now), None);
+    }
+
+    /// From many addresses.
+    #[test]
+    fn a_name_is_tried_only_so_often() {
+        let now = Instant::now();
+        let mut web = Web::<u8>::new(Rules::default());
+        let mut from = |place: u32, name: &str| {
+            let asked = Asked {
+                route: Route::SignIn,
+                place: Place::V4(place),
+                token: None,
+                body: sign_in(name).encode(),
+            };
+            web.begin(asked, now)
+                .map_or_else(|answer| answer.status.0, |_| 0)
+        };
+        for n in 0..10 {
+            assert_eq!(from(n, "ada"), 0);
+        }
+        assert_eq!(from(10, "ada"), 429);
+        assert_eq!(from(10, "can"), 0);
+    }
+
+    /// However many tokens or names it has.
+    #[test]
+    fn an_address_has_only_so_many_requests_under_way() {
+        let now = Instant::now();
+        let mut web = Web::<u8>::new(Rules::default());
+        let asked = |place: u32, n: u8| Asked {
+            route: Route::Channels,
+            place: Place::V4(place),
+            token: Token::parse(Kind::Access, &token('a', n)),
+            body: Vec::new(),
+        };
+        let mut tickets = Vec::new();
+        for n in 0..FOR_PLACE {
+            tickets.push(web.begin(asked(1, n as u8), now).expect("room").0);
+        }
+        let refused = web.begin(asked(1, 200), now).map(|_| ());
+        assert_eq!(refused.map_err(|answer| answer.status.0), Err(429));
+        assert!(web.begin(asked(2, 200), now).is_ok());
+        let ticket = tickets.pop().expect("one");
+        // A connection for which much waits counts as much.
+        web.stay(ticket.place);
+        web.finish(&ticket, &Answer::failed());
+        assert!(web.begin(asked(1, 200), now).is_err());
+        web.leave(ticket.place);
+        assert!(web.begin(asked(1, 200), now).is_ok());
+    }
+
+    /// They cost as much as wrong ones.
+    #[test]
+    fn right_passwords_are_limited_too() {
+        let now = Instant::now();
+        let mut web = Web::<u8>::new(Rules::default());
+        let begin = |user: i64| {
+            Step::Database(Query::Begin {
+                user,
+                checked: Stored::new(String::new()),
+                renewed: None,
+                device: String::new(),
+            })
+        };
+        let status = |step: Step| match step {
+            Step::Answer(answer) => answer.status.0,
+            _ => 0,
+        };
+        let ticket = &mut Ticket::default();
+        for _ in 0..30 {
+            assert_eq!(status(web.limit(ticket, begin(1), now)), 0);
+        }
+        assert_eq!(ticket.user, Some(1));
+        assert_eq!(status(web.limit(ticket, begin(1), now)), 429);
+        let change = |user: i64| Step::Hash {
+            password: Chosen::new("uzun bir parola işte".to_owned()).expect("one"),
+            then: Store::Change {
+                user,
+                checked: Stored::new(String::new()),
+                device: String::new(),
+            },
+        };
+        assert_eq!(status(web.limit(ticket, change(1), now)), 429);
+        web.finish(ticket, &Answer::new(Status::OK, Vec::new()));
+        assert!(web.right.wait(&1, now).is_some());
+        web.finish(ticket, &Answer::failed());
+        assert_eq!(web.right.wait(&1, now), None);
+        assert_eq!(status(web.limit(ticket, begin(2), now)), 0);
+
+        // Those of clients that do not wait for the answer count too, and give back the name.
+        let name = "ada".to_owned();
+        for _ in 0..30 {
+            assert_eq!(web.names.take(name.clone(), now), None);
+            let mut ticket = Ticket {
+                name: Some(name.clone()),
+                ..Ticket::default()
+            };
+            let answer = web.left(&mut ticket, begin(3), now);
+            assert_eq!(answer.status.0, 503);
+            web.finish(&ticket, &answer);
+        }
+        assert_eq!(web.left(ticket, begin(3), now).status.0, 429);
+        // Whether this one was right is not known, so it stays used.
+        for left in 0..11 {
+            assert_eq!(web.names.take(name.clone(), now).is_some(), left == 10);
+            let mut ticket = Ticket {
+                name: Some(name.clone()),
+                ..Ticket::default()
+            };
+            let check = Step::Check {
+                user: None,
+                password: Typed::new("gizli".to_owned()).expect("one"),
+                then: Then::Begin {
+                    device: String::new(),
+                },
+            };
+            let answer = web.left(&mut ticket, check, now);
+            assert_eq!(answer.status.0, 503);
+            web.finish(&ticket, &answer);
+        }
+    }
+
+    #[test]
+    fn a_page_has_only_so_many_bytes() {
+        let page = |lengths: &[usize], most| {
+            let messages = lengths.iter().enumerate().map(|(n, length)| {
+                let message = MessageCreated {
+                    content: "x".repeat(*length),
+                    ..MessageCreated::default()
+                };
+                (n as i64, message)
+            });
+            let page = history(messages.collect(), most);
+            (page.messages.len(), page.more)
+        };
+        assert_eq!(page(&[], 50), (0, false));
+        assert_eq!(page(&[1; 50], 50), (50, false));
+        assert_eq!(page(&[1; 51], 50), (50, true));
+        assert_eq!(page(&[PAGE_BYTES / 2; 2], 50), (2, false));
+        assert_eq!(page(&[PAGE_BYTES / 2, PAGE_BYTES / 2, 1], 50), (2, true));
+        // One comes in any case, or the client could not go on.
+        assert_eq!(page(&[PAGE_BYTES + 1, 1], 50), (1, true));
+    }
+
+    /// The database gets a few at a time, in their order, and only so many wait for it.
+    #[test]
+    fn requests_wait_for_the_database() {
+        let mut web = Web::<usize>::new(Rules::default());
+        let ticket = Ticket::default;
+        let query = || Query::Channels(Token::parse(Kind::Access, &token('a', 1)).expect("one"));
+        for n in 0..WAITING {
+            assert!(web.wait_for_database(n, ticket(), query()).is_ok());
+        }
+        let refused = web.wait_for_database(WAITING, ticket(), query());
+        assert_eq!(refused.map_err(|(id, _)| id), Err(WAITING));
+        for n in 0..RUNNING {
+            assert_eq!(web.next().map(|(id, ..)| id), Some(n));
+        }
+        assert!(web.next().is_none());
+        web.done();
+        assert_eq!(web.next().map(|(id, ..)| id), Some(RUNNING));
+        assert!(web.next().is_none());
+    }
+
+    #[test]
+    fn nothing_secret_is_shown() {
+        let mut web = Web::<u8>::new(Rules::default());
+        let asked = Asked {
+            route: Route::SignIn,
+            place: Place::V4(1),
+            token: Token::parse(Kind::Access, &token('a', 1)),
+            body: sign_in("ada").encode(),
+        };
+        assert_eq!(format!("{asked:?}"), "Asked(SignIn, ..)");
+        let (_, step) = web.begin(asked, Instant::now()).expect("room");
+        assert_eq!(format!("{step:?}"), "Step(Database)");
+        let Step::Database(query) = step else {
+            panic!("another step");
+        };
+        assert_eq!(format!("{query:?}"), "Query(..)");
+        let answer = Answer::new(Status::OK, b"gizli".to_vec());
+        assert_eq!(format!("{answer:?}"), "Answer(200, 5 bytes)");
+    }
+}

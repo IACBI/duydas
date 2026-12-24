@@ -197,6 +197,27 @@ pub fn channels(connection: &mut Connection, user: i64) -> Result<Vec<(i64, i64)
     Ok(channels?)
 }
 
+/// The channels that `user` is in, by their number, with the name of each.
+///
+/// # Errors
+///
+/// If the database fails.
+pub fn channel_names(
+    connection: &mut Connection,
+    user: i64,
+) -> Result<Vec<(i64, String)>, StoreError> {
+    let rows = connection.query(
+        "SELECT id, name FROM channels
+         JOIN channel_members ON channel_id = id WHERE user_id = $1 ORDER BY id",
+        &[user.into()],
+    )?;
+    let channels: Result<_, Error> = rows
+        .iter()
+        .map(|row| Ok((row.get(0)?, row.get(1)?)))
+        .collect();
+    Ok(channels?)
+}
+
 /// Up to `most` events of a channel after `after`, the oldest first. `most` is taken as at least 1
 /// and at most [`LONGEST_PAGE`].
 ///

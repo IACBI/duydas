@@ -728,6 +728,10 @@ impl ErrorCode {
     pub const CLIENT_TOO_OLD: Self = Self(6);
     /// The server does not speak any version of the protocol yet that the client speaks.
     pub const SERVER_TOO_OLD: Self = Self(7);
+    /// The name or the password is wrong, or the token does not hold. Only in answers over HTTPS.
+    pub const UNAUTHORIZED: Self = Self(8);
+    /// Someone has the name already. Only in answers over HTTPS.
+    pub const NAME_TAKEN: Self = Self(9);
 }
 
 impl fmt::Debug for ErrorCode {
@@ -741,6 +745,8 @@ impl fmt::Debug for ErrorCode {
             Self::RATE_LIMITED => f.write_str("RATE_LIMITED"),
             Self::CLIENT_TOO_OLD => f.write_str("CLIENT_TOO_OLD"),
             Self::SERVER_TOO_OLD => f.write_str("SERVER_TOO_OLD"),
+            Self::UNAUTHORIZED => f.write_str("UNAUTHORIZED"),
+            Self::NAME_TAKEN => f.write_str("NAME_TAKEN"),
             Self(number) => write!(f, "ErrorCode({number})"),
         }
     }

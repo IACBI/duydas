@@ -3,238 +3,27 @@
 mod common;
 
 use std::collections::BTreeMap;
-use std::io::{ErrorKind, Read, Write};
-use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::io::{Read, Write};
+use std::net::TcpStream;
 use std::sync::Arc;
 use std::thread;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
+use common::wire::{Running, Status, Wire};
 use common::{PATIENCE, in_database, open, user, waiting};
-use duydas_net::http::client::{self, Ask, Client};
-use duydas_net::server::Handle;
-use duydas_net::tls::{ClientConfig, ServerConfig, Stream};
-use duydas_net::websocket::{self, Code, Limits, Offer};
-use duydas_postgres::{Config, Connection, Isolation, Options, Pool};
+use duydas_net::tls::{ClientConfig, ServerConfig};
+use duydas_net::websocket::Code;
+use duydas_postgres::{Connection, Isolation};
+use duydas_proto::close;
 use duydas_proto::v1::{
-    ChannelPosition, ClientFrame, ClientFrameKind, Error, ErrorCode, EventKind, Hello, Renew,
-    SendMessage, ServerFrame, ServerFrameKind,
+    ChannelPosition, ClientFrameKind, Error, ErrorCode, EventKind, Hello, Renew, SendMessage,
+    ServerFrameKind,
 };
-use duydas_proto::{Message, close};
 use duydas_server::account::{self, Attempt, Token, Tokens};
 use duydas_server::password::Stored;
-use duydas_server::serve::{GATEWAY, News, server};
+use duydas_server::serve::{GATEWAY, News};
 use duydas_server::store;
 use duydas_sys::crypto::issue::{Request, issue};
-
-/// A server that runs until the test is over.
-struct Running {
-    address: SocketAddr,
-    handle: Handle<News>,
-    thread: Option<thread::JoinHandle<()>>,
-}
-
-impl Running {
-    fn new(config: &Config, tls: Option<Arc<ServerConfig>>) -> Self {
-        let options = Options {
-            connections: 6,
-            ..Options::default()
-        };
-        let pool = Pool::new(config.clone(), options, |_| {}).expect("a pool");
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a port");
-        let address = listener.local_addr().expect("an address");
-        let server = server(vec![listener], pool, tls).expect("a server");
-        let handle = server.handle();
-        let thread = thread::spawn(move || drop(server.run().expect("it runs")));
-        Self {
-            address,
-            handle,
-            thread: Some(thread),
-        }
-    }
-
-    fn tell(&self, news: News) {
-        self.handle.send(news).expect("it runs");
-    }
-
-    /// Stops it, with these clients there. They answer and go away, and it does not wait
-    /// any longer than that.
-    fn stop(&mut self, clients: Vec<Wire>) {
-        let start = Instant::now();
-        self.handle.stop();
-        for mut client in clients {
-            assert_eq!(client.closed(), Some(Code::GOING_AWAY.0));
-        }
-        if let Some(thread) = self.thread.take() {
-            thread.join().expect("no panic");
-        }
-        assert!(
-            start.elapsed() < Duration::from_secs(5),
-            "{:?}",
-            start.elapsed()
-        );
-    }
-}
-
-impl Drop for Running {
-    fn drop(&mut self) {
-        self.handle.stop();
-    }
-}
-
-/// How a request ended that did not become a WebSocket.
-#[derive(Debug, PartialEq, Eq)]
-struct Status(u16);
-
-/// A client that waits for what it reads.
-struct Wire {
-    socket: TcpStream,
-    stream: Stream,
-    websocket: websocket::Connection,
-}
-
-impl Wire {
-    fn open(
-        address: SocketAddr,
-        tls: Option<&Arc<ClientConfig>>,
-        path: &str,
-        token: Option<&str>,
-    ) -> Result<Self, Status> {
-        Self::open_and_say(address, tls, path, token, None)
-    }
-
-    /// The client says this without waiting for the answer to its request.
-    fn open_and_say(
-        address: SocketAddr,
-        tls: Option<&Arc<ClientConfig>>,
-        path: &str,
-        token: Option<&str>,
-        early: Option<ClientFrameKind>,
-    ) -> Result<Self, Status> {
-        let now = Instant::now();
-        let mut socket = TcpStream::connect(address).expect("a connection");
-        socket.set_read_timeout(Some(PATIENCE)).expect("a timeout");
-        let mut out = Vec::new();
-        let mut stream = match tls {
-            None => Stream::plain(),
-            Some(config) => Stream::client(
-                config,
-                "localhost",
-                SystemTime::now(),
-                now,
-                PATIENCE,
-                &mut out,
-            )
-            .expect("a stream"),
-        };
-        while !stream.is_open() {
-            socket.write_all(&out).expect("sent");
-            out.clear();
-            receive(&mut socket, &mut stream, &mut out).expect("a handshake");
-        }
-        let mut http = Client::new(client::Limits::default());
-        let offer = Offer::new().expect("random bytes");
-        let value = token.map(|token| format!("Bearer {token}"));
-        let fields: Vec<(&str, &str)> = value.iter().map(|v| ("Authorization", &**v)).collect();
-        let ask = Ask {
-            method: "GET",
-            host: "localhost",
-            target: path,
-            fields: &fields,
-        };
-        let mut request = Vec::new();
-        offer
-            .request(&mut http, &mut request, now, &ask)
-            .expect("a request");
-        let mut websocket = websocket::Connection::client(Limits::default(), now);
-        if let Some(kind) = early {
-            let frame = ClientFrame { kind: Some(kind) }.encode();
-            websocket.send_binary(&mut request, &frame).expect("open");
-        }
-        stream.send(&request, &mut out).expect("open");
-        loop {
-            socket.write_all(&out).expect("sent");
-            out.clear();
-            let (used, event) = http.receive(stream.input(), now).expect("a response");
-            let switched = match event {
-                Some(client::Event::Switched(response)) => {
-                    offer.check(&response).expect("a WebSocket");
-                    true
-                }
-                Some(client::Event::Response(response)) => return Err(Status(response.status.0)),
-                _ => false,
-            };
-            stream.consume(used);
-            if switched {
-                break;
-            }
-            receive(&mut socket, &mut stream, &mut out).expect("an answer");
-        }
-        Ok(Self {
-            socket,
-            stream,
-            websocket,
-        })
-    }
-
-    fn send(&mut self, kind: ClientFrameKind) -> std::io::Result<()> {
-        let frame = ClientFrame { kind: Some(kind) }.encode();
-        let (mut message, mut out) = (Vec::new(), Vec::new());
-        self.websocket
-            .send_binary(&mut message, &frame)
-            .expect("open");
-        self.stream.send(&message, &mut out).expect("open");
-        self.socket.write_all(&out)
-    }
-
-    /// The next frame, or how the WebSocket was closed. `None` if the connection broke.
-    fn next(&mut self) -> Result<ServerFrameKind, Option<Code>> {
-        loop {
-            let (mut message, mut out) = (Vec::new(), Vec::new());
-            let input = self.stream.input();
-            let received = self.websocket.receive(input, Instant::now(), &mut message);
-            let (used, event) = received.expect("the protocol");
-            self.stream.consume(used);
-            let _ = self.stream.send(&message, &mut out);
-            let _ = self.socket.write_all(&out);
-            match event {
-                Some(websocket::Event::Binary(bytes)) => {
-                    let frame = ServerFrame::decode(&bytes).expect("a frame");
-                    return Ok(frame.kind.expect("a kind"));
-                }
-                Some(websocket::Event::Close { code, .. }) => return Err(code),
-                Some(websocket::Event::Text(text)) => panic!("text: {text}"),
-                None => {}
-            }
-            out.clear();
-            if receive(&mut self.socket, &mut self.stream, &mut out).is_none() {
-                return Err(None);
-            }
-        }
-    }
-
-    fn closed(&mut self) -> Option<u16> {
-        loop {
-            if let Err(code) = self.next() {
-                return code.map(|code| code.0);
-            }
-        }
-    }
-}
-
-fn receive(socket: &mut TcpStream, stream: &mut Stream, out: &mut Vec<u8>) -> Option<()> {
-    let mut buffer = [0; 16 * 1024];
-    match socket.read(&mut buffer) {
-        Ok(0) => None,
-        Ok(read) => {
-            stream.receive(&buffer[..read], out);
-            Some(())
-        }
-        Err(error) if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
-            panic!("nothing came")
-        }
-        Err(_) => None,
-    }
-}
 
 fn hello(positions: &[(i64, u64)]) -> ClientFrameKind {
     let positions = positions

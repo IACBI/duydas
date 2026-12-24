@@ -1365,28 +1365,6 @@ fn a_client_that_does_not_wait_is_sent_away() {
     assert_eq!(world.closed, Some((all[0], 1007)));
 }
 
-/// What a user has spent is kept while others come and go.
-#[test]
-fn many_users_do_not_wipe_out_what_one_has_spent() {
-    let now = Instant::now();
-    let (mut spent, mut sweep_at) = (HashMap::new(), 8);
-    for _ in 0..BURST {
-        assert_eq!(spend(&mut spent, &mut sweep_at, 1, now), None);
-    }
-    let later = now + EACH;
-    for user in 2..40 {
-        assert_eq!(spend(&mut spent, &mut sweep_at, user, now), None);
-    }
-    assert_eq!(spend(&mut spent, &mut sweep_at, 1, later), None);
-    assert!(spend(&mut spent, &mut sweep_at, 1, later).is_some());
-    // Those who have nothing left to wait for are forgotten.
-    let much_later = now + EACH * 100;
-    for user in 0..2000 {
-        spend(&mut spent, &mut sweep_at, user, much_later);
-    }
-    assert!(spent.len() <= 2000);
-}
-
 #[test]
 fn only_so_many_channels_of_a_hello_are_looked_at() {
     let (mut world, _) = World::with(&[], &[]);
@@ -1639,5 +1617,44 @@ fn nothing_new_comes_while_it_is_looked_up_who_may_read() {
     world.jobs = others;
     world.settle();
     assert_eq!(world.clients[&all[0]].has, BTreeMap::from([(2, 2)]));
+    world.check();
+}
+
+#[test]
+fn a_session_does_not_bring_one_token_after_the_other() {
+    let (mut world, all) = World::with(&[(1, 2)], &[1, 2]);
+    let renew = |world: &mut World, n: usize| {
+        let session = world.clients[&all[n]].session;
+        let access_token = token(session, 1).text();
+        world.say(all[n], ClientFrameKind::Renew(Renew { access_token }));
+    };
+    for _ in 0..RENEWALS {
+        renew(&mut world, 0);
+    }
+    world.now += EACH_RENEWAL;
+    renew(&mut world, 0);
+    assert_eq!(world.closed, None);
+    renew(&mut world, 0);
+    assert_eq!(world.closed, Some((all[0], 1008)));
+    renew(&mut world, 1);
+    world.settle();
+    assert_eq!(world.clients.len(), 1);
+    world.check();
+}
+
+/// Nobody knows whether it ended. If it did, its connection does too.
+#[test]
+fn a_session_in_doubt_is_looked_at() {
+    let (mut world, all) = World::with(&[(1, 2)], &[1]);
+    world.gateway.doubt_session(token(1, 1).session());
+    world.gateway.doubt_session(token(9, 1).session());
+    world.follow();
+    world.settle();
+    assert_eq!(world.closed, None);
+    world.sessions.remove(&1);
+    world.gateway.doubt_session(token(1, 1).session());
+    world.follow();
+    world.settle();
+    assert_eq!(world.closed, Some((all[0], close::UNAUTHORIZED)));
     world.check();
 }

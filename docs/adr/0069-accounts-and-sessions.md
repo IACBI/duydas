@@ -9,7 +9,7 @@ The store (ADR 0067) acts for users, but nothing says yet who someone is. The th
 
 ## Decision
 
-`duydas_server::account` has the functions for the tables, and `duydas_server::password` the threads for passwords. The requests that use them come with the part of the server for HTTPS.
+`duydas_server::account` has the functions for the tables, and `duydas_server::password` the threads for passwords. The requests that use them are in ADR 0071.
 
 ### Names and passwords
 
@@ -40,7 +40,7 @@ A token is a prefix, `duydas_a_` or `duydas_r_`, and then in hexadecimal digits 
 
 **A refresh token is used once.** Refreshing gives two new tokens, and the ones from before do not hold any more. If an old refresh token comes back, two have it, and nobody can tell which of them is the thief. So the session ends (RFC 9700, section 4.14.2). No list of old tokens is needed: a secret that does not fit the session is an old one, or made up by someone who had a token. Outside the database the session's number is only in its tokens. Whoever can read the database could end sessions with it, but not use them. So the token is not signed, although the RFC asks for that when a token names its session.
 
-**But the answer may get lost, or the request may only be slow.** Then an honest client asks again with the old token, and would be signed out for a bad connection. So each refresh has an attempt, a random number of 16 bytes that the client chooses. The new secrets are made from the old one and the attempt, with HMAC-SHA-256. The same request, repeated, therefore gives the same tokens, also when both arrive at once, and also when the first one comes late and its answer is in use already. That goes on until the client refreshes with the new token. They do not hold longer for it, so the access token may have run out when the client comes back late.
+**But the answer may get lost, or the request may only be slow.** Then an honest client asks again with the old token, and would be signed out for a bad connection. So each refresh has an attempt, a random number of 16 bytes that the client chooses. The new secrets are made from the old one and the attempt, with HMAC-SHA-256. The same request, repeated, therefore gives the same tokens, also when both arrive at once, and also when the first one comes late and its answer is in use already. That goes on until the client refreshes with the new token, though not more often than ADR 0071 lets it. They do not hold longer for it, so the access token may have run out when the client comes back late.
 
 - **Someone who stole only the token** does not know the attempt. They cannot tell the new tokens, and end the session if they use the old one.
 - **The client saves the attempt before it asks**, beside the token in the operating system's store for secrets (ADR 0008), and forgets it only when it has saved the new tokens. Then no crash in between costs the session.
@@ -55,7 +55,7 @@ Another way was looked at: the old token holds until one of the new ones is used
 - **A thief who has a refresh token of a client that does not come back** can go on with it. The user has to end the session, by its device in a list that is still to come, or with a new password.
 - **If the answer to a change of the password gets lost**, the device is signed out like the others, and the user does not know whether the password was changed. The client should offer to sign in with the new one.
 - **Requests that are under way with the old access token are refused** when a refresh is done. The client repeats them with the new one.
-- **Nothing limits how often someone tries** for one name or from one address, beyond the queue. That belongs to the part for HTTPS. Until then, someone can keep the queue full.
+- **How often someone may try** for one name or from one address is not limited here, but in the requests that use this (ADR 0071).
 - **After a change of the cost, the time can tell whether a name exists**, until that user has signed in once: their password is still checked at the old cost, and that of nobody at the new one.
 - **A stored password may ask for up to 256 MiB and 10 passes**, so that the cost can be raised and lowered. What asks for more is an error. 19 MiB for each thread is therefore only the limit as long as all are stored at today's cost.
 - **Commonly used passwords are not refused**, although NIST requires a list of them. The length keeps out the most common ones, but not all.

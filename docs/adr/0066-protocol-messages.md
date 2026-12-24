@@ -51,7 +51,7 @@ Each binary WebSocket message is one `ClientFrame` or one `ServerFrame`. The sch
 - **The access token is not in `Hello`.** It comes with the request that opens the WebSocket, as with every other request, so that a stranger is turned away before there is a WebSocket. This changes the plan in ADR 0060. A web page cannot add a header to that request, so a client in the browser would need another way. What happens when a token ends during a connection is decided in ADR 0070.
 - **"Not allowed" and "not there" are one answer**, so that it does not tell whether a channel exists.
 
-The bodies of the requests over HTTPS (signing in, history) come with the parts of the server that need them.
+The bodies of the requests over HTTPS (signing in, history) are in `requests.proto` (ADR 0071).
 
 **Not solved:** if a backup is restored and the log has grown past the client's position again before the client returns, neither side notices that the events in between are others. A name for the log, new after each restore, would tell. It can be added later as a field in `Hello` and `Ready`.
 

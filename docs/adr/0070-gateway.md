@@ -28,7 +28,7 @@ The difficulty is the order of things. The database answers on 16 connections at
 - **The messages of one connection to a channel are written in the order in which they came.** As long as one of them waits, the next one waits behind it, also if the client begins or ceases to read the channel meanwhile. But if one is refused or fails, those behind it are still written, and after connecting anew a message can overtake one from before. A client that needs the order waits for each answer.
 - **A user may send 20 messages at once, and then 5 a second.** That is counted for the user, not for the connection, so connecting anew does not help. At most 32 messages of a connection wait. The error says how long to wait. The 500th such message in a row ends the connection.
 - **If nobody knows whether a message was written**, the client is told `INTERNAL` with a time to wait, and sends it again with the same `send_id`. It is written once.
-- **At most 6 jobs that read and 6 that write** are with the database at once, and 2 that read a log for a whole channel, as these may wait for a lock. The pool has 16 connections by default, so none of them blocks the others, and two are left for the rest of the server. With a smaller pool that does not hold.
+- **At most 6 jobs that read and 6 that write** are with the database at once, and 2 that read a log for a whole channel, as these may wait for a lock. With the 4 for requests (ADR 0071) that makes 18. If the pool has as many connections, none of them blocks the others.
 
 ### Tokens and sessions
 
@@ -47,7 +47,7 @@ The difficulty is the order of things. The database answers on 16 connections at
 ## Limits
 
 - **One process.** A second one would not hear of the first one's events until something makes it read the log.
-- **Looking up tokens is not limited**, neither for each address nor when a connected client sends `Renew` all the time. Someone with several connections can keep the six places for reading busy with that. Those who connect or catch up then wait longer, and so does the look at what a user may still read after a change. Events that go straight to the clients do not wait for these places. Such limits come with the part for HTTPS.
+- **A good token can be looked up as often as someone connects anew.** Those that do not hold are limited for each address, and `Renew` for each session (ADR 0071).
 - **If another part of the server forgets to tell** that a session ended or a member left, that goes unnoticed until the client renews its access token or it runs out, 15 minutes at most.
 - **TLS handshakes run in the event loop's thread** (ADR 0061), so everyone else's events wait while many clients come back at once.
 - **Of more than 1,000 channels in a `Hello`**, the rest is not looked at. The client gets `Resync` for them each time it connects.
@@ -55,7 +55,7 @@ The difficulty is the order of things. The database answers on 16 connections at
 - **A read that waits for a writer** can take up to 10 seconds. If two channels are locked that long, others whose log has to be read wait for them.
 - **Every channel that someone read or wrote to since the server started stays in memory**, with about 100 bytes, and more if many read it at once: by calculation about 18 KiB after 1,000 readers. An event could be missed otherwise that is told while a client's channels are being read.
 - **Nobody reads the log without a reason.** Events that something else writes to the database are only noticed with the next one that comes through the gateway, or when a client connects.
-- **The program does not start any of this yet.** That comes with the part for HTTPS, as nobody can sign in without it.
+- **The program does not start any of this yet.** The requests to sign in are there (ADR 0071), its configuration is not.
 
 ## How fast it is
 

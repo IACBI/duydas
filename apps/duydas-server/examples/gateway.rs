@@ -26,8 +26,8 @@ use duydas_proto::Message;
 use duydas_proto::v1::{
     ClientFrame, ClientFrameKind, Hello, SendMessage, ServerFrame, ServerFrameKind,
 };
-use duydas_server::password::Stored;
-use duydas_server::serve::{GATEWAY, server};
+use duydas_server::password::{Passwords, Stored};
+use duydas_server::serve::{GATEWAY, Rules, server};
 use duydas_server::{account, store};
 use duydas_sys::crypto::issue::{Request, issue};
 
@@ -162,7 +162,13 @@ fn measure(config: &Config, channel: i64, tokens: &[String], secure: bool) -> Re
     })?;
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
     let address = listener.local_addr()?;
-    let server = server(vec![listener], pool, secure.then(|| Arc::new(tls)))?;
+    let server = server(
+        vec![listener],
+        pool,
+        Passwords::new(1, 1)?,
+        secure.then(|| Arc::new(tls)),
+        Rules::default(),
+    )?;
     let handle = server.handle();
     let running = thread::spawn(move || server.run().map(drop));
 

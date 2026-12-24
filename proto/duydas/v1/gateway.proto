@@ -157,4 +157,8 @@ enum ErrorCode {
   ERROR_CODE_CLIENT_TOO_OLD = 6;
   // The server does not speak any version of the protocol yet that the client speaks.
   ERROR_CODE_SERVER_TOO_OLD = 7;
+  // The name or the password is wrong, or the token does not hold. Only in answers over HTTPS.
+  ERROR_CODE_UNAUTHORIZED = 8;
+  // Someone has the name already. Only in answers over HTTPS.
+  ERROR_CODE_NAME_TAKEN = 9;
 }
