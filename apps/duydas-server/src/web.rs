@@ -386,7 +386,8 @@ impl Answer {
     pub(crate) fn with_fields<R>(&self, write: impl FnOnce(&[(&str, &str)]) -> R) -> R {
         // Tokens and messages are for this client alone, and nobody on the way may keep them.
         let mut fields = vec![("Cache-Control", "no-store")];
-        if !self.body.0.is_empty() {
+        // Also with an empty body, which is a message without anything in it, such as no channels.
+        if self.status != Status::NO_CONTENT {
             fields.push(("Content-Type", PROTOBUF));
         }
         if self.status == Status::UNAUTHORIZED {

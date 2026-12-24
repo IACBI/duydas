@@ -23,7 +23,7 @@ These are the only requests that strangers can make, and some of them are expens
 | `GET /v1/channels` | | `Channels` |
 | `GET /v1/channels/{id}/messages?before=…&limit=…` | | `Messages` |
 
-- **The bodies are Protobuf**, as on the WebSocket, with the type `application/x-protobuf`. The schema is `proto/duydas/v1/requests.proto`. An error has the same `Error` as there, with a stable code that the client puts into the user's language.
+- **The bodies are Protobuf**, as on the WebSocket, with the type `application/x-protobuf`, also when they are empty, as a list without anything in it is. The schema is `proto/duydas/v1/requests.proto`. An error has the same `Error` as there, with a stable code that the client puts into the user's language.
 - **The last four need an access token** as `Authorization: Bearer`. 401 means that a token does not hold, or that the name or the password is wrong at sign-in. A wrong old password is 403, so that the client does not throw its good token away.
 - **A page of the history has at most 100 messages and 256 KiB of text**, and says whether there are older ones.
 - **Nobody may sign up unless the operator allows it.** `Rules::sign_up` is off by default. Invites come in Phase 2.

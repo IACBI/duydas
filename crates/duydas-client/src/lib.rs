@@ -1,12 +1,23 @@
 //! Headless client SDK.
 //!
-//! [`voice`] runs a call: the devices, the sockets and the thread between them (ADR 0056).
+//! - [`address`], [`server`] and [`session`]: a server is found, asked, and kept signed in to
+//!   (ADR 0073). The calls wait for the network, so they belong on a thread of their own, and
+//!   [`Interrupt`] ends the wait from any other.
+//! - [`voice`] runs a call: the devices, the sockets and the thread between them (ADR 0056).
 //!
-//! Phase 1 adds the gateway connection state machine, the durable outbox, REST calls and the
-//! local SQLite cache. The SDK talks to the UI only through bounded channels, so it is testable
-//! without a window.
+//! The connection to the gateway, the messages that are still to be sent and the local cache come
+//! next. The SDK does not know the user interface, so it is testable without a window.
 
+pub mod address;
+pub mod secret;
+pub mod server;
+pub mod session;
+#[cfg(test)]
+mod stand_in;
 pub mod voice;
+mod wire;
+
+pub use wire::{ConnectError, Interrupt};
 
 // The tests share the examples' stand-in SFU, which names this crate from outside.
 #[cfg(test)]

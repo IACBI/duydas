@@ -1,0 +1,511 @@
+//! What can be asked of a server over HTTPS (ADR 0071).
+
+use std::fmt;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use duydas_net::http::client::{self, Ask, Client, Event};
+use duydas_net::http::{Misuse, Status};
+use duydas_net::tls::ClientConfig;
+use duydas_proto::Message;
+use duydas_proto::requests::{ChangePassword, Channels, Messages, Refresh, SignIn, SignUp, Tokens};
+use duydas_proto::v1::{self, ErrorCode};
+use duydas_sys::crypto::{self, wipe};
+
+use crate::address::Address;
+use crate::secret::{Secret, wipe_text};
+use crate::session::VaultError;
+use crate::wire::{Broken, ConnectError, Interrupt, Wire};
+
+#[cfg(test)]
+mod tests;
+
+const PROTOBUF: &str = "application/x-protobuf";
+/// The most messages that a page of the history has.
+pub const LONGEST_PAGE: u32 = 100;
+/// No token is longer, by far.
+const LONGEST_TOKEN: usize = 512;
+/// The longest wait that a server can ask for: a wrong number must not silence the client for days.
+const LONGEST_WAIT: Duration = Duration::from_secs(60 * 60);
+
+/// Why there is no answer to a request, or not the one that was wanted.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum Error {
+    /// There is no connection, so the server was not asked.
+    Connect(ConnectError),
+    /// The server was asked, or may have been, and nobody knows whether it did it.
+    NoAnswer,
+    /// The server says no, or, with [`ErrorCode::INTERNAL`], does not know itself whether it did it.
+    Refused {
+        /// Why.
+        code: ErrorCode,
+        /// How long to wait before asking again.
+        retry_after: Option<Duration>,
+    },
+    /// The answer is not one that a Duydaş server gives, so there is probably something else at
+    /// this address. The number is HTTP's status.
+    NotDuydas(u16),
+    /// The session is over: the user has to sign in again.
+    SignedOut,
+    /// The system gives no random numbers.
+    Random(crypto::Error),
+    /// The session could not be taken out of the vault.
+    Vault(VaultError),
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Connect(error) => error.fmt(f),
+            Self::NoAnswer => f.write_str("the connection ended before the answer came"),
+            Self::Refused { code, .. } => write!(f, "the server refused with {code:?}"),
+            Self::NotDuydas(status) => {
+                write!(
+                    f,
+                    "this does not answer like a Duydaş server (status {status})"
+                )
+            }
+            Self::SignedOut => f.write_str("the session is over"),
+            Self::Random(error) => write!(f, "random numbers: {error}"),
+            Self::Vault(error) => error.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Connect(error) => Some(error),
+            Self::Random(error) => Some(error),
+            Self::Vault(error) => Some(error),
+            _ => None,
+        }
+    }
+}
+
+impl From<ConnectError> for Error {
+    fn from(error: ConnectError) -> Self {
+        Self::Connect(error)
+    }
+}
+
+/// Whether a request may go out a second time by itself, if the first went to a connection that
+/// the server had just closed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Again {
+    /// Doing it twice is like doing it once.
+    Harmless,
+    /// It gets a new connection each time, so that this cannot happen.
+    Never,
+}
+
+/// A server that is asked for things, one after the other. It keeps its connection for the next
+/// request, and makes a new one when that is needed.
+#[derive(Debug)]
+pub struct Server {
+    address: Address,
+    trust: Arc<ClientConfig>,
+    interrupt: Interrupt,
+    line: Option<Line>,
+}
+
+#[derive(Debug)]
+struct Line {
+    wire: Wire,
+    http: Client,
+}
+
+struct Answer {
+    status: Status,
+    /// The body has the type of the server's own answers.
+    protobuf: bool,
+    retry_after: Option<Duration>,
+    body: Vec<u8>,
+}
+
+impl Drop for Answer {
+    fn drop(&mut self) {
+        // It may be tokens.
+        wipe(&mut self.body);
+    }
+}
+
+/// How asking over one connection failed.
+enum Trouble {
+    Stopped,
+    /// The connection had been closed, so most likely nobody saw the request.
+    Unseen,
+    Lost,
+    /// What came is not HTTP as a server writes it.
+    Nonsense(u16),
+}
+
+impl Server {
+    /// The server at this address. Nothing is sent before something is asked. `trust` says whose
+    /// certificates count, and `interrupt` ends what is being waited for.
+    #[must_use]
+    pub fn new(address: Address, trust: Arc<ClientConfig>, interrupt: Interrupt) -> Self {
+        Self {
+            address,
+            trust,
+            interrupt,
+            line: None,
+        }
+    }
+
+    /// Where it is.
+    #[must_use]
+    pub fn address(&self) -> &Address {
+        &self.address
+    }
+
+    pub(crate) fn sign_up(
+        &mut self,
+        name: &str,
+        password: &Secret,
+        device: &str,
+    ) -> Result<Tokens, Error> {
+        let mut body = SignUp {
+            name: name.to_owned(),
+            password: password.text().to_owned(),
+            device: device.to_owned(),
+        };
+        let answer = self.post("/v1/accounts", None, &body, Again::Never);
+        wipe_text(&mut body.password);
+        tokens(&answer?)
+    }
+
+    pub(crate) fn sign_in(
+        &mut self,
+        name: &str,
+        password: &Secret,
+        device: &str,
+    ) -> Result<Tokens, Error> {
+        let mut body = SignIn {
+            name: name.to_owned(),
+            password: password.text().to_owned(),
+            device: device.to_owned(),
+        };
+        let answer = self.post("/v1/sessions", None, &body, Again::Never);
+        wipe_text(&mut body.password);
+        tokens(&answer?)
+    }
+
+    /// With the same attempt, this gives the same tokens however often it is asked.
+    pub(crate) fn refresh(&mut self, token: &Secret, attempt: &[u8; 16]) -> Result<Tokens, Error> {
+        let mut body = Refresh {
+            refresh_token: token.text().to_owned(),
+            attempt: attempt.to_vec(),
+        };
+        let answer = self.post("/v1/sessions/refresh", None, &body, Again::Harmless);
+        wipe_text(&mut body.refresh_token);
+        wipe(&mut body.attempt);
+        tokens(&answer?)
+    }
+
+    pub(crate) fn change_password(
+        &mut self,
+        token: &Secret,
+        old: &Secret,
+        new: &Secret,
+        device: &str,
+    ) -> Result<Tokens, Error> {
+        let mut body = ChangePassword {
+            old_password: old.text().to_owned(),
+            new_password: new.text().to_owned(),
+            device: device.to_owned(),
+        };
+        let answer = self.post("/v1/password", Some(token), &body, Again::Never);
+        wipe_text(&mut body.old_password);
+        wipe_text(&mut body.new_password);
+        tokens(&answer?)
+    }
+
+    pub(crate) fn sign_out(&mut self, token: &Secret) -> Result<(), Error> {
+        let path = "/v1/sessions/current";
+        let answer = self.ask("DELETE", path, Some(token), None, Again::Harmless)?;
+        match answer.status {
+            Status::NO_CONTENT => Ok(()),
+            status => Err(Error::NotDuydas(status.0)),
+        }
+    }
+
+    pub(crate) fn channels(&mut self, token: &Secret) -> Result<Channels, Error> {
+        let answer = self.ask("GET", "/v1/channels", Some(token), None, Again::Harmless)?;
+        let channels: Channels = read(&answer)?;
+        let known = channels.channels.iter().all(|channel| channel.id != 0);
+        let ordered = channels.channels.is_sorted_by(|a, b| a.id < b.id);
+        if known && ordered {
+            Ok(channels)
+        } else {
+            Err(Error::NotDuydas(answer.status.0))
+        }
+    }
+
+    pub(crate) fn history(
+        &mut self,
+        token: &Secret,
+        channel: u64,
+        before: Option<u64>,
+        limit: u32,
+    ) -> Result<Messages, Error> {
+        let limit = limit.clamp(1, LONGEST_PAGE);
+        let mut path = format!("/v1/channels/{channel}/messages?limit={limit}");
+        if let Some(before) = before {
+            path.push_str(&format!("&before={before}"));
+        }
+        let answer = self.ask("GET", &path, Some(token), None, Again::Harmless)?;
+        let page: Messages = read(&answer)?;
+        // Whoever pages back goes on from the last one, and would do so for ever otherwise.
+        let messages = &page.messages;
+        let fits = messages.len() <= limit as usize
+            && messages.is_sorted_by(|a, b| a.sequence > b.sequence)
+            && messages.last().is_none_or(|last| last.sequence > 0)
+            && messages
+                .first()
+                .is_none_or(|first| before.is_none_or(|before| first.sequence < before))
+            && !(page.more && messages.is_empty());
+        if fits {
+            Ok(page)
+        } else {
+            Err(Error::NotDuydas(answer.status.0))
+        }
+    }
+
+    fn post(
+        &mut self,
+        path: &str,
+        token: Option<&Secret>,
+        body: &impl Message,
+        again: Again,
+    ) -> Result<Answer, Error> {
+        let mut body = body.encode();
+        let answer = self.ask("POST", path, token, Some(&body), again);
+        wipe(&mut body);
+        answer
+    }
+
+    /// Asks, and gives the answer if it is one of success.
+    fn ask(
+        &mut self,
+        method: &str,
+        path: &str,
+        token: Option<&Secret>,
+        body: Option<&[u8]>,
+        again: Again,
+    ) -> Result<Answer, Error> {
+        let host = self.address.host();
+        let bearer = token.map(|token| Secret::new(format!("Bearer {}", token.text())));
+        let mut fields = vec![("Accept", PROTOBUF)];
+        if let Some(bearer) = &bearer {
+            fields.push(("Authorization", bearer.text()));
+        }
+        if body.is_some() {
+            fields.push(("Content-Type", PROTOBUF));
+        }
+        let ask = Ask {
+            method,
+            host: &host,
+            target: path,
+            fields: &fields,
+        };
+        let kept = match again {
+            Again::Harmless => self.line.take().and_then(Line::still_good),
+            Again::Never => {
+                self.line = None;
+                None
+            }
+        };
+        let used_before = kept.is_some();
+        let mut result = self.over(kept, &ask, body)?;
+        if used_before && matches!(result, Err(Trouble::Unseen)) {
+            result = self.over(None, &ask, body)?;
+        }
+        let answer = result.map_err(|trouble| match trouble {
+            Trouble::Stopped => Error::Connect(ConnectError::Stopped),
+            Trouble::Unseen | Trouble::Lost => Error::NoAnswer,
+            Trouble::Nonsense(status) => Error::NotDuydas(status),
+        })?;
+        if (200..300).contains(&answer.status.0) {
+            Ok(answer)
+        } else {
+            Err(refusal(&answer))
+        }
+    }
+
+    /// Asks over this connection, or over a new one, and keeps it if it can be used again.
+    fn over(
+        &mut self,
+        line: Option<Line>,
+        ask: &Ask<'_>,
+        body: Option<&[u8]>,
+    ) -> Result<Result<Answer, Trouble>, ConnectError> {
+        let mut line = match line {
+            Some(line) => line,
+            None => Line {
+                wire: Wire::open(&self.address, &self.trust, &self.interrupt)?,
+                http: Client::new(client::Limits::default()),
+            },
+        };
+        let answer = line.ask(ask, body);
+        if answer.is_ok() && line.http.is_idle() && !line.http.closes() && !line.wire.has_ended() {
+            self.line = Some(line);
+        }
+        Ok(answer)
+    }
+}
+
+impl Line {
+    /// The connection, unless the server closed it since the last answer, or sent something that
+    /// nobody asked for, or it is too old to be sure.
+    fn still_good(mut self) -> Option<Self> {
+        let now = Instant::now();
+        let quiet = matches!(self.wire.read(Some(now)), Ok(false));
+        let young = self.http.deadline().is_none_or(|until| until > now);
+        (quiet && young && self.wire.input().is_empty()).then_some(self)
+    }
+
+    fn ask(&mut self, ask: &Ask<'_>, body: Option<&[u8]>) -> Result<Answer, Trouble> {
+        let mut out = Vec::with_capacity(4096 + body.map_or(0, <[u8]>::len));
+        let now = Instant::now();
+        let written = self
+            .http
+            .request(&mut out, now, ask, body.unwrap_or_default());
+        if let Err(misuse) = written {
+            debug_assert!(false, "{misuse}");
+            return Err(match misuse {
+                Misuse::NoRequest => Trouble::Unseen,
+                _ => Trouble::Lost,
+            });
+        }
+        self.wire.send(&out);
+        wipe(&mut out);
+        self.answer()
+    }
+
+    fn answer(&mut self) -> Result<Answer, Trouble> {
+        let mut answer = Answer {
+            status: Status(0),
+            protobuf: false,
+            retry_after: None,
+            body: Vec::new(),
+        };
+        loop {
+            let received = self.http.receive(self.wire.input(), Instant::now());
+            let (used, event) = received.map_err(|error| trouble(error, answer.status))?;
+            let (mut done, mut waits) = (false, false);
+            match event {
+                Some(Event::Response(response)) => {
+                    answer.status = response.status;
+                    let kind = response.fields.get("content-type");
+                    answer.protobuf = kind.is_some_and(is_protobuf);
+                    answer.retry_after = response
+                        .fields
+                        .get("retry-after")
+                        .and_then(|seconds| seconds.parse().ok())
+                        .map(|seconds| Duration::from_secs(seconds).min(LONGEST_WAIT));
+                }
+                Some(Event::Body(piece)) => append(&mut answer.body, piece),
+                Some(Event::End) => done = true,
+                Some(Event::Switched(_)) => return Err(Trouble::Nonsense(101)),
+                None => waits = true,
+            }
+            self.wire.consume(used);
+            if waits && self.wire.has_ended() {
+                let end = self.http.end_of_input(self.wire.said_so());
+                done = end
+                    .map_err(|error| trouble(error, answer.status))?
+                    .is_some();
+                if !done {
+                    return Err(Trouble::Lost);
+                }
+            } else if waits {
+                match self.wire.read(self.http.deadline()) {
+                    Ok(true) => {}
+                    Ok(false) | Err(Broken::Stuck | Broken::System | Broken::Tls(_)) => {
+                        return Err(Trouble::Lost);
+                    }
+                    Err(Broken::Stopped) => return Err(Trouble::Stopped),
+                }
+            }
+            if done {
+                return Ok(answer);
+            }
+        }
+    }
+}
+
+/// Adds to what may be secret: when it has to move, what stays behind is wiped.
+fn append(body: &mut Vec<u8>, piece: &[u8]) {
+    if body.capacity() - body.len() < piece.len() {
+        let mut larger = Vec::with_capacity((body.len() + piece.len()).next_power_of_two());
+        larger.extend_from_slice(body);
+        wipe(body);
+        *body = larger;
+    }
+    body.extend_from_slice(piece);
+}
+
+fn trouble(error: client::Error, status: Status) -> Trouble {
+    match error {
+        client::Error::NoResponse => Trouble::Unseen,
+        client::Error::Response(_) | client::Error::Unasked => Trouble::Nonsense(status.0),
+        _ => Trouble::Lost,
+    }
+}
+
+/// Whether this is the type of the server's bodies, whatever parameters follow it.
+fn is_protobuf(kind: &str) -> bool {
+    let kind = kind.split(';').next().unwrap_or_default();
+    kind.trim().eq_ignore_ascii_case(PROTOBUF)
+}
+
+/// What an answer other than success means. Something between the client and the server may have
+/// given it, such as a proxy that asks for a password of its own. Only the server itself can say
+/// that a token does not hold, or the user would be signed out for that.
+fn refusal(answer: &Answer) -> Error {
+    if answer.protobuf
+        && let Ok(error) = v1::Error::decode(&answer.body)
+    {
+        let wait = error
+            .retry_after_ms
+            .map(|ms| Duration::from_millis(ms.into()));
+        return Error::Refused {
+            code: error.code,
+            retry_after: wait
+                .map(|wait| wait.min(LONGEST_WAIT))
+                .or(answer.retry_after),
+        };
+    }
+    let code = match answer.status {
+        Status::TOO_MANY_REQUESTS => ErrorCode::RATE_LIMITED,
+        Status(500..=599) => ErrorCode::INTERNAL,
+        status => return Error::NotDuydas(status.0),
+    };
+    Error::Refused {
+        code,
+        retry_after: answer.retry_after,
+    }
+}
+
+fn read<M: Message>(answer: &Answer) -> Result<M, Error> {
+    let not = || Error::NotDuydas(answer.status.0);
+    if !answer.protobuf {
+        return Err(not());
+    }
+    M::decode(&answer.body).map_err(|_| not())
+}
+
+fn tokens(answer: &Answer) -> Result<Tokens, Error> {
+    let mut tokens: Tokens = read(answer)?;
+    let holds = |token: &str| {
+        (1..=LONGEST_TOKEN).contains(&token.len()) && token.bytes().all(|b| b.is_ascii_graphic())
+    };
+    if holds(&tokens.access_token) && holds(&tokens.refresh_token) {
+        return Ok(tokens);
+    }
+    wipe_text(&mut tokens.access_token);
+    wipe_text(&mut tokens.refresh_token);
+    Err(Error::NotDuydas(answer.status.0))
+}

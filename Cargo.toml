@@ -29,6 +29,7 @@ repository = "https://github.com/IACBI/duydas"
 publish = false
 
 [workspace.dependencies]
+duydas-client = { path = "crates/duydas-client" }
 duydas-net = { path = "crates/duydas-net" }
 duydas-core = { path = "crates/duydas-core" }
 duydas-postgres = { path = "crates/duydas-postgres" }
