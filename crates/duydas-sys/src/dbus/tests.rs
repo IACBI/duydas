@@ -48,8 +48,27 @@ pub(crate) struct Bus {
 impl Bus {
     /// None without `dbus-daemon`.
     pub(crate) fn start() -> Option<Self> {
+        Self::with("--session")
+    }
+
+    /// One that starts no program that is asked for, whatever is installed. None without
+    /// `dbus-daemon`.
+    pub(crate) fn without_services() -> Option<Self> {
+        const CONFIG: &str = "<busconfig><type>session</type>\
+            <listen>unix:tmpdir=/tmp</listen><auth>EXTERNAL</auth><policy context=\"default\">\
+            <allow send_destination=\"*\" eavesdrop=\"true\"/><allow eavesdrop=\"true\"/><allow own=\"*\"/>\
+            </policy></busconfig>";
+        let file = format!("duydas-bus-{}.conf", std::process::id());
+        let file = std::env::temp_dir().join(file);
+        std::fs::write(&file, CONFIG).expect("written");
+        let bus = Self::with(&format!("--config-file={}", file.display()));
+        std::fs::remove_file(&file).expect("removed");
+        bus
+    }
+
+    fn with(config: &str) -> Option<Self> {
         let daemon = Command::new("dbus-daemon")
-            .args(["--session", "--nofork", "--print-address=1"])
+            .args([config, "--nofork", "--print-address=1"])
             .stdout(Stdio::piped())
             .spawn();
         let mut daemon = match daemon {

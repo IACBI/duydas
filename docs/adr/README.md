@@ -77,3 +77,4 @@ Each ADR records one decision: context, decision, consequences. Copy [`template.
 | [0071](0071-requests-over-https.md) | Requests over HTTPS: Protobuf bodies, steps beside the event loop, and limits | Accepted |
 | [0072](0072-the-servers-program.md) | The server's program: settings by name, one server for a database, and commands beside it | Accepted |
 | [0073](0073-the-clients-session.md) | The client's session: a connection that can be stopped, and tokens that are saved before they are used | Accepted |
+| [0074](0074-where-the-tokens-are-kept.md) | Where the tokens are kept: the system's own store for secrets, on each system | Accepted |

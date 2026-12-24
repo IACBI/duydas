@@ -1,0 +1,380 @@
+//! The Secret Service of the desktop, such as GNOME Keyring, KWallet or KeePassXC, over the
+//! session bus: <https://specifications.freedesktop.org/secret-service/>.
+//!
+//! Secrets go over the bus as they are. Its socket is the user's own, and whoever may listen there
+//! may also ask the service for them. The specification's own encryption is against copies in
+//! memory and swap, not against a listener.
+
+use std::io;
+use std::time::{Duration, Instant};
+
+use super::Error;
+use crate::dbus::{self, BUS, Body, Connection, Message, Target, Writer};
+
+const SERVICE: &str = "org.freedesktop.secrets";
+const PATH: &str = "/org/freedesktop/secrets";
+const SERVICE_INTERFACE: &str = "org.freedesktop.Secret.Service";
+const COLLECTION: &str = "org.freedesktop.Secret.Collection";
+const ITEM: &str = "org.freedesktop.Secret.Item";
+const PROMPT: &str = "org.freedesktop.Secret.Prompt";
+/// What the service gives in the place of a path that it does not have.
+const NONE: &str = "/";
+/// How long everything takes at most that does not wait for the user. The service may have to
+/// start first.
+const PATIENCE: Duration = Duration::from_secs(25);
+/// How long the user has for each question.
+const TO_ANSWER: Duration = Duration::from_secs(120);
+
+impl From<io::Error> for Error {
+    fn from(error: io::Error) -> Self {
+        Self::System(match error.kind() {
+            io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut => {
+                "no answer from the service in time".to_owned()
+            }
+            _ => error.to_string(),
+        })
+    }
+}
+
+fn nonsense() -> Error {
+    Error::System("an answer that is not the Secret Service's".to_owned())
+}
+
+fn refusal(name: &str) -> Error {
+    match name {
+        "org.freedesktop.Secret.Error.IsLocked" => Error::Refused,
+        "org.freedesktop.DBus.Error.ServiceUnknown"
+        | "org.freedesktop.DBus.Error.NameHasNoOwner" => Error::Missing,
+        name if name.starts_with("org.freedesktop.DBus.Error.Spawn.") => Error::Missing,
+        name => Error::System(name.to_owned()),
+    }
+}
+
+fn paths(paths: &[&str]) -> Body {
+    Body::with("ao", |w| {
+        w.array("o", |w| paths.iter().for_each(|path| w.path(path)));
+    })
+}
+
+#[derive(Debug)]
+pub(super) struct Place {
+    service: String,
+    account: String,
+    /// The user did not want to open the store. It is not asked about again: each refresh of a
+    /// token would do so.
+    refused: bool,
+    /// How long the user has for each question.
+    to_answer: Duration,
+    /// A bus of the test's own.
+    #[cfg(test)]
+    pub(super) bus: Option<String>,
+}
+
+impl Place {
+    pub(super) fn new(service: &str, account: &str) -> Self {
+        Self {
+            service: service.to_owned(),
+            account: account.to_owned(),
+            refused: false,
+            to_answer: TO_ANSWER,
+            #[cfg(test)]
+            bus: None,
+        }
+    }
+
+    pub(super) fn load(&mut self) -> Result<Option<Vec<u8>>, Error> {
+        let mut store = self.open()?;
+        let Some(collection) = store.default_collection()? else {
+            return Ok(None);
+        };
+        match store.items(&collection)?.first() {
+            Some(item) => store.secret(item).map(Some),
+            None => Ok(None),
+        }
+    }
+
+    pub(super) fn save(&mut self, secret: &[u8]) -> Result<(), Error> {
+        let mut store = self.open()?;
+        let collection = match store.default_collection()? {
+            Some(collection) => collection,
+            None => store.create_collection()?,
+        };
+        // One that is there gets the new secret. To create it anew in its place is an action that
+        // some services ask the user about.
+        match store.items(&collection)?.first() {
+            Some(item) => store.set_secret(item, secret),
+            None => store.create_item(&collection, secret),
+        }
+    }
+
+    pub(super) fn clear(&mut self) -> Result<(), Error> {
+        let mut store = self.open()?;
+        let Some(collection) = store.default_collection()? else {
+            return Ok(());
+        };
+        for item in store.items(&collection)? {
+            store.delete(&item)?;
+        }
+        Ok(())
+    }
+
+    /// A connection for one thing: the service may have been started anew since the last.
+    fn open(&mut self) -> Result<Store<'_>, Error> {
+        #[cfg(test)]
+        let stream = match &self.bus {
+            Some(address) => dbus::connect(address),
+            None => dbus::session(),
+        };
+        #[cfg(not(test))]
+        let stream = dbus::session();
+        let stream = stream.map_err(|_| Error::Missing)?;
+        stream.set_read_timeout(Some(PATIENCE))?;
+        stream.set_write_timeout(Some(PATIENCE))?;
+        let (bus, _) = Connection::join(stream)?;
+        let mut store = Store {
+            place: self,
+            bus,
+            owner: String::new(),
+            session: String::new(),
+            until: Instant::now() + PATIENCE,
+        };
+        let plain = Body::default()
+            .str("plain")
+            .and("v", |w| w.variant("s", |w| w.str("")));
+        let answer = store.service("OpenSession", &plain)?;
+        let mut body = answer.body("vo").ok_or_else(nonsense)?;
+        body.pass("v").ok_or_else(nonsense)?;
+        store.session = body.str().ok_or_else(nonsense)?.to_owned();
+        store.owner = answer.sender.ok_or_else(nonsense)?;
+        Ok(store)
+    }
+}
+
+/// The service, during one thing it is asked for.
+struct Store<'a> {
+    place: &'a mut Place,
+    bus: Connection,
+    /// The service's own name on the bus.
+    owner: String,
+    session: String,
+    until: Instant,
+}
+
+impl Store<'_> {
+    fn receive(&mut self) -> Result<Message, Error> {
+        let left = self.until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(io::Error::from(io::ErrorKind::TimedOut).into());
+        }
+        self.bus.wait_at_most(left)?;
+        Ok(self.bus.receive()?)
+    }
+
+    fn call(&mut self, target: Target<'_>, member: &str, body: &Body) -> Result<Message, Error> {
+        let serial = self.bus.call(target, member, body)?;
+        loop {
+            let message = self.receive()?;
+            if message.reply_to != Some(serial) {
+                continue;
+            }
+            return match message.kind {
+                dbus::METHOD_RETURN => Ok(message),
+                _ => Err(refusal(message.error.as_deref().unwrap_or_default())),
+            };
+        }
+    }
+
+    fn ask(
+        &mut self,
+        path: &str,
+        interface: &str,
+        member: &str,
+        body: &Body,
+    ) -> Result<Message, Error> {
+        let target = Target {
+            name: SERVICE,
+            path,
+            interface,
+        };
+        self.call(target, member, body)
+    }
+
+    fn service(&mut self, member: &str, body: &Body) -> Result<Message, Error> {
+        self.ask(PATH, SERVICE_INTERFACE, member, body)
+    }
+
+    fn default_collection(&mut self) -> Result<Option<String>, Error> {
+        let answer = self.service("ReadAlias", &Body::default().str("default"))?;
+        let path = answer.body("o").and_then(|mut body| body.str());
+        let path = path.ok_or_else(nonsense)?;
+        Ok((path != NONE).then(|| path.to_owned()))
+    }
+
+    fn create_collection(&mut self) -> Result<String, Error> {
+        let body = Body::with("a{sv}s", |w| {
+            w.array("{sv}", |w| {
+                w.structure(|w| {
+                    w.str("org.freedesktop.Secret.Collection.Label");
+                    w.variant("s", |w| w.str("Default"));
+                });
+            });
+            w.str("default");
+        });
+        let answer = self.service("CreateCollection", &body)?;
+        self.finish(&answer)?;
+        self.default_collection()?.ok_or(Error::Missing)
+    }
+
+    /// The items of this place, opened.
+    fn items(&mut self, collection: &str) -> Result<Vec<String>, Error> {
+        self.unlock(&[collection])?;
+        let (service, account) = (&self.place.service, &self.place.account);
+        let body = Body::with("a{ss}", |w| attributes(w, service, account));
+        let answer = self.ask(collection, COLLECTION, "SearchItems", &body)?;
+        let mut body = answer.body("ao").ok_or_else(nonsense)?;
+        let end = body.array("o").ok_or_else(nonsense)?;
+        let mut items = Vec::new();
+        while body.at() < end {
+            items.push(body.str().ok_or_else(nonsense)?.to_owned());
+        }
+        if !items.is_empty() {
+            // Some services lock each item for itself.
+            let items: Vec<&str> = items.iter().map(String::as_str).collect();
+            self.unlock(&items)?;
+        }
+        Ok(items)
+    }
+
+    fn unlock(&mut self, objects: &[&str]) -> Result<(), Error> {
+        let answer = self.service("Unlock", &paths(objects))?;
+        let mut body = answer.body("aoo").ok_or_else(nonsense)?;
+        body.pass("ao").ok_or_else(nonsense)?;
+        let prompt = body.str().ok_or_else(nonsense)?;
+        self.prompt(prompt)
+    }
+
+    /// Sees to the prompt of an answer with an object and a prompt.
+    fn finish(&mut self, answer: &Message) -> Result<(), Error> {
+        let mut body = answer.body("oo").ok_or_else(nonsense)?;
+        body.pass("o").ok_or_else(nonsense)?;
+        self.prompt(body.str().ok_or_else(nonsense)?)
+    }
+
+    /// Has the service ask the user what it needs to, and waits for that.
+    fn prompt(&mut self, prompt: &str) -> Result<(), Error> {
+        if prompt == NONE {
+            return Ok(());
+        }
+        if self.place.refused {
+            return Err(Error::Refused);
+        }
+        let rule = format!("type='signal',sender='{SERVICE}',interface='{PROMPT}',path='{prompt}'");
+        self.call(BUS, "AddMatch", &Body::default().str(&rule))?;
+        let target = Target {
+            name: SERVICE,
+            path: prompt,
+            interface: PROMPT,
+        };
+        // No window of the app's to show it with.
+        let serial = self.bus.call(target, "Prompt", &Body::default().str(""))?;
+        self.until = Instant::now() + self.place.to_answer;
+        let dismissed = loop {
+            let message = match self.receive() {
+                Ok(message) => message,
+                Err(error) => {
+                    // The question goes away with the connection.
+                    self.place.refused = true;
+                    return Err(error);
+                }
+            };
+            if message.kind == dbus::ERROR && message.reply_to == Some(serial) {
+                return Err(refusal(message.error.as_deref().unwrap_or_default()));
+            }
+            if message.is_signal(PROMPT, "Completed")
+                && message.path.as_deref() == Some(prompt)
+                && message.sender.as_deref() == Some(&self.owner)
+            {
+                let mut body = message.body("bv").ok_or_else(nonsense)?;
+                break body.bool().ok_or_else(nonsense)?;
+            }
+        };
+        self.until = Instant::now() + PATIENCE;
+        if dismissed {
+            self.place.refused = true;
+            return Err(Error::Refused);
+        }
+        Ok(())
+    }
+
+    fn secret(&mut self, item: &str) -> Result<Vec<u8>, Error> {
+        let session = Body::with("o", |w| w.path(&self.session));
+        let mut answer = self.ask(item, ITEM, "GetSecret", &session)?;
+        let secret = answer.body("(oayays)").and_then(|mut body| {
+            body.structure()?;
+            body.str()?;
+            // The parameters, which this kind of session does not have.
+            body.bytes()?;
+            body.bytes().map(<[u8]>::to_vec)
+        });
+        answer.wipe();
+        secret.ok_or_else(nonsense)
+    }
+
+    fn set_secret(&mut self, item: &str, secret: &[u8]) -> Result<(), Error> {
+        let mut body = Body::with("(oayays)", |w| write_secret(w, &self.session, secret));
+        let result = self.ask(item, ITEM, "SetSecret", &body);
+        body.wipe();
+        result.map(drop)
+    }
+
+    fn create_item(&mut self, collection: &str, secret: &[u8]) -> Result<(), Error> {
+        let (service, account) = (&self.place.service, &self.place.account);
+        let mut body = Body::with("a{sv}(oayays)b", |w| {
+            w.array("{sv}", |w| {
+                w.structure(|w| {
+                    w.str("org.freedesktop.Secret.Item.Label");
+                    w.variant("s", |w| w.str(service));
+                });
+                w.structure(|w| {
+                    w.str("org.freedesktop.Secret.Item.Attributes");
+                    w.variant("a{ss}", |w| attributes(w, service, account));
+                });
+            });
+            write_secret(w, &self.session, secret);
+            w.bool(true);
+        });
+        let answer = self.ask(collection, COLLECTION, "CreateItem", &body);
+        body.wipe();
+        self.finish(&answer?)
+    }
+
+    fn delete(&mut self, item: &str) -> Result<(), Error> {
+        let answer = self.ask(item, ITEM, "Delete", &Body::default())?;
+        let prompt = answer.body("o").and_then(|mut body| body.str());
+        self.prompt(prompt.ok_or_else(nonsense)?)
+    }
+}
+
+/// What the item is found by.
+fn attributes(w: &mut Writer, service: &str, account: &str) {
+    w.array("{ss}", |w| {
+        for (name, value) in [("service", service), ("account", account)] {
+            w.structure(|w| {
+                w.str(name);
+                w.str(value);
+            });
+        }
+    });
+}
+
+fn write_secret(w: &mut Writer, session: &str, secret: &[u8]) {
+    w.structure(|w| {
+        w.path(session);
+        w.bytes(&[]);
+        w.bytes(secret);
+        w.str("text/plain; charset=utf8");
+    });
+}
+
+#[cfg(test)]
+mod tests;
