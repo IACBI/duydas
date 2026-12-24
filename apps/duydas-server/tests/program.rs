@@ -324,6 +324,68 @@ fn a_second_server_does_not_start() {
     Serving::new(&mut program(config));
 }
 
+/// Whether the server ended by itself, as another one took over.
+fn is_replaced(mut server: Serving) {
+    server.says("another server is running on this database");
+    assert_eq!(server.child.wait().expect("ended").code(), Some(1));
+}
+
+#[test]
+fn a_server_whose_lock_was_taken_leaves_the_notes_and_stops() {
+    let Some(config) = &empty_database!("duydas_p_replaced") else {
+        return;
+    };
+    let server = Serving::new(&mut program(config));
+    done(config, &["user", "add", "ada"], &format!("{PASSWORD}\n"));
+    heard(config);
+
+    // Someone else waits for the lock, and gets it when the server's connection ends.
+    let (mut other, connection) = (open(config), &mut open(config));
+    let waiting = thread::spawn(move || {
+        let sql = "SELECT pg_advisory_lock(x'6475796461732073'::bigint)";
+        other.batch(sql).expect("the lock");
+        other
+    });
+    let sql = "SELECT pg_terminate_backend(l.pid) FROM pg_locks l
+         JOIN pg_database d ON d.oid = l.database AND d.datname = current_database()
+         WHERE l.locktype = 'advisory' AND l.granted AND EXISTS
+             (SELECT FROM pg_locks w WHERE w.locktype = 'advisory' AND NOT w.granted
+              AND w.database = l.database)";
+    let begun = Instant::now();
+    while !waiting.is_finished() {
+        assert!(begun.elapsed() < PATIENCE, "the lock is not free");
+        connection.query(sql, &[]).expect("ended");
+        thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let other = waiting.join().expect("the lock");
+
+    done(config, &["channel", "add", "Genel", "ada"], "");
+    server.says("this one will stop");
+    is_replaced(server);
+    let notes = duydas_server::store::changed_users(connection).expect("read");
+    assert_eq!(notes.len(), 1, "the other one has not heard of it");
+    drop(other);
+}
+
+/// As after a failure of its machine or the network, when nothing tells the database.
+#[cfg(unix)]
+#[test]
+fn a_server_that_is_silent_loses_the_lock() {
+    let Some(config) = &empty_database!("duydas_p_silent") else {
+        return;
+    };
+    let first = Serving::new(&mut program(config));
+    let id = first.child.id().to_string();
+    let signal = |name: &str| {
+        let sent = Command::new("kill").args([name, &id]).status();
+        assert!(sent.expect("kill").success());
+    };
+    signal("-STOP");
+    let _second = Serving::new(&mut program(config));
+    signal("-CONT");
+    is_replaced(first);
+}
+
 #[test]
 fn the_settings_decide_who_comes_in() {
     let Some(config) = &empty_database!("duydas_p_settings") else {
@@ -340,6 +402,8 @@ fn the_settings_decide_who_comes_in() {
     };
     let server = Serving::new(&mut program(config));
     assert_eq!(ask(&server, &[]), 403);
+    assert_eq!(ask(&server, &[("X-Forwarded-For", "192.0.2.1")]), 403);
+    server.says("set DUYDAS_BEHIND_PROXY=yes");
     drop(server);
     let open = program(config)
         .env("DUYDAS_SIGN_UP", "yes")
@@ -377,6 +441,36 @@ fn it_stops_when_it_is_asked_to() {
     drop(ada);
     server.says("stopped");
     assert!(server.child.wait().expect("ended").success());
+}
+
+/// While it waits for the lock, which another one has.
+#[cfg(unix)]
+#[test]
+fn it_stops_while_it_is_starting() {
+    let Some(config) = &empty_database!("duydas_p_early") else {
+        return;
+    };
+    let connection = &mut open(config);
+    let sql = "SELECT pg_advisory_lock(x'6475796461732073'::bigint)";
+    connection.batch(sql).expect("the lock");
+    let child = program(config).arg("serve").spawn().expect("started");
+    let sql = "SELECT pid FROM pg_stat_activity
+         WHERE datname = current_database() AND application_name = 'duydas-server'";
+    let begun = Instant::now();
+    while connection.query(sql, &[]).expect("read").is_empty() {
+        assert!(begun.elapsed() < PATIENCE, "it does not connect");
+        thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let id = child.id().to_string();
+    let asked = Command::new("kill").args(["-TERM", &id]).status();
+    assert!(asked.expect("kill").success());
+    let output = child.wait_with_output().expect("ended");
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{said}");
+    assert!(
+        said.contains("stopped") && !said.contains("another"),
+        "{said}"
+    );
 }
 
 #[test]

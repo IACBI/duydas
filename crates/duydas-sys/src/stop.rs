@@ -4,8 +4,8 @@
 
 use std::io;
 
-/// Calls `call`, on another thread, when the program is asked to stop for the first time. If it
-/// is asked again, it ends at once.
+/// Calls `call`, on a thread of its own, when the program is asked to stop for the first time. If
+/// it is asked again, it ends at once, also if `call` has not returned.
 ///
 /// This has to come before the program starts its first thread. On Linux and macOS, a thread that
 /// is there already could still take the signal, which then ends the program. Programs that are
@@ -23,6 +23,11 @@ pub fn on_request(call: impl FnOnce() + Send + 'static) -> io::Result<()> {
 
 type Call = Box<dyn FnOnce() + Send>;
 
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+fn thread() -> std::thread::Builder {
+    std::thread::Builder::new().name("stop".to_owned())
+}
+
 /// `sigwait`, so that nothing runs in a signal handler. Checked against glibc's and musl's
 /// `signal.h` and `bits/sigaction.h`, and macOS's `sys/signal.h`.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -31,7 +36,7 @@ mod system {
     use std::io;
     use std::ptr;
     use std::sync::atomic::{AtomicBool, Ordering};
-    use std::thread;
+    use std::sync::mpsc::channel;
 
     use super::Call;
 
@@ -47,7 +52,6 @@ mod system {
     const NONE: Set = 0;
 
     const SIG_BLOCK: c_int = if cfg!(target_os = "macos") { 1 } else { 0 };
-    const SIG_UNBLOCK: c_int = SIG_BLOCK + 1;
     const SIGINT: c_int = 2;
     const SIGTERM: c_int = 15;
     const EINTR: c_int = 4;
@@ -57,6 +61,7 @@ mod system {
         fn sigaddset(set: *mut Set, signal: c_int) -> c_int;
         fn pthread_sigmask(how: c_int, set: *const Set, old: *mut Set) -> c_int;
         fn sigwait(set: *const Set, signal: *mut c_int) -> c_int;
+        fn _exit(status: c_int) -> !;
     }
 
     static ASKED: AtomicBool = AtomicBool::new(false);
@@ -72,28 +77,34 @@ mod system {
             // SAFETY: the set is a local that `sigemptyset` made, and the signal exists.
             unsafe { sigaddset(&raw mut set, signal) };
         }
-        mask(SIG_BLOCK, &set)?;
-        let thread = thread::Builder::new().name("stop".to_owned());
-        thread.spawn(move || {
-            let mut signal = 0;
-            // SAFETY: both are locals, and all threads block the signals of the set.
-            while unsafe { sigwait(&raw const set, &raw mut signal) } == EINTR {}
-            // The next one does what it does to other programs.
-            let _ = mask(SIG_UNBLOCK, &set);
-            call();
-            loop {
-                thread::park();
+        // SAFETY: the set is readable, and nobody asks for the old one.
+        match unsafe { pthread_sigmask(SIG_BLOCK, &raw const set, ptr::null_mut()) } {
+            0 => {}
+            error => return Err(io::Error::from_raw_os_error(error)),
+        }
+        let (tell, told) = channel::<()>();
+        super::thread().spawn(move || {
+            if told.recv().is_ok() {
+                call();
             }
+        })?;
+        super::thread().spawn(move || {
+            wait(&set);
+            let _ = tell.send(());
+            // The signal's own action would do nothing to the first process of a container.
+            let signal = wait(&set);
+            // SAFETY: it takes a number. Nothing of the program runs after it.
+            unsafe { _exit(128 + signal) };
         })?;
         Ok(())
     }
 
-    fn mask(how: c_int, set: &Set) -> io::Result<()> {
-        // SAFETY: the set is readable, and nobody asks for the old one.
-        match unsafe { pthread_sigmask(how, ptr::from_ref(set), ptr::null_mut()) } {
-            0 => Ok(()),
-            error => Err(io::Error::from_raw_os_error(error)),
-        }
+    /// Waits for a signal of the set, which all threads block.
+    fn wait(set: &Set) -> c_int {
+        let mut signal = 0;
+        // SAFETY: the set is readable, and the signal is a local.
+        while unsafe { sigwait(ptr::from_ref(set), &raw mut signal) } == EINTR {}
+        signal
     }
 }
 
@@ -147,7 +158,10 @@ mod system {
             return 0;
         };
         drop(state);
-        call();
+        // The system may hold back the next event until this returns.
+        if super::thread().spawn(call).is_err() {
+            return 0;
+        }
         // From closing the console on, the program ends as soon as this returns.
         if kind >= CTRL_CLOSE_EVENT {
             loop {

@@ -65,6 +65,11 @@ impl Chosen {
         let typed = Typed(password.into_bytes());
         fits.map(|()| Self(typed))
     }
+
+    /// Whether the same was typed again.
+    pub(crate) fn is(&self, again: &Typed) -> bool {
+        self.0.0 == again.0
+    }
 }
 
 /// What is stored for a password: what Argon2id made of it, with the salt and the cost.

@@ -20,6 +20,7 @@ use duydas_sys::crypto;
 use crate::account::{self, ACCESS_FOR, AccountError, Attempt, Kind, SessionId, Token, Tokens};
 use crate::limit::Limit;
 use crate::password::{Checked, Chosen, Stored, Typed};
+use crate::serve::Notice;
 use crate::store::{self, StoreError};
 
 /// The type of every body.
@@ -498,15 +499,23 @@ impl<C> Web<C> {
         step
     }
 
-    /// Where a request came from, and whether that is known. If the proxy does not say it, it is
-    /// taken to be from the proxy.
-    pub(crate) fn place(&self, peer: SocketAddr, fields: &Fields<'_>) -> (Place, bool) {
-        let from_peer = Place::new(peer.ip());
-        if !self.rules.behind_proxy {
-            return (from_peer, true);
+    /// Where a request came from, and what the operator should know about that. If the proxy does
+    /// not say where, it is taken to be from the proxy.
+    pub(crate) fn place(
+        &self,
+        peer: SocketAddr,
+        fields: &Fields<'_>,
+    ) -> (Place, Option<Notice<'static>>) {
+        let (from_peer, told) = (Place::new(peer.ip()), Place::told(fields));
+        match (self.rules.behind_proxy, told) {
+            (true, Some(told)) => (told, None),
+            (true, None) => (from_peer, Some(Notice::NoAddress)),
+            // Anyone can send the field, but only from this machine it looks like a proxy.
+            (false, Some(_)) if peer.ip().to_canonical().is_loopback() => {
+                (from_peer, Some(Notice::UnknownProxy))
+            }
+            (false, _) => (from_peer, None),
         }
-        let told = Place::told(fields);
-        (told.unwrap_or(from_peer), told.is_some())
     }
 
     /// How long this address has to wait before another of its tokens is looked at, if it has to.
@@ -1175,12 +1184,15 @@ mod tests {
             };
             let web = Web::<u8>::new(rules);
             let head = format!("GET / HTTP/1.1{fields}");
-            with(&head, |request| web.place(peer, &request.fields))
+            with(&head, |request| {
+                let (place, notice) = web.place(peer, &request.fields);
+                (place, notice.map(|notice| format!("{notice:?}")))
+            })
         };
-        let place = |address: &str| (Place::new(address.parse().expect("an address")), true);
+        let place = |address: &str| (Place::new(address.parse().expect("an address")), None);
         let here = Place::new(peer.ip());
         let said = "\nX-Forwarded-For: 10.0.0.1, 192.0.2.1";
-        assert_eq!(of(said, false), (here, true));
+        assert_eq!(of(said, false), (here, None));
         assert_eq!(of(said, true), place("192.0.2.1"));
         let twice = "\nX-Forwarded-For: 10.0.0.1\nx-forwarded-for: 2001:db8::1";
         assert_eq!(of(twice, true), place("2001:db8::1"));
@@ -1197,7 +1209,8 @@ mod tests {
             "\nX-Forwarded-For: unknown",
             "\nX-Forwarded-For: 192.0.2.1,",
         ] {
-            assert_eq!(of(nothing, true), (here, false), "{nothing}");
+            let notice = Some("NoAddress".to_owned());
+            assert_eq!(of(nothing, true), (here, notice), "{nothing}");
         }
     }
 

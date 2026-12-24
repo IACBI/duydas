@@ -1,6 +1,7 @@
 //! What the running server looks after besides its clients (ADR 0072): that it is the only one on
 //! its database, what operators' commands changed there, and sessions that ran out.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -11,8 +12,11 @@ use crate::store::{self, MIGRATIONS, StoreError};
 
 /// The lock that the one server has: "duydas s" in ASCII. Making the tables has another.
 const LOCK: i64 = 0x6475_7964_6173_2073;
-/// How long the lock of a server that has just ended may stay.
-const LOCK_WITHIN: Duration = Duration::from_secs(15);
+/// If nothing comes from the server for so long, the database ends the connection, and with it the
+/// lock. Otherwise it would keep them for hours after the server's machine or the network failed.
+const QUIET: &str = "SET idle_session_timeout = '20s'";
+/// How long the lock of a server that is gone may stay: longer than [`QUIET`].
+const LOCK_WITHIN: Duration = Duration::from_secs(30);
 const LOCK_AGAIN: Duration = Duration::from_millis(250);
 /// How long a change to the tables may take, and wait for others. Nobody is served meanwhile.
 const MIGRATE_WITHIN: Duration = Duration::from_secs(60 * 60);
@@ -22,6 +26,8 @@ const MIGRATE_WITHIN: Duration = Duration::from_secs(60 * 60);
 pub(crate) enum BeginError {
     /// Another one is there.
     NotAlone,
+    /// It was asked to stop meanwhile.
+    Stopped,
     Database(Error),
     Tables(MigrationError),
 }
@@ -30,6 +36,7 @@ impl std::fmt::Display for BeginError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::NotAlone => f.write_str("another server is running on this database"),
+            Self::Stopped => f.write_str("asked to stop"),
             Self::Database(error) => write!(f, "the database: {error}"),
             Self::Tables(error) => error.fmt(f),
         }
@@ -50,6 +57,8 @@ pub(crate) struct Keeper {
     config: Config,
     connection: Option<Connection>,
     alone: bool,
+    /// Since when this server is connected, and someone else has the lock.
+    other_since: Option<Instant>,
 }
 
 impl Keeper {
@@ -57,28 +66,39 @@ impl Keeper {
     /// changes that took.
     ///
     /// The lock comes first, so that the tables do not change under a server that is running.
-    pub(crate) fn begin(config: &Config) -> Result<(Self, usize), BeginError> {
+    /// `asked` says that the server should stop. Once the tables are being changed, it is too late.
+    pub(crate) fn begin(config: &Config, asked: &AtomicBool) -> Result<(Self, usize), BeginError> {
         let mut keeper = Self {
             config: config.clone(),
             connection: None,
             alone: false,
+            other_since: None,
         };
-        let begun = Instant::now();
         loop {
             keeper.connect()?;
+            if asked.load(Ordering::Relaxed) {
+                return Err(BeginError::Stopped);
+            }
             if keeper.alone {
                 break;
             }
-            if begun.elapsed() > LOCK_WITHIN {
+            if keeper.is_replaced() {
                 return Err(BeginError::NotAlone);
             }
             thread::sleep(LOCK_AGAIN);
+        }
+        // Nothing comes from this connection while the tables are changed.
+        if let Some(connection) = &mut keeper.connection {
+            connection.batch("SET idle_session_timeout = 0")?;
         }
         let mut patient = config.clone();
         patient.statement_within = MIGRATE_WITHIN;
         patient.lock_within = MIGRATE_WITHIN;
         let made =
             migrate(&mut Connection::open(&patient)?, MIGRATIONS).map_err(BeginError::Tables)?;
+        if let Some(connection) = &mut keeper.connection {
+            connection.batch(QUIET)?;
+        }
         Ok((keeper, made))
     }
 
@@ -86,8 +106,11 @@ impl Keeper {
     fn connect(&mut self) -> Result<&mut Connection, Error> {
         if self.connection.as_ref().is_none_or(|open| !open.is_open()) {
             self.alone = false;
+            self.other_since = None;
             self.connection = None;
-            self.connection = Some(Connection::open(&self.config)?);
+            let mut connection = Connection::open(&self.config)?;
+            connection.batch(QUIET)?;
+            self.connection = Some(connection);
         }
         let Some(connection) = &mut self.connection else {
             return Err(Error::Closed);
@@ -97,23 +120,39 @@ impl Keeper {
             self.alone = connection
                 .query_optional(sql, &[LOCK.into()], |row| row.get(0))?
                 .unwrap_or(false);
+            self.other_since = match self.other_since {
+                _ if self.alone => None,
+                None => Some(Instant::now()),
+                since => since,
+            };
         }
         Ok(connection)
     }
 
     /// Whether this server has the lock. It may not have it for a while after the connection was
-    /// lost, until the database notices that, or because another server took it.
+    /// lost, until the database notices that.
     pub(crate) fn is_alone(&self) -> bool {
         self.alone
     }
 
+    /// Whether another server took the lock: this one's old connection cannot have it any more.
+    pub(crate) fn is_replaced(&self) -> bool {
+        self.other_since
+            .is_some_and(|since| since.elapsed() > LOCK_WITHIN)
+    }
+
     /// Gives `tell` the users that something else changed, and then takes the notes away. If that
-    /// fails, they are told again.
+    /// fails, they are told again. Without the lock the notes stay, for the server that has it.
     pub(crate) fn look(&mut self, mut tell: impl FnMut(i64)) -> Result<(), StoreError> {
-        let connection = self.connect()?;
+        self.connect()?;
+        let Some(connection) = &mut self.connection else {
+            return Ok(());
+        };
         for (user, changes) in store::changed_users(connection)? {
             tell(user);
-            store::forget_change(connection, user, changes)?;
+            if self.alone {
+                store::forget_change(connection, user, changes)?;
+            }
         }
         Ok(())
     }

@@ -196,6 +196,28 @@ fn a_file_has_settings_too() {
     assert_eq!(settings.database.database, "a=b");
 }
 
+/// Also if the password comes in another way than the file says.
+#[test]
+fn the_environment_comes_first() {
+    let secret = File::new("secret", "geheim\n");
+    let line = format!("{DATABASE_PASSWORD_FILE}=/nowhere/to/be/found");
+    for (text, over) in [
+        (line.as_str(), PASSWORD),
+        (line.as_str(), (DATABASE_PASSWORD_FILE, secret.name())),
+        (
+            "DUYDAS_DATABASE_PASSWORD=x",
+            (DATABASE_PASSWORD_FILE, secret.name()),
+        ),
+    ] {
+        let file = File::new("first", text);
+        let settings = read_with(Some(&file.0), &[over]).expect("settings");
+        assert!(settings.database.password.is_some());
+        let both = [PASSWORD, (DATABASE_PASSWORD_FILE, secret.name())];
+        let error = read_with(Some(&file.0), &both).expect_err("both");
+        assert!(error.to_string().contains("both"));
+    }
+}
+
 #[test]
 fn a_file_with_a_mistake_is_refused() {
     for (text, why) in [

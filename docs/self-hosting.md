@@ -6,7 +6,7 @@
 
 - **Linux, macOS, or Windows 11 or Windows Server 2022 and later** (ADR 0057).
 - **PostgreSQL 15 or later**, with UTF-8 as the database's encoding.
-- **A certificate**, either for the server itself or for a reverse proxy in front of it. The server speaks TLS 1.3 only.
+- **A certificate**, either for the server itself or for a reverse proxy in front of it. The server speaks TLS 1.3 only, and its own certificate has to have an ECDSA key on the curve P-256 or P-384, not RSA. That is what Certbot makes by default since version 2.
 - To build it: Rust and a C compiler, as in the [README](../README.md#english).
 
 ```sh
@@ -30,7 +30,7 @@ The server opens 21 connections: 20 that `DUYDAS_DATABASE_CONNECTIONS` sets, and
 
 ## Settings
 
-They are in the environment, or `NAME=value` lines in a file that you name with `--settings`. The environment comes first. Lines that begin with `#` are left out, and values have no quotes.
+They are in the environment, or `NAME=value` lines in a file that you name with `--settings`. The environment comes first. Lines that begin with `#` are left out, and values have no quotes. A password that begins with a quote, or has a space at either end, has to be in a file of its own.
 
 | Name | What it is | If it is not set |
 |---|---|---|
@@ -49,6 +49,8 @@ They are in the environment, or `NAME=value` lines in a file that you name with 
 | `DUYDAS_DATABASE_AUTHORITY` | A file with the authority that signed the database's certificate, in PEM | The system's authorities |
 | `DUYDAS_DATABASE_CONNECTIONS` | 18 to 1000 | `20` |
 
+Over a Unix socket, PostgreSQL often asks for no password but looks at who is asking (`peer`). Then leave both passwords out, and give the database's user the name of the system's user that runs the server. If a password is set and the database does not ask for it, the server does not start.
+
 With TLS, the database has to offer TLS 1.3 and have a certificate for the name in `DUYDAS_DATABASE_HOST`. `DUYDAS_DATABASE_TLS=no` lets everyone on the way read everything, so it is only for a network that nobody else is on, such as one between two containers.
 
 ## Starting it
@@ -57,9 +59,15 @@ With TLS, the database has to offer TLS 1.3 and have a certificate for the name 
 duydas-server --settings /etc/duydas/server.conf serve
 ```
 
-It makes its tables, or brings them up to date, and then says where it is serving. Only one server can run on a database.
+It makes its tables, or brings them up to date, and then says where it is serving. Only one server can run on a database. If the last one's machine or network failed, the database lets the next one in after about 20 seconds.
 
-With systemd, as `/etc/systemd/system/duydas-server.service`:
+With systemd, the server gets a user of its own:
+
+```sh
+sudo useradd --system --shell /usr/sbin/nologin duydas
+```
+
+And this is `/etc/systemd/system/duydas-server.service`:
 
 ```ini
 [Unit]
@@ -85,7 +93,14 @@ WantedBy=multi-user.target
 
 ## With its own certificate
 
-Set `DUYDAS_TLS_CERTIFICATE` and `DUYDAS_TLS_KEY`, and `DUYDAS_LISTEN` to `0.0.0.0:443,[::]:443`. On Linux, a port below 1024 needs `AmbientCapabilities=CAP_NET_BIND_SERVICE` in the service. If `[::]` takes IPv4 as well, as it does on Linux by default, `[::]:443` alone is enough, and both together do not start.
+Set `DUYDAS_TLS_CERTIFICATE` and `DUYDAS_TLS_KEY`, and `DUYDAS_LISTEN` to `[::]:443`. On Linux that takes IPv4 as well, unless `net.ipv6.bindv6only` is set. On Windows it does not, so there it is `0.0.0.0:443,[::]:443`. A port below 1024 needs `AmbientCapabilities=CAP_NET_BIND_SERVICE` in the systemd service.
+
+The server's user has to be able to read both files. Certbot usually keeps them for root only, so let it copy them, with this as an executable file in `/etc/letsencrypt/renewal-hooks/deploy/`. Run it once by hand for the first certificate, with `RENEWED_LINEAGE` set to its folder in `/etc/letsencrypt/live/`.
+
+```sh
+#!/bin/sh
+install -o duydas -g duydas -m 600 "$RENEWED_LINEAGE/fullchain.pem" "$RENEWED_LINEAGE/privkey.pem" /etc/duydas/
+```
 
 When the files change, the server notices within a minute. Nobody is disconnected for it.
 
@@ -101,6 +116,7 @@ map $http_upgrade $duydas_connection {
 
 server {
     listen 443 ssl;
+    listen [::]:443 ssl;
     server_name chat.example.org;
     ssl_certificate     /etc/letsencrypt/live/chat.example.org/fullchain.pem;
     ssl_certificate_key /etc/letsencrypt/live/chat.example.org/privkey.pem;
@@ -120,20 +136,20 @@ server {
 
 **Nobody but the proxy may reach the server then.** Otherwise clients can make up where they come from, and the limits on wrong passwords for each address do not hold. If the server listens on an address that others can reach, a firewall or a network of its own has to see to that.
 
-If the proxy does not send the address, the server says so in its log.
+If the proxy does not send the address, or `DUYDAS_BEHIND_PROXY` was forgotten for a proxy on the same machine, the server says so in its log.
 
 ## Users and channels
 
-These commands need the same settings as the server, and it can be running meanwhile. It has to have been started once.
+These commands need the same settings as the server, so run them as its user. It can be running meanwhile, and has to have been started once.
 
 ```sh
-duydas-server --settings /etc/duydas/server.conf user add ada
-duydas-server --settings /etc/duydas/server.conf channel add "Genel sohbet" ada
-duydas-server --settings /etc/duydas/server.conf channel list
-duydas-server --settings /etc/duydas/server.conf channel join 1 bob
+sudo -u duydas duydas-server --settings /etc/duydas/server.conf user add ada
+sudo -u duydas duydas-server --settings /etc/duydas/server.conf user add bob
+sudo -u duydas duydas-server --settings /etc/duydas/server.conf channel add "Genel sohbet" ada
+sudo -u duydas duydas-server --settings /etc/duydas/server.conf channel join 1 bob
 ```
 
-`user add` asks for the password. It has at least 15 characters. `user password` sets another one and signs the user out everywhere. `channel leave` takes someone out of a channel, which a running server notices within a second or two. `duydas-server help` lists all commands.
+`user add` asks for the password. It has at least 15 characters. `channel add` says the channel's number, which the other commands want, and `channel list` shows all of them. `user password` sets another one and signs the user out everywhere. `channel leave` takes someone out of a channel, which a running server notices within a second or two. `duydas-server help` lists all commands.
 
 ## Upgrades and backups
 

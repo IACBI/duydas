@@ -96,6 +96,9 @@ pub enum Notice<'a> {
     /// The proxy did not say, or not readably, where a request came from. All such requests count
     /// as from one address.
     NoAddress,
+    /// A request from this machine says that it came through a proxy, but
+    /// [`Rules::behind_proxy`] is off. All clients count as one address then.
+    UnknownProxy,
     /// The system did not let the server accept a connection, or wait on it.
     NotAccepted(&'a io::Error),
 }
@@ -537,10 +540,10 @@ impl Site {
                         let mut next = None;
                         match event {
                             Some(http::Event::Request(request)) if request.path == GATEWAY => {
-                                let (place, known) = self.web.place(visitor.peer, &request.fields);
+                                let (place, notice) = self.web.place(visitor.peer, &request.fields);
                                 visitor.place = place;
-                                if !known {
-                                    (self.tell)(Notice::NoAddress);
+                                if let Some(notice) = notice {
+                                    (self.tell)(notice);
                                 }
                                 let wait = self.web.take_token(place, link.now());
                                 let taken = wait.is_none();
@@ -554,10 +557,10 @@ impl Site {
                                 });
                             }
                             Some(http::Event::Request(request)) => {
-                                let (place, known) = self.web.place(visitor.peer, &request.fields);
+                                let (place, notice) = self.web.place(visitor.peer, &request.fields);
                                 visitor.place = place;
-                                if !known {
-                                    (self.tell)(Notice::NoAddress);
+                                if let Some(notice) = notice {
+                                    (self.tell)(notice);
                                 }
                                 match self.web.ask(&request, visitor.place, link.now()) {
                                     Ok(request) => {

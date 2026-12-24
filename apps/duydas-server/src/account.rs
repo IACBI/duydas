@@ -451,7 +451,11 @@ pub fn set_password(
 ///
 /// If the database fails.
 pub fn clear_sessions(connection: &mut Connection) -> Result<u64, AccountError> {
-    let sql = "DELETE FROM sessions WHERE refresh_until <= clock_timestamp()";
+    // Without waiting for those that someone else has locked, as a sign-in locks a user's sessions
+    // in another order. What is left goes the next time.
+    let sql = "DELETE FROM sessions WHERE id IN (
+         SELECT id FROM sessions WHERE refresh_until <= clock_timestamp()
+         FOR UPDATE SKIP LOCKED)";
     Ok(connection.execute(sql, &[])?)
 }
 

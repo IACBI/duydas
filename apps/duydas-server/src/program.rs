@@ -9,10 +9,12 @@ use std::net::TcpListener;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use duydas_core::LONGEST_PASSWORD;
 use duydas_net::server::Handle;
 use duydas_net::tls::ServerConfig;
 use duydas_postgres::{self as postgres, Connection, Pool, missing};
@@ -21,8 +23,8 @@ use duydas_sys::stop;
 use duydas_sys::terminal::Hidden;
 
 use crate::account;
-use crate::keeper::Keeper;
-use crate::password::{Chosen, Passwords, Stored};
+use crate::keeper::{BeginError, Keeper};
+use crate::password::{Chosen, Passwords, Stored, Typed};
 use crate::serve::{News, Notice, server};
 use crate::settings::{IdentityFiles, Settings};
 use crate::store::{self, MIGRATIONS};
@@ -189,12 +191,17 @@ impl Change {
                 if account::user_named(connection, &name)?.is_some() {
                     return Err(format!("there is a user {name} already").into());
                 }
-                account::create(connection, &name, &new_password()?)?;
+                let password = new_password()?;
+                // Typing may take longer than something on the way keeps a silent connection.
+                *connection = Connection::open(&settings.database)?;
+                account::create(connection, &name, &password)?;
                 print(&format!("{name} can sign in now\n"))
             }
             Self::SetPassword(name) => {
                 let user = named(connection, &name)?;
-                account::set_password(connection, user, &new_password()?)?;
+                let password = new_password()?;
+                *connection = Connection::open(&settings.database)?;
+                account::set_password(connection, user, &password)?;
                 print(&format!("{name} has to sign in again everywhere\n"))
             }
             Self::Users => {
@@ -257,12 +264,8 @@ fn members(connection: &mut Connection, channel: i64) -> Result<Vec<String>, Fai
 /// Asks for a password, twice if someone types it, and hashes it.
 fn new_password() -> Result<Stored, Failure> {
     let password = if io::stdin().is_terminal() {
-        let first = typed("Password: ")?;
-        let mut second = typed("Again: ")?.into_bytes();
-        let same = first.as_bytes() == second;
-        wipe(&mut second);
-        let first = Chosen::new(first)?;
-        if !same {
+        let first = Chosen::new(typed("Password: ")?)?;
+        if !first.is(&Typed::new(typed("Again: ")?)?) {
             return Err("the two are not the same".into());
         }
         first
@@ -277,7 +280,9 @@ fn new_password() -> Result<Stored, Failure> {
 }
 
 fn typed(prompt: &str) -> Result<String, Failure> {
-    let hidden = Hidden::new()?;
+    let hidden = Hidden::new().map_err(|error| {
+        format!("this terminal cannot hide a password, so give it as the standard input: {error}")
+    })?;
     write!(io::stderr(), "{prompt}")?;
     let line = line();
     drop(hidden);
@@ -286,7 +291,8 @@ fn typed(prompt: &str) -> Result<String, Failure> {
 }
 
 fn line() -> Result<String, Failure> {
-    let mut line = String::new();
+    // Growing would leave pieces of the password behind.
+    let mut line = String::with_capacity(2 * LONGEST_PASSWORD);
     io::stdin().lock().read_line(&mut line)?;
     line.truncate(line.trim_end_matches(['\r', '\n']).len());
     Ok(line)
@@ -295,27 +301,37 @@ fn line() -> Result<String, Failure> {
 fn serve(settings: Settings) -> Result<(), Failure> {
     // The first thing, as it has to come before any other thread.
     let (give_handle, handle) = channel::<Handle<News>>();
+    let asked = Arc::new(AtomicBool::new(false));
+    let tell_asked = Arc::clone(&asked);
     stop::on_request(move || {
         say("stopping");
+        tell_asked.store(true, Ordering::Relaxed);
         // This waits if the server is still starting. If it does not start, the program ends.
         if let Ok(handle) = handle.recv() {
             handle.stop();
         }
     })?;
-    let mut listeners = Vec::new();
-    for address in &settings.listen {
-        let listener = TcpListener::bind(address)
-            .map_err(|error| format!("cannot listen on {address}: {error}"))?;
-        listeners.push(listener);
-    }
     let mut identity = settings.tls.clone().map(Identity::new);
     let tls = match &mut identity {
         Some(identity) => identity.renewed()?,
         None => None,
     };
-    let (keeper, made) = Keeper::begin(&settings.database)?;
+    let (keeper, made) = match Keeper::begin(&settings.database, &asked) {
+        Err(BeginError::Stopped) => {
+            say("stopped");
+            return Ok(());
+        }
+        begun => begun?,
+    };
     if made > 0 {
         say(&format!("the tables were brought up to date, {made} steps"));
+    }
+    // Not before, as clients would wait for an answer all that time.
+    let mut listeners = Vec::new();
+    for address in &settings.listen {
+        let listener = TcpListener::bind(address)
+            .map_err(|error| format!("cannot listen on {address}: {error}"))?;
+        listeners.push(listener);
     }
     let options = postgres::Options {
         connections: settings.connections,
@@ -323,8 +339,7 @@ fn serve(settings: Settings) -> Result<(), Failure> {
     };
     let pool = Pool::new(settings.database, options, |news| match news {
         postgres::News::Failed { error, left, .. } => say(&format!(
-            "cannot connect to the database, {left} other connections are there or on their way: \
-             {error}"
+            "cannot connect to the database, {left} other connections are open: {error}"
         )),
         postgres::News::Connected => say("connected to the database again"),
         _ => {}
@@ -340,27 +355,46 @@ fn serve(settings: Settings) -> Result<(), Failure> {
     let handle = server.handle();
     let _ = give_handle.send(handle.clone());
     let (ended, end) = channel::<()>();
+    let replaced = Arc::new(AtomicBool::new(false));
     let chores = thread::Builder::new().name("keeper".to_owned());
-    chores.spawn(move || look_after(keeper, identity, &handle, &end))?;
+    let tell_replaced = Arc::clone(&replaced);
+    chores.spawn(move || {
+        if look_after(keeper, identity, &handle, &end) {
+            tell_replaced.store(true, Ordering::Relaxed);
+            handle.stop();
+        }
+    })?;
     for address in addresses {
         say(&format!("serving on {scheme}://{address}"));
     }
     // What is being written to the database is finished when this drops the pool.
     drop(server.run()?);
     drop(ended);
+    if replaced.load(Ordering::Relaxed) {
+        return Err("stopped, as another server is running on this database".into());
+    }
     say("stopped");
     Ok(())
 }
 
 /// Writes down what the server wants the operator to know, but the same only now and then.
 fn notices() -> impl FnMut(Notice<'_>) + Send + 'static {
-    let (mut no_address, mut not_accepted) = (Seldom::default(), Seldom::default());
+    let (mut no_address, mut unknown_proxy) = (Seldom::default(), Seldom::default());
+    let mut not_accepted = Seldom::default();
     move |notice| match notice {
         Notice::NoAddress => {
             if no_address.may() {
                 say("a request came without a readable X-Forwarded-For, though \
                      DUYDAS_BEHIND_PROXY is yes. The proxy has to set it, or all clients share \
                      the limits of one address");
+            }
+        }
+        Notice::UnknownProxy => {
+            if unknown_proxy.may() {
+                say(
+                    "a request came with X-Forwarded-For from this machine. If there is a proxy, \
+                     set DUYDAS_BEHIND_PROXY=yes, or all clients share the limits of one address",
+                );
             }
         }
         Notice::NotAccepted(error) => {
@@ -385,13 +419,14 @@ impl Seldom {
     }
 }
 
-/// Does what is to be done now and then, until the server has stopped.
+/// Does what is to be done now and then, until the server has stopped. Says whether it has to stop
+/// because another one took over.
 fn look_after(
     mut keeper: Keeper,
     mut identity: Option<Identity>,
     handle: &Handle<News>,
     end: &Receiver<()>,
-) {
+) -> bool {
     let (mut cleared, mut renewed) = (None::<Instant>, Instant::now());
     let mut trouble = Trouble::new("what commands change is noticed again");
     let mut other = Trouble::new("no other server is running on the database");
@@ -402,12 +437,16 @@ fn look_after(
         trouble.now(looked.err().map(|error| {
             format!("cannot look for what commands changed in the database: {error}")
         }));
-        let alone = keeper.is_alone() || trouble.is_there();
-        other.now((!alone).then(|| {
-            "the database may still have this server's old connection, or another server is \
-             running on it, which must not be"
-                .to_owned()
-        }));
+        if !trouble.is_there() {
+            other.now((!keeper.is_alone()).then(|| {
+                "the database may still have this server's old connection, or another server is \
+                 running on it, and then this one will stop"
+                    .to_owned()
+            }));
+        }
+        if keeper.is_replaced() {
+            return true;
+        }
         if !trouble.is_there() && cleared.is_none_or(|at| at.elapsed() >= CLEAR_EVERY) {
             cleared = Some(Instant::now());
             if let Err(error) = keeper.clear() {
@@ -421,6 +460,7 @@ fn look_after(
             identity.renew(handle);
         }
     }
+    false
 }
 
 /// Something that goes wrong for a while. It is written down when it begins or changes, and when it

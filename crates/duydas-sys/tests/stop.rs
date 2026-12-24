@@ -27,20 +27,25 @@ fn main() {
         return;
     }
     one_request_is_told();
-    a_second_one_ends_it();
+    a_second_one_ends_it("stay");
+    a_second_one_ends_it("hang");
 }
 
 fn child(how: &str) {
     let (tell, told) = channel();
+    let hangs = how == "hang";
     stop::on_request(move || {
         let _ = tell.send(());
+        if hangs {
+            thread::sleep(Duration::from_secs(60));
+        }
     })
     .expect("a handler");
     assert!(stop::on_request(|| ()).is_err(), "only one");
     say("ready");
     told.recv().expect("a request");
     say("asked");
-    if how == "stay" {
+    if how != "leave" {
         thread::sleep(Duration::from_secs(60));
     }
     say("done");
@@ -76,8 +81,8 @@ fn one_request_is_told() {
     assert!(ended(&mut child).success());
 }
 
-fn a_second_one_ends_it() {
-    let (mut child, mut next) = start("stay");
+fn a_second_one_ends_it(how: &str) {
+    let (mut child, mut next) = start(how);
     assert_eq!(next(), "ready");
     ask(&child);
     assert_eq!(next(), "asked");

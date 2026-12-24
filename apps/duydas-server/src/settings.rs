@@ -98,18 +98,21 @@ impl Settings {
         environment: impl Iterator<Item = (OsString, OsString)>,
     ) -> Result<Self, SettingsError> {
         let mut values = match file {
-            None => BTreeMap::new(),
+            None => Values::default(),
             Some(path) => {
-                let text = read(path)?;
-                let Ok(text) = String::from_utf8(text) else {
-                    return wrong(format!("{} is not UTF-8", path.display()));
+                let mut bytes = read(path)?;
+                let read = match std::str::from_utf8(&bytes) {
+                    Ok(text) => lines(text),
+                    Err(_) => wrong("it is not UTF-8"),
                 };
-                lines(&text).map_err(|SettingsError(why)| {
+                // The database's password may be in it.
+                wipe(&mut bytes);
+                read.map_err(|SettingsError(why)| {
                     SettingsError(format!("{}, {why}", path.display()))
                 })?
             }
         };
-        let mut unknown = Vec::new();
+        let (mut over, mut unknown) = (Values::default(), Vec::new());
         for (name, value) in environment {
             let Some(name) = name.to_str().filter(|name| name.starts_with(PREFIX)) else {
                 continue;
@@ -123,10 +126,20 @@ impl Settings {
             };
             // An empty one is how a container's settings leave something out.
             if !value.is_empty() {
-                values.insert(known, value);
+                over.insert(known, value);
             }
         }
-        let mut settings = Self::new(&mut Values(values))?;
+        // The password has two names, and one takes the place of the other as well.
+        let passwords = [DATABASE_PASSWORD, DATABASE_PASSWORD_FILE];
+        if passwords.iter().any(|name| over.0.contains_key(name)) {
+            for name in passwords {
+                drop(values.take(name).map(Password::new));
+            }
+        }
+        while let Some((name, value)) = over.0.pop_first() {
+            values.insert(name, value);
+        }
+        let mut settings = Self::new(&mut values)?;
         settings.unknown = unknown;
         Ok(settings)
     }
@@ -290,9 +303,22 @@ fn password_in(path: &Path) -> Result<Password, SettingsError> {
 }
 
 /// Those that are left, by their name.
+#[derive(Default)]
 struct Values(BTreeMap<&'static str, String>);
 
+impl Drop for Values {
+    fn drop(&mut self) {
+        // This one wipes it.
+        drop(self.take(DATABASE_PASSWORD).map(Password::new));
+    }
+}
+
 impl Values {
+    /// Says whether there was one with this name, which the new one takes the place of.
+    fn insert(&mut self, name: &'static str, value: String) -> bool {
+        self.0.insert(name, value).map(Password::new).is_some()
+    }
+
     fn take(&mut self, name: &str) -> Option<String> {
         self.0.remove(name)
     }
@@ -322,8 +348,8 @@ impl Values {
 
 /// The settings in a file. Errors begin with the line's number, and do not show the line, as it
 /// may have a password.
-fn lines(text: &str) -> Result<BTreeMap<&'static str, String>, SettingsError> {
-    let mut values = BTreeMap::new();
+fn lines(text: &str) -> Result<Values, SettingsError> {
+    let mut values = Values::default();
     for (n, line) in (1..).zip(text.lines()) {
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') {
@@ -343,7 +369,7 @@ fn lines(text: &str) -> Result<BTreeMap<&'static str, String>, SettingsError> {
         if value.is_empty() {
             continue;
         }
-        if values.insert(known, value.to_owned()).is_some() {
+        if values.insert(known, value.to_owned()) {
             return wrong(format!("line {n}: {known} is there twice"));
         }
     }

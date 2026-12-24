@@ -26,15 +26,15 @@ All parts of the server are there (ADR 0067 to 0071), but nothing starts them. T
 
 ### One server for a database
 
-**The server has a connection of its own on which it holds an advisory lock** for as long as it runs. A second one waits 15 seconds for it, in case the first has just ended, and then gives up. The lock comes before the tables are changed, so a new version cannot change them under an old one that is still running.
+**The server has a connection of its own on which it holds an advisory lock** for as long as it runs. A second one waits 30 seconds for it, in case the first is just gone, and then gives up. The server asks the database something every second on that connection, and the database ends it after 20 seconds of silence. Otherwise a server whose machine or network failed would keep the lock for as long as the database's system keeps the connection, which is hours by default. The lock comes before the tables are changed, so a new version cannot change them under an old one that is still running.
 
-If that connection breaks, the lock is gone too. The server connects anew and takes it again. If it cannot, it says so and goes on, as most often its own old connection is still there.
+If that connection breaks, the lock is gone too. The server connects anew and takes it again. If it cannot, it says so and goes on, as its own old connection may still be there. After 30 seconds that cannot be the reason any more: another server took over, and this one stops. A database that cannot be reached does not count.
 
 ### Commands
 
 `user add`, `user password`, `user list`, `channel add`, `channel list`, `channel members`, `channel join` and `channel leave` **work on the database directly**, with the server's settings. So whoever has the database's password may use them, and nobody else. There is no network port for operators, and no user with special rights yet.
 
-**Changes leave a note in the table `changed_users`, in the same transaction.** The server looks there every second, tells the gateway, and then takes the note away. The note has a count, so that one which changed again meanwhile stays. A command that ran while no server was there leaves its note for the next one, which does no harm.
+**Changes leave a note in the table `changed_users`, in the same transaction.** The server looks there every second, tells the gateway, and then takes the note away. The note has a count, so that one which changed again meanwhile stays. A server without the lock leaves the notes for the one that has it. A command that ran while no server was there leaves its note for the next one, which does no harm.
 
 **Commands do not change the tables.** They refuse if the tables are not up to date, and the server has to be started first.
 
@@ -42,19 +42,20 @@ If that connection breaks, the lock is gone too. The server connects anew and ta
 
 ### Stopping and renewing
 
-- **`SIGTERM`, `SIGINT` and the console's events on Windows** make the server stop: clients are told that it is going away, requests that are being done are answered, and what is being written is finished. A second one ends it at once. All threads block the signals and one waits for them, so nothing runs in a signal handler.
+- **`SIGTERM`, `SIGINT` and the console's events on Windows** make the server stop: clients are told that it is going away, requests that are being done are answered, and what is being written is finished. A second one ends it at once, also as the first process of a container, where a signal's own action does nothing. All threads block the signals and one waits for them, so nothing runs in a signal handler.
 - **The certificate's files are read every minute.** If they changed, new connections get the new certificate, and those that are open stay. If the two files do not fit together, for example because only one was replaced yet, the server keeps the old one and tries again.
 - **Sessions that ran out are deleted every hour.** Nobody can use them, but those of users who never come back stayed in the table (ADR 0069).
 
 ### What it says
 
-The log is the standard error, one line for each thing, without the time, which systemd and Docker add. It has no names of users, addresses or messages. What happens again and again is said once an hour, and what goes wrong for a while when it begins, when it changes, and when it is over.
+The log is the standard error, one line for each thing, without the time, which systemd and Docker add. It tells the operator if the proxy does not say where requests come from, and also if requests from the same machine say that they came through a proxy which the settings do not name. It has no names of users, addresses or messages. What happens again and again is said once an hour, and what goes wrong for a while when it begins, when it changes, and when it is over.
 
 ## Limits
 
 - **No sign of life for others.** There is no address that a proxy or an orchestrator can ask whether the server is well, and there are no figures.
 - **No command deletes a user or a channel, or renames one.** That needs a decision on what becomes of the messages.
-- **If two servers do run**, because the first one's connection broke and the second took the lock meanwhile, the first says so and goes on. It could end instead, but then a network failure between it and its database would end it too.
+- **Two servers can run together for about half a minute**, if the first one's connection broke and the second took the lock meanwhile. Until the first stops, it may not pass on messages that were written through the other, and what commands change may reach only one of them.
+- **While the tables are changed, the lock's connection may be silent**, as that can take long. If the server's machine fails just then, the lock stays until the database's system gives the connection up.
 - **The password's characters are hidden, but Ctrl+C while typing leaves the terminal so.** Usual shells set it back.
 - **The files with secrets are read whoever may read them.** The program does not look at their permissions.
 - **How many threads check passwords is not a setting**: half as many as there are processors, and at most 4.
