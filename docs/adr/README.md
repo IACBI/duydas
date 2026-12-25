@@ -81,3 +81,4 @@ Each ADR records one decision: context, decision, consequences. Copy [`template.
 | [0075](0075-the-clients-live-connection.md) | The client's live connection: one rule for events, and a new connection for every doubt | Accepted |
 | [0076](0076-the-outbox.md) | The outbox: a message is written once, whatever breaks | Accepted |
 | [0077](0077-the-cache.md) | The cache on the device: encrypted, and gone when the session ends | Accepted |
+| [0078](0078-fields-for-secrets.md) | Fields for secrets: dots, and nothing that leaves the field | Accepted |

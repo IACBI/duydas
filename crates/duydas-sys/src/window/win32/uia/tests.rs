@@ -71,6 +71,7 @@ fn tree(text: &'static str) -> Tree {
             focus: 0,
             composing: true,
         }),
+        protected: true,
         ..Node::new(Role::TextInput).name("Yüz")
     };
     assert!(tree.push(NodeId::WINDOW, FIELD, field(text)));
@@ -277,6 +278,9 @@ fn check(bridge: &Arc<Bridge>, (x, y): (i32, i32)) {
     assert_eq!(take(api, string), "Mesaj");
     let kind = property(&field, ffi::CONTROL_TYPE);
     assert_eq!((kind.kind, kind.value), (ffi::VT_I4, ffi::EDIT as u64));
+    assert_eq!(property(&field, ffi::IS_PASSWORD).value, 0);
+    let secret = property(&bridge.element(FACE), ffi::IS_PASSWORD);
+    assert_eq!((secret.kind, secret.value), (ffi::VT_BOOL, 0xFFFF));
     // A node has keyboard focus only while its window does, and is the one keys go to: a test
     // runs where another window may have them.
     let hwnd = bridge.window().expect("a window");

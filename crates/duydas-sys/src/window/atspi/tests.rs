@@ -1167,6 +1167,86 @@ fn a_program_joins_while_a_screen_reader_runs() {
 }
 
 #[test]
+fn a_field_for_a_secret_says_so() {
+    let Some(desktop) = Desktop::start(true, None) else {
+        return;
+    };
+    fn with(text: &'static str, protected: bool) -> Tree {
+        let mut tree = Tree::new();
+        let node = Node {
+            protected,
+            ..field(text)
+        };
+        assert!(tree.push(NodeId::WINDOW, NodeId(1), node));
+        assert!(tree.push(NodeId::WINDOW, NodeId(2), field("abc")));
+        tree
+    }
+    let secret = || with("•••", true);
+    let plain = || with("sır", false);
+    let window = Window::open(&desktop, secret);
+    let name = desktop
+        .plugs
+        .recv_timeout(LONG)
+        .expect("in the desktop's tree");
+    let mut client = Client::new(&desktop, name);
+    client.ok(ROOT, PEER, "Ping", &Body::default());
+    client.heard.clear();
+    let empty = Body::default();
+    client.ok(&node(0), ACCESSIBLE, "GetRole", &empty);
+    for (id, role, name) in [(1, 40, "password text"), (2, 79, "entry")] {
+        let told = client.ok(&node(id), ACCESSIBLE, "GetRole", &empty);
+        assert_eq!(read(&told, "u", Reader::u32), role);
+        let told = client.ok(&node(id), ACCESSIBLE, "GetRoleName", &empty);
+        assert_eq!(string(&told), name);
+    }
+    assert_eq!(window.next(), Event::Activated);
+
+    // A new text is one, but no edit is made from the dots.
+    window.hold();
+    let insert = Body::with("isi", |w| {
+        w.i32(1);
+        w.str("x");
+        w.i32(1);
+    });
+    let mut asks =
+        |interface, member, body: &Body| boolean(&client.ok(&node(1), interface, member, body));
+    assert!(!asks(EDITABLE, "InsertText", &insert));
+    let delete = Body::with("ii", |w| {
+        w.i32(0);
+        w.i32(1);
+    });
+    assert!(!asks(EDITABLE, "DeleteText", &delete));
+    let caret = Body::with("i", |w| w.i32(1));
+    assert!(asks(TEXT, "SetCaretOffset", &caret));
+    let text = Body::default().str("yeni");
+    assert!(asks(EDITABLE, "SetTextContents", &text));
+    // Nobody knows yet where that would be in the new one.
+    assert!(!asks(TEXT, "SetCaretOffset", &caret));
+    // Nor what it is, if the field becomes a plain one before the window handles that.
+    window.bridge.set_tree(plain());
+    assert!(!asks(EDITABLE, "InsertText", &insert));
+    window.handle();
+    window.bridge.set_tree(secret());
+    assert!(asks(TEXT, "SetCaretOffset", &caret));
+
+    // When it is shown, it is told. When it is hidden again, it is not.
+    client.listen();
+    window.bridge.set_tree(plain());
+    let events = client.events();
+    assert!(
+        events.iter().any(|event| event.contains("sır")),
+        "{events:#?}"
+    );
+    window.bridge.set_tree(secret());
+    let events = client.events();
+    assert!(!events.is_empty());
+    assert!(
+        !events.iter().any(|event| event.contains("sır")),
+        "{events:#?}"
+    );
+}
+
+#[test]
 fn a_program_the_registry_turns_away_joins_again() {
     let Some(desktop) = Desktop::refusing(true, None, 1) else {
         return;

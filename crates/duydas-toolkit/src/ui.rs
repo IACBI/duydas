@@ -218,6 +218,12 @@ impl<A: App> UserInterface<A> {
         self.core.cursor
     }
 
+    /// Whether the text caches have this text.
+    #[cfg(test)]
+    pub(crate) fn has_text(&self, text: &str) -> bool {
+        self.core.text.has(text)
+    }
+
     /// Whether the focused widget takes input-method text.
     pub fn ime_allowed(&self) -> bool {
         let focused = self.core.interaction.focused;
