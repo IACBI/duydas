@@ -1,0 +1,961 @@
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, Instant};
+
+use duydas_proto::v1::MessageCreated;
+
+use super::journal::HEAD;
+use super::*;
+
+fn journal(cache: &Cache) -> &Journal {
+    let file = cache.file.as_ref().expect("it has a folder");
+    file.journal.as_ref().expect("it is kept")
+}
+
+fn file_length(cache: &Cache) -> u64 {
+    journal(cache).length
+}
+
+/// A folder that is gone after the test.
+struct Folder(PathBuf);
+
+impl Folder {
+    fn new() -> Self {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let number = NEXT.fetch_add(1, Ordering::Relaxed);
+        let name = format!("duydas-cache-{}-{number}", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        let _ = fs::remove_dir_all(&path);
+        Self(path)
+    }
+
+    fn open(&self, key: &Key) -> Cache {
+        Cache::open(&self.0, key).expect("it opens")
+    }
+
+    fn file(&self, key: &Key) -> PathBuf {
+        self.0.join(key.folder().expect("a name")).join(FILE)
+    }
+
+    /// What is in it, but for the lock.
+    fn content(&self) -> Vec<OsString> {
+        let entries = fs::read_dir(&self.0).expect("there");
+        let mut names: Vec<_> = entries
+            .map(|entry| entry.expect("one").file_name())
+            .collect();
+        names.retain(|name| name != LOCK);
+        names.sort();
+        names
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn key(number: u8) -> Key {
+    Key::from_bytes([number; Key::LENGTH])
+}
+
+fn resync(channel_id: u64, sequence: u64) -> Update {
+    Update::Resync {
+        channel_id,
+        sequence,
+    }
+}
+
+fn event(channel_id: u64, sequence: u64) -> Update {
+    let message = message(sequence);
+    Update::Message {
+        channel_id,
+        sequence,
+        message: MessageCreated {
+            author_id: message.author_id,
+            created_at_ms: message.created_at_ms,
+            content: message.content,
+            send_id: message.send_id,
+        },
+    }
+}
+
+fn message(sequence: u64) -> HistoryMessage {
+    HistoryMessage {
+        sequence,
+        author_id: sequence % 3 + 1,
+        created_at_ms: 1_000_000 + sequence,
+        content: format!("text {sequence}"),
+        send_id: vec![7; 16],
+    }
+}
+
+/// What the server gives for `before`, if it has all from 1 on.
+fn page(before: u64, count: u64) -> Messages {
+    let first = before.saturating_sub(count).max(1);
+    Messages {
+        messages: (first..before).rev().map(message).collect(),
+        more: first > 1,
+    }
+}
+
+fn unsent(number: u8, content: &str) -> Unsent {
+    Unsent {
+        send_id: [number; 16],
+        channel_id: 3,
+        content: content.to_owned(),
+        refused: None,
+    }
+}
+
+fn channel(id: u64) -> Channel {
+    Channel {
+        id,
+        name: format!("channel {id}"),
+    }
+}
+
+type State = (Vec<Channel>, BTreeMap<u64, Timeline>, Vec<Unsent>);
+
+fn state(cache: &Cache) -> State {
+    let Cache {
+        channels,
+        timelines,
+        unsent,
+        ..
+    } = cache;
+    (channels.clone(), timelines.clone(), unsent.clone())
+}
+
+fn sequences(cache: &Cache, channel_id: u64) -> Vec<u64> {
+    let timeline = cache.timeline(channel_id).expect("it is known");
+    timeline.messages().map(|m| m.sequence).collect()
+}
+
+#[test]
+fn it_is_there_after_the_app_ended() {
+    let folder = Folder::new();
+    let mut cache = folder.open(&key(1));
+    assert!(cache.is_kept());
+    assert_eq!(state(&cache), State::default());
+    cache.set_channels(vec![channel(3), channel(4)]);
+    cache.apply(&resync(3, 5));
+    cache.apply(&resync(4, 0));
+    cache.apply(&event(3, 6));
+    cache.apply(&event(4, 1));
+    cache.apply(&event(3, 7));
+    assert!(cache.add_older(3, 6, &page(6, 2)));
+    let refused = Unsent {
+        refused: Some(ErrorCode::NOT_ALLOWED),
+        ..unsent(2, "b")
+    };
+    cache.set_unsent(&[unsent(1, "a"), refused.clone()]);
+    let before = state(&cache);
+    drop(cache);
+
+    let mut cache = folder.open(&key(1));
+    assert!(state(&cache) == before);
+    assert_eq!(cache.channels(), [channel(3), channel(4)]);
+    assert_eq!(sequences(&cache, 3), [4, 5, 6, 7]);
+    let timeline = cache.timeline(3).expect("it is known");
+    assert!(
+        timeline
+            .messages()
+            .eq(&(4..=7).map(message).collect::<Vec<_>>())
+    );
+    assert_eq!(timeline.older(), Some(4));
+    assert_eq!(cache.timeline(4).expect("it is known").older(), None);
+    assert!(cache.positions().eq([(3, 7), (4, 1)]));
+    assert_eq!(cache.unsent(), [unsent(1, "a"), refused]);
+
+    cache.apply(&Update::Gone { channel_id: 3 });
+    cache.apply(&event(4, 2));
+    drop(cache);
+    let cache = folder.open(&key(1));
+    assert_eq!(cache.channels(), [channel(4)]);
+    assert!(cache.positions().eq([(4, 2)]));
+}
+
+/// The same steps in the same random order, with the app ending between them.
+#[test]
+fn whatever_happens_the_file_has_what_the_memory_has() {
+    let written = random_steps(false);
+    // Three channels with up to 600 messages of some 60 bytes, twice, and a little more.
+    assert!(written < 400_000, "{written}");
+}
+
+/// The file has more than the memory then.
+#[test]
+fn it_does_so_too_if_it_cannot_always_be_written_anew() {
+    random_steps(true);
+}
+
+/// Gives how long the file was at most.
+fn random_steps(rewrites_fail: bool) -> u64 {
+    let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut random = move |below: u64| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed % below
+    };
+    let folder = Folder::new();
+    let key = key(1);
+    let (mut cache, mut written, mut starts) = (folder.open(&key), 0, 0);
+    let mut outbox: Vec<Unsent> = Vec::new();
+    // A folder in its place keeps the new file from being made.
+    let new = folder.file(&key).with_extension("new");
+    for step in 0..6000 {
+        if rewrites_fail && random(40) == 0 {
+            let _ = fs::create_dir(&new);
+        } else if random(40) == 0 {
+            let _ = fs::remove_dir(&new);
+        }
+        let channel_id = 1 + random(3);
+        let position = cache.timeline(channel_id).map(|t| t.position);
+        match random(100) {
+            0..70 => {
+                if let Some(position) = position {
+                    // Many at once, or nothing would ever be too long.
+                    for next in 1..=random(12) {
+                        cache.apply(&event(channel_id, position + next));
+                    }
+                }
+            }
+            70..76 => {
+                if let Some(before) = cache.timeline(channel_id).and_then(Timeline::older) {
+                    assert!(cache.add_older(channel_id, before, &page(before, 1 + random(100))));
+                }
+            }
+            76 => cache.apply(&resync(channel_id, position.unwrap_or(0) + random(50))),
+            77 if random(4) == 0 => cache.apply(&Update::Gone { channel_id }),
+            77..80 => cache.show([None, Some(channel_id)][random(2) as usize]),
+            80..98 => {
+                match random(4) {
+                    0 | 1 => outbox.push(unsent(random(200) as u8, "text")),
+                    2 if !outbox.is_empty() => {
+                        outbox.remove(random(outbox.len() as u64) as usize);
+                    }
+                    _ if !outbox.is_empty() => {
+                        let place = random(outbox.len() as u64) as usize;
+                        let mut message = outbox.remove(place);
+                        message.refused = [None, Some(ErrorCode::INVALID)][random(2) as usize];
+                        let place = [place, outbox.len()][random(2) as usize];
+                        outbox.insert(place, message);
+                    }
+                    _ => {}
+                }
+                let mut seen = Vec::new();
+                outbox.retain(|m| !seen.contains(&m.send_id) && (seen.push(m.send_id), true).1);
+                cache.set_unsent(&outbox);
+                assert_eq!(cache.unsent(), outbox);
+            }
+            _ => {
+                let before = state(&cache);
+                written = written.max(file_length(&cache));
+                drop(cache);
+                cache = folder.open(&key);
+                starts += 1;
+                for (channel_id, timeline) in &before.1 {
+                    let now = cache.timeline(*channel_id).expect("it is known");
+                    let skipped = timeline.messages.len() - now.messages.len();
+                    assert!(
+                        now.messages().eq(timeline.messages().skip(skipped)),
+                        "{step}"
+                    );
+                    assert_eq!(now.position, timeline.position, "{step}");
+                    let is_shorter = skipped > 0 && now.messages.len() == OF_ONE;
+                    assert!(is_shorter || now == timeline, "{step}");
+                }
+                assert_eq!(cache.timelines.len(), before.1.len());
+                assert_eq!(cache.unsent, before.2, "{step}");
+            }
+        }
+        for timeline in cache.timelines.values() {
+            let mut next = timeline.floor + 1;
+            for message in timeline.messages() {
+                assert_eq!(message.sequence, next, "{step}");
+                next += 1;
+            }
+            assert_eq!(timeline.position + 1, next, "{step}");
+        }
+    }
+    assert!(starts > 50, "{starts}");
+    written
+}
+
+#[test]
+fn a_file_that_was_cut_off_has_what_came_before() {
+    let folder = Folder::new();
+    let key = key(1);
+    let mut cache = folder.open(&key);
+    let mut states = vec![(file_length(&cache), state(&cache))];
+    cache.set_channels(vec![channel(3)]);
+    states.push((file_length(&cache), state(&cache)));
+    cache.apply(&resync(3, 5));
+    states.push((file_length(&cache), state(&cache)));
+    cache.apply(&event(3, 6));
+    states.push((file_length(&cache), state(&cache)));
+    cache.set_unsent(&[unsent(1, "a")]);
+    states.push((file_length(&cache), state(&cache)));
+    drop(cache);
+    let path = folder.file(&key);
+    let whole = fs::read(&path).expect("it is there");
+    assert_eq!(states.last().expect("one").0, whole.len() as u64);
+    for end in 0..=whole.len() {
+        fs::write(&path, &whole[..end]).expect("written");
+        let mut cache = folder.open(&key);
+        let there = states.iter().rfind(|(length, _)| *length <= end as u64);
+        let there = there.map(|(_, state)| state.clone()).unwrap_or_default();
+        assert!(state(&cache) == there, "{end}");
+        if end % 7 != 0 {
+            continue;
+        }
+        // It goes on from there.
+        cache.apply(&resync(9, 1));
+        let before = state(&cache);
+        drop(cache);
+        assert!(state(&folder.open(&key)) == before, "{end}");
+    }
+    // One that is damaged ends there too, wherever that is.
+    for place in (0..whole.len()).step_by(3) {
+        let mut damaged = whole.clone();
+        damaged[place] ^= 1;
+        fs::write(&path, &damaged).expect("written");
+        let there = states.iter().rfind(|(length, _)| *length <= place as u64);
+        let there = there.map(|(_, state)| state.clone()).unwrap_or_default();
+        assert!(state(&folder.open(&key)) == there, "{place}");
+    }
+}
+
+#[test]
+fn nobody_reads_it_without_the_key() {
+    let folder = Folder::new();
+    let mut cache = folder.open(&key(1));
+    cache.set_channels(vec![channel(3)]);
+    cache.apply(&resync(3, 0));
+    cache.apply(&event(3, 1));
+    drop(cache);
+    let path = folder.file(&key(1));
+    let bytes = fs::read(&path).expect("it is there");
+    for text in ["text 1", "channel 3"] {
+        assert!(
+            !bytes
+                .windows(text.len())
+                .any(|part| part == text.as_bytes())
+        );
+    }
+    // Under another key it is nothing, and is in the way of nobody.
+    let other = folder.file(&key(2));
+    fs::create_dir_all(other.parent().expect("a folder")).expect("made");
+    fs::write(&other, &bytes).expect("written");
+    let cache = folder.open(&key(2));
+    assert_eq!(state(&cache), State::default());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = |path: &Path| fs::metadata(path).expect("there").permissions().mode() & 0o777;
+        assert_eq!(mode(&path), 0o600);
+        assert_eq!(mode(path.parent().expect("a folder")), 0o700);
+    }
+}
+
+/// The same content twice does not look the same: neither the key nor a nonce comes again.
+#[test]
+fn nothing_is_sealed_the_same_way_twice() {
+    let folder = Folder::new();
+    let key = key(1);
+    let mut sealed = Vec::new();
+    let path = folder.file(&key);
+    drop(folder.open(&key));
+    let empty = fs::read(&path).expect("it is there");
+    for _ in 0..3 {
+        // As after a crash that lost the last record.
+        fs::write(&path, &empty).expect("written");
+        let mut cache = folder.open(&key);
+        cache.set_channels(vec![channel(3)]);
+        drop(cache);
+        let bytes = fs::read(&path).expect("it is there");
+        assert_eq!(bytes[..empty.len()], empty);
+        sealed.push(bytes[empty.len()..].to_vec());
+    }
+    assert!(sealed[0] != sealed[1] && sealed[1] != sealed[2] && sealed[0] != sealed[2]);
+    let nonce = |bytes: &[u8]| bytes[4..12].to_vec();
+    assert_ne!(nonce(&sealed[0]), nonce(&sealed[1]));
+    // Nor does it while the file stays open, where only the place is another one.
+    let mut cache = folder.open(&key);
+    let mut ends = vec![file_length(&cache)];
+    for list in [vec![channel(8)], vec![channel(9)], vec![channel(8)]] {
+        cache.set_channels(list);
+        ends.push(file_length(&cache));
+    }
+    drop(cache);
+    let bytes = fs::read(&path).expect("it is there");
+    let sealed = |number: usize| {
+        let place = |end: u64| usize::try_from(end).expect("it is short");
+        let record = &bytes[place(ends[number])..place(ends[number + 1])];
+        // Without the tag, which depends on the one before.
+        record[12..record.len() - 16].to_vec()
+    };
+    assert_eq!(sealed(0).len(), sealed(2).len());
+    assert_ne!(sealed(0), sealed(2));
+}
+
+#[test]
+fn only_one_app_has_it() {
+    let folder = Folder::new();
+    let cache = folder.open(&key(1));
+    let second = Cache::open(&folder.0, &key(1));
+    assert!(matches!(second, Err(Error::InUse)), "{second:?}");
+    folder.open(&key(2));
+    // What is open is not swept away.
+    folder.open(&key(3)).sweep().expect("swept");
+    assert!(folder.file(&key(1)).exists());
+    assert!(!folder.file(&key(2)).exists());
+    drop(cache);
+    folder.open(&key(1));
+}
+
+#[test]
+fn the_end_of_the_session_leaves_nothing() {
+    let folder = Folder::new();
+    let mut cache = folder.open(&key(1));
+    cache.set_channels(vec![channel(3)]);
+    cache.apply(&resync(3, 1));
+    cache.set_unsent(&[unsent(1, "a")]);
+    cache.clear().expect("cleared");
+    assert_eq!(state(&cache), State::default());
+    assert!(!cache.is_kept());
+    assert_eq!(folder.content(), [""; 0]);
+    // It goes on in memory, and has nothing more to clear.
+    cache.apply(&resync(3, 1));
+    cache.clear().expect("cleared");
+    assert_eq!(folder.content(), [""; 0]);
+}
+
+#[test]
+fn what_others_left_behind_is_swept_away() {
+    let folder = Folder::new();
+    Cache::in_memory().sweep().expect("nothing to do");
+    drop((folder.open(&key(1)), folder.open(&key(2))));
+    // Nothing that is not its own.
+    fs::create_dir(folder.0.join("settings")).expect("made");
+    fs::write(folder.0.join("0".repeat(32)), "a file").expect("written");
+    let mut cache = folder.open(&key(1));
+    cache.sweep().expect("swept");
+    assert!(folder.file(&key(1)).exists());
+    assert!(!folder.file(&key(2)).parent().expect("a folder").exists());
+    cache.clear().expect("cleared");
+    let left = [OsString::from("0".repeat(32)), "settings".into()];
+    assert_eq!(folder.content(), left);
+}
+
+/// Such as when the disk is full. Here one record is longer than any may be.
+#[test]
+fn it_goes_on_without_a_file_that_cannot_be_written() {
+    let folder = Folder::new();
+    let mut cache = folder.open(&key(1));
+    cache.apply(&resync(3, 0));
+    cache.set_unsent(&[unsent(1, &"x".repeat(17 << 20))]);
+    assert!(!cache.is_kept());
+    cache.apply(&event(3, 1));
+    assert_eq!(sequences(&cache, 3), [1]);
+    assert_eq!(cache.unsent().len(), 1);
+    // The session is in use all the same.
+    let second = Cache::open(&folder.0, &key(1));
+    assert!(matches!(second, Err(Error::InUse)), "{second:?}");
+    // What is old is not taken for new at the next start.
+    assert!(!folder.file(&key(1)).exists());
+    drop(cache);
+    assert_eq!(state(&folder.open(&key(1))), State::default());
+}
+
+/// Older messages are at their place, though the file still has some of them.
+#[test]
+fn older_messages_come_back_after_the_memory_dropped_them() {
+    let folder = Folder::new();
+    let key = key(1);
+    let mut cache = folder.open(&key);
+    cache.apply(&resync(3, 0));
+    cache.show(Some(3));
+    for sequence in 1..=510 {
+        cache.apply(&event(3, sequence));
+    }
+    drop(cache);
+    fs::create_dir(folder.file(&key).with_extension("new")).expect("made");
+    let mut cache = folder.open(&key);
+    assert!(sequences(&cache, 3).into_iter().eq(11..=510));
+    assert!(cache.add_older(3, 11, &page(11, 5)));
+    let before = state(&cache);
+    assert!(sequences(&cache, 3).into_iter().eq(6..=510));
+    drop(cache);
+    let mut cache = folder.open(&key);
+    assert!(sequences(&cache, 3).into_iter().eq(11..=510));
+    assert!(cache.add_older(3, 11, &page(11, 5)));
+    assert_eq!(state(&cache), before);
+}
+
+/// Nothing builds upon a record that cannot be read, and what is added later takes its place.
+#[test]
+fn a_record_that_cannot_be_read_ends_the_file() {
+    let folder = Folder::new();
+    let key = key(1);
+    let mut cache = folder.open(&key);
+    cache.apply(&resync(3, 0));
+    let before = state(&cache);
+    let file = cache.file.as_mut().expect("it has a folder");
+    let journal = file.journal.as_mut().expect("it is kept");
+    journal.add(&[0xff; 9], false).expect("added");
+    cache.apply(&event(3, 1));
+    drop(cache);
+    let mut cache = folder.open(&key);
+    assert_eq!(state(&cache), before);
+    cache.apply(&event(3, 1));
+    cache.apply(&event(3, 2));
+    drop(cache);
+    assert_eq!(sequences(&folder.open(&key), 3), [1, 2]);
+}
+
+#[test]
+fn a_file_that_could_not_be_made_leaves_nothing() {
+    let folder = Folder::new();
+    let key = key(1);
+    drop(folder.open(&key));
+    let path = folder.file(&key);
+    let before = fs::read(&path).expect("it is there");
+    let long = std::iter::once(vec![0; 17 << 20]);
+    assert!(Journal::create(&path, &key, long).is_err());
+    assert!(!path.with_extension("new").exists());
+    assert_eq!(fs::read(&path).expect("it is there"), before);
+}
+
+/// Signing out does not wait for another app before the messages are gone.
+#[test]
+fn the_file_goes_before_the_folder_can() {
+    let folder = Folder::new();
+    let key = key(1);
+    let mut cache = folder.open(&key);
+    let path = folder.file(&key);
+    let other = alone(&folder.0).expect("locked");
+    std::thread::scope(|scope| {
+        let clearing = scope.spawn(|| cache.clear());
+        let until = Instant::now() + Duration::from_secs(10);
+        while path.exists() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let is_gone = !path.exists();
+        drop(other);
+        clearing.join().expect("no panic").expect("cleared");
+        assert!(is_gone);
+    });
+}
+
+/// One app may open while another one deletes what was left behind.
+#[test]
+fn sweeping_takes_nothing_from_one_that_opens() {
+    let folder = Folder::new();
+    std::thread::scope(|scope| {
+        let sweeping = scope.spawn(|| {
+            let cache = folder.open(&key(1));
+            for _ in 0..200 {
+                cache.sweep().expect("swept");
+            }
+        });
+        while !sweeping.is_finished() {
+            let cache = folder.open(&key(2));
+            assert!(cache.is_kept());
+            assert!(folder.file(&key(2)).exists());
+        }
+    });
+}
+
+/// Nor is anything lost if only the space for a second file is missing. Here a folder is in its
+/// place.
+#[test]
+fn the_file_goes_on_if_it_cannot_be_written_anew() {
+    let folder = Folder::new();
+    let key = key(1);
+    let mut cache = folder.open(&key);
+    let new = folder.file(&key).with_extension("new");
+    fs::create_dir(&new).expect("made");
+    cache.apply(&resync(3, 0));
+    for sequence in 1..=1200 {
+        cache.apply(&event(3, sequence));
+    }
+    cache.set_unsent(&[unsent(1, "a")]);
+    assert!(cache.is_kept());
+    let before = state(&cache);
+    drop(cache);
+    // Also at the start, and when its end is damaged besides.
+    let path = folder.file(&key);
+    let mut bytes = fs::read(&path).expect("it is there");
+    bytes.extend_from_slice(b"half a record");
+    fs::write(&path, &bytes).expect("written");
+    let cache = folder.open(&key);
+    assert!(cache.is_kept());
+    assert_eq!(cache.unsent(), [unsent(1, "a")]);
+    assert_eq!(sequences(&cache, 3).last(), Some(&1200));
+    assert_eq!(state(&cache).0, before.0);
+    // It is written anew as soon as that is possible, at a start too.
+    let long = file_length(&cache);
+    drop(cache);
+    fs::remove_dir(&new).expect("removed");
+    let mut cache = folder.open(&key);
+    assert!(file_length(&cache) < long / 2);
+    let long = file_length(&cache) * 5 / 2 + ROOM;
+    for sequence in 1201..=3000 {
+        cache.apply(&event(3, sequence));
+    }
+    assert!(file_length(&cache) < long);
+    let before = state(&cache);
+    drop(cache);
+    let cache = folder.open(&key);
+    assert_eq!(cache.unsent, before.2);
+    assert_eq!(sequences(&cache, 3).last(), Some(&3000));
+}
+
+/// Such as one that looks for viruses. It keeps the file from being replaced and deleted.
+#[cfg(windows)]
+#[test]
+fn another_program_may_have_the_file_open() {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    const READ_AND_WRITE: u32 = 1 | 2;
+    let folder = Folder::new();
+    let key = key(1);
+    let mut cache = folder.open(&key);
+    let path = folder.file(&key);
+    let mut options = fs::OpenOptions::new();
+    let other = options.read(true).share_mode(READ_AND_WRITE).open(&path);
+    cache.apply(&resync(3, 0));
+    for sequence in 1..=1200 {
+        cache.apply(&event(3, sequence));
+    }
+    assert!(cache.is_kept());
+    cache.set_unsent(&[unsent(1, "a")]);
+    drop(cache);
+    let mut cache = folder.open(&key);
+    assert_eq!(cache.unsent(), [unsent(1, "a")]);
+    // What the user takes back does not come again, even if the file stays.
+    cache.set_unsent(&[unsent(2, &"x".repeat(17 << 20))]);
+    assert!(!cache.is_kept());
+    assert_eq!(fs::metadata(&path).expect("it is there").len(), 0);
+    drop((cache, other));
+    assert_eq!(state(&folder.open(&key)), State::default());
+}
+
+/// After a file was written anew, a channel is in several records.
+#[test]
+fn damage_in_between_leaves_no_gap() {
+    let folder = Folder::new();
+    let key = key(1);
+    drop(folder.open(&key));
+    let mut cache = Cache::in_memory();
+    cache.set_channels(vec![channel(3)]);
+    cache.apply(&resync(3, 7));
+    for sequence in 8..=457 {
+        cache.apply(&event(3, sequence));
+    }
+    cache.set_unsent(&[unsent(1, "a")]);
+    let path = folder.file(&key);
+    let length = Journal::create(&path, &key, cache.records())
+        .expect("made")
+        .length;
+    let whole = fs::read(&path).expect("it is there");
+    assert_eq!(whole.len() as u64, length);
+    assert_eq!(state(&folder.open(&key)), state(&cache));
+    let mut ends = std::collections::BTreeSet::new();
+    for place in (HEAD..whole.len()).step_by(151) {
+        let mut damaged = whole.clone();
+        damaged[place] ^= 1;
+        for bytes in [&whole[..place], &damaged] {
+            fs::write(&path, bytes).expect("written");
+            let cache = folder.open(&key);
+            // What nobody else has comes first.
+            assert_eq!(cache.unsent().is_empty(), place < HEAD + 100, "{place}");
+            let Some(timeline) = cache.timeline(3) else {
+                continue;
+            };
+            let all: Vec<_> = (8..=timeline.position).collect();
+            assert_eq!(sequences(&cache, 3), all, "{place}");
+            assert_eq!(timeline.older(), Some(8));
+            ends.insert(timeline.position);
+        }
+    }
+    assert!(ends.iter().eq(&[107, 207, 307, 407]), "{ends:?}");
+}
+
+/// Records of one copy of the file do not fit into another one, though the key is the same.
+#[test]
+fn a_record_fits_only_after_the_one_before_it() {
+    let folder = Folder::new();
+    let key = key(1);
+    let path = folder.file(&key);
+    let mut cache = folder.open(&key);
+    cache.apply(&resync(3, 0));
+    drop(cache);
+    let start = fs::read(&path).expect("it is there");
+    let mut copies = [1, 2].map(|channel_id| {
+        fs::write(&path, &start).expect("written");
+        let mut cache = folder.open(&key);
+        cache.apply(&resync(channel_id, 5));
+        let end = usize::try_from(file_length(&cache)).expect("it is short");
+        cache.apply(&event(3, 1));
+        drop(cache);
+        (fs::read(&path).expect("it is there"), end)
+    });
+    let (other, from) = copies[1].clone();
+    let (first, end) = &mut copies[0];
+    first.truncate(*end);
+    first.extend_from_slice(&other[from..]);
+    fs::write(&path, first).expect("written");
+    let cache = folder.open(&key);
+    assert!(cache.positions().eq([(1, 5), (3, 0)]));
+}
+
+#[test]
+fn a_channel_that_is_gone_is_told_once() {
+    let folder = Folder::new();
+    let mut cache = folder.open(&key(1));
+    cache.set_channels((1..=100).map(channel).collect());
+    let length = file_length(&cache);
+    cache.apply(&Update::Gone { channel_id: 500 });
+    assert_eq!(file_length(&cache), length, "nothing changed");
+    // It was in the list only.
+    cache.apply(&Update::Gone { channel_id: 7 });
+    let added = file_length(&cache) - length;
+    assert!(added < 50, "not the whole list: {added}");
+    drop(cache);
+    let cache = folder.open(&key(1));
+    assert!(
+        cache
+            .channels()
+            .iter()
+            .map(|c| c.id)
+            .eq((1..=6).chain(8..=100))
+    );
+}
+
+/// Only what moves is written, however much waits behind it.
+#[test]
+fn a_message_that_is_sent_again_moves_alone() {
+    let folder = Folder::new();
+    let mut cache = folder.open(&key(1));
+    let mut all: Vec<_> = (0..200).map(|n| unsent(n, &"x".repeat(1000))).collect();
+    cache.set_unsent(&all);
+    let length = file_length(&cache);
+    let mut first = all.remove(0);
+    first.refused = Some(ErrorCode::INVALID);
+    all.push(first);
+    all[70].refused = Some(ErrorCode::TOO_LONG);
+    cache.set_unsent(&all);
+    let added = file_length(&cache) - length;
+    assert!((2000..3000).contains(&added), "{added}");
+    drop(cache);
+    assert_eq!(folder.open(&key(1)).unsent(), all);
+}
+
+#[test]
+fn older_messages_have_to_fit() {
+    let mut cache = Cache::in_memory();
+    assert!(!cache.is_kept());
+    assert!(!cache.add_older(3, 8, &page(8, 2)), "nothing is known");
+    cache.apply(&resync(3, 7));
+    let wrong = [
+        page(7, 2),
+        page(9, 2),
+        Messages {
+            messages: Vec::new(),
+            more: true,
+        },
+        Messages {
+            messages: vec![message(6), message(7)],
+            more: true,
+        },
+        Messages {
+            messages: vec![message(0)],
+            more: false,
+        },
+    ];
+    assert!(!cache.add_older(3, 7, &wrong[0]), "for something else");
+    for page in &wrong[1..] {
+        assert!(!cache.add_older(3, 8, page), "{:?}", page.more);
+    }
+    assert_eq!(sequences(&cache, 3), [0; 0]);
+    assert!(cache.add_older(3, 8, &page(8, 5)));
+    assert!(!cache.add_older(3, 8, &page(8, 5)), "it is there already");
+    assert_eq!(sequences(&cache, 3), [3, 4, 5, 6, 7]);
+    assert!(cache.add_older(3, 3, &page(3, 5)));
+    let timeline = cache.timeline(3).expect("it is known");
+    assert_eq!(timeline.older(), None);
+    assert_eq!(timeline.left_out_by, "");
+    // What this version is not told of may be something that another one shows.
+    cache.apply(&resync(3, 7));
+    let mut holes = page(8, 7);
+    holes.messages.remove(3);
+    assert!(cache.add_older(3, 8, &holes));
+    assert_eq!(sequences(&cache, 3), [1, 2, 3, 5, 6, 7]);
+    let timeline = cache.timeline(3).expect("it is known");
+    assert_eq!(timeline.left_out_by, VERSION);
+    // A server may say anything.
+    cache.apply(&resync(3, u64::MAX));
+    let timeline = cache.timeline(3).expect("it is known");
+    assert_eq!(timeline.older(), Some(u64::MAX));
+}
+
+#[test]
+fn only_so_much_is_kept() {
+    let mut cache = Cache::in_memory();
+    cache.apply(&resync(3, 0));
+    cache.apply(&resync(4, 0));
+    cache.show(Some(4));
+    for sequence in 1..=1000 {
+        cache.apply(&event(3, sequence));
+        cache.apply(&event(4, sequence));
+    }
+    let length = |cache: &Cache, channel_id| sequences(cache, channel_id).len();
+    assert!((OF_ONE..OF_ONE + IN_A_RECORD).contains(&length(&cache, 3)));
+    assert_eq!(length(&cache, 4), 1000);
+    cache.show(Some(4));
+    assert_eq!(length(&cache, 4), 1000);
+    cache.show(None);
+    assert_eq!(length(&cache, 4), OF_ONE);
+    let older = cache.timeline(4).expect("it is known").older();
+    assert_eq!(older, Some(1001 - OF_ONE as u64));
+
+    let most = |messages, text| Most { messages, text };
+    let timeline = &cache.timelines[&4];
+    let text = message(1000).content.len();
+    assert_eq!(timeline.too_many(most(10, usize::MAX)), OF_ONE - 10);
+    assert_eq!(timeline.too_many(most(10, text + 8)), OF_ONE - 2);
+    // The last one stays, however long it is.
+    assert_eq!(timeline.too_many(most(0, 0)), OF_ONE - 1);
+    assert_eq!(Timeline::default().too_many(most(0, 0)), 0);
+}
+
+/// Writing the file anew drops what is too much, but not of the channel that the user looks at.
+#[test]
+fn the_shown_channel_stays_whole_when_the_file_is_written_anew() {
+    let folder = Folder::new();
+    let mut cache = folder.open(&key(1));
+    cache.apply(&resync(3, 0));
+    cache.apply(&resync(4, 0));
+    cache.show(Some(4));
+    for sequence in 1..=OF_ONE as u64 + 50 {
+        cache.apply(&event(4, sequence));
+        cache.apply(&event(3, sequence));
+    }
+    assert_eq!(
+        sequences(&cache, 3).len(),
+        OF_ONE + 50,
+        "not a round number"
+    );
+    let mut length = file_length(&cache);
+    for number in 0.. {
+        cache.set_channels(vec![channel(number)]);
+        let now = file_length(&cache);
+        if now < length {
+            break;
+        }
+        length = now;
+    }
+    assert_eq!(sequences(&cache, 3).len(), OF_ONE);
+    assert_eq!(sequences(&cache, 4).len(), OF_ONE + 50);
+    // The file has as much as the memory, and at the next start nobody looks at one yet.
+    let first = |cache: &Cache| sequences(cache, 4)[0];
+    assert_eq!(first(&cache), 1);
+    drop(cache);
+    assert_eq!(first(&folder.open(&key(1))), 51);
+}
+
+/// Also without a file, whose rewriting would drop what is too much.
+#[test]
+fn many_channels_have_less_each() {
+    let mut cache = Cache::in_memory();
+    let channels = 4 * (OF_ALL / OF_ONE) as u64;
+    for channel_id in 1..=channels {
+        cache.apply(&resync(channel_id, 0));
+    }
+    for sequence in 1..=OF_ONE as u64 {
+        cache.apply(&event(1, sequence));
+    }
+    assert_eq!(sequences(&cache, 1).len(), OF_ONE / 4);
+}
+
+/// An event that this version left out may be one that the next version shows.
+#[test]
+fn another_version_loads_anew_what_this_one_left_out() {
+    let folder = Folder::new();
+    let mut cache = folder.open(&key(1));
+    for channel_id in [3, 4] {
+        cache.apply(&resync(channel_id, 0));
+        cache.apply(&event(channel_id, 1));
+    }
+    cache.apply(&Update::Unknown {
+        channel_id: 3,
+        sequence: 2,
+    });
+    let left_out_by = |cache: &Cache, channel_id| cache.timelines[&channel_id].left_out_by.clone();
+    assert_eq!(left_out_by(&cache, 3), VERSION);
+    assert_eq!(left_out_by(&cache, 4), "");
+    drop(cache);
+    let mut cache = folder.open(&key(1));
+    assert!(cache.positions().eq([(3, 2), (4, 1)]), "it is the same one");
+    assert_eq!(left_out_by(&cache, 3), VERSION);
+    let timeline = cache.timelines.get_mut(&3).expect("it is known");
+    timeline.left_out_by = "0.0.0".to_owned();
+    let record = timeline.record(3, false, Vec::new());
+    cache.keep(&record, false);
+    drop(cache);
+    for _ in 0..2 {
+        assert!(folder.open(&key(1)).positions().eq([(4, 1)]));
+    }
+}
+
+/// What goes through the outbox comes back from the disk as it was.
+#[test]
+fn it_keeps_the_outbox() {
+    let folder = Folder::new();
+    let outbox = Outbox::default();
+    let mut cache = folder.open(&key(1));
+    for content in ["a", "b", "c"] {
+        outbox.add(3, content.to_owned()).expect("random");
+        cache.keep_unsent(&outbox);
+    }
+    outbox.remove(&outbox.messages()[1].send_id);
+    cache.keep_unsent(&outbox);
+    let length = file_length(&cache);
+    cache.keep_unsent(&outbox);
+    assert_eq!(file_length(&cache), length, "nothing changed");
+    drop(cache);
+    let kept = Outbox::new(folder.open(&key(1)).unsent().iter().cloned());
+    assert_eq!(kept.messages(), outbox.messages());
+}
+
+#[test]
+fn the_folder_is_the_users_own() {
+    let absolute = std::env::temp_dir();
+    let all = |_: &str| Some(absolute.clone().into_os_string());
+    let found = folder_from(all).expect("one");
+    assert!(found.starts_with(&absolute) && found != absolute);
+    assert_eq!(folder_from(|_| None), None);
+    assert_eq!(folder_from(|_| Some("relative".into())), None);
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let home = |name: &str| (name == "HOME").then(|| "/home/ada".into());
+        let expected = Path::new("/home/ada/.local/share/duydas");
+        assert_eq!(folder_from(home).as_deref(), Some(expected));
+    }
+}
+
+#[test]
+fn nothing_of_it_is_shown() {
+    let folder = Folder::new();
+    let mut cache = folder.open(&Key::from_bytes([0xab; 32]));
+    cache.apply(&resync(3, 0));
+    cache.apply(&event(3, 1));
+    cache.set_channels(vec![channel(3)]);
+    cache.set_unsent(&[unsent(1, "hidden")]);
+    let shown = format!("{cache:?} {:?}", Key::from_bytes([0xab; 32]));
+    for secret in ["text", "hidden", "channel 3", "abab", "171"] {
+        assert!(!shown.contains(secret), "{shown}");
+    }
+}

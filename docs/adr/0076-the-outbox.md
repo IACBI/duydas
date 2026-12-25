@@ -26,7 +26,7 @@ The server has its half already (ADR 0070): for each user and `send_id` it write
 
 If the server asks for more time than that, it gets it, up to an hour.
 
-- **A message that is longer than the server takes is not sent at all.** The server says in its first frame how long that is. If the message may be written already, only the server can tell, so it is asked all the same: its limit may have been a higher one then. Nothing goes that does not fit into a frame of 64 KiB, which would end the connection each time.
+- **A message that is longer than the server takes is not sent at all.** The server says in its first frame how long that is. If the message may be written already, only the server can tell, so it is asked all the same: its limit may have been a higher one then. Nothing goes that does not fit into a frame of 64 KiB, which would end the connection each time. The outbox does not even take such a message, so the app can leave the text where it was written.
 - **An answer that does not come within a minute ends the connection.** The next one asks again. That message waits longer each time, so that the other channels get their turn.
 - **An answer to something that was not asked counts for nothing**, except that a message is written.
 

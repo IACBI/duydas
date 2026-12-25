@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use duydas_proto::v1::{ErrorCode, SendMessage};
-use duydas_sys::crypto::{Error, fill_random};
+use duydas_sys::crypto::{self, fill_random};
 
 use crate::wire::Nudge;
 
@@ -31,6 +31,34 @@ const MOST_BYTES: usize = 64 * 1024 - 128;
 /// Tells a message from all others. The server writes only one with it, however often it comes,
 /// and the message has it when it comes back.
 pub type SendId = [u8; 16];
+
+/// Why a message is not in the outbox.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum Error {
+    /// It is longer than any server takes.
+    TooLong,
+    /// The system has no random bytes.
+    Random(crypto::Error),
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::TooLong => f.write_str("the message is longer than any server takes"),
+            Self::Random(error) => error.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::TooLong => None,
+            Self::Random(error) => Some(error),
+        }
+    }
+}
 
 /// A message that is still to be sent.
 #[derive(Clone, PartialEq, Eq)]
@@ -135,10 +163,13 @@ impl Outbox {
     ///
     /// # Errors
     ///
-    /// The system has no random bytes. The message is not here then.
+    /// See [`Error`]. The message is not here then.
     pub fn add(&self, channel_id: u64, content: String) -> Result<SendId, Error> {
+        if content.len() > MOST_BYTES {
+            return Err(Error::TooLong);
+        }
         let mut send_id = SendId::default();
-        fill_random(&mut send_id)?;
+        fill_random(&mut send_id).map_err(Error::Random)?;
         let mut messages = self.lock();
         messages.all.push(Entry::from(Unsent {
             send_id,

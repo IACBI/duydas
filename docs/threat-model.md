@@ -29,7 +29,7 @@ Account credentials and sessions; message content; who-talks-to-whom metadata; v
 
 Without TLS, what goes to the database can be read on the way, so that is only for a database on the same machine or on a network that nobody else is on. The password is not sent in either case.
 
-Client cache (target): an OS-protected profile directory. Encryption and backup policy are decided before E2EE ships.
+On the device, the last messages of each channel and those that were not sent yet are kept in an encrypted file. Its key is with the refresh token in the system's store for secrets, and goes with it when the session ends, so copies in backups cannot be read any more. Without such a store, nothing is written to the disk (ADR 0077).
 
 ## Planned controls
 

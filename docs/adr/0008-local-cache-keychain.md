@@ -1,6 +1,6 @@
 # 0008. SQLite cache, tokens in the OS keychain
 
-- Status: Accepted
+- Status: Superseded by [0074](0074-where-the-tokens-are-kept.md) and [0077](0077-the-cache.md)
 - Date: 2026-11-21
 
 ## Context

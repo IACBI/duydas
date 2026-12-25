@@ -16,7 +16,7 @@ struct Source {
     output: &'static str,
 }
 
-const SOURCES: [Source; 3] = [
+const SOURCES: [Source; 4] = [
     Source {
         schema: "proto/duydas/v1/gateway.proto",
         package: "duydas.v1",
@@ -28,6 +28,12 @@ const SOURCES: [Source; 3] = [
         package: "duydas.v1",
         title: "The bodies of the requests over HTTPS, and of their answers, in protocol version 1.",
         output: "crates/duydas-proto/src/requests.rs",
+    },
+    Source {
+        schema: "proto/duydas/device/record.proto",
+        package: "duydas.device",
+        title: "What the client keeps on the device.",
+        output: "crates/duydas-proto/src/device.rs",
     },
     Source {
         schema: "crates/duydas-proto/src/tests/shapes.proto",
