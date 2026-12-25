@@ -9,6 +9,7 @@ use duydas_sys::window::{self, ImeEvent, Key, KeyEvent, Modifiers};
 
 use super::{Harness, ImeProbe, Msg, button_event, click, fonts, key, log, move_to, wheel};
 use crate::editor::{Action, Content, Position, Selection};
+use crate::text::TextSystem;
 use crate::widgets::{column, row, text_editor, text_input};
 use crate::*;
 
@@ -1536,6 +1537,29 @@ fn a_secret_that_is_hidden_again_leaves_the_text_cache() {
     ui.update(Msg::Edit(1, Action::Undo));
     ui.layout_tree();
     assert!(!ui.has_text("gizli!") && ui.has_text("••••••"));
+}
+
+#[test]
+fn a_secret_leaves_the_text_cache_with_its_field_and_if_a_label_had_it_first() {
+    let mut text = TextSystem::new(fonts());
+    let style = TextStyle::default();
+    for is_plain_first in [false, true] {
+        text.begin_pass();
+        if is_plain_first {
+            text.paragraph("gizli", &style, 1.0, None);
+        }
+        text.secret_paragraph("gizli", &style, 1.0);
+        text.end_pass();
+        for _ in 0..2 {
+            text.begin_pass();
+            text.secret_paragraph("gizli", &style, 1.0);
+            text.end_pass();
+            assert!(text.has("gizli"));
+        }
+        text.begin_pass();
+        text.end_pass();
+        assert!(!text.has("gizli"), "{is_plain_first}");
+    }
 }
 
 #[test]

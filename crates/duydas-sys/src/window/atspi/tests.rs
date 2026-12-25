@@ -1171,14 +1171,18 @@ fn a_field_for_a_secret_says_so() {
     let Some(desktop) = Desktop::start(true, None) else {
         return;
     };
-    let secret = || {
+    fn with(text: &'static str, protected: bool) -> Tree {
         let mut tree = Tree::new();
-        let mut node = field("•••");
-        node.protected = true;
+        let node = Node {
+            protected,
+            ..field(text)
+        };
         assert!(tree.push(NodeId::WINDOW, NodeId(1), node));
         assert!(tree.push(NodeId::WINDOW, NodeId(2), field("abc")));
         tree
-    };
+    }
+    let secret = || with("•••", true);
+    let plain = || with("sır", false);
     let window = Window::open(&desktop, secret);
     let name = desktop
         .plugs
@@ -1218,19 +1222,16 @@ fn a_field_for_a_secret_says_so() {
     assert!(asks(EDITABLE, "SetTextContents", &text));
     // Nobody knows yet where that would be in the new one.
     assert!(!asks(TEXT, "SetCaretOffset", &caret));
+    // Nor what it is, if the field becomes a plain one before the window handles that.
+    window.bridge.set_tree(plain());
+    assert!(!asks(EDITABLE, "InsertText", &insert));
     window.handle();
     window.bridge.set_tree(secret());
     assert!(asks(TEXT, "SetCaretOffset", &caret));
 
     // When it is shown, it is told. When it is hidden again, it is not.
     client.listen();
-    let mut shown = secret();
-    let mut plain = Tree::new();
-    assert!(plain.push(NodeId::WINDOW, NodeId(1), field("sır")));
-    let other = shown.get(NodeId(2)).expect("a node").clone();
-    assert!(plain.push(NodeId::WINDOW, NodeId(2), other));
-    std::mem::swap(&mut shown, &mut plain);
-    window.bridge.set_tree(shown);
+    window.bridge.set_tree(plain());
     let events = client.events();
     assert!(
         events.iter().any(|event| event.contains("sır")),

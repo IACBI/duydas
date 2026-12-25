@@ -1043,10 +1043,8 @@ fn editable_text(shared: &Shared, target: &Target<'_>, call: &Message, member: &
     let done = match member {
         "SetTextContents" => {
             let text = args(call, "s")?.str().ok_or(INVALID_ARGS)?.to_owned();
-            shared.edit(id, |_| Some(text))
+            shared.set_text(id, text)
         }
-        // They would be made from what stands for the secret, and put that in its place.
-        "InsertText" | "DeleteText" if target.node.protected => false,
         "InsertText" => {
             let mut body = args(call, "isi")?;
             let (position, text, length) = (body.i32(), body.str(), body.i32());
