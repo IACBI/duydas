@@ -4,15 +4,17 @@
 //!   (ADR 0073). The calls wait for the network, so they belong on a thread of their own, and
 //!   [`Interrupt`] ends the wait from any other.
 //! - [`gateway`] stays connected to a server and tells what happens there (ADR 0075).
+//! - [`outbox`] has what is still to be sent, and sends it until it is written (ADR 0076).
 //! - [`keychain`] keeps the session in the system's store for secrets (ADR 0074).
 //! - [`voice`] runs a call: the devices, the sockets and the thread between them (ADR 0056).
 //!
-//! The messages that are still to be sent and the local cache come next. The SDK does not know
-//! the user interface, so it is testable without a window.
+//! The local cache comes next. The SDK does not know the user interface, so it is testable without
+//! a window.
 
 pub mod address;
 pub mod gateway;
 pub mod keychain;
+pub mod outbox;
 pub mod secret;
 pub mod server;
 pub mod session;

@@ -16,6 +16,7 @@ use duydas_proto::v1::{
 use duydas_proto::{Message, PROTOCOL_VERSION, close};
 use duydas_sys::crypto::{fill_random, wipe};
 
+use crate::outbox::{Next, Outbox, SendId};
 use crate::secret::{Secret, wipe_text};
 use crate::server::{Error, LONGEST_WAIT, Server};
 use crate::session::Session;
@@ -70,6 +71,26 @@ pub enum Update {
         channel_id: u64,
         /// The last thing that does not come by itself.
         sequence: u64,
+    },
+    /// The server has written a message from the [`Outbox`]. It comes like any other too, before or
+    /// after this, and only this one is left out if it came before.
+    Sent {
+        /// Which.
+        send_id: SendId,
+        /// Where.
+        channel_id: u64,
+        /// Its number in the channel.
+        sequence: u64,
+        /// When, in milliseconds since 1970.
+        created_at_ms: u64,
+    },
+    /// The server does not take a message from the [`Outbox`]. It stays there, until the app has it
+    /// sent again or takes it out.
+    NotSent {
+        /// Which.
+        send_id: SendId,
+        /// Why.
+        code: ErrorCode,
     },
     /// The user may not read the channel any more. What the app has of it is to be thrown away.
     Gone {
@@ -175,6 +196,15 @@ pub struct Gateway {
     pace: Pace,
 }
 
+/// How far a connection is.
+#[derive(Clone, Copy)]
+enum Stage {
+    /// The server has until then for its first frame.
+    New(Instant),
+    /// It let this user in, and takes messages of this length.
+    Ready { user_id: u64, longest: u32 },
+}
+
 /// Why one connection ended.
 #[derive(Debug, PartialEq, Eq)]
 enum Over {
@@ -256,8 +286,9 @@ impl Gateway {
             .map(|(channel, sequence)| (*channel, *sequence))
     }
 
-    /// Connects, and tells what comes until the session is over or its [`Interrupt`] is used. If
-    /// the connection breaks, it makes a new one, and waits longer each time that this fails.
+    /// Connects, sends what is in the outbox, and tells what comes until the session is over or its
+    /// [`Interrupt`] is used. If the connection breaks, it makes a new one, and waits longer each
+    /// time that this fails.
     ///
     /// It needs a thread of its own. Others can use the session meanwhile, for as long as they
     /// want: nothing here waits for it but a new connection. Every few minutes it is locked by
@@ -268,6 +299,7 @@ impl Gateway {
     pub fn run(
         &mut self,
         session: &Arc<Mutex<Session>>,
+        outbox: &Outbox,
         interrupt: &Interrupt,
         tell: &mut dyn FnMut(Update),
     ) -> End {
@@ -278,7 +310,7 @@ impl Gateway {
             coming: None,
         };
         loop {
-            let (reason, wanted) = match self.connection(&mut tokens, tell) {
+            let (reason, wanted) = match self.connection(&mut tokens, outbox, tell) {
                 Over::End(end) => return end,
                 Over::Lost(..) if interrupt.is_stopped() => return End::Stopped,
                 Over::Lost(reason, wanted) => (reason, wanted),
@@ -303,11 +335,17 @@ impl Gateway {
     }
 
     /// One connection, from its beginning to its end.
-    fn connection(&mut self, tokens: &mut Tokens<'_>, tell: &mut dyn FnMut(Update)) -> Over {
+    fn connection(
+        &mut self,
+        tokens: &mut Tokens<'_>,
+        outbox: &Outbox,
+        tell: &mut dyn FnMut(Update),
+    ) -> Over {
         let (mut wire, token, token_until) = match open(tokens) {
             Ok(opened) => opened,
             Err(over) => return over,
         };
+        outbox.connected(wire.nudge());
         let start = Instant::now();
         let mut line = Line {
             websocket: Connection::client(self.pace.websocket.clone(), start),
@@ -315,8 +353,9 @@ impl Gateway {
             token,
             out: Vec::new(),
         };
-        let over = self.follow(&mut line, tokens, token_until, tell);
+        let over = self.follow(&mut line, tokens, outbox, token_until, tell);
         let Err(over) = over;
+        outbox.disconnected();
         if start.elapsed() >= self.pace.good_after {
             self.failures = 0;
         }
@@ -339,6 +378,7 @@ impl Gateway {
         &mut self,
         line: &mut Line<'_>,
         tokens: &mut Tokens<'_>,
+        outbox: &Outbox,
         token_until: Instant,
         tell: &mut dyn FnMut(Update),
     ) -> Result<std::convert::Infallible, Over> {
@@ -356,7 +396,7 @@ impl Gateway {
                 .collect(),
         };
         line.say(ClientFrameKind::Hello(hello));
-        let mut ready_until = Some(Instant::now() + self.pace.ready);
+        let mut stage = Stage::New(Instant::now() + self.pace.ready);
         // Not there while a token is being asked for.
         let mut renew_at = Some(token_until.max(Instant::now() + self.pace.next_token));
         // The answer to the request may have had more behind it.
@@ -364,54 +404,84 @@ impl Gateway {
         loop {
             // Looking again at what is there already would count as a sign of life.
             while came && let Some(frame) = line.next()? {
-                self.frame(frame, &mut ready_until, tell)?;
+                self.frame(frame, &mut stage, outbox, tell)?;
             }
+            came = false;
             let now = Instant::now();
-            if ready_until.is_some_and(|until| until <= now) {
-                return Err(Reason::NotDuydas.into());
-            }
             if let Some(access) = tokens.given() {
                 renew_at = Some(line.renew(access, now + self.pace.next_token)?);
             }
-            // Nobody gets a second token before it is clear who that is.
-            let next_token = renew_at.filter(|_| ready_until.is_none());
+            let (next, next_token) = match stage {
+                Stage::New(until) if until <= now => return Err(Reason::NotDuydas.into()),
+                // Nobody gets a second token before it is clear who that is.
+                Stage::New(until) => (Some(until), None),
+                Stage::Ready { longest, .. } => match outbox.next(longest, now) {
+                    Next::Send(message) => {
+                        line.say(ClientFrameKind::SendMessage(message));
+                        continue;
+                    }
+                    Next::NotSent(send_id, code) => {
+                        tell(Update::NotSent { send_id, code });
+                        continue;
+                    }
+                    Next::Overdue => return Err(Reason::Unreachable.into()),
+                    Next::Wait(until) => (until, renew_at),
+                },
+            };
             if next_token.is_some_and(|until| until <= now) {
                 tokens.ask(Some(line.wire.nudge()));
                 renew_at = None;
-                came = false;
                 continue;
             }
-            let until = [ready_until, next_token, line.websocket.deadline()];
+            let until = [next, next_token, line.websocket.deadline()];
             came = line.wait(until.into_iter().flatten().min())?;
         }
     }
 
-    /// One frame of the server's. `waiting` is there until the first one came.
+    /// One frame of the server's.
     fn frame(
         &mut self,
         frame: ServerFrame,
-        waiting: &mut Option<Instant>,
+        stage: &mut Stage,
+        outbox: &Outbox,
         tell: &mut dyn FnMut(Update),
     ) -> Result<(), Over> {
         let broken = || Err(Reason::NotDuydas.into());
         match frame.kind {
             Some(ServerFrameKind::Ready(ready)) => {
-                if waiting.take().is_none() || ready.protocol_version != PROTOCOL_VERSION {
+                if !matches!(stage, Stage::New(_))
+                    || ready.protocol_version != PROTOCOL_VERSION
+                    // Every message would be refused.
+                    || ready.max_content_bytes == 0
+                {
                     return broken();
                 }
+                *stage = Stage::Ready {
+                    user_id: ready.user_id,
+                    longest: ready.max_content_bytes,
+                };
                 tell(Update::Online {
                     user_id: ready.user_id,
                     max_content_bytes: ready.max_content_bytes,
                 });
             }
             // Without a message that it is about, it is about the connection, which ends with it.
-            Some(ServerFrameKind::Error(error)) if error.send_id.is_none() => {
+            Some(ServerFrameKind::Error(error)) => {
                 let wanted = error
                     .retry_after_ms
                     .map(|ms| Duration::from_millis(ms.into()).min(LONGEST_WAIT));
-                return Err(Over::Lost(Reason::Refused(error.code), wanted));
+                let code = error.code;
+                let Some(send_id) = error.send_id else {
+                    return Err(Over::Lost(Reason::Refused(code), wanted));
+                };
+                if matches!(stage, Stage::New(_)) {
+                    return broken();
+                }
+                if let Some(send_id) = outbox.failed(&send_id, code, wanted, Instant::now()) {
+                    tell(Update::NotSent { send_id, code });
+                }
             }
-            _ if waiting.is_some() => return broken(),
+            _ if matches!(stage, Stage::New(_)) => return broken(),
             Some(ServerFrameKind::Event(event)) => {
                 let (channel_id, sequence) = (event.channel_id, event.sequence);
                 let Some(position) = self.positions.get_mut(&channel_id) else {
@@ -421,6 +491,13 @@ impl Gateway {
                     return broken();
                 }
                 *position = sequence;
+                if let (Some(EventKind::MessageCreated(message)), Stage::Ready { user_id, .. }) =
+                    (&event.kind, stage)
+                    // Everyone in the channel knows its send_id by now, and may use it too.
+                    && message.author_id == *user_id
+                {
+                    outbox.written(&message.send_id, channel_id);
+                }
                 tell(match event.kind {
                     Some(EventKind::MessageCreated(message)) => Update::Message {
                         channel_id,
@@ -451,8 +528,23 @@ impl Gateway {
                 self.positions.remove(&channel_id);
                 tell(Update::Gone { channel_id });
             }
-            // Answers to messages, which this does not send yet, and what later versions have.
-            Some(ServerFrameKind::MessageSent(_) | ServerFrameKind::Error(_)) | None => {}
+            Some(ServerFrameKind::MessageSent(sent)) => {
+                if sent.sequence == 0 {
+                    return broken();
+                }
+                if let Ok(send_id) = SendId::try_from(sent.send_id)
+                    && outbox.written(&send_id, sent.channel_id)
+                {
+                    tell(Update::Sent {
+                        send_id,
+                        channel_id: sent.channel_id,
+                        sequence: sent.sequence,
+                        created_at_ms: sent.created_at_ms,
+                    });
+                }
+            }
+            // What later versions have.
+            None => {}
         }
         Ok(())
     }
