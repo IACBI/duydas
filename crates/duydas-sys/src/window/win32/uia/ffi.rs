@@ -251,6 +251,7 @@ pub(super) const IS_FOCUSABLE: i32 = 30009;
 pub(super) const IS_ENABLED: i32 = 30010;
 pub(super) const IS_CONTROL: i32 = 30016;
 pub(super) const IS_CONTENT: i32 = 30017;
+pub(super) const IS_PASSWORD: i32 = 30019;
 pub(super) const IS_OFFSCREEN: i32 = 30022;
 pub(super) const FRAMEWORK_ID: i32 = 30024;
 pub(super) const VALUE_VALUE: i32 = 30045;

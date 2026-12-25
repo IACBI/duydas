@@ -145,6 +145,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - `duydas-server`: the program itself (ADR 0072). It reads its settings from the environment or a file, brings the tables up to date, serves with a certificate of its own or behind a reverse proxy, takes renewed certificates without a restart, and stops in order. Commands make users and channels and set passwords, also while it runs. There is a [guide](docs/self-hosting.md).
 - `duydas-client`: requests and the session (ADR 0073). It finds a server, signs up or in, reads the channels and their history, and renews its tokens by itself. Neither a lost answer nor a crash signs the user out, and a wait can be ended from another thread.
 - `duydas-client`: the session is kept in Windows' Credential Manager, macOS' keychain, or the Secret Service on Linux (ADR 0074).
+- `duydas-toolkit`: fields for secrets, such as passwords (ADR 0078). They show dots, copy nothing, keep no undo history, keep input methods out, and tell screen readers what they are.
 
 ### Changed
 

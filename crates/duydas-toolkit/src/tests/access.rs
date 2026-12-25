@@ -28,6 +28,7 @@ fn apply(form: &mut Form, message: &Msg) {
     match message {
         Msg::Edit(_, action) => form.content.perform(action.clone()),
         Msg::Pick(option) => form.picked = option,
+        Msg::Toggle("secret") => form.content = Content::secret(),
         Msg::Toggle("more") => form.words.insert(0, "zero"),
         _ => {}
     }
@@ -563,4 +564,29 @@ fn announcements_wait_for_the_window() {
     ui.update(Msg::Toggle("announce"));
     assert_eq!(ui.take_announcements(), ["hello"]);
     assert!(ui.take_announcements().is_empty());
+}
+
+#[test]
+fn a_secret_is_told_as_dots_and_as_a_secret() {
+    let mut ui = form_ui(3);
+    let field = find(&tree(&mut ui), Role::TextInput, "Message");
+    assert!(!node(&tree(&mut ui), Role::TextInput, "Message").protected);
+    // The app's own message, so that the content is one for a secret from here on.
+    ui.update(Msg::Toggle("secret"));
+    ask(&mut ui, field, AccessAction::SetText("üç söz\n".into()));
+    assert_eq!(ui.app().state.content.text(), "üç söz");
+    let now = node(&tree(&mut ui), Role::TextInput, "Message");
+    assert!(now.protected);
+    assert_eq!(text_of(&now), ("••••••".into(), 18, 18));
+    ask(
+        &mut ui,
+        field,
+        AccessAction::SetSelection {
+            anchor: 3,
+            focus: 6,
+        },
+    );
+    assert_eq!(ui.app().state.content.selected_text(), "ç");
+    let now = node(&tree(&mut ui), Role::TextInput, "Message");
+    assert_eq!(text_of(&now), ("••••••".into(), 3, 6));
 }

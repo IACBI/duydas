@@ -1376,3 +1376,148 @@ fn macos_enters_and_single_lines() {
         ],
     );
 }
+
+/// A field for a secret, which is shown as it is while the second field holds text.
+fn password(fields: &Fields) -> Element<'_, Msg> {
+    text_input(&fields[0])
+        .on_action(|a| Msg::Edit(0, a))
+        .on_submit(Msg::Send)
+        .reveal(!fields[1].is_empty())
+        .width(200.0)
+        .size(16.0)
+        .into()
+}
+
+/// The field for a secret, focused, with `text` typed into it.
+fn password_ui(text: &str) -> UserInterface<Harness<Fields>> {
+    let app = Harness {
+        state: [Content::secret(), Content::new()],
+        view: password,
+        update: apply,
+        log: Vec::new(),
+    };
+    let mut ui = UserInterface::new(app, fonts(), (400, 300), 1.0);
+    ui.set_clock(Instant::now());
+    ui.set_keymap(Keymap::Pc);
+    click(&mut ui, 100, 20);
+    typed(&mut ui, text);
+    ui
+}
+
+#[test]
+fn a_secret_is_shown_as_dots_unless_it_is_revealed() {
+    let mut ui = password_ui("şifre söz");
+    assert_eq!(content(&ui).text(), "şifre söz");
+    assert_eq!(shown(&mut ui), "•••••••••");
+    key(&mut ui, Key::Enter, false);
+    assert!(log(&ui).contains(&Msg::Send));
+    ui.update(Msg::Edit(1, Action::Insert("x".into())));
+    assert_eq!(shown(&mut ui), "şifre söz");
+}
+
+#[test]
+fn a_secret_never_goes_to_the_clipboard() {
+    let mut ui = password_ui("gizli");
+    for reveal in [false, true] {
+        if reveal {
+            ui.update(Msg::Edit(1, Action::Insert("x".into())));
+        }
+        chord(&mut ui, Key::Character('a'), CTRL);
+        assert_eq!(content(&ui).selected_text(), "gizli");
+        chord(&mut ui, Key::Character('c'), CTRL);
+        assert_eq!(clipboard(&mut ui, true), None);
+        chord(&mut ui, Key::Character('x'), CTRL);
+        assert_eq!(clipboard(&mut ui, true), None);
+        chord(&mut ui, Key::Delete, SHIFT);
+        assert_eq!(clipboard(&mut ui, true), None);
+        ui.update(Msg::Edit(0, Action::SelectAll));
+        ui.update(Msg::Edit(0, Action::Insert("gizli".into())));
+    }
+}
+
+#[test]
+fn a_password_is_pasted_without_the_line_break_after_it() {
+    let mut ui = password_ui("");
+    chord(&mut ui, Key::Character('v'), CTRL);
+    ui.paste_with(|| Some("iki kelime\r\n".into()));
+    assert_eq!(content(&ui).text(), "iki kelime");
+    typed(&mut ui, "\u{2028}");
+    assert_eq!(content(&ui).text(), "iki kelime");
+}
+
+#[test]
+fn dots_do_not_tell_where_the_words_of_a_secret_are() {
+    let mut ui = password_ui("bir iki üç");
+    let end = "bir iki üç".len();
+    let ctrl_shift = with_shift(CTRL);
+    moves(
+        &mut ui,
+        &[
+            (Key::ArrowLeft, CTRL, caret(0)),
+            (Key::ArrowRight, Modifiers::default(), caret(1)),
+            (Key::ArrowRight, CTRL, caret(end)),
+            // A character of two bytes.
+            (Key::ArrowLeft, Modifiers::default(), caret(end - 2)),
+            (Key::ArrowLeft, ctrl_shift, range(end - 2, 0)),
+            (Key::ArrowRight, Modifiers::default(), caret(end - 2)),
+            (Key::Home, Modifiers::default(), caret(0)),
+            (Key::End, SHIFT, range(0, end)),
+            (Key::ArrowLeft, Modifiers::default(), caret(0)),
+        ],
+    );
+    // A double click in the first word takes all of it, and so does a triple click.
+    let mut ui = password_ui("bir iki üç");
+    click(&mut ui, 12, 20);
+    assert_ne!(content(&ui).selected_text(), "bir iki üç");
+    click(&mut ui, 12, 20);
+    assert_eq!(content(&ui).selected_text(), "bir iki üç");
+    click(&mut ui, 12, 20);
+    assert_eq!(content(&ui).selected_text(), "bir iki üç");
+    // Neither do deletions by words.
+    let mut ui = password_ui("bir iki üç");
+    key(&mut ui, Key::ArrowLeft, false);
+    chord(&mut ui, Key::Backspace, CTRL);
+    assert_eq!(content(&ui).text(), "ç");
+    let mut ui = password_ui("bir iki üç");
+    key(&mut ui, Key::Home, false);
+    key(&mut ui, Key::ArrowRight, false);
+    chord(&mut ui, Key::Delete, CTRL);
+    assert_eq!(content(&ui).text(), "b");
+}
+
+#[test]
+fn a_click_on_a_dot_lands_beside_its_character() {
+    let mut ui = password_ui("ğüşi");
+    let dots = {
+        let root = ui.layout_tree();
+        let paragraph = root.children()[0].text().expect("the dots").clone();
+        let x = |dots: usize| paragraph.layout().caret(Position::new(dots * 3)).x;
+        [x(0), x(1), x(2), x(3)]
+    };
+    for (dots, x) in dots.into_iter().enumerate() {
+        // Past the time in which clicks count together.
+        ui.set_clock(Instant::now() + Duration::from_secs(dots as u64 + 10));
+        click(&mut ui, 8 + x.round() as i32, 20);
+        assert_eq!(content(&ui).selection(), caret(dots * 2));
+    }
+}
+
+#[test]
+fn an_input_method_takes_no_part_in_a_secret() {
+    let mut ui = password_ui("a");
+    assert!(ui.focused().is_some());
+    assert!(!ui.ime_allowed());
+    ime(&mut ui, ImeEvent::Start);
+    ime(
+        &mut ui,
+        ImeEvent::Preedit {
+            text: "にほ".into(),
+            cursor: None,
+        },
+    );
+    assert_eq!(shown(&mut ui), "•");
+    typed(&mut ui, "b");
+    assert_eq!(content(&ui).text(), "ab", "keys are the field's");
+    ui.update(Msg::Edit(1, Action::Insert("x".into())));
+    assert!(!ui.ime_allowed(), "nor while it is shown");
+}

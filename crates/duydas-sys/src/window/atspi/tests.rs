@@ -1167,6 +1167,35 @@ fn a_program_joins_while_a_screen_reader_runs() {
 }
 
 #[test]
+fn a_field_for_a_secret_says_so() {
+    let Some(desktop) = Desktop::start(true, None) else {
+        return;
+    };
+    let secret = || {
+        let mut tree = Tree::new();
+        let mut node = field("•••");
+        node.protected = true;
+        assert!(tree.push(NodeId::WINDOW, NodeId(1), node));
+        assert!(tree.push(NodeId::WINDOW, NodeId(2), field("abc")));
+        tree
+    };
+    let _window = Window::open(&desktop, secret);
+    let name = desktop
+        .plugs
+        .recv_timeout(LONG)
+        .expect("in the desktop's tree");
+    let mut client = Client::new(&desktop, name);
+    let empty = Body::default();
+    client.ok(&node(0), ACCESSIBLE, "GetRole", &empty);
+    for (id, role, name) in [(1, 40, "password text"), (2, 79, "entry")] {
+        let told = client.ok(&node(id), ACCESSIBLE, "GetRole", &empty);
+        assert_eq!(read(&told, "u", Reader::u32), role);
+        let told = client.ok(&node(id), ACCESSIBLE, "GetRoleName", &empty);
+        assert_eq!(string(&told), name);
+    }
+}
+
+#[test]
 fn a_program_the_registry_turns_away_joins_again() {
     let Some(desktop) = Desktop::refusing(true, None, 1) else {
         return;

@@ -49,6 +49,11 @@ const DOUBLE_CLICK_SLOP: f32 = 4.0;
 ///
 /// Without an [`on_action`](Self::on_action) the editor is disabled: it cannot be focused and
 /// does not react.
+///
+/// For [a secret](Content::secret) it is always single-line, shows dots, and gives nothing away:
+/// nothing is copied or cut, no input method takes part, and moving, deleting and double-clicking
+/// by words take all of it, as the words would tell where the spaces are.
+/// [`reveal`](Self::reveal) shows it.
 pub struct TextEditor<'a, M> {
     content: &'a Content,
     on_action: Option<Box<dyn Fn(Action) -> M + 'a>>,
@@ -61,6 +66,7 @@ pub struct TextEditor<'a, M> {
     width: Length,
     height: Length,
     max_height: f32,
+    reveal: bool,
 }
 
 /// A multi-line editor for `content` that wraps its lines and grows with them, up to its
@@ -72,12 +78,13 @@ pub fn text_editor<'a, M>(content: &'a Content) -> TextEditor<'a, M> {
         on_submit: None,
         placeholder: Cow::Borrowed(""),
         label: Cow::Borrowed(""),
-        multiline: true,
+        multiline: !content.is_secret(),
         style: TextStyle::default(),
         padding: Padding::all(8.0),
         width: Length::Fill,
         height: Length::Shrink,
         max_height: f32::INFINITY,
+        reveal: false,
     }
 }
 
@@ -117,6 +124,14 @@ impl<'a, M> TextEditor<'a, M> {
     #[must_use]
     pub fn label(mut self, label: impl Into<Cow<'a, str>>) -> Self {
         self.label = label.into();
+        self
+    }
+
+    /// Whether a secret is shown as it is, for users who want to check what they typed. It is
+    /// still not copied.
+    #[must_use]
+    pub fn reveal(mut self, reveal: bool) -> Self {
+        self.reveal = reveal;
         self
     }
 
@@ -221,18 +236,6 @@ struct Click {
     count: u8,
 }
 
-/// The text as shown: the content with the composition in place of the selection, the
-/// composition's range in it, and where the caret is in it.
-fn display<'t>(
-    content: &'t Content,
-    preedit: Option<&Preedit>,
-    multiline: bool,
-) -> (Cow<'t, str>, Option<Range<usize>>, Position) {
-    let (shown, composed, caret) = spliced(content, preedit);
-    let shown = if multiline { shown } else { one_line(shown) };
-    (shown, composed, caret)
-}
-
 fn is_line_break(c: char) -> bool {
     matches!(
         c,
@@ -329,12 +332,22 @@ impl<M: Clone> Widget<M> for TextEditor<'_, M> {
         let padding = self.padding;
         let inner = (limits.max().width - padding.horizontal()).max(0.0);
         let enabled = self.on_action.is_some();
-        let seen = (self.content.selection(), fingerprint(self.content.text()));
+        let text = self.content.text();
+        let print = if self.content.is_secret() {
+            // Not a hash, which would let guesses at the secret be checked.
+            text.len() as u64 * 2 + u64::from(self.reveal)
+        } else {
+            fingerprint(text)
+        };
+        let seen = (self.content.selection(), print);
         let state = cx.state::<State>();
         if !enabled {
             // A disabled editor hears no more of its composition or its drag.
             state.preedit = None;
             state.drag = None;
+        }
+        if self.content.is_secret() {
+            state.preedit = None;
         }
         // The caret moved or the text changed, whoever did it: show the caret again.
         if state.seen != Some(seen) {
@@ -343,7 +356,7 @@ impl<M: Clone> Widget<M> for TextEditor<'_, M> {
         }
         let preedit = state.preedit.clone();
         let follow = state.follow;
-        let (shown, _, caret) = display(self.content, preedit.as_ref(), self.multiline);
+        let (shown, _, caret) = self.display(preedit.as_ref());
         let caret_width = caret_width(scale);
         let hint = (shown.is_empty() && !self.placeholder.is_empty()).then_some(&*self.placeholder);
         // Lines leave room for the caret at their end.
@@ -444,7 +457,7 @@ impl<M: Clone> Widget<M> for TextEditor<'_, M> {
             .interest(Interest {
                 hover: enabled,
                 focusable: enabled,
-                ime: enabled,
+                ime: enabled && !self.content.is_secret(),
                 cursor: enabled.then_some(Cursor::Text),
             })
     }
@@ -473,8 +486,8 @@ impl<M: Clone> Widget<M> for TextEditor<'_, M> {
         let state = cx.state::<State>(node);
         let shift = state.map_or(0.0, |s| s.shift);
         let preedit = state.and_then(|s| s.preedit.clone());
-        let (_, composed, caret) = display(self.content, preedit.as_ref(), self.multiline);
-        let selection = self.content.selection();
+        let (_, composed, caret) = self.display(preedit.as_ref());
+        let selection = self.shown_selection();
         let show_caret = focused && cx.is_window_focused();
         let takes_ime = enabled && cx.takes_ime(node);
         let placeholder = rest.first().and_then(Node::text);
@@ -599,6 +612,9 @@ impl<M: Clone> Widget<M> for TextEditor<'_, M> {
             }
             Event::Key(key) if target => self.key(cx, node, paragraph.layout(), key),
             Event::Char(c) if target => {
+                if self.content.is_secret() && is_line_break(*c) {
+                    return Status::Captured;
+                }
                 if !composing(cx, node) {
                     let c = if !self.multiline && is_line_break(*c) {
                         ' '
@@ -656,11 +672,11 @@ impl<M: Clone> Widget<M> for TextEditor<'_, M> {
         let shift = state.map_or(0.0, |s| s.shift);
         let preedit = state.and_then(|s| s.preedit.as_ref());
         let composing = preedit.is_some();
-        let (_, composed, caret) = display(self.content, preedit, self.multiline);
+        let (_, composed, caret) = self.display(preedit);
         // The caret is in the composition, which took the selection's place.
         let anchor = match composed {
             Some(_) => caret.index,
-            None => self.content.selection().anchor.index,
+            None => self.shown_selection().anchor.index,
         };
         let at = text_node.bounds();
         let mut layout = None;
@@ -674,6 +690,7 @@ impl<M: Clone> Widget<M> for TextEditor<'_, M> {
         };
         let editor = AccessNode {
             disabled: self.on_action.is_none(),
+            protected: self.is_masked(),
             text: layout.map(|layout| Text {
                 layout,
                 anchor,
@@ -720,12 +737,58 @@ fn composing<M>(cx: &mut EventCx<'_, M>, node: &Node) -> bool {
     cx.state::<State>(node).preedit.is_some()
 }
 
+impl<M> TextEditor<'_, M> {
+    /// Whether dots are shown in place of the text.
+    fn is_masked(&self) -> bool {
+        self.content.is_secret() && !self.reveal
+    }
+
+    /// The text as shown: the content with the composition in place of the selection, the
+    /// composition's range in it, and where the caret is in it.
+    fn display(&self, preedit: Option<&Preedit>) -> (Cow<'_, str>, Option<Range<usize>>, Position) {
+        if self.is_masked() {
+            let shown = editor::mask(self.content.text());
+            return (Cow::Owned(shown), None, self.shown_selection().focus);
+        }
+        let (shown, composed, caret) = spliced(self.content, preedit);
+        let shown = if self.multiline {
+            shown
+        } else {
+            one_line(shown)
+        };
+        (shown, composed, caret)
+    }
+
+    /// The selection in what is shown.
+    fn shown_selection(&self) -> Selection {
+        let selection = self.content.selection();
+        if !self.is_masked() {
+            return selection;
+        }
+        let text = self.content.text();
+        let at = |p: Position| Position::new(editor::masked(text, p.index));
+        Selection::new(at(selection.anchor), at(selection.focus))
+    }
+
+    /// Where in the content an offset in what is shown is.
+    fn in_content(&self, index: usize) -> usize {
+        if self.is_masked() {
+            editor::unmasked(self.content.text(), index)
+        } else {
+            index
+        }
+    }
+}
+
 impl<M: Clone> TextEditor<'_, M> {
     /// Pasted or committed text as the editor takes it: cleaned, and on one line in a
     /// single-line input.
     fn incoming(&self, text: &str) -> String {
         if self.multiline {
             editor::clean(text).into_owned()
+        } else if self.content.is_secret() {
+            // The line break copied along with a password is not part of it.
+            editor::clean(&text.replace(is_line_break, "")).into_owned()
         } else {
             // Breaks become spaces before cleaning drops those that are control characters.
             let flat = text.replace("\r\n", " ").replace(is_line_break, " ");
@@ -757,7 +820,8 @@ impl<M: Clone> TextEditor<'_, M> {
                 self.act(cx, node, Action::Paste(self.incoming(text)));
             }
             AccessAction::SetSelection { anchor, focus } => {
-                let selection = Selection::new(Position::new(*anchor), Position::new(*focus));
+                let at = |index| Position::new(self.in_content(index));
+                let selection = Selection::new(at(*anchor), at(*focus));
                 self.select(cx, node, selection, false);
             }
             _ => {}
@@ -791,6 +855,7 @@ impl<M: Clone> TextEditor<'_, M> {
     /// past a character's middle, the caret goes after it, but a double click selects the word
     /// it is in.
     fn hit(
+        &self,
         cx: &EventCx<'_, M>,
         node: &Node,
         paragraph: &Paragraph,
@@ -803,7 +868,11 @@ impl<M: Clone> TextEditor<'_, M> {
         let y = pointer.y * scale + node.scroll as f32 - (text.y * scale).round();
         let layout = paragraph.layout();
         let position = layout.hit(x, y);
-        let cell = layout.grapheme_at(x, y).map(|g| g.start);
+        let cell = layout.grapheme_at(x, y).map(|g| self.in_content(g.start));
+        if self.is_masked() {
+            let index = self.in_content(position.index);
+            return Some((Position::new(index), cell));
+        }
         Some((position, cell))
     }
 
@@ -811,6 +880,9 @@ impl<M: Clone> TextEditor<'_, M> {
     /// of a line, the last word before it.
     fn word(&self, position: Position, cell: Option<usize>) -> Range<usize> {
         let text = self.content.text();
+        if self.is_masked() {
+            return 0..text.len();
+        }
         cell.map_or_else(|| word_at(text, position.index), |at| segment_at(text, at))
     }
 
@@ -821,7 +893,7 @@ impl<M: Clone> TextEditor<'_, M> {
         }
         let shift = cx.state::<State>(node).shift;
         let (Some(pointer), Some((position, cell))) =
-            (cx.pointer(), Self::hit(cx, node, paragraph, shift))
+            (cx.pointer(), self.hit(cx, node, paragraph, shift))
         else {
             return Status::Captured;
         };
@@ -863,7 +935,11 @@ impl<M: Clone> TextEditor<'_, M> {
                 (DragUnit::Word, word.clone(), span(word))
             }
             _ => {
-                let line = paragraph_at(text, cell.unwrap_or(position.index));
+                let line = if self.is_masked() {
+                    0..text.len()
+                } else {
+                    paragraph_at(text, cell.unwrap_or(position.index))
+                };
                 (DragUnit::Paragraph, line.clone(), span(line))
             }
         };
@@ -884,7 +960,7 @@ impl<M: Clone> TextEditor<'_, M> {
         let (Some(drag), shift) = (state.drag.clone(), state.shift) else {
             return;
         };
-        let Some((position, cell)) = Self::hit(cx, node, paragraph, shift) else {
+        let Some((position, cell)) = self.hit(cx, node, paragraph, shift) else {
             return;
         };
         let text = self.content.text();
@@ -971,6 +1047,13 @@ impl<M: Clone> TextEditor<'_, M> {
         }
         let at = current.focus;
         let to = match extent {
+            Extent::Word | Extent::Line | Extent::Paragraph if self.is_masked() => {
+                if forward {
+                    text.len()
+                } else {
+                    0
+                }
+            }
             Extent::Grapheme => at.index,
             Extent::Word if keymap == Keymap::Pc => return unit(Unit::Word),
             Extent::Word if forward => word_end_after(text, at.index),
@@ -1000,6 +1083,9 @@ impl<M: Clone> TextEditor<'_, M> {
         let current = self.content.selection();
         let focus = current.focus;
         let mac = cx.keymap() == Keymap::Mac;
+        if self.is_masked() {
+            return self.masked_destination(motion, extend, mac);
+        }
         let collapse = !extend && !current.is_empty();
         let line = layout.line_of(focus);
         let ltr = layout.lines()[line].direction == Direction::LeftToRight;
@@ -1084,6 +1170,36 @@ impl<M: Clone> TextEditor<'_, M> {
         })
     }
 
+    /// [`destination`](Self::destination) among dots, which run from left to right on one line.
+    fn masked_destination(&self, motion: Motion, extend: bool, mac: bool) -> Option<Position> {
+        let text = self.content.text();
+        let current = self.content.selection();
+        let at = current.focus.index;
+        let collapse = !extend && !current.is_empty();
+        Some(Position::new(match motion {
+            Motion::Left | Motion::Backward if collapse => current.range().start,
+            Motion::Right | Motion::Forward if collapse => current.range().end,
+            Motion::Left | Motion::Backward => prev_grapheme_boundary(text, at),
+            Motion::Right | Motion::Forward => next_grapheme_boundary(text, at),
+            Motion::Up | Motion::Down if !mac => return None,
+            Motion::PageUp | Motion::PageDown => return None,
+            Motion::Up
+            | Motion::WordLeft
+            | Motion::LineLeft
+            | Motion::LineStart
+            | Motion::ParagraphStart
+            | Motion::ParagraphBackward
+            | Motion::TextStart => 0,
+            Motion::Down
+            | Motion::WordRight
+            | Motion::LineRight
+            | Motion::LineEnd
+            | Motion::ParagraphEnd
+            | Motion::ParagraphForward
+            | Motion::TextEnd => text.len(),
+        }))
+    }
+
     /// Scrolls the text, if there is more of it than shows.
     fn scroll(&self, cx: &mut EventCx<'_, M>, node: &Node, to: Scroll) -> Status {
         let state = cx.state::<State>(node);
@@ -1105,7 +1221,7 @@ impl<M: Clone> TextEditor<'_, M> {
 
     fn copy(&self, cx: &mut EventCx<'_, M>) {
         let selected = self.content.selected_text();
-        if !selected.is_empty() {
+        if !selected.is_empty() && !self.content.is_secret() {
             cx.set_clipboard(selected);
         }
     }
@@ -1113,13 +1229,18 @@ impl<M: Clone> TextEditor<'_, M> {
     /// Copies the selection; [`Event::Cut`] removes it once the clipboard has it.
     fn cut(&self, cx: &mut EventCx<'_, M>, node: &Node) {
         let selected = self.content.selected_text();
-        if !selected.is_empty() {
+        if !selected.is_empty() && !self.content.is_secret() {
             cx.state::<State>(node).cut = Some(self.content.selection().range());
             cx.cut(node, selected);
         }
     }
 
     fn ime(&self, cx: &mut EventCx<'_, M>, node: &Node, ime: &ImeEvent) {
+        // The system was told that it takes no part. Whole text from it, as from a palette of
+        // symbols, is typed text all the same.
+        if self.content.is_secret() && !matches!(ime, ImeEvent::Commit(_)) {
+            return;
+        }
         let state = cx.state::<State>(node);
         match ime {
             ImeEvent::Start => state.preedit = Some(Preedit::default()),

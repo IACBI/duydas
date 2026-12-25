@@ -8,8 +8,10 @@
 //! edit.
 
 use std::borrow::Cow;
+use std::fmt;
 use std::ops::Range;
 
+use duydas_sys::crypto::wipe;
 pub use duydas_text::layout::{Affinity, Position};
 use duydas_text::{
     is_grapheme_boundary, is_word, next_grapheme_boundary, next_word_boundary,
@@ -97,11 +99,38 @@ pub enum Action {
 const HISTORY: usize = 200;
 
 /// Text with a selection and an undo history.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct Content {
     text: String,
     selection: Selection,
     history: History,
+    secret: bool,
+}
+
+impl fmt::Debug for Content {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut content = f.debug_struct("Content");
+        if !self.secret {
+            content
+                .field("text", &self.text)
+                .field("selection", &self.selection)
+                .field("history", &self.history);
+        }
+        content.field("secret", &self.secret).finish()
+    }
+}
+
+impl Drop for Content {
+    fn drop(&mut self) {
+        if self.secret {
+            forget(std::mem::take(&mut self.text));
+        }
+    }
+}
+
+/// Wipes the text from memory.
+fn forget(text: String) {
+    wipe(&mut text.into_bytes());
 }
 
 impl Content {
@@ -119,7 +148,24 @@ impl Content {
             text,
             selection: Selection::caret(end),
             history: History::default(),
+            secret: false,
         }
+    }
+
+    /// Empty content for a secret, such as a password. Editors show a dot for each character of
+    /// it, and it never goes to the clipboard, to an input method or to a screen reader. There is
+    /// no undo, as the history would keep what was deleted, and the text is wiped from memory
+    /// when it changes and when it goes. What is typed still passes through events and
+    /// [`Action`]s, which are not wiped.
+    pub fn secret() -> Self {
+        let mut content = Self::default();
+        content.secret = true;
+        content
+    }
+
+    /// Whether it is [for a secret](Self::secret).
+    pub fn is_secret(&self) -> bool {
+        self.secret
     }
 
     /// The text.
@@ -218,6 +264,15 @@ impl Content {
     /// Replaces `range` (at grapheme boundaries) with `text`, leaves the caret after it, and
     /// records the edit.
     fn replace(&mut self, range: Range<usize>, text: &str, kind: Kind) {
+        if self.secret {
+            // In one of its own length: a string that grows leaves copies behind.
+            let (head, tail) = (&self.text[..range.start], &self.text[range.end..]);
+            let new = [head, text, tail].concat();
+            forget(std::mem::replace(&mut self.text, new));
+            let end = ceil_grapheme(&self.text, range.start + text.len());
+            self.selection = Selection::caret(Position::new(end));
+            return;
+        }
         let before = self.selection;
         let removed = self.text[range.clone()].to_owned();
         self.text.replace_range(range.clone(), text);
@@ -345,6 +400,29 @@ pub(crate) fn clean(text: &str) -> Cow<'_, str> {
         }
     }
     Cow::Owned(out)
+}
+
+/// What is shown for each grapheme cluster of a secret.
+const DOT: &str = "\u{2022}";
+
+/// What is shown for a secret.
+pub(crate) fn mask(text: &str) -> String {
+    DOT.repeat(masked(text, text.len()) / DOT.len())
+}
+
+/// Where `index` in a secret is in what is shown for it.
+pub(crate) fn masked(text: &str, index: usize) -> usize {
+    let (mut at, mut dots) = (0, 0);
+    while at < index.min(text.len()) {
+        at = next_grapheme_boundary(text, at);
+        dots += 1;
+    }
+    dots * DOT.len()
+}
+
+/// Where in a secret `index` in what is shown for it is.
+pub(crate) fn unmasked(text: &str, index: usize) -> usize {
+    (0..index / DOT.len()).fold(0, |at, _| next_grapheme_boundary(text, at))
 }
 
 /// `index` within `text`, moved back to the start of its grapheme cluster.
@@ -747,6 +825,36 @@ mod tests {
         c.perform(Action::Insert("!".into()));
         c.perform(Action::Redo);
         assert_eq!(c.text(), "bir!");
+    }
+
+    #[test]
+    fn a_secret_has_no_history_and_does_not_show_itself() {
+        let mut c = Content::secret();
+        typed(&mut c, "gizli söz");
+        backspace(&mut c, Unit::Grapheme);
+        assert_eq!(c.text(), "gizli sö");
+        assert_eq!(c.selection(), Selection::caret(Position::new(9)));
+        assert_eq!(c.history, History::default());
+        c.perform(Action::Undo);
+        c.perform(Action::Redo);
+        assert_eq!(c.text(), "gizli sö");
+        assert_eq!(format!("{c:?}"), "Content { secret: true }");
+        assert!(format!("{:?}", Content::with_text("açık")).contains("açık"));
+        assert!(c.clone().is_secret());
+    }
+
+    #[test]
+    fn a_secret_shows_a_dot_for_each_character() {
+        // Two characters of several bytes, one of them of several code points.
+        let text = "aé👨\u{200d}👩\u{200d}👧b";
+        assert_eq!(mask(text), "••••");
+        let ends = [0, 1, 3, text.len() - 1, text.len()];
+        for (dots, end) in ends.into_iter().enumerate() {
+            assert_eq!(masked(text, end), dots * 3);
+            assert_eq!(unmasked(text, dots * 3), end);
+        }
+        assert_eq!(unmasked(text, 100), text.len());
+        assert_eq!(masked("", 0), 0);
     }
 
     #[test]
