@@ -42,6 +42,10 @@ The Phase 0 shell on the in-house toolkit, 1100×720 window, release build (thin
 
 Iced's time is to the start of its first frame, the in-house one until the window shows it. Iced's varies: an earlier set of 11 had a p50 of 1,412 ms. Details: [ADR 0041](adr/0041-app-on-the-toolkit.md).
 
+### With signing in (2026-12-25)
+
+The same window and machine, with the client, its TLS and the form for signing in ([ADR 0079](adr/0079-signing-in.md)): **6.8 MB** private bytes, 17 MB working set, an executable of **1.7 MB**. The first frame did not come later in a way that could be told from chance. The computer was busy with other programs, so only the comparison counts: 77 ms (57–106) from spawn, against 72 ms (56–162) for the last build without it, 11 starts each, in turns.
+
 ## Iced baseline: Phase 0 shell (2026-11-21)
 
 Iced is gone since ADR 0041. This section and the next stay for comparison.

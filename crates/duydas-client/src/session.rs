@@ -235,6 +235,8 @@ pub struct Session {
     may_be_kept: bool,
     /// It had this session once, and so it has the key of the cache.
     has_key: bool,
+    /// The user signed out here, so nothing of it goes into the vault any more.
+    forgotten: bool,
     over: bool,
 }
 
@@ -314,6 +316,7 @@ impl Session {
             kept: false,
             may_be_kept: false,
             has_key: false,
+            forgotten: false,
             over: false,
         };
         session.take(tokens, asked);
@@ -349,6 +352,7 @@ impl Session {
             kept: true,
             may_be_kept: true,
             has_key: true,
+            forgotten: false,
             over: false,
         }))
     }
@@ -377,14 +381,19 @@ impl Session {
     /// stays if only the last change could not be saved.
     #[must_use]
     pub fn cache_key(&self) -> Option<&Key> {
-        (self.has_key && !self.over).then_some(&self.saved.key)
+        (self.has_key && !self.is_over()).then_some(&self.saved.key)
     }
 
     /// Whether the session is over, so that the user has to sign in again. If the vault could not
     /// be cleared then, [`sign_out`](Self::sign_out) tries once more and tells.
     #[must_use]
     pub fn is_over(&self) -> bool {
-        self.over
+        self.over || self.forgotten
+    }
+
+    /// From now on, this ends what the session waits for, and no other does.
+    pub fn use_interrupt(&mut self, interrupt: &Interrupt) {
+        self.server = self.server.another(interrupt);
     }
 
     /// The channels the user is in, by their number.
@@ -440,9 +449,36 @@ impl Session {
     /// server does not know, such as because it could not be reached. The session ends there by
     /// itself when its time is over.
     pub fn sign_out(&mut self) -> Result<(), Error> {
-        let told = self.with_token(Server::sign_out);
+        let forgotten = self.forget();
+        let told = self.tell_server();
+        forgotten.map_err(Error::Vault)?;
+        told
+    }
+
+    /// The first half of [`sign_out`](Self::sign_out), which needs no network: this device forgets
+    /// the session. It comes before the server is told, as the app may end while that waits, and
+    /// the next start must not go on with the session then.
+    ///
+    /// # Errors
+    ///
+    /// If it may still be in the vault.
+    pub fn forget(&mut self) -> Result<(), VaultError> {
+        self.forgotten = true;
+        self.kept = false;
+        self.saved.key = Key::from_bytes([0; Key::LENGTH]);
         self.vault.may_ask_again();
-        self.end().map_err(Error::Vault)?;
+        self.clear()
+    }
+
+    /// The second half, after [`forget`](Self::forget). It does not touch the vault, which may
+    /// have another session by then.
+    ///
+    /// # Errors
+    ///
+    /// The server does not know, as with [`sign_out`](Self::sign_out).
+    pub fn tell_server(&mut self) -> Result<(), Error> {
+        let told = self.with_token(Server::sign_out);
+        let _ = self.end();
         match told {
             // It was over already.
             Err(Error::SignedOut) => Ok(()),
@@ -571,6 +607,9 @@ impl Session {
     }
 
     fn save(&mut self) {
+        if self.forgotten {
+            return;
+        }
         let content = self.saved.write();
         let saved = self.vault.save(content.text().as_bytes());
         self.kept = saved.is_ok();
@@ -586,6 +625,10 @@ impl Session {
         self.saved.forget_attempt();
         self.saved.key = Key::from_bytes([0; Key::LENGTH]);
         self.kept = false;
+        if self.forgotten { Ok(()) } else { self.clear() }
+    }
+
+    fn clear(&mut self) -> Result<(), VaultError> {
         match self.vault.clear() {
             Err(VaultError::Missing) if !self.may_be_kept => Ok(()),
             cleared => cleared,

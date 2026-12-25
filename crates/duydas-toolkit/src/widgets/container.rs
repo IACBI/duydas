@@ -35,6 +35,7 @@ pub struct Container<'a, M> {
     align_y: Alignment,
     style: ContainerStyle,
     clip: bool,
+    whole: bool,
 }
 
 /// A box around `content`, shrinking to it.
@@ -50,6 +51,7 @@ pub fn container<'a, M>(content: impl Into<Element<'a, M>>) -> Container<'a, M> 
         align_y: Alignment::Start,
         style: ContainerStyle::default(),
         clip: false,
+        whole: false,
     }
 }
 
@@ -117,6 +119,14 @@ impl<M> Container<'_, M> {
         self
     }
 
+    /// When something in the container takes the keys, whatever scrolls to it shows all of the
+    /// container if there is room: a field together with what is said about it.
+    #[must_use]
+    pub fn whole(mut self, whole: bool) -> Self {
+        self.whole = whole;
+        self
+    }
+
     /// Clips the content to the container.
     #[must_use]
     pub fn clip(mut self, clip: bool) -> Self {
@@ -154,7 +164,7 @@ impl<M> Widget<M> for Container<'_, M> {
             self.padding.left + self.align_x.offset(inner.width, child.size().width),
             self.padding.top + self.align_y.offset(inner.height, child.size().height),
         );
-        let node = Node::with_children(size, vec![child]);
+        let node = Node::with_children(size, vec![child]).whole(self.whole);
         if self.clip {
             let clip = crate::geometry::Rect::from_size(size);
             node.clip(clip)

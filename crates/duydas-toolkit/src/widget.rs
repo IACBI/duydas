@@ -179,9 +179,16 @@ pub struct LayoutCx<'a> {
     /// A widget settled for a cheaper layout during a resize and wants another pass once it
     /// ends. Only ever set while resizing, so it cannot keep frames coming.
     pub(crate) relayout: bool,
+    /// The widget that asked for keyboard focus.
+    pub(crate) focus: Option<Id>,
 }
 
 impl LayoutCx<'_> {
+    /// Gives this widget keyboard focus after the layout, if it takes it.
+    pub fn request_focus(&mut self) {
+        self.focus = Some(self.id);
+    }
+
     /// The id of the widget laying out.
     pub fn id(&self) -> Id {
         self.id

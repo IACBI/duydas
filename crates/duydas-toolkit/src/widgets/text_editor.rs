@@ -67,6 +67,7 @@ pub struct TextEditor<'a, M> {
     height: Length,
     max_height: f32,
     reveal: bool,
+    focus: Option<u64>,
 }
 
 /// A multi-line editor for `content` that wraps its lines and grows with them, up to its
@@ -85,6 +86,7 @@ pub fn text_editor<'a, M>(content: &'a Content) -> TextEditor<'a, M> {
         height: Length::Shrink,
         max_height: f32::INFINITY,
         reveal: false,
+        focus: None,
     }
 }
 
@@ -124,6 +126,14 @@ impl<'a, M> TextEditor<'a, M> {
     #[must_use]
     pub fn label(mut self, label: impl Into<Cow<'a, str>>) -> Self {
         self.label = label.into();
+        self
+    }
+
+    /// Takes keyboard focus when the editor is first shown, and once for each new `revision`: the
+    /// app counts them, such as when an entry has to be corrected.
+    #[must_use]
+    pub fn focus(mut self, revision: u64) -> Self {
+        self.focus = Some(revision);
         self
     }
 
@@ -203,6 +213,8 @@ struct State {
     click: Option<Click>,
     /// The selection and a hash of the text at the last layout, to notice the app changing them.
     seen: Option<(Selection, u64)>,
+    /// The last [`focus`](TextEditor::focus) that it took.
+    focused: Option<u64>,
     /// The selection a cut copied, removed once the clipboard has it.
     cut: Option<Range<usize>>,
 }
@@ -354,8 +366,15 @@ impl<M: Clone> Widget<M> for TextEditor<'_, M> {
             state.seen = Some(seen);
             state.follow = true;
         }
+        let wants_focus = enabled && self.focus.is_some() && state.focused != self.focus;
+        if wants_focus {
+            state.focused = self.focus;
+        }
         let preedit = state.preedit.clone();
         let follow = state.follow;
+        if wants_focus {
+            cx.request_focus();
+        }
         let (shown, _, caret) = self.display(preedit.as_ref());
         let caret_width = caret_width(scale);
         let hint = (shown.is_empty() && !self.placeholder.is_empty()).then_some(&*self.placeholder);

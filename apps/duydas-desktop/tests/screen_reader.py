@@ -12,6 +12,7 @@ gi.require_version("Atspi", "2.0")
 from gi.repository import Atspi, Gio, GLib  # noqa: E402
 
 PID = int(sys.argv[1])
+SERVER = sys.argv[2]
 HEARD = []
 
 
@@ -32,6 +33,17 @@ def settle(seconds=0.3):
 
 def heard(kind):
     return [event for event in HEARD if event.type.startswith(kind)]
+
+
+def heard_from(role, kind):
+    """Whether such an event came from a node of this role that is still there."""
+    for event in heard(kind):
+        try:
+            if event.source.get_role() == role:
+                return True
+        except GLib.Error:
+            pass
+    return False
 
 
 def listen(event):
@@ -106,10 +118,42 @@ def text_of(node):
     return Atspi.Text.get_text(node, 0, -1)
 
 
+def wait_for(what, ok):
+    """For what the app does after an action: a busy machine takes its time."""
+    end = time.monotonic() + 10
+    while not ok():
+        check(what, time.monotonic() < end)
+        settle(0.05)
+
+
+def form():
+    """The fields for signing in, once they are there."""
+    return (descendants(frame, Atspi.Role.ENTRY)
+            + descendants(frame, Atspi.Role.PASSWORD_TEXT))
+
+
+# The form for signing in: its fields, and the buttons that show the password, sign in, and go to
+# the other form.
+wait_for("the form", lambda: len(form()) == 3)
+fields = form()
+buttons = descendants(frame, Atspi.Role.BUTTON)
+check("three buttons in the form", len(buttons) == 3)
+for node in fields + buttons:
+    check("a name in the form", len(node.get_name()) > 0)
+check("one field for a secret", len(descendants(frame, Atspi.Role.PASSWORD_TEXT)) == 1)
+PASSWORD = "correct horse battery"
+for field, value in zip(fields, (SERVER, "ada", PASSWORD)):
+    check("a field written", Atspi.EditableText.set_text_contents(field, value))
+wait_for("the address written", lambda: text_of(fields[0]) == SERVER)
+check("the password not told", PASSWORD not in text_of(fields[2]))
+check("nobody heard the password", not any(PASSWORD in str(e.any_data) for e in HEARD))
+check("the form sent", Atspi.Action.do_action(buttons[1], 0))
+wait_for("the conversation", lambda: len(descendants(frame, Atspi.Role.LIST)) == 1)
+
 entry = one(Atspi.Role.ENTRY)
 buttons = descendants(frame, Atspi.Role.BUTTON)
-check("one button, to send", len(buttons) == 1)
-send = buttons[0]
+check("two buttons, to sign out and to send", len(buttons) == 2)
+sign_out, send = buttons
 combo = one(Atspi.Role.COMBO_BOX)
 history = one(Atspi.Role.LIST)
 for node in (entry, send, combo, history):
@@ -129,8 +173,7 @@ active = frame.get_state_set().contains(Atspi.StateType.ACTIVE)
 focused = entry.get_state_set().contains(Atspi.StateType.FOCUSED)
 check("focus on the composer while the window is active", focused == active)
 if active:
-    check("heard as focused", any(e.source.get_role() == Atspi.Role.ENTRY
-                                  for e in heard("object:state-changed:focused")))
+    check("heard as focused", heard_from(Atspi.Role.ENTRY, "object:state-changed:focused"))
 else:
     print("screen reader: the window has no keyboard focus here; focus is not checked")
 
@@ -157,8 +200,7 @@ settle()
 check("the composer emptied", text_of(entry) == "")
 items = descendants(history, Atspi.Role.LIST_ITEM)
 check("the message in the history", len(items) == 1 and items[0].get_name() == message)
-check("heard as added", any(e.source.get_role() == Atspi.Role.LIST
-                            for e in heard("object:children-changed:add")))
+check("heard as added", heard_from(Atspi.Role.LIST, "object:children-changed:add"))
 
 language = combo.get_attributes().get("valuetext", "")
 check("the language", len(language) > 0)
@@ -166,8 +208,7 @@ label = send.get_name()
 check("the menu opened", Atspi.Action.do_action(combo, 0))
 settle()
 check("the menu open", combo.get_state_set().contains(Atspi.StateType.EXPANDED))
-check("heard as expanded", any(e.source.get_role() == Atspi.Role.COMBO_BOX
-                               for e in heard("object:state-changed:expanded")))
+check("heard as expanded", heard_from(Atspi.Role.COMBO_BOX, "object:state-changed:expanded"))
 options = descendants(combo, Atspi.Role.MENU_ITEM)
 check("the languages", len(options) >= 3)
 selected = [o for o in options if o.get_state_set().contains(Atspi.StateType.SELECTED)]
@@ -180,8 +221,7 @@ check("the language chosen", Atspi.Selection.select_child(menu, other.get_index_
 settle()
 check("the menu closed", combo.get_state_set().contains(Atspi.StateType.COLLAPSED))
 check("the language changed", combo.get_attributes().get("valuetext") == picked)
-check("heard as collapsed", any(e.source.get_role() == Atspi.Role.COMBO_BOX
-                                for e in heard("object:state-changed:collapsed")))
+check("heard as collapsed", heard_from(Atspi.Role.COMBO_BOX, "object:state-changed:collapsed"))
 check("the button in the new language", send.get_name() != label)
 # The menu's options again, now with the other one chosen: none kept from before.
 check("the menu opened again", Atspi.Action.do_action(combo, 0))
@@ -191,5 +231,8 @@ selected = [o.get_name() for o in options if o.get_state_set().contains(Atspi.St
 check(f"only the new language selected, not {selected}", selected == [picked])
 check("the menu closed again", Atspi.Action.do_action(combo, 0))
 settle()
-check("heard as renamed", any(e.source.get_role() == Atspi.Role.BUTTON
-                              for e in heard("object:property-change:accessible-name")))
+check("heard as renamed", heard_from(Atspi.Role.BUTTON, "object:property-change:accessible-name"))
+
+check("signed out", Atspi.Action.do_action(sign_out, 0))
+wait_for("the form again", lambda: len(form()) == 3)
+check("nothing left in the form", text_of(form()[0]) == "")

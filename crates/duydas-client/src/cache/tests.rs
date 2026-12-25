@@ -418,6 +418,17 @@ fn only_one_app_has_it() {
 }
 
 #[test]
+fn only_one_app_has_a_session() {
+    let folder = Folder::new();
+    let first = OnlyApp::new(&folder.0).expect("the first one");
+    assert!(matches!(OnlyApp::new(&folder.0), Err(Error::InUse)));
+    // Its file is none of those that are swept away.
+    folder.open(&key(1)).sweep().expect("swept");
+    drop(first);
+    OnlyApp::new(&folder.0).expect("the next one");
+}
+
+#[test]
 fn the_end_of_the_session_leaves_nothing() {
     let folder = Folder::new();
     let mut cache = folder.open(&key(1));

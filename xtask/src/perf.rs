@@ -134,6 +134,8 @@ fn measure_once(exe: &Path) -> Result<(f64, String), String> {
     let mut guard = Guard(
         Command::new(exe)
             .env("DUYDAS_PERF", "1")
+            // Not the session of whoever measures, nor what they have open.
+            .env("DUYDAS_TEMPORARY", "1")
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
