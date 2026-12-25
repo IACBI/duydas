@@ -19,6 +19,9 @@ pub trait App {
     /// What widgets and other threads send to the update.
     type Message: Clone + Send + 'static;
 
+    /// Called once, before anything else: the place to start threads that send messages.
+    fn started(&mut self, _cx: &mut AppCx<'_, Self::Message>) {}
+
     /// Changes the state in response to a message.
     fn update(&mut self, message: Self::Message, cx: &mut AppCx<'_, Self::Message>);
 

@@ -1582,3 +1582,54 @@ fn macos_moves_among_the_dots_of_a_secret() {
     chord(&mut ui, Key::Backspace, OPTION);
     assert_eq!(content(&ui).text(), "ki üç");
 }
+
+/// Two fields. The second asks for the keys each time the counter, the first one's text length,
+/// is new; it only works while that text does not begin with "x".
+fn asking(fields: &Fields) -> Element<'_, Msg> {
+    let text = fields[0].text();
+    let second = text_input(&fields[1])
+        .focus(text.len() as u64)
+        .width(200.0)
+        .size(16.0);
+    let second = if text.starts_with('x') {
+        second
+    } else {
+        second.on_action(|a| Msg::Edit(1, a))
+    };
+    let first = text_input(&fields[0])
+        .on_action(|a| Msg::Edit(0, a))
+        .width(200.0)
+        .size(16.0);
+    column([first.into(), second.into()]).into()
+}
+
+#[test]
+fn a_field_takes_the_keys_when_shown_and_once_for_each_new_request() {
+    let mut ui = editor_ui("", asking);
+    assert!(ui.core_focus_visible());
+    typed(&mut ui, "ab");
+    assert_eq!(ui.app().state[1].text(), "ab");
+    // It asked once: the user may go elsewhere, and nothing takes the keys back.
+    click(&mut ui, 100, 20);
+    ui.layout_tree();
+    ui.layout_tree();
+    let first = ui.focused();
+    // With what is typed there the request is new.
+    typed(&mut ui, "c");
+    ui.layout_tree();
+    assert_ne!(ui.focused(), first);
+    typed(&mut ui, "d");
+    assert_eq!(ui.app().state[0].text(), "c");
+    assert!(ui.app().state[1].text().contains('d'));
+}
+
+#[test]
+fn a_field_that_does_not_work_takes_the_keys_once_it_does() {
+    let mut ui = editor_ui("x", asking);
+    assert_eq!(ui.focused(), None);
+    ui.update(Msg::Edit(0, Action::SelectAll));
+    ui.update(Msg::Edit(0, Action::Insert("a".into())));
+    ui.layout_tree();
+    typed(&mut ui, "b");
+    assert_eq!(ui.app().state[1].text(), "b");
+}

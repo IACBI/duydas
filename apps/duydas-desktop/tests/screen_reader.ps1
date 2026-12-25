@@ -1,6 +1,6 @@
 # Drives the running app as a screen reader does, through UI Automation, and fails on the first
 # thing it does not find. Run by tests/start.rs on Windows.
-param([Parameter(Mandatory)][int]$ProcessId)
+param([Parameter(Mandatory)][int]$ProcessId, [Parameter(Mandatory)][string]$Server)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 $A = [System.Windows.Automation.AutomationElement]
@@ -27,10 +27,32 @@ function One($type) { $found = All $window $type; Check "one $($type.Programmati
 function Pattern($element, $pattern) { $element.GetCurrentPattern($pattern::Pattern) }
 function Same($a, $b) { [System.Windows.Automation.Automation]::Compare($a, $b) }
 
+# The form for signing in: its fields, and the buttons that show the password, sign in, and go to
+# the other form.
+Await 'the form' { (All $window $C::Edit).Count -eq 3 }
+$fields = All $window $C::Edit
+$buttons = All $window $C::Button
+Check 'three buttons in the form' ($buttons.Count -eq 3)
+foreach ($e in $fields + $buttons) { Check 'a name in the form' ($e.Current.Name.Length -gt 0) }
+Check 'only the last field for a secret' `
+  (-not $fields[0].Current.IsPassword -and -not $fields[1].Current.IsPassword -and $fields[2].Current.IsPassword)
+$password = 'correct horse battery'
+$typed = @($Server, 'ada', $password)
+for ($i = 0; $i -lt 3; $i++) {
+  (Pattern $fields[$i] ([System.Windows.Automation.ValuePattern])).SetValue($typed[$i])
+}
+Await 'the address written' {
+  (Pattern $fields[0] ([System.Windows.Automation.ValuePattern])).Current.Value -ceq $Server
+}
+$told = try { (Pattern $fields[2] ([System.Windows.Automation.TextPattern])).DocumentRange.GetText(-1) } catch { '' }
+Check 'the password not told' (-not $told.Contains($password))
+(Pattern $buttons[1] ([System.Windows.Automation.InvokePattern])).Invoke()
+Await 'the conversation' { (All $window $C::List).Count -eq 1 }
+
 $edit = One $C::Edit
 $buttons = All $window $C::Button
-Check 'one button, to send' ($buttons.Count -eq 1)
-$send = $buttons[0]
+Check 'two buttons, to sign out and to send' ($buttons.Count -eq 2)
+$send = $buttons[1]
 $combo = One $C::ComboBox
 $list = One $C::List
 foreach ($e in @($edit, $send, $combo, $list)) {
@@ -94,5 +116,10 @@ $picked = $other.Current.Name
 (Pattern $other ([System.Windows.Automation.SelectionItemPattern])).Select()
 Await 'the menu closed' { $expand.Current.ExpandCollapseState -eq 'Collapsed' }
 Await 'the language changed' { (Pattern $combo ([System.Windows.Automation.ValuePattern])).Current.Value -ceq $picked }
-Await 'the button in the new language' { (One $C::Button).Current.Name -cne $label }
+Await 'the button in the new language' { (All $window $C::Button)[1].Current.Name -cne $label }
+
+(Pattern $buttons[0] ([System.Windows.Automation.InvokePattern])).Invoke()
+Await 'the form again' { (All $window $C::Edit).Count -eq 3 }
+Check 'nothing left in the form' `
+  ((Pattern (All $window $C::Edit)[0] ([System.Windows.Automation.ValuePattern])).Current.Value -ceq '')
 Check 'the app still running' (-not $process.HasExited)

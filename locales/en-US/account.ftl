@@ -1,0 +1,85 @@
+### Choosing a server, signing in and signing out.
+
+# Shown while the session of the last start is read.
+opening = Opening…
+# Heading of the screen that a second window shows.
+already-open-heading = { app-name } is already open
+# Below that heading.
+already-open-body = Go to the window that is open. You can close this one.
+# Button that closes the window.
+close-window = Close
+# Label of the field for the server's address.
+server-address = Server
+# Example in the empty field for the server's address. Keep example.org: nobody can own that name.
+server-address-example = chat.example.org
+# Label of the field for the user's name.
+user-name = User name
+# Label of the field for the password.
+password = Password
+# Buttons beside the password that show it as it is, and as dots again.
+password-show = Show
+password-hide = Hide
+# Below the password's field when someone makes an account.
+# Variables:
+#   $count (Number) - the fewest characters
+password-hint = At least { $count } characters. Several words are easy to remember.
+# Button that signs in, and the heading above the fields.
+sign-in = Sign in
+# Button that makes an account and signs in, and the heading above the fields.
+sign-up = Create account
+# Link to the other form.
+go-to-sign-up = I don't have an account
+go-to-sign-in = I have an account
+# In place of the button's text while the server is asked.
+signing-in = Connecting…
+# Button that ends the wait for the server.
+cancel = Cancel
+# Button that tries once more what did not work.
+try-again = Try again
+# In the sidebar.
+# Variables:
+#   $name (String) - the user's name
+#   $server (String) - the server's address, e.g. "https://chat.example.org"
+signed-in-as = { $name } on { $server }
+# Button that signs out.
+sign-out = Sign out
+# In place of everything while the server is told.
+signing-out = Signing out…
+# In the sidebar, if the system has no store for secrets or did not take the session.
+session-not-kept = Your system did not store the session. You will have to sign in again next time.
+
+## Why it did not work
+
+address-missing = Enter your server's address.
+address-wrong = This is not a server's address. It looks like chat.example.org.
+address-not-ascii = Enter the address in its xn-- form. Whoever runs the server knows it.
+address-port-wrong = A port is a number from 1 to 65535.
+address-insecure = Only a server on this computer can be used without https.
+user-name-wrong = A user name has 2 to 32 characters: a to z, 0 to 9, dots, hyphens and underscores. It begins and ends with a letter or digit.
+password-missing = Enter your password.
+# Variables:
+#   $count (Number) - the fewest characters
+password-too-short = The password needs at least { $count } characters.
+password-too-long = This password is too long.
+error-unauthorized = The user name or the password is wrong.
+error-name-taken = Someone already has this user name.
+error-sign-up-closed = This server doesn't let people create accounts themselves. Ask whoever runs it.
+error-too-many = Too many attempts. Wait a while and try again.
+# Variables:
+#   $count (Number) - seconds to wait
+error-too-many-seconds =
+    { $count ->
+        [one] Too many attempts. Try again in one second.
+       *[other] Too many attempts. Try again in { $count } seconds.
+    }
+error-app-too-old = This { app-name } is too old for the server. Update it.
+error-server-too-old = The server is too old for this { app-name }. Ask whoever runs it to update it.
+error-server-failed = The server has a problem. Try again later.
+error-not-duydas = There is no { app-name } server at this address.
+error-unreachable = The server can't be reached. Check the address and your connection.
+error-not-trusted = The server couldn't prove that it is the right one, so nothing was sent to it. Check the address, and the date and time of this computer.
+error-no-answer = The connection broke. Try again.
+error-no-answer-sign-up = The connection broke, but the account may exist already. Try to sign in.
+error-store-closed = Your system didn't open its password store, so your last session can't be read. Try again, or sign in anew.
+error-not-forgotten = You are signed out, but your system still has the session in its password store. Try again to delete it.
+error-system = Something that { app-name } needs is missing on this system.

@@ -11,7 +11,11 @@ publish.workspace = true
 default-run = "duydas-desktop"
 
 [dependencies]
+duydas-client.workspace = true
+duydas-core.workspace = true
 duydas-i18n.workspace = true
+duydas-net.workspace = true
+duydas-proto.workspace = true
 duydas-toolkit.workspace = true
 duydas-ui.workspace = true
 

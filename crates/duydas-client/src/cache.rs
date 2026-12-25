@@ -41,6 +41,8 @@ const ROOM: u64 = if cfg!(test) { 4096 } else { 1 << 20 };
 
 const FILE: &str = "cache";
 const LOCK: &str = "lock";
+/// The file that [`OnlyApp`] locks.
+const APP: &str = "app";
 /// How long a folder's name is.
 const NAME: usize = 32;
 
@@ -93,7 +95,7 @@ impl fmt::Debug for Key {
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum Error {
-    /// Another app has it open: the app runs already.
+    /// Another app of this user runs already.
     InUse,
     /// The system does not read or write it.
     Io(io::Error),
@@ -104,7 +106,7 @@ pub enum Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::InUse => f.write_str("another app has the cache open"),
+            Self::InUse => f.write_str("the app runs already"),
             Self::Io(error) => write!(f, "the cache cannot be read or written: {error}"),
             Self::Crypto(error) => error.fmt(f),
         }
@@ -797,6 +799,33 @@ fn make_folder(folder: &Path) -> io::Result<()> {
     #[cfg(unix)]
     std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
     builder.create(folder)
+}
+
+/// The app that has a session. As long as this is there, no other one of the same user gets one.
+#[derive(Debug)]
+pub struct OnlyApp {
+    _lock: File,
+}
+
+impl OnlyApp {
+    /// Two apps that use one session would end it (ADR 0073), so this comes before
+    /// [`Session::resume`](crate::session::Session::resume). `base` is the app's folder, as
+    /// [`folder`] gives it.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::InUse`] if another app has it, and [`Error::Io`] if nobody can tell.
+    pub fn new(base: &Path) -> Result<Self, Error> {
+        make_folder(base)?;
+        let mut options = journal::only_mine();
+        options.create(true).truncate(false).write(true);
+        let lock = options.open(base.join(APP))?;
+        match lock.try_lock() {
+            Ok(()) => Ok(Self { _lock: lock }),
+            Err(TryLockError::WouldBlock) => Err(Error::InUse),
+            Err(TryLockError::Error(error)) => Err(error.into()),
+        }
+    }
 }
 
 /// The folder of the app's own data for this user: in `%LOCALAPPDATA%` on Windows, in
