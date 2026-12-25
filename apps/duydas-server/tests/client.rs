@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use common::wire::Running;
 use common::{in_database, open, waiting};
 use duydas_client::Interrupt;
+use duydas_client::cache::Cache;
 use duydas_client::gateway::{End, Gateway, Reason, Update};
 use duydas_client::outbox::Outbox;
 use duydas_client::secret::Secret;
@@ -504,4 +505,101 @@ fn whatever_is_written_arrives_once() {
         interrupt.stop();
         assert_eq!(client.join().expect("no panic"), End::Stopped);
     });
+}
+
+/// The app ends while messages are read and written. After the next start, only what came
+/// meanwhile is asked for, and what was not sent goes. Signing out leaves nothing behind.
+#[test]
+fn the_app_goes_on_where_it_was() {
+    in_database!("duydas_client_cache", |config| {
+        let site = Site::new(config);
+        let vault = Shared::default();
+        let mut session = site.sign_up(&vault).expect("a user");
+        let database = &mut open(config);
+        let ada = account::password_of(database, "ada")
+            .expect("read")
+            .expect("a user")
+            .0;
+        let channel = store::create_channel(database, ada, "genel").expect("a channel");
+        let id = u64::try_from(channel).expect("a number");
+        for number in 1..=30 {
+            write(&site, database, ada, channel, &number.to_string());
+        }
+        let folder = std::env::temp_dir().join(format!("duydas-e2e-cache-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+
+        let key = session.cache_key().expect("it is kept").clone();
+        let mut cache = Cache::open(&folder, &key).expect("a cache");
+        cache.set_channels(session.channels().expect("the channels").channels);
+        let session = Arc::new(Mutex::new(session));
+        run(&session, &mut cache, &Outbox::default(), |cache, update| {
+            assert!(!matches!(update, Update::Message { .. }), "{update:?}");
+            cache.timeline(id).is_none()
+        });
+        let timeline = cache.timeline(id).expect("the gateway told");
+        assert_eq!(timeline.messages().len(), 0);
+        let before = timeline.older().expect("there are some");
+        let page = session
+            .lock()
+            .expect("no panic")
+            .history(id, Some(before), 10);
+        let page = page.expect("a page");
+        assert!(cache.add_older(id, before, &page));
+        let outbox = Outbox::default();
+        outbox.add(id, "32".to_owned()).expect("random");
+        cache.keep_unsent(&outbox);
+        // The app ends here, before anything is sent.
+        drop((cache, session));
+        write(&site, database, ada, channel, "31");
+
+        let session = site.resume(&vault);
+        assert!(session.cache_key() == Some(&key));
+        let mut cache = Cache::open(&folder, &key).expect("a cache");
+        cache.sweep().expect("swept");
+        assert_eq!(cache.channels()[0].name, "genel");
+        let outbox = Outbox::new(cache.unsent().iter().cloned());
+        let session = Arc::new(Mutex::new(session));
+        run(&session, &mut cache, &outbox, |cache, update| {
+            assert!(!matches!(update, Update::Resync { .. }), "{update:?}");
+            !cache.unsent().is_empty()
+                || cache.timeline(id).expect("it is known").messages().len() < 12
+        });
+        let messages = cache.timeline(id).expect("it is known").messages();
+        let contents: Vec<_> = messages.map(|m| m.content.clone()).collect();
+        let expected: Vec<_> = (21..=32).map(|number| number.to_string()).collect();
+        assert_eq!(contents, expected);
+
+        let mut session = session.lock().expect("no panic");
+        session.sign_out().expect("signed out");
+        assert!(session.cache_key().is_none());
+        cache.clear().expect("cleared");
+        let left = std::fs::read_dir(&folder).expect("there");
+        let left: Vec<_> = left.map(|entry| entry.expect("one").file_name()).collect();
+        assert_eq!(left, ["lock"]);
+        std::fs::remove_dir_all(&folder).expect("removed");
+    });
+}
+
+/// Is connected as long as `goes_on` says after an update, as the app would be.
+fn run(
+    session: &Arc<Mutex<Session>>,
+    cache: &mut Cache,
+    outbox: &Outbox,
+    mut goes_on: impl FnMut(&Cache, &Update) -> bool,
+) {
+    let interrupt = interrupt();
+    let mut gateway = Gateway::new(cache.positions());
+    let end = gateway.run(session, outbox, &interrupt, &mut |update| {
+        cache.apply(&update);
+        cache.keep_unsent(outbox);
+        if !goes_on(cache, &update) {
+            interrupt.stop();
+        }
+    });
+    assert_eq!(end, End::Stopped);
+    let positions = |all: &mut dyn Iterator<Item = (u64, u64)>| all.collect::<BTreeMap<_, _>>();
+    assert_eq!(
+        positions(&mut gateway.positions()),
+        positions(&mut cache.positions())
+    );
 }

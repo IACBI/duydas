@@ -174,8 +174,12 @@ fn what_fits_into_no_frame_is_not_sent() {
     let frame = ClientFrame { kind }.encode();
     assert!(frame.len() <= Limits::default().message, "{}", frame.len());
 
+    let long = "x".repeat(MOST_BYTES + 1);
+    assert!(matches!(outbox.add(1, long.clone()), Err(Error::TooLong)));
+    assert_eq!(outbox.messages().len(), 1);
+    // Nor one that was there already, from another version.
     let long = Unsent {
-        content: "x".repeat(MOST_BYTES + 1),
+        content: long,
         ..outbox.messages().remove(0)
     };
     let refused = Next::NotSent(long.send_id, ErrorCode::TOO_LONG);

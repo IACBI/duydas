@@ -1,0 +1,71 @@
+syntax = "proto3";
+
+package duydas.device;
+
+// What the client keeps on the device (ADR 0077). It never leaves it, but a later version of the
+// app has to read it, so the rules for changes are those of the protocol.
+
+// One step of what happened. All of them in their order give what the client had.
+message Record {
+  oneof kind {
+    ChannelList channels = 1;
+    Timeline timeline = 2;
+    ChannelDropped dropped = 3;
+    UnsentChange unsent = 4;
+  }
+}
+
+// The channels that the user reads, in place of those from before.
+message ChannelList {
+  repeated KnownChannel channels = 1;
+}
+
+message KnownChannel {
+  uint64 id = 1;
+  string name = 2;
+}
+
+// Where the client is in a channel, and messages that it did not have yet.
+message Timeline {
+  uint64 channel_id = 1;
+  // Whether what was there of the channel is dropped first.
+  bool anew = 2;
+  // The last event that the client has, or that it has with the messages of this record.
+  uint64 position = 3;
+  // Every message after this one, up to the position, is there.
+  uint64 floor = 4;
+  // The version of the app that left out an event because it did not know it. Another version
+  // loads the channel anew.
+  string left_out_by = 5;
+  repeated KeptMessage messages = 6;
+}
+
+message KeptMessage {
+  uint64 sequence = 1;
+  uint64 author_id = 2;
+  uint64 created_at_ms = 3;
+  string content = 4 [debug_redact = true];
+  bytes send_id = 5;
+}
+
+// The user does not read the channel any more. It is not in the list either.
+message ChannelDropped {
+  uint64 channel_id = 1;
+}
+
+// What changed of the messages that are still to be sent, all at once: whatever happens, none is
+// missing in between.
+message UnsentChange {
+  // The send_ids of those that are not there any more. They are taken out first.
+  repeated bytes removed = 1;
+  // Each comes in the place of the one with the same send_id, or after all others.
+  repeated Unsent added = 2;
+}
+
+message Unsent {
+  bytes send_id = 1;
+  uint64 channel_id = 2;
+  string content = 3 [debug_redact = true];
+  // The code with which the server refused it.
+  optional uint32 refused = 4;
+}

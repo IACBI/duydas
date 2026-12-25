@@ -142,7 +142,7 @@ fn a_lost_answer_does_not_end_the_session() {
             let refresh = refresh_of(asked);
             let digits: String = refresh.attempt.iter().map(|b| format!("{b:02x}")).collect();
             let saved = seen.text().expect("it is saved");
-            assert!(saved.ends_with(&format!("\nduydas_r_1\n{digits}\n")));
+            assert!(saved.contains(&format!("\nduydas_r_1\n{digits}\n")));
             if before == 1 {
                 Reply::Last(Vec::new())
             } else {
@@ -161,7 +161,7 @@ fn a_lost_answer_does_not_end_the_session() {
     session.channels().expect("an answer");
     let asked = stand_in.asked.lock().expect("no panic");
     assert_eq!(refresh_of(&asked[1]), refresh_of(&asked[2]));
-    assert!(vault.text().expect("saved").ends_with("\nduydas_r_2\n\n"));
+    assert!(vault.text().expect("saved").contains("\nduydas_r_2\n\n"));
 }
 
 #[test]
@@ -410,6 +410,48 @@ fn where_there_is_no_vault_signing_out_is_done_all_the_same() {
     }
 }
 
+/// The key of the cache is in the vault as long as the session is, and the app must not lose what
+/// is kept because of one failure.
+#[test]
+fn the_key_of_the_cache_is_there_while_the_vault_may_have_it() {
+    let vault = Glass::default();
+    let stand_in = StandIn::new(|_, asked| match asked.token() {
+        None if asked.line.contains("refresh") => refuse(401, ErrorCode::UNAUTHORIZED, None),
+        None => answer(200, &tokens(1, 0)),
+        Some(_) => answer(200, &channels()),
+    });
+    let mut session = signed_in(&stand_in, &vault);
+    let key = session.cache_key().expect("it is kept").clone();
+    assert!(resumed(&stand_in, &vault).cache_key() == Some(&key));
+    *vault.broken.lock().expect("no panic") = true;
+    let over = session.channels();
+    assert!(matches!(over, Err(Error::SignedOut)), "{over:?}");
+    // Over is over, though the vault could not be cleared. Signing out tells, and tries again.
+    assert!(session.cache_key().is_none());
+    assert!(session.saved.key == Key::from_bytes([0; Key::LENGTH]));
+    let told = session.sign_out();
+    assert!(matches!(told, Err(Error::Vault(_))), "{told:?}");
+    *vault.broken.lock().expect("no panic") = false;
+    session.sign_out().expect("signed out");
+    assert!(vault.content.lock().expect("no panic").is_none());
+
+    // Nobody could open a cache whose key was never saved. If the vault is only closed, it still
+    // has whoever was signed in before, whose cache is not to be deleted.
+    let before = signed_in(&stand_in, &vault);
+    for fails in [&vault.full, &vault.broken] {
+        *fails.lock().expect("no panic") = true;
+        let session = signed_in(&stand_in, &vault);
+        assert!(!session.is_kept() && session.cache_key().is_none());
+        *fails.lock().expect("no panic") = false;
+    }
+    // One change that is not saved does not take it away.
+    let mut session = before;
+    assert!(session.cache_key().is_some());
+    *vault.full.lock().expect("no panic") = true;
+    session.save();
+    assert!(!session.is_kept() && session.cache_key().is_some());
+}
+
 /// The store may only be closed, and have the session again the next time.
 #[test]
 fn a_vault_that_went_away_is_not_an_empty_one() {
@@ -438,15 +480,21 @@ fn only_what_was_saved_is_read() {
         user: "ada".to_owned(),
         refresh: Secret::new("duydas_r_1".to_owned()),
         attempt: Some(*b"0123456789abcde\xff"),
+        key: Key::from_bytes([0xc4; 32]),
     };
     let text = saved.write().text().to_owned();
     let start = "duydas 1\nhttps://chat.example.org:8443\nada\nduydas_r_1\n";
-    assert_eq!(text, format!("{start}303132333435363738396162636465ff\n"));
+    let key = "c4".repeat(32);
+    assert_eq!(
+        text,
+        format!("{start}303132333435363738396162636465ff\n{key}\n")
+    );
     let read = Saved::read(text.as_bytes()).expect("it is whole");
     assert_eq!(read.address, saved.address);
     assert_eq!(read.user, "ada");
     assert_eq!(read.refresh, saved.refresh);
     assert_eq!(read.attempt, saved.attempt);
+    assert!(read.key == saved.key);
     // Cut off anywhere it is nothing, and does not begin another attempt.
     for end in 0..text.len() {
         assert!(Saved::read(&text.as_bytes()[..end]).is_none(), "{end}");
@@ -458,6 +506,8 @@ fn only_what_was_saved_is_read() {
         text.replace("_r_1", " r 1"),
         text.replace("ff\n", "fg\n"),
         text.replace("ff\n", "+f\n"),
+        text.replace("c4\n", "\n"),
+        text.replace("c4\n", "c4c4\n"),
         format!("{text}more\n"),
     ] {
         assert!(Saved::read(bad.as_bytes()).is_none(), "{bad}");

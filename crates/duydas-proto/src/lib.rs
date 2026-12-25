@@ -1,8 +1,9 @@
 //! Duydaş wire protocol.
 //!
-//! The schema lives in `proto/duydas/v1/`. `cargo xtask proto-gen` makes the types in [`v1`] and
-//! [`requests`] from it, and they are committed, so building needs neither the generator nor `protoc` (ADR 0066).
+//! The schema lives in `proto/duydas/`. `cargo xtask proto-gen` makes the types in [`v1`],
+//! [`requests`] and [`device`] from it, and they are committed, so building needs neither the generator nor `protoc` (ADR 0066).
 
+pub mod device;
 pub mod requests;
 pub mod v1;
 mod wire;

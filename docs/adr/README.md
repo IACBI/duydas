@@ -11,7 +11,7 @@ Each ADR records one decision: context, decision, consequences. Copy [`template.
 | [0005](0005-server-monolith-durable-log.md) | Single modular server with a transactional event log | Accepted for topology and delivery; library choices revised by 0021, how events reach clients by 0070 |
 | [0006](0006-voice-str0m-sfu.md) | Voice SFU built on str0m | Accepted for the SFU design; media stack revised by 0021 |
 | [0007](0007-fluent-icu4x.md) | Fluent messages with typed keys; ICU4X formatting | Superseded by 0022 |
-| [0008](0008-local-cache-keychain.md) | SQLite cache, tokens in the OS keychain | Accepted |
+| [0008](0008-local-cache-keychain.md) | SQLite cache, tokens in the OS keychain | Superseded by 0074 and 0077 |
 | [0009](0009-protection-matrix.md) | Protection matrix and E2EE scope | Accepted |
 | [0010](0010-distribution-update-trust.md) | Velopack packages, Flatpak, and TUF-style update metadata | Accepted |
 | [0011](0011-no-telemetry.md) | No telemetry by default | Accepted |
@@ -80,3 +80,4 @@ Each ADR records one decision: context, decision, consequences. Copy [`template.
 | [0074](0074-where-the-tokens-are-kept.md) | Where the tokens are kept: the system's own store for secrets, on each system | Accepted |
 | [0075](0075-the-clients-live-connection.md) | The client's live connection: one rule for events, and a new connection for every doubt | Accepted |
 | [0076](0076-the-outbox.md) | The outbox: a message is written once, whatever breaks | Accepted |
+| [0077](0077-the-cache.md) | The cache on the device: encrypted, and gone when the session ends | Accepted |

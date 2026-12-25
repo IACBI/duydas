@@ -11,6 +11,7 @@ use duydas_proto::v1::ErrorCode;
 use duydas_sys::crypto::{fill_random, wipe};
 
 use crate::address::Address;
+use crate::cache::Key;
 use crate::secret::Secret;
 use crate::server::{Error, Server};
 use crate::wire::Interrupt;
@@ -119,6 +120,8 @@ struct Saved {
     refresh: Secret,
     /// The number of a refresh whose answer has not come yet.
     attempt: Option<[u8; 16]>,
+    /// Opens the [`Cache`](crate::cache::Cache).
+    key: Key,
 }
 
 impl Saved {
@@ -133,12 +136,15 @@ impl Saved {
             text.push_str(line);
             text.push('\n');
         }
-        for byte in self.attempt.iter().flatten() {
-            for digit in [byte >> 4, byte & 15] {
-                text.push(char::from(b"0123456789abcdef"[usize::from(digit)]));
+        let attempt = self.attempt.as_ref().map_or(&[][..], |attempt| attempt);
+        for bytes in [attempt, self.key.bytes()] {
+            for byte in bytes {
+                for digit in [byte >> 4, byte & 15] {
+                    text.push(char::from(b"0123456789abcdef"[usize::from(digit)]));
+                }
             }
+            text.push('\n');
         }
-        text.push('\n');
         Secret::new(text)
     }
 
@@ -162,11 +168,13 @@ impl Saved {
         } else {
             Some(hexadecimal(attempt)?)
         };
+        let key = Key::from_bytes(hexadecimal(lines.next()?)?);
         lines.next().is_none().then(|| Self {
             address,
             user: user.to_owned(),
             refresh: Secret::new(token.to_owned()),
             attempt,
+            key,
         })
     }
 }
@@ -193,8 +201,8 @@ fn used_for(holds: Duration) -> Duration {
     holds.saturating_sub(MARGIN).max(holds / 2)
 }
 
-fn hexadecimal(text: &str) -> Option<[u8; 16]> {
-    let mut bytes = [0; 16];
+fn hexadecimal<const LENGTH: usize>(text: &str) -> Option<[u8; LENGTH]> {
+    let mut bytes = [0; LENGTH];
     let (pairs, []) = text.as_bytes().as_chunks::<2>() else {
         return None;
     };
@@ -225,6 +233,8 @@ pub struct Session {
     kept: bool,
     /// It may have something, whether or not that is still good.
     may_be_kept: bool,
+    /// It had this session once, and so it has the key of the cache.
+    has_key: bool,
     over: bool,
 }
 
@@ -258,8 +268,9 @@ impl Session {
         device: &str,
     ) -> Result<Self, Error> {
         let asked = Instant::now();
+        let key = Key::random().map_err(Error::Random)?;
         let tokens = server.sign_in(name, password, device)?;
-        Ok(Self::begin(server, vault, name, tokens, asked))
+        Ok(Self::begin(server, vault, name, key, tokens, asked))
     }
 
     /// Makes a user and signs in.
@@ -276,14 +287,16 @@ impl Session {
         device: &str,
     ) -> Result<Self, Error> {
         let asked = Instant::now();
+        let key = Key::random().map_err(Error::Random)?;
         let tokens = server.sign_up(name, password, device)?;
-        Ok(Self::begin(server, vault, name, tokens, asked))
+        Ok(Self::begin(server, vault, name, key, tokens, asked))
     }
 
     fn begin(
         server: Server,
         vault: Box<dyn Vault>,
         name: &str,
+        key: Key,
         tokens: Tokens,
         asked: Instant,
     ) -> Self {
@@ -293,12 +306,14 @@ impl Session {
                 user: name.to_owned(),
                 refresh: Secret::default(),
                 attempt: None,
+                key,
             },
             server,
             vault,
             access: None,
             kept: false,
             may_be_kept: false,
+            has_key: false,
             over: false,
         };
         session.take(tokens, asked);
@@ -333,6 +348,7 @@ impl Session {
             access: None,
             kept: true,
             may_be_kept: true,
+            has_key: true,
             over: false,
         }))
     }
@@ -356,7 +372,16 @@ impl Session {
         self.kept
     }
 
-    /// Whether the session is over, so that the user has to sign in again.
+    /// Opens the session's [`Cache`](crate::cache::Cache). `None` if the vault never had the
+    /// session, as nobody could open the cache after the app ended, or if the session is over. It
+    /// stays if only the last change could not be saved.
+    #[must_use]
+    pub fn cache_key(&self) -> Option<&Key> {
+        (self.has_key && !self.over).then_some(&self.saved.key)
+    }
+
+    /// Whether the session is over, so that the user has to sign in again. If the vault could not
+    /// be cleared then, [`sign_out`](Self::sign_out) tries once more and tells.
     #[must_use]
     pub fn is_over(&self) -> bool {
         self.over
@@ -519,7 +544,8 @@ impl Session {
                 code: ErrorCode::UNAUTHORIZED,
                 ..
             }) => {
-                // What stays in the vault if this fails holds nowhere any more.
+                // If this fails, what stays in the vault opens no session any more. At the next
+                // start the server says that again.
                 let _ = self.end();
                 Err(Error::SignedOut)
             }
@@ -548,6 +574,7 @@ impl Session {
         let content = self.saved.write();
         let saved = self.vault.save(content.text().as_bytes());
         self.kept = saved.is_ok();
+        self.has_key |= self.kept;
         // Without a store, nothing was saved either.
         self.may_be_kept |= saved != Err(VaultError::Missing);
     }
@@ -557,6 +584,7 @@ impl Session {
         self.access = None;
         self.saved.refresh = Secret::default();
         self.saved.forget_attempt();
+        self.saved.key = Key::from_bytes([0; Key::LENGTH]);
         self.kept = false;
         match self.vault.clear() {
             Err(VaultError::Missing) if !self.may_be_kept => Ok(()),
