@@ -11,7 +11,7 @@ use std::sync::{Barrier, mpsc};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use common::{PATIENCE, in_database, open, user, waiting};
+use common::{PATIENCE, in_database, name_of, open, user, waiting};
 use duydas_core::ContentError;
 use duydas_postgres::{Connection, Isolation, migrate};
 use duydas_proto::v1::{Event, EventKind};
@@ -42,12 +42,6 @@ fn is_whole(connection: &mut Connection, channel: i64, last: i64) {
     let row = rows.get(0).expect("a row");
     let numbers: Vec<i64> = (0..6).map(|at| row.get(at).expect("a number")).collect();
     assert_eq!(numbers, [last, last, 1, last, last, last]);
-}
-
-fn name_of(connection: &mut Connection, user: i64) -> String {
-    let sql = "SELECT name FROM users WHERE id = $1";
-    let rows = connection.query(sql, &[user.into()]).expect("rows");
-    rows.get(0).expect("a row").get(0).expect("a name")
 }
 
 #[test]
@@ -235,6 +229,32 @@ fn only_members_read_and_write() {
         assert!(connection.is_open());
         store::send_message(connection, ada, channel, [4; 16], "dört", LONGEST).expect("sent");
         is_whole(connection, channel, 3);
+    });
+}
+
+/// Whoever reads gets the author's name, not their own, also after the author has left.
+#[test]
+fn a_message_has_its_authors_name() {
+    in_database!("duydas_s_names", |config| {
+        let connection = &mut open(config);
+        let [ada, bora] = [user(connection), user(connection)];
+        let channel = store::create_channel(connection, ada, "genel").expect("a channel");
+        store::add_member(connection, channel, bora).expect("in");
+        for (author, id) in [(ada, 1), (bora, 2)] {
+            store::send_message(connection, author, channel, [id; 16], "x", LONGEST).expect("sent");
+        }
+        assert!(store::remove_member(connection, channel, ada).expect("out"));
+        let names = [ada, bora].map(|user| name_of(connection, user));
+        let events = store::events_after(connection, bora, channel, 0, ALL).expect("events");
+        let of_events = events.iter().map(|event| match &event.kind {
+            Some(EventKind::MessageCreated(message)) => message.author_name.as_str(),
+            None => panic!("no message"),
+        });
+        assert_eq!(of_events.collect::<Vec<_>>(), names);
+        let history = store::messages_before(connection, bora, channel, i64::MAX, ALL);
+        let history = history.expect("messages");
+        let of_history = history.iter().rev().map(|(_, m)| m.author_name.as_str());
+        assert_eq!(of_history.collect::<Vec<_>>(), names);
     });
 }
 

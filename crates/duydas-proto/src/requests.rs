@@ -419,7 +419,7 @@ pub struct HistoryMessage {
     pub created_at_ms: u64,
     pub content: String,
     pub send_id: Vec<u8>,
-    /// The author's name today.
+    /// The author's name when this was sent to the client.
     pub author_name: String,
 }
 

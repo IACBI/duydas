@@ -95,6 +95,6 @@ message HistoryMessage {
   uint64 created_at_ms = 3;
   string content = 4 [debug_redact = true];
   bytes send_id = 5;
-  // The author's name today.
+  // The author's name when this was sent to the client.
   string author_name = 6;
 }

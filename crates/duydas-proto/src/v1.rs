@@ -470,8 +470,7 @@ pub struct MessageCreated {
     pub content: String,
     /// As its author sent it. The author's client finds a message that it still waits for by it.
     pub send_id: Vec<u8>,
-    /// The author's name when this was sent to the client. Of two for one author_id, the one of the
-    /// later message is the newer.
+    /// The author's name when this was sent to the client.
     pub author_name: String,
 }
 

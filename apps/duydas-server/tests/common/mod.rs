@@ -81,6 +81,12 @@ pub(crate) fn waiting(config: &Config, sql: &'static str) {
 pub(crate) use in_database;
 
 /// A user of whom only the number matters.
+pub(crate) fn name_of(connection: &mut Connection, user: i64) -> String {
+    let sql = "SELECT name FROM users WHERE id = $1";
+    let rows = connection.query(sql, &[user.into()]).expect("rows");
+    rows.get(0).expect("a row").get(0).expect("a name")
+}
+
 pub(crate) fn user(connection: &mut Connection) -> i64 {
     static NEXT: AtomicU32 = AtomicU32::new(0);
     let name = format!("user-{}", NEXT.fetch_add(1, Ordering::Relaxed));

@@ -193,6 +193,7 @@ fn someone_signs_up_reads_and_signs_out() {
                 assert_eq!(message.content, (message.sequence - 1).to_string());
                 assert_eq!(message.send_id, vec![message.sequence as u8 - 1; 16]);
                 assert_eq!(message.author_id, ada.cast_unsigned());
+                assert_eq!(message.author_name, "ada");
                 assert!(message.created_at_ms > 1_700_000_000_000);
             }
             page.iter().map(|message| message.sequence).collect()

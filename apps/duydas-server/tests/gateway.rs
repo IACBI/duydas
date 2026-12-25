@@ -10,7 +10,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use common::wire::{Running, Status, Wire};
-use common::{PATIENCE, in_database, open, user, waiting};
+use common::{PATIENCE, in_database, name_of, open, user, waiting};
 use duydas_net::tls::{ClientConfig, ServerConfig};
 use duydas_net::websocket::Code;
 use duydas_postgres::{Connection, Isolation};
@@ -95,9 +95,15 @@ fn resync(wire: &mut Wire) -> (i64, u64) {
 
 /// The sequence and the content of the next message.
 fn event(wire: &mut Wire) -> (u64, String) {
+    let (sequence, content, _) = named(wire);
+    (sequence, content)
+}
+
+/// The same, and what its author is called.
+fn named(wire: &mut Wire) -> (u64, String, String) {
     match wire.next() {
         Ok(ServerFrameKind::Event(event)) => match event.kind {
-            Some(EventKind::MessageCreated(message)) => (event.sequence, message.content),
+            Some(EventKind::MessageCreated(m)) => (event.sequence, m.content, m.author_name),
             None => panic!("an event without a kind"),
         },
         other => panic!("{other:?}"),
@@ -154,6 +160,7 @@ fn a_message_goes_to_everyone_in_the_channel() {
         let (ada, bora, cem) = (user(database), user(database), user(database));
         let channel = store::create_channel(database, ada, "genel").expect("a channel");
         store::add_member(database, channel, bora).expect("added");
+        let name = name_of(database, ada);
         let tokens = [ada, bora, cem].map(|user| sign_in(database, user));
         let own = issue(&Request::default(), None).expect("a certificate");
         let tls = ServerConfig::new(own.certificate.as_bytes(), own.key.as_bytes());
@@ -189,8 +196,9 @@ fn a_message_goes_to_everyone_in_the_channel() {
                 }
                 other => panic!("{other:?}"),
             }
-            assert_eq!(event(&mut first), (at + 1, "selam 👋".to_owned()));
-            assert_eq!(event(&mut second), (at + 1, "selam 👋".to_owned()));
+            let selam = (at + 1, "selam 👋".to_owned(), name.clone());
+            assert_eq!(named(&mut first), selam);
+            assert_eq!(named(&mut second), selam);
             stranger.send(message(channel, 7, "ben de")).expect("sent");
             assert_eq!(error(&mut stranger).code, ErrorCode::NOT_ALLOWED);
             // Whoever was away gets what they missed.
@@ -203,7 +211,8 @@ fn a_message_goes_to_everyone_in_the_channel() {
                 let mut second =
                     connect(&running, &tokens[1].access, &[(channel, at + 1), (99, 1)]);
                 assert!(matches!(second.next(), Ok(ServerFrameKind::ChannelGone(_))));
-                assert_eq!(event(&mut second), (at + 2, "orada mısın?".to_owned()));
+                let missed = (at + 2, "orada mısın?".to_owned(), name.clone());
+                assert_eq!(named(&mut second), missed);
             }
             running.stop(vec![first, stranger]);
         }
@@ -524,7 +533,9 @@ fn a_client_that_was_away_gets_what_it_missed() {
             Ok(ServerFrameKind::MessageSent(sent)) => assert_eq!(sent.sequence, 41),
             other => panic!("{other:?}"),
         }
-        assert_eq!(event(&mut wire), (41, "ilk".to_owned()));
+        // It was written past the gateway, which found it in the log.
+        let name = name_of(database, ada);
+        assert_eq!(named(&mut wire), (41, "ilk".to_owned(), name));
         database
             .execute(of_another_kind, &[channels[0].into()])
             .expect("written");

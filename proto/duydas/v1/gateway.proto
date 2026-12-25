@@ -102,8 +102,7 @@ message MessageCreated {
   string content = 3 [debug_redact = true];
   // As its author sent it. The author's client finds a message that it still waits for by it.
   bytes send_id = 4;
-  // The author's name when this was sent to the client. Of two for one author_id, the one of the
-  // later message is the newer.
+  // The author's name when this was sent to the client.
   string author_name = 5;
 }
 
