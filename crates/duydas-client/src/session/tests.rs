@@ -370,6 +370,65 @@ fn signing_out_leaves_nothing() {
     assert!(matches!(left, Err(Error::Vault(_))), "{left:?}");
 }
 
+/// The app may end while the server is told, and that may need new tokens first.
+#[test]
+fn signing_out_forgets_before_it_tells() {
+    let vault = Glass::default();
+    let seen = vault.clone();
+    let stand_in = StandIn::new(move |before, asked| {
+        if before > 0 {
+            assert_eq!(seen.text(), None, "{}", asked.line);
+        }
+        match asked.token() {
+            None => answer(200, &tokens(1, 0)),
+            Some(_) => answer(204, &Channels::default()),
+        }
+    });
+    let mut session = signed_in(&stand_in, &vault);
+    session.forget().expect("forgotten");
+    assert!(session.is_over() && !session.is_kept() && session.cache_key().is_none());
+    let told = session.tell_server();
+    assert!(told.is_ok(), "{told:?}");
+    let asked: Vec<_> = stand_in.lines().into_iter().map(|line| line.1).collect();
+    assert_eq!(asked[1], "POST /v1/sessions/refresh");
+    assert_eq!(asked[2], "DELETE /v1/sessions/current");
+    assert_eq!(vault.text(), None);
+}
+
+#[test]
+fn telling_the_server_leaves_the_next_session_in_the_vault() {
+    for refused in [false, true] {
+        let vault = Glass::default();
+        let stand_in = StandIn::new(move |before, asked| match (before, asked.token()) {
+            (0, _) => answer(200, &tokens(1, 0)),
+            (_, None) if refused => refuse(401, ErrorCode::UNAUTHORIZED, None),
+            (_, None) => answer(200, &tokens(2, QUARTER)),
+            _ => answer(204, &Channels::default()),
+        });
+        let mut session = signed_in(&stand_in, &vault);
+        session.forget().expect("forgotten");
+        vault.clone().save(b"another").expect("saved");
+        session.tell_server().expect("it is over");
+        assert_eq!(vault.text().as_deref(), Some("another"));
+    }
+}
+
+#[test]
+fn a_session_does_not_end_with_the_wait_for_it() {
+    let stand_in = StandIn::new(|before, _| match before {
+        0 => answer(200, &tokens(1, QUARTER)),
+        _ => answer(200, &channels()),
+    });
+    let interrupt = Interrupt::new();
+    let server = Server::new(stand_in.address(), stand_in.trust(), interrupt.clone());
+    let vault = Box::new(Glass::default());
+    let session = Session::sign_in(server, vault, "ada", &password(), "laptop");
+    let mut session = session.expect("a session");
+    session.use_interrupt(&Interrupt::new());
+    interrupt.stop();
+    session.channels().expect("an answer");
+}
+
 #[test]
 fn without_a_vault_it_goes_on_until_the_app_ends() {
     let vault = Glass::default();

@@ -47,22 +47,19 @@ pub(super) enum Wrong {
 }
 
 impl Wrong {
-    /// Where the user corrects it.
-    fn field(self) -> Option<Field> {
-        Some(match self {
+    /// Where the user corrects it. What is said about it is there too, or below all of them.
+    fn field(self) -> Field {
+        match self {
             Self::Address(_)
             | Self::Problem(Problem::NotDuydas | Problem::Unreachable | Problem::NotTrusted) => {
                 Field::Address
             }
             Self::Name | Self::Problem(Problem::NameTaken) => Field::Name,
-            Self::NoPassword | Self::Password(_) | Self::Problem(Problem::Unauthorized) => {
-                Field::Password
-            }
-            Self::Problem(_) => return None,
-        })
+            Self::NoPassword | Self::Password(_) | Self::Problem(_) => Field::Password,
+        }
     }
 
-    fn text(self, l: &Localizer, is_new: bool) -> String {
+    fn text(self, l: &Localizer) -> String {
         let shortest = i64::try_from(SHORTEST_PASSWORD).unwrap_or(i64::MAX);
         l.tr(match self {
             Self::Address(error) => match error {
@@ -93,7 +90,7 @@ impl Wrong {
                 Problem::NotDuydas => Key::ErrorNotDuydas,
                 Problem::Unreachable => Key::ErrorUnreachable,
                 Problem::NotTrusted => Key::ErrorNotTrusted,
-                Problem::NoAnswer if is_new => Key::ErrorNoAnswerSignUp,
+                Problem::MayHaveAccount => Key::ErrorMayHaveAccount,
                 Problem::NoAnswer => Key::ErrorNoAnswer,
                 Problem::StoreClosed => Key::ErrorStoreClosed,
                 Problem::NotForgotten => Key::ErrorNotForgotten,
@@ -118,11 +115,16 @@ pub(super) struct Form {
     is_revealed: bool,
     is_new: bool,
     wrong: Option<Wrong>,
+    /// What the system's store did not do. Unlike what is wrong in the form, it stays until it was
+    /// tried again: the session is still there otherwise, and nobody would know.
+    store: Option<Problem>,
     /// Where the keyboard is to go, and how often it was sent somewhere.
     focus: (Field, u64),
     /// The field that the user was in last.
     last: Field,
     waiting: Option<Waiting>,
+    /// The user was signed in after they had ended the wait.
+    is_signed_in: bool,
 }
 
 impl Form {
@@ -134,9 +136,11 @@ impl Form {
             is_revealed: false,
             is_new: false,
             wrong: None,
+            store: None,
             focus: (Field::Address, 0),
             last: Field::Address,
             waiting: None,
+            is_signed_in: false,
         }
     }
 
@@ -181,26 +185,42 @@ impl Form {
 
     /// The user is not signed in, for this reason if there is one.
     pub(super) fn answered(&mut self, problem: Option<Problem>) {
-        self.waiting = None;
-        self.refuse(problem.map(Wrong::Problem));
+        let is_late = self.is_unwanted();
+        let waited = self.waiting.take();
+        let is_stores = matches!(problem, Some(Problem::StoreClosed | Problem::NotForgotten));
+        if is_stores || matches!(waited, Some(Waiting::Store)) {
+            self.store = problem;
+            self.refuse(None);
+        } else {
+            let made = is_late && self.is_new && self.is_signed_in;
+            let problem = problem.or(made.then_some(Problem::MayHaveAccount));
+            self.refuse(problem.map(Wrong::Problem));
+        }
+        self.is_signed_in = false;
     }
 
-    /// The user ended the wait, but the answer had come already.
+    /// Whether the user ended the wait. The answer that they are signed in came all the same.
     pub(super) fn is_unwanted(&self) -> bool {
         matches!(&self.waiting, Some(Waiting::Server(interrupt)) if interrupt.is_stopped())
+    }
+
+    /// They are being signed out again. What comes next is the [answer](Self::answered) to that.
+    pub(super) fn signed_in_late(&mut self) {
+        self.is_signed_in = true;
     }
 
     fn refuse(&mut self, wrong: Option<Wrong>) {
         self.wrong = wrong;
         // The fields took no keys during the wait. Where nothing is to be corrected, the last
         // one has them again.
-        let field = wrong.and_then(Wrong::field).unwrap_or(self.last);
+        let field = wrong.map_or(self.last, Wrong::field);
         self.focus = (field, self.focus.1 + 1);
     }
 
     /// What is wrong, for a screen reader to say.
     pub(super) fn trouble(&self, l: &Localizer) -> Option<String> {
-        self.wrong.map(|wrong| wrong.text(l, self.is_new))
+        let store = self.store.map(Wrong::Problem);
+        self.wrong.or(store).map(|wrong| wrong.text(l))
     }
 
     #[cfg(test)]
@@ -225,8 +245,10 @@ impl Form {
         if password.is_empty() {
             return Err(Wrong::NoPassword);
         }
-        if self.is_new {
-            check_password(password).map_err(Wrong::Password)?;
+        match check_password(password) {
+            // Another server may have had other rules for one that is there already.
+            Err(PasswordError::TooShort) if !self.is_new => {}
+            checked => checked.map_err(Wrong::Password)?,
         }
         Ok(SignIn {
             address,
@@ -239,9 +261,9 @@ impl Form {
 
     /// What can be tried once more without the form.
     fn again(&self) -> Option<Command> {
-        match self.wrong.filter(|_| self.waiting.is_none()) {
-            Some(Wrong::Problem(Problem::StoreClosed)) => Some(Command::Resume),
-            Some(Wrong::Problem(Problem::NotForgotten)) => Some(Command::Forget),
+        match self.store.filter(|_| self.waiting.is_none()) {
+            Some(Problem::StoreClosed) => Some(Command::Resume),
+            Some(Problem::NotForgotten) => Some(Command::Forget),
             _ => None,
         }
     }
@@ -253,10 +275,14 @@ impl Form {
         } else {
             Key::SignIn
         };
-        let caption = |key| {
-            text(l.tr(key))
+        let quiet = |said| -> Element<'a, AppMessage> {
+            text(said)
                 .size(type_scale::CAPTION)
                 .color(theme.text_muted)
+                .into()
+        };
+        let trouble = |wrong: Wrong| -> Element<'a, AppMessage> {
+            text(wrong.text(l)).color(theme.danger).into()
         };
         let input = |field, content, label| -> TextEditor<'a, AppMessage> {
             let input = text_input(content)
@@ -275,8 +301,27 @@ impl Form {
                 .on_action(move |action| AppMessage::SignIn(Message::Edit(field, action)))
                 .on_submit(AppMessage::SignIn(Message::Submit))
         };
+        // A field with what it is for, and what is wrong with it: in a small window too, whoever
+        // is sent there sees why.
+        let group = |field, name: &'static str, mut parts: Vec<Element<'a, AppMessage>>| {
+            let wrong = self.wrong.filter(|wrong| wrong.field() == field);
+            parts.extend(wrong.map(|wrong| trouble(wrong).key("trouble")));
+            let parts = column(parts).spacing(space::XS).width(Length::Fill);
+            Element::from(container(parts).width(Length::Fill).whole(true)).key(name)
+        };
         let address = input(Field::Address, &self.address, Key::ServerAddress)
             .placeholder(l.tr(Key::ServerAddressExample));
+        let mut first = Vec::new();
+        if let Some(problem) = self.store {
+            let again = button(text(l.tr(Key::TryAgain)))
+                .style(ButtonStyle::Secondary)
+                .on_press_maybe((!is_waiting).then_some(AppMessage::SignIn(Message::TryAgain)))
+                .padding(space::MD);
+            first.push(trouble(Wrong::Problem(problem)).key("store"));
+            first.push(Element::from(again).key("again"));
+        }
+        first.push(quiet(l.tr(Key::ServerAddress)));
+        first.push(Element::from(address).key("field"));
         let name = input(Field::Name, &self.name, Key::UserName);
         let password =
             input(Field::Password, &self.password, Key::Password).reveal(self.is_revealed);
@@ -289,62 +334,60 @@ impl Form {
             .style(ButtonStyle::Text)
             .on_press(AppMessage::SignIn(Message::Reveal(!self.is_revealed)))
             .padding(space::MD);
-        let mut form = column([
+        let password = row([password.into(), reveal.into()])
+            .spacing(space::XS)
+            .align_items(Alignment::Center);
+        let mut last = vec![
+            quiet(l.tr(Key::Password)),
+            Element::from(password).key("field"),
+        ];
+        if self.is_new {
+            let shortest = i64::try_from(SHORTEST_PASSWORD).unwrap_or(i64::MAX);
+            let hint = l.tr_args(Key::PasswordHint, &args!(count = shortest));
+            last.push(quiet(hint).key("hint"));
+        }
+        let asking = match &self.waiting {
+            Some(Waiting::Server(interrupt)) => Some(!interrupt.is_stopped()),
+            _ => None,
+        };
+        let submit = if asking.is_some() {
+            Key::SigningIn
+        } else {
+            action
+        };
+        let submit = button(text(l.tr(submit)))
+            .on_press_maybe((!is_waiting).then_some(AppMessage::SignIn(Message::Submit)))
+            .padding(space::MD);
+        let (other, press) = match (asking, self.is_new) {
+            (Some(can_be_ended), _) => (Key::Cancel, can_be_ended.then_some(Message::Cancel)),
+            (None, true) => (Key::GoToSignIn, Some(Message::New(false))),
+            (None, false) => (Key::GoToSignUp, Some(Message::New(true))),
+        };
+        let is_blocked = is_waiting && asking.is_none();
+        let other = button(text(l.tr(other)))
+            .style(ButtonStyle::Text)
+            .on_press_maybe(press.filter(|_| !is_blocked).map(AppMessage::SignIn))
+            .padding(space::MD);
+        let form = column([
             text(l.tr(action))
                 .size(type_scale::TITLE)
                 .heading(2)
                 .weight(Weight::Semibold)
                 .into(),
-            Element::from(field(caption(Key::ServerAddress), address)).key("address"),
-            Element::from(field(caption(Key::UserName), name)).key("name"),
-            Element::from(field(
-                caption(Key::Password),
-                row([password.into(), reveal.into()])
-                    .spacing(space::XS)
-                    .align_items(Alignment::Center),
-            ))
-            .key("password"),
+            group(Field::Address, "address", first),
+            group(
+                Field::Name,
+                "name",
+                vec![quiet(l.tr(Key::UserName)), Element::from(name).key("field")],
+            ),
+            group(Field::Password, "password", last),
+            row([submit.into(), other.into()])
+                .spacing(space::SM)
+                .align_items(Alignment::Center)
+                .into(),
         ])
         .spacing(space::LG)
         .width(Length::Fill);
-        if self.is_new {
-            let shortest = i64::try_from(SHORTEST_PASSWORD).unwrap_or(i64::MAX);
-            let hint = l.tr_args(Key::PasswordHint, &args!(count = shortest));
-            let hint = text(hint).size(type_scale::CAPTION).color(theme.text_muted);
-            form = form.push(Element::from(hint).key("hint"));
-        }
-        if let Some(trouble) = self.trouble(l) {
-            form = form.push(Element::from(text(trouble).color(theme.danger)).key("trouble"));
-        }
-        if self.again().is_some() {
-            let again = button(text(l.tr(Key::TryAgain)))
-                .style(ButtonStyle::Secondary)
-                .on_press(AppMessage::SignIn(Message::TryAgain))
-                .padding(space::MD);
-            form = form.push(Element::from(again).key("again"));
-        }
-        let is_asking = matches!(self.waiting, Some(Waiting::Server(_)));
-        let submit = if is_asking { Key::SigningIn } else { action };
-        let submit = button(text(l.tr(submit)))
-            .on_press_maybe((!is_waiting).then_some(AppMessage::SignIn(Message::Submit)))
-            .padding(space::MD);
-        let (other, press) = match (is_asking, self.is_new) {
-            (true, _) => (Key::Cancel, Message::Cancel),
-            (false, true) => (Key::GoToSignIn, Message::New(false)),
-            (false, false) => (Key::GoToSignUp, Message::New(true)),
-        };
-        let other = button(text(l.tr(other)))
-            .style(ButtonStyle::Text)
-            .on_press_maybe((is_asking || !is_waiting).then_some(AppMessage::SignIn(press)))
-            .padding(space::MD);
-        let form = form.push(
-            Element::from(
-                row([submit.into(), other.into()])
-                    .spacing(space::SM)
-                    .align_items(Alignment::Center),
-            )
-            .key("buttons"),
-        );
         container(form)
             .padding(space::XL)
             .width(Length::Fill)
@@ -357,14 +400,4 @@ impl Form {
             })
             .into()
     }
-}
-
-/// A field below what it is for.
-fn field<'a>(
-    caption: impl Into<Element<'a, AppMessage>>,
-    input: impl Into<Element<'a, AppMessage>>,
-) -> duydas_toolkit::widgets::Flex<'a, AppMessage> {
-    column([caption.into(), input.into()])
-        .spacing(space::XS)
-        .width(Length::Fill)
 }

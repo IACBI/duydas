@@ -4,6 +4,7 @@ use std::sync::mpsc::{Receiver, channel};
 
 use duydas_client::secret::Secret;
 use duydas_render::Scene;
+use duydas_sys::access::{self, Node, NodeId};
 use duydas_sys::window::{
     Cursor, Event as WindowEvent, ImeEvent, Key as KeyName, KeyEvent, Modifiers, PointerButton,
 };
@@ -277,7 +278,8 @@ fn what_is_wrong_in_the_form_is_said_where_it_is_corrected() {
         ui.take_announcements();
         press(ui, KeyName::Enter, false);
         let trouble = trouble(ui);
-        assert_eq!(ui.take_announcements(), Vec::from_iter(trouble.clone()));
+        let said = trouble.clone().or(say(Key::SigningIn));
+        assert_eq!(ui.take_announcements(), Vec::from_iter(said));
         trouble
     };
     assert_eq!(submit(&mut ui), say(Key::AddressMissing));
@@ -344,6 +346,60 @@ fn an_answer_that_nobody_waits_for_signs_nobody_in() {
     assert!(matches!(commands.try_recv(), Ok(Command::SignOut)));
     hear(&mut ui, Event::SignedOut(None));
     assert_eq!(trouble(&ui), None);
+
+    // If it was for a new account, that is there now.
+    ui.update(Message::SignIn(sign_in::Message::New(true)));
+    type_text(&mut ui, " ve daha uzun");
+    ui.update(Message::SignIn(sign_in::Message::Submit));
+    commands.try_recv().expect("sent");
+    ui.update(Message::SignIn(sign_in::Message::Cancel));
+    hear(&mut ui, Event::SignedIn(account()));
+    assert!(matches!(commands.try_recv(), Ok(Command::SignOut)));
+    hear(&mut ui, Event::SignedOut(None));
+    assert_eq!(trouble(&ui), say(Key::ErrorMayHaveAccount));
+}
+
+/// What is wrong is in view in the smallest window too, wherever the user was before.
+#[test]
+fn what_is_wrong_is_in_view() {
+    for problem in [
+        Problem::NotTrusted,
+        Problem::NameTaken,
+        Problem::Unauthorized,
+        Problem::ServerFailed,
+        Problem::StoreClosed,
+    ] {
+        for is_new in [false, true] {
+            // The part of the text that shows, and all of it in a window with room.
+            let [shown, all] = [SIZES[1], (SIZES[1].0, 3000)].map(|size| {
+                let (mut ui, _commands) = signing_in(UiLocale::SHIPPED[0], size, 1.0);
+                ui.event(WindowEvent::Access(access::Event::Activated));
+                ui.update(Message::SignIn(sign_in::Message::New(is_new)));
+                hear(&mut ui, Event::SignedOut(Some(problem)));
+                draw(&mut ui);
+                let said = trouble(&ui).expect("words");
+                let node = in_tree(&mut ui, &said);
+                (!node.offscreen).then_some(node.bounds.height)
+            });
+            assert!(all.is_some_and(|height| height > 0));
+            assert_eq!(shown, all, "{problem:?} {is_new}");
+        }
+    }
+}
+
+/// The text with these words, as a screen reader sees it.
+fn in_tree(ui: &mut Ui, name: &str) -> Node {
+    ui.draw(&mut Scene::new());
+    let tree = ui.take_access_tree().expect("a tree");
+    let mut ids = vec![NodeId::WINDOW];
+    while let Some(id) = ids.pop() {
+        let node = tree.get(id).expect("a node");
+        if node.name == name {
+            return node.clone();
+        }
+        ids.extend(tree.children(id));
+    }
+    panic!("not in the tree: {name}");
 }
 
 #[test]
@@ -365,8 +421,18 @@ fn what_the_store_did_not_do_can_be_tried_again() {
         ui.update(Message::SignIn(sign_in::Message::TryAgain));
         ui.update(Message::SignIn(sign_in::Message::Submit));
         assert!(commands.try_recv().is_err());
-        // There is nothing to try with any other problem.
+        // It did not work, and whatever else the user does here, they can still try again.
+        hear(&mut ui, Event::SignedOut(Some(problem)));
+        ui.update(Message::SignIn(sign_in::Message::New(true)));
+        ui.update(Message::SignIn(sign_in::Message::Submit));
+        assert_eq!(trouble(&ui), say(Key::AddressMissing));
         hear(&mut ui, Event::SignedOut(Some(Problem::Unreachable)));
+        assert_eq!(trouble(&ui), say(Key::ErrorUnreachable));
+        ui.update(Message::SignIn(sign_in::Message::TryAgain));
+        commands.try_recv().expect("asked once more");
+        // Now it did, and there is nothing left to try.
+        hear(&mut ui, Event::SignedOut(None));
+        assert_eq!(trouble(&ui), None);
         ui.update(Message::SignIn(sign_in::Message::TryAgain));
         assert!(commands.try_recv().is_err());
     }
@@ -415,6 +481,7 @@ fn every_problem_has_words() {
         (Problem::AppTooOld, None),
         (Problem::ServerTooOld, None),
         (Problem::ServerFailed, None),
+        (Problem::MayHaveAccount, None),
         (Problem::NotDuydas, Some(Field::Address)),
         (Problem::Unreachable, Some(Field::Address)),
         (Problem::NotTrusted, Some(Field::Address)),
@@ -426,15 +493,15 @@ fn every_problem_has_words() {
     let (mut ui, _commands) = signing_in(UiLocale::SHIPPED[0], SIZES[1], 1.0);
     let mut said = Vec::new();
     for (problem, field) in problems {
+        // A new form, as what the store did not do would stay in this one.
+        ui.update(Message::SignOut);
+        ui.update(Message::SignIn(sign_in::Message::New(true)));
         hear(&mut ui, Event::SignedOut(Some(problem)));
         said.push(trouble(&ui).expect("words"));
         if let Some(field) = field {
             assert_eq!(form(&ui).focused(), field, "{problem:?}");
         }
     }
-    ui.update(Message::SignIn(sign_in::Message::New(true)));
-    hear(&mut ui, Event::SignedOut(Some(Problem::NoAnswer)));
-    said.push(trouble(&ui).expect("words"));
     let count = said.len();
     said.sort();
     said.dedup();

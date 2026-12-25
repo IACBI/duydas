@@ -10,7 +10,7 @@ use duydas_sys::window::{self, ImeEvent, Key, KeyEvent, Modifiers};
 use super::{Harness, ImeProbe, Msg, button_event, click, fonts, key, log, move_to, wheel};
 use crate::editor::{Action, Content, Position, Selection};
 use crate::text::TextSystem;
-use crate::widgets::{column, row, text_editor, text_input};
+use crate::widgets::{column, container, row, scrollable, text, text_editor, text_input};
 use crate::*;
 
 type Fields = [Content; 2];
@@ -1632,4 +1632,41 @@ fn a_field_that_does_not_work_takes_the_keys_once_it_does() {
     ui.layout_tree();
     typed(&mut ui, "b");
     assert_eq!(ui.app().state[1].text(), "b");
+}
+
+/// Two groups of a field with a text above and below it, each 88 px tall, in a view of 100 px.
+fn groups(fields: &Fields) -> Element<'_, Msg> {
+    let group = |i: usize| {
+        let field = text_input(&fields[i])
+            .on_action(move |a| Msg::Edit(i, a))
+            .width(200.0)
+            .size(16.0);
+        let line = || text("x").size(16.0).into();
+        container(column([line(), field.into(), line()])).whole(true)
+    };
+    let space = || Element::from(container(text("")).height(100.0));
+    scrollable(column([
+        space(),
+        group(0).into(),
+        space(),
+        group(1).into(),
+        space(),
+    ]))
+    .height(100.0)
+    .into()
+}
+
+#[test]
+fn what_belongs_to_a_field_is_scrolled_into_view_with_it() {
+    let mut ui = editor_ui("", groups);
+    let mut scrolled = |back: bool| {
+        key(&mut ui, Key::Tab, back);
+        ui.layout_tree();
+        ui.layout_tree().scroll
+    };
+    // The groups are at 100..188 and at 288..376. Coming from above, the group ends where the view
+    // does, and coming from below it begins there.
+    assert_eq!(scrolled(false), 188 - 100);
+    assert_eq!(scrolled(false), 376 - 100);
+    assert_eq!(scrolled(true), 100);
 }

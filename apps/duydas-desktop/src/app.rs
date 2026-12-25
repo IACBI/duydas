@@ -56,7 +56,7 @@ enum Screen {
     AlreadyOpen,
     SignIn(Box<Form>),
     Conversation(Account),
-    /// The server is being told, for a few seconds at most.
+    /// The system's store may ask the user first.
     SigningOut,
 }
 
@@ -125,12 +125,10 @@ impl App {
     }
 
     fn ask(&mut self, command: Command, cx: &mut AppCx<'_, Message>) {
-        let is_sent = self
-            .commands
-            .as_ref()
-            .is_some_and(|commands| commands.send(command).is_ok());
-        if !is_sent {
-            self.hear(Event::SignedOut(Some(Problem::System)), cx);
+        match &self.commands {
+            // It takes none any more if another app runs, and tells that itself.
+            Some(commands) => drop(commands.send(command)),
+            None => self.hear(Event::SignedOut(Some(Problem::System)), cx),
         }
     }
 
@@ -140,12 +138,13 @@ impl App {
                 self.screen = Screen::AlreadyOpen;
                 cx.announce(self.l10n.tr(Key::AlreadyOpenHeading));
             }
-            // Nothing can be asked with that session any more, as its connection was stopped.
-            Event::SignedIn(_) if matches!(&self.screen, Screen::SignIn(form) if form.is_unwanted()) =>
-            {
-                self.ask(Command::SignOut, cx);
-            }
             Event::SignedIn(account) => {
+                if let Screen::SignIn(form) = &mut self.screen
+                    && form.is_unwanted()
+                {
+                    form.signed_in_late();
+                    return self.ask(Command::SignOut, cx);
+                }
                 cx.announce(self.signed_in_as(&account));
                 self.screen = Screen::Conversation(account);
             }
@@ -172,6 +171,9 @@ impl App {
         };
         let is_sent = matches!(message, sign_in::Message::Submit);
         if let Some(command) = form.update(message) {
+            if is_sent {
+                cx.announce(self.l10n.tr(Key::SigningIn));
+            }
             self.ask(command, cx);
         } else if is_sent && let Some(trouble) = form.trouble(&self.l10n) {
             cx.announce(trouble);

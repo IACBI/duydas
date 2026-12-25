@@ -43,7 +43,7 @@ try-again = Try again
 signed-in-as = { $name } on { $server }
 # Button that signs out.
 sign-out = Sign out
-# In place of everything while the server is told.
+# In place of everything while the system's password store deletes the session.
 signing-out = Signing out…
 # In the sidebar, if the system has no store for secrets or did not take the session.
 session-not-kept = Your system did not store the session. You will have to sign in again next time.
@@ -79,7 +79,8 @@ error-not-duydas = There is no { app-name } server at this address.
 error-unreachable = The server can't be reached. Check the address and your connection.
 error-not-trusted = The server couldn't prove that it is the right one, so nothing was sent to it. Check the address, and the date and time of this computer.
 error-no-answer = The connection broke. Try again.
-error-no-answer-sign-up = The connection broke, but the account may exist already. Try to sign in.
+# When someone makes an account, and the server did not say whether it did.
+error-may-have-account = The server may have created the account already. Try to sign in.
 error-store-closed = Your system didn't open its password store, so your last session can't be read. Try again, or sign in anew.
-error-not-forgotten = You are signed out, but your system still has the session in its password store. Try again to delete it.
+error-not-forgotten = You are signed out, but your system's password store may still have the session. Try again to delete it.
 error-system = Something that { app-name } needs is missing on this system.
