@@ -208,6 +208,12 @@ impl LayoutCx<'_> {
         self.text.paragraph(text, style, self.scale, width)
     }
 
+    /// [`paragraph`](Self::paragraph) for a secret, on one line. It leaves the cache as soon as a
+    /// layout does not ask for it any more.
+    pub(crate) fn secret_paragraph(&mut self, text: &str, style: &TextStyle) -> Arc<Paragraph> {
+        self.text.secret_paragraph(text, style, self.scale)
+    }
+
     /// The widget keyboard focus just moved to, which a scrollable around it should bring into
     /// view.
     pub fn reveal(&self) -> Option<Id> {

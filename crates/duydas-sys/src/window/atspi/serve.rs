@@ -43,6 +43,7 @@ mod role {
     pub(super) const LIST_ITEM: u32 = 32;
     pub(super) const MENU: u32 = 33;
     pub(super) const MENU_ITEM: u32 = 35;
+    pub(super) const PASSWORD_TEXT: u32 = 40;
     pub(super) const BUTTON: u32 = 43;
     pub(super) const APPLICATION: u32 = 75;
     pub(super) const ENTRY: u32 = 79;
@@ -244,6 +245,7 @@ fn role_of(tree: &Tree, target: &Target<'_>) -> (u32, &'static str) {
         Role::Text => (role::LABEL, "label"),
         Role::Heading(_) => (role::HEADING, "heading"),
         Role::Button => (role::BUTTON, "push button"),
+        Role::TextInput if target.node.protected => (role::PASSWORD_TEXT, "password text"),
         Role::TextInput => (role::ENTRY, "entry"),
         Role::ComboBox => (role::COMBO_BOX, "combo box"),
         Role::List if in_menu(tree, target.id) => (role::MENU, "menu"),
@@ -1041,7 +1043,7 @@ fn editable_text(shared: &Shared, target: &Target<'_>, call: &Message, member: &
     let done = match member {
         "SetTextContents" => {
             let text = args(call, "s")?.str().ok_or(INVALID_ARGS)?.to_owned();
-            shared.edit(id, |_| Some(text))
+            shared.set_text(id, text)
         }
         "InsertText" => {
             let mut body = args(call, "isi")?;
@@ -1220,7 +1222,14 @@ pub(super) fn changes(view: &View, old: &Tree, new: &Tree) -> Vec<Signal> {
             }
             Change::Text(id) => {
                 if let (Some(before), Some(now)) = (text_of(old, id), text_of(new, id)) {
-                    text_changed(id, before, now, &mut later);
+                    let is_protected = |tree: &Tree| tree.get(id).is_some_and(|n| n.protected);
+                    if is_protected(new) && !is_protected(old) {
+                        // The user hid it, so it is not told once more.
+                        let hidden = "\u{2022}".repeat(before.chars().count());
+                        text_changed(id, &hidden, now, &mut later);
+                    } else {
+                        text_changed(id, before, now, &mut later);
+                    }
                 }
             }
             Change::Selection(id) => {

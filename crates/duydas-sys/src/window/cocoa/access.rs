@@ -81,6 +81,7 @@ pub(super) fn register_class() {
             is_allowed as extern "C" fn(RawId, RawSel, RawSel) -> RawBool,
             cstr!(b!(), "@::");
         c"accessibilityRole" = role as Getter, c"@@:";
+        c"accessibilitySubrole" = subrole as Getter, c"@@:";
         c"accessibilityLabel" = label as Getter, c"@@:";
         c"accessibilityValue" = value as Getter, c"@@:";
         c"accessibilityParent" = parent as Getter, c"@@:";
@@ -409,6 +410,7 @@ fn role_name(tree: &Tree, id: NodeId, node: &Node) -> &'static str {
         Role::Text => "AXStaticText",
         Role::Heading(_) => "AXHeading",
         Role::Button => "AXButton",
+        Role::TextInput if node.protected => "AXTextField",
         Role::TextInput => "AXTextArea",
         Role::ComboBox => "AXPopUpButton",
         Role::List if in_menu(tree, id) => "AXMenu",
@@ -527,6 +529,15 @@ extern "C" fn role(this: RawId, _: RawSel) -> RawId {
         Some(role_name(&tree, id, tree.get(id)?))
     });
     name.flatten().map_or(ptr::null_mut(), string)
+}
+
+extern "C" fn subrole(this: RawId, _: RawSel) -> RawId {
+    let is_protected = with_node(this, |_, _, node| node.protected).unwrap_or(false);
+    if is_protected {
+        string("AXSecureTextField")
+    } else {
+        ptr::null_mut()
+    }
 }
 
 extern "C" fn label(this: RawId, _: RawSel) -> RawId {

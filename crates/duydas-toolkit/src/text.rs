@@ -114,6 +114,8 @@ pub(crate) struct TextSystem {
     glyphs: GlyphCache<Option<Arc<Mask>>>,
     pass: u64,
     stats: TextStats,
+    /// Whether any entry is a secret.
+    has_secrets: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -129,6 +131,7 @@ struct ShapedEntry {
     params: ShapeParams,
     value: Arc<ShapedText>,
     pass: u64,
+    is_secret: bool,
 }
 
 struct LaidEntry {
@@ -138,6 +141,7 @@ struct LaidEntry {
     scale: u32,
     value: Arc<Paragraph>,
     pass: u64,
+    is_secret: bool,
 }
 
 impl fmt::Debug for TextSystem {
@@ -161,6 +165,7 @@ impl TextSystem {
             glyphs: GlyphCache::default(),
             pass: 0,
             stats: TextStats::default(),
+            has_secrets: false,
         }
     }
 
@@ -176,8 +181,15 @@ impl TextSystem {
         self.pass += 1;
     }
 
-    /// Drops entries the last two passes did not use once a cache holds too many.
+    /// Drops entries the last two passes did not use once a cache holds too many, and secrets
+    /// that this one did not use.
     pub(crate) fn end_pass(&mut self) {
+        if self.has_secrets {
+            let pass = self.pass;
+            self.shaped.retain(|_, e| !e.is_secret || e.pass == pass);
+            self.laid.retain(|_, e| !e.is_secret || e.pass == pass);
+            self.has_secrets = self.shaped.values().any(|e| e.is_secret);
+        }
         let keep = self.pass.saturating_sub(1);
         if self.shaped.len() > CACHE_ENTRIES {
             self.shaped.retain(|_, e| e.pass >= keep);
@@ -194,6 +206,29 @@ impl TextSystem {
         style: &TextStyle,
         scale: f32,
         width: Option<f32>,
+    ) -> Arc<Paragraph> {
+        self.cached(text, style, scale, width, false)
+    }
+
+    /// `text` in `style` at `scale`, which is dropped after the first pass that does not ask for
+    /// it. Its memory is not wiped.
+    pub(crate) fn secret_paragraph(
+        &mut self,
+        text: &str,
+        style: &TextStyle,
+        scale: f32,
+    ) -> Arc<Paragraph> {
+        self.has_secrets = true;
+        self.cached(text, style, scale, None, true)
+    }
+
+    fn cached(
+        &mut self,
+        text: &str,
+        style: &TextStyle,
+        scale: f32,
+        width: Option<f32>,
+        is_secret: bool,
     ) -> Arc<Paragraph> {
         let size = style.size * scale;
         let line_height = match style.line_height {
@@ -215,6 +250,7 @@ impl TextSystem {
         let shaped = match self.shaped.get_mut(&shape_key) {
             Some(entry) if *entry.text == *text && entry.params == params => {
                 entry.pass = pass;
+                entry.is_secret |= is_secret;
                 self.stats.hits += 1;
                 Arc::clone(&entry.value)
             }
@@ -235,6 +271,7 @@ impl TextSystem {
                         params,
                         value: Arc::clone(&value),
                         pass,
+                        is_secret,
                     },
                 );
                 value
@@ -253,6 +290,7 @@ impl TextSystem {
                     && entry.scale == scale_bits =>
             {
                 entry.pass = pass;
+                entry.is_secret |= is_secret;
                 self.stats.hits += 1;
                 Arc::clone(&entry.value)
             }
@@ -275,11 +313,19 @@ impl TextSystem {
                         scale: scale_bits,
                         value: Arc::clone(&value),
                         pass,
+                        is_secret,
                     },
                 );
                 value
             }
         }
+    }
+
+    /// Whether the caches have this text.
+    #[cfg(test)]
+    pub(crate) fn has(&self, text: &str) -> bool {
+        self.shaped.values().any(|e| *e.text == *text)
+            || self.laid.values().any(|e| e.shaped.text() == text)
     }
 
     /// Draws a paragraph with its top-left corner at (`x`, `y`) physical pixels. Glyph masks

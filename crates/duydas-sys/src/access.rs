@@ -72,6 +72,9 @@ pub struct Node {
     pub position: Option<(u32, u32)>,
     /// It is above whatever else is in the same place: a menu.
     pub above: bool,
+    /// The text of a [`Role::TextInput`] stands for a secret, such as a password, and is not
+    /// what the user typed.
+    pub protected: bool,
 }
 
 impl Node {
@@ -90,6 +93,7 @@ impl Node {
             selected: None,
             position: None,
             above: false,
+            protected: false,
         }
     }
 
