@@ -239,6 +239,8 @@ pub struct Node {
     pub(crate) children: Vec<Node>,
     pub(crate) interest: Interest,
     pub(crate) clip: Option<Rect>,
+    /// What scrolls to something in it shows all of it.
+    pub(crate) whole: bool,
     /// How far the children are scrolled up, in logical pixels.
     pub(crate) offset: f32,
     /// The same in physical pixels, worked out from the snapped edges once the node's place is
@@ -284,6 +286,13 @@ impl Node {
     /// The node with its children clipped to `rect`, relative to the node.
     pub fn clip(mut self, rect: Rect) -> Self {
         self.clip = Some(rect);
+        self
+    }
+
+    /// What scrolls to something in this node shows all of it, if there is room.
+    #[must_use]
+    pub fn whole(mut self, whole: bool) -> Self {
+        self.whole = whole;
         self
     }
 
@@ -359,18 +368,19 @@ impl Node {
     /// itself or a descendant, moved by the scrollables on the way (`scale` converts their
     /// physical offsets) and cut to their viewports.
     pub fn find(&self, id: Id) -> Option<Rect> {
-        self.find_scrolled(id, 1.0).map(|(rect, _)| rect)
+        self.find_scrolled(id, 1.0, 0.0).map(|(rect, _)| rect)
     }
 
     /// [`find`](Self::find), and how many nodes between are scrolled by a fraction of a
     /// physical pixel at `scale`: each may move the rectangle by up to a pixel where it is
-    /// drawn.
-    pub(crate) fn find_scrolled(&self, id: Id, scale: f32) -> Option<(Rect, u32)> {
+    /// drawn. It is the place of the [`whole`](Self::whole) node around it if that is no taller
+    /// than `room`.
+    pub(crate) fn find_scrolled(&self, id: Id, scale: f32, room: f32) -> Option<(Rect, u32)> {
         if self.id == Some(id) {
             return Some((Rect::from_size(self.size()), 0));
         }
         self.children.iter().find_map(|child| {
-            let (found, levels) = child.find_scrolled(id, scale)?;
+            let (found, levels) = child.find_scrolled(id, scale, room)?;
             let rect = Rect {
                 x: found.x + child.bounds.x,
                 y: found.y + child.bounds.y - self.offset,
@@ -379,6 +389,11 @@ impl Node {
             let rect = match self.clip {
                 Some(clip) => rect.intersect(clip),
                 None => rect,
+            };
+            let rect = if self.whole && self.size().height <= room {
+                Rect::from_size(self.size())
+            } else {
+                rect
             };
             let rounded = (self.offset * scale).fract() != 0.0;
             Some((rect, levels + u32::from(rounded)))

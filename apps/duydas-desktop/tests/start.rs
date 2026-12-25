@@ -1,6 +1,6 @@
 //! Starts the app as a user does and waits for its first frame, then, on Windows and Linux, uses
 //! it as a screen reader does. It opens a window, so it only runs where `DUYDAS_TEST_START` is
-//! set, as in CI.
+//! set, as in CI. The app keeps nothing here, and does not see the session of whoever runs this.
 
 use std::io::{BufRead, BufReader};
 use std::process::{Child, Command, Stdio};
@@ -24,6 +24,7 @@ fn start() -> Running {
     let mut app = Running(
         Command::new(env!("CARGO_BIN_EXE_duydas-desktop"))
             .env("DUYDAS_PERF", "1")
+            .env("DUYDAS_TEMPORARY", "1")
             .stdout(Stdio::piped())
             .spawn()
             .expect("started"),
@@ -43,6 +44,62 @@ fn start() -> Running {
     app
 }
 
+/// A server that lets everyone sign in and out. Gives its address.
+#[cfg(any(windows, target_os = "linux"))]
+fn server() -> String {
+    use std::io::{Read, Write};
+    use std::net::{TcpListener, TcpStream};
+
+    use duydas_proto::Message;
+    use duydas_proto::requests::Tokens;
+
+    fn serve(stream: &TcpStream) -> std::io::Result<()> {
+        let mut input = BufReader::new(stream);
+        loop {
+            let mut head = Vec::new();
+            loop {
+                let mut line = String::new();
+                if input.read_line(&mut line)? == 0 {
+                    return Ok(());
+                }
+                if line.trim().is_empty() {
+                    break;
+                }
+                head.push(line.trim().to_ascii_lowercase());
+            }
+            let length = head.iter().find_map(|l| l.strip_prefix("content-length:"));
+            let length: u64 = length.map_or(0, |l| l.trim().parse().expect("a length"));
+            std::io::copy(&mut (&mut input).take(length), &mut std::io::sink())?;
+            let mut output = stream;
+            if head[0].starts_with("post /v1/sessions ") {
+                let tokens = Tokens {
+                    access_token: "duydas_a_1".to_owned(),
+                    refresh_token: "duydas_r_1".to_owned(),
+                    access_for_ms: 900_000,
+                };
+                let body = tokens.encode();
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/x-protobuf\r\n\
+                     Content-Length: {}\r\n\r\n",
+                    body.len()
+                );
+                output.write_all(&[head.as_bytes(), &body].concat())?;
+            } else {
+                output.write_all(b"HTTP/1.1 204 No Content\r\n\r\n")?;
+            }
+        }
+    }
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
+    let address = format!("http://{}", listener.local_addr().expect("its address"));
+    std::thread::spawn(move || {
+        for stream in listener.incoming().map_while(Result::ok) {
+            std::thread::spawn(move || serve(&stream));
+        }
+    });
+    address
+}
+
 #[test]
 fn the_app_shows_its_first_frame() {
     if std::env::var_os("DUYDAS_TEST_START").is_some() {
@@ -50,7 +107,8 @@ fn the_app_shows_its_first_frame() {
     }
 }
 
-/// Reads, writes, sends and changes the language as a screen reader does (ADR 0042).
+/// Signs in, reads, writes, sends, changes the language and signs out as a screen reader does
+/// (ADR 0042).
 #[cfg(windows)]
 #[test]
 fn a_screen_reader_reads_writes_and_sends() {
@@ -70,14 +128,16 @@ fn a_screen_reader_reads_writes_and_sends() {
         .arg(script)
         .arg("-ProcessId")
         .arg(app.0.id().to_string())
+        .arg("-Server")
+        .arg(server())
         .output()
         .expect("PowerShell runs");
     let said = String::from_utf8_lossy(&output.stdout) + String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{said}");
 }
 
-/// Reads, writes, sends and changes the language as Orca does, through libatspi (ADR 0042). It
-/// needs a session bus with at-spi2-core, and Python's bindings of libatspi: it runs where
+/// Signs in, reads, writes, sends, changes the language and signs out as Orca does, through
+/// libatspi (ADR 0042). It needs a session bus with at-spi2-core, and Python's bindings of libatspi: it runs where
 /// `DUYDAS_TEST_ATSPI` is set too, as in CI.
 #[cfg(target_os = "linux")]
 #[test]
@@ -92,6 +152,7 @@ fn a_screen_reader_reads_writes_and_sends() {
     let output = Command::new("python3")
         .arg(script)
         .arg(app.0.id().to_string())
+        .arg(server())
         .output()
         .expect("Python runs");
     let said = String::from_utf8_lossy(&output.stdout) + String::from_utf8_lossy(&output.stderr);

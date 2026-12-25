@@ -180,7 +180,7 @@ impl<M> Widget<M> for Scrollable<'_, M> {
         // of one, so the target is in view as drawn, not only as laid out.
         let scale = cx.scale();
         let reveal = cx.reveal().and_then(|target| {
-            let (rect, levels) = child.find_scrolled(target, scale)?;
+            let (rect, levels) = child.find_scrolled(target, scale, size.height)?;
             // Only while the spare fits: past that it could push the target itself out.
             let spare = levels as f32 / scale;
             let spare = if rect.height + 2.0 * spare <= size.height {

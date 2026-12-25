@@ -138,7 +138,7 @@ struct Core<M> {
 impl<A: App> UserInterface<A> {
     /// An interface for `app` in a window of `size` physical pixels at `scale`.
     pub fn new(app: A, fonts: Fonts, size: (u32, u32), scale: f32) -> Self {
-        Self {
+        let mut ui = Self {
             app,
             core: Core {
                 store: Store::default(),
@@ -177,7 +177,9 @@ impl<A: App> UserInterface<A> {
                 aliases: HashMap::new(),
                 announcements: Vec::new(),
             },
-        }
+        };
+        ui.with_app(App::started);
+        ui
     }
 
     /// The app.
@@ -339,6 +341,10 @@ impl<A: App> UserInterface<A> {
 
     /// Runs the app's update with a message, as a button or a [`Sender`] would.
     pub fn update(&mut self, message: A::Message) {
+        self.with_app(|app, cx| app.update(message, cx));
+    }
+
+    fn with_app(&mut self, run: impl FnOnce(&mut A, &mut AppCx<'_, A::Message>)) {
         let core = &mut self.core;
         let mut language = None;
         let mut cx = AppCx {
@@ -348,7 +354,7 @@ impl<A: App> UserInterface<A> {
             announcements: &mut core.announcements,
             language: &mut language,
         };
-        self.app.update(message, &mut cx);
+        run(&mut self.app, &mut cx);
         if let Some(tag) = language {
             self.set_language(&tag);
         }
@@ -959,8 +965,10 @@ impl<M> Core<M> {
             reveal: self.reveal.take(),
             resizing,
             relayout: false,
+            focus: None,
         };
         let mut node = cx.layout_child(Id::ROOT, root, &Limits::new(Size::ZERO, size));
+        let wants_focus = cx.focus;
         if cx.relayout {
             self.redraw = true;
         }
@@ -983,6 +991,15 @@ impl<M> Core<M> {
                 *id = None;
             }
         };
+        if let Some(id) = wants_focus
+            && hits.iter().any(|h| h.id == id && h.interest.focusable)
+        {
+            interaction.focused = Some(id);
+            interaction.focus_visible = true;
+            // Whatever it is in scrolls to it with the next layout.
+            self.reveal = Some(id);
+            self.redraw = true;
+        }
         let had_focus = interaction.focused.is_some();
         let had_capture = interaction.capture.is_some();
         keep(&mut interaction.focused, |i| i.focusable);
@@ -1078,6 +1095,7 @@ impl<M> Core<M> {
             reveal: None,
             resizing,
             relayout: false,
+            focus: None,
         };
         let mut popup = cx.layout_child(owner.keyed(POPUP_KEY), &element, &limits);
         if cx.relayout {

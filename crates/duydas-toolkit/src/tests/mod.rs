@@ -1721,3 +1721,32 @@ fn apps_that_do_not_ask_keep_their_colors() {
     ui.event(window::Event::ColorSchemeChanged(Some(ColorScheme::Light)));
     assert!(!ui.take_redraw());
 }
+
+#[test]
+fn an_app_is_told_once_that_it_starts_before_anything_else() {
+    struct Starting(Vec<&'static str>);
+    impl App for Starting {
+        type Message = ();
+
+        fn started(&mut self, cx: &mut AppCx<'_, ()>) {
+            self.0.push("started");
+            cx.sender().send(());
+            cx.announce("here");
+        }
+
+        fn update(&mut self, (): (), _: &mut AppCx<'_, ()>) {
+            self.0.push("message");
+        }
+
+        fn view(&self) -> Element<'_, ()> {
+            assert_eq!(self.0.first(), Some(&"started"));
+            crate::widgets::text("x").into()
+        }
+    }
+    let mut ui = UserInterface::new(Starting(Vec::new()), fonts(), (400, 300), 1.0);
+    ui.layout_tree();
+    ui.process_messages(10);
+    ui.layout_tree();
+    assert_eq!(ui.app().0, ["started", "message"]);
+    assert_eq!(ui.take_announcements(), ["here"]);
+}

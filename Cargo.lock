@@ -21,7 +21,11 @@ version = "0.0.1"
 name = "duydas-desktop"
 version = "0.0.1"
 dependencies = [
+ "duydas-client",
+ "duydas-core",
  "duydas-i18n",
+ "duydas-net",
+ "duydas-proto",
  "duydas-render",
  "duydas-sys",
  "duydas-text",
