@@ -43,12 +43,13 @@ The client can sign in, keep the session and go on with it (ADR 0073, ADR 0074).
 - The second app does not bring the window of the first to the front.
 - The address of the last server is not remembered after signing out.
 - Changing the password, and seeing the sessions on other devices.
-- Whoever ends a wait while Windows asks an authority about the server's certificate still waits until that is over, which can take seconds (ADR 0073).
+- Whoever ends a wait while Windows asks an authority about the server's certificate still waits until that is over, which can take seconds (ADR 0073). The same goes for a password store on Linux that asks the user whether to open.
+- If a store on Linux takes neither the new session nor the old one's end, the app says that the next start asks for the password, but goes on with the older session then.
 
 ## Testing
 
 - The app without a window, in every language and at three sizes: signing in with the keyboard alone, every reason why it did not work, ending the wait, the answer that comes too late, trying the store again, and signing out.
 - The thread against servers in the test: one that signs in, ones that refuse, one that is no Duydaş server, one that never answers, and none at all.
 - The real app against such a server, driven through UI Automation on Windows and AT-SPI on Linux as a screen reader does it: it signs in, writes, changes the language and signs out. The password is not told on the way.
-- An independent review found that closing the window while signing out left the user signed in, that the server was not told of a session whose sign-in had been ended too late, that the offer to try the store again could be lost, and that nobody was told of an account that may have been made. All of it is corrected, and has tests.
+- An independent review found that closing the window while signing out left the user signed in, that the server was not told of a session whose sign-in had been ended too late, that the offer to try the store again could be lost, and that nobody was told of an account that may have been made. All of it is corrected, and has tests. A second look at the corrections found that one of those tests could pass without them, and that a store could stay on offer to be tried again with nothing left to try.
 - On macOS, CI runs the first two and starts the app. Nobody has signed in there by hand yet.

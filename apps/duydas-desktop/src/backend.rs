@@ -480,7 +480,9 @@ mod tests {
         // Too late to end the wait, which must not keep the server from being told.
         interrupt.stop();
         commands.send(Command::SignOut).expect("it runs");
-        assert_eq!(events.recv_timeout(PATIENCE), Ok(Event::SignedOut(None)));
+        // Well before the client gives up on a server, which it does after 30 seconds.
+        let told = events.recv_timeout(Duration::from_secs(10));
+        assert_eq!(told, Ok(Event::SignedOut(None)));
         assert_eq!(asked.recv_timeout(PATIENCE), Ok(false));
         assert_eq!(asked.recv_timeout(PATIENCE), Ok(true));
     }

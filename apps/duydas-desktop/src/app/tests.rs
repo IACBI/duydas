@@ -321,6 +321,8 @@ fn a_wait_for_the_server_can_be_ended() {
     tab(&mut ui);
     press(&mut ui, KeyName::Enter, false);
     assert!(wanted.interrupt.is_stopped());
+    // It shows that it was pressed, as the answer may take a moment.
+    assert!(in_tree(&mut ui, &say(Key::Cancel).expect("words")).disabled);
     hear(&mut ui, Event::SignedOut(None));
     assert_eq!(trouble(&ui), None);
     // The keys are where they were, and so is what was typed.
@@ -357,6 +359,29 @@ fn an_answer_that_nobody_waits_for_signs_nobody_in() {
     assert!(matches!(commands.try_recv(), Ok(Command::SignOut)));
     hear(&mut ui, Event::SignedOut(None));
     assert_eq!(trouble(&ui), say(Key::ErrorMayHaveAccount));
+
+    // That session took the place of the old one, so there is no old one to try again.
+    hear(&mut ui, Event::SignedOut(Some(Problem::StoreClosed)));
+    ui.update(Message::SignIn(sign_in::Message::New(false)));
+    ui.update(Message::SignIn(sign_in::Message::Submit));
+    commands.try_recv().expect("sent");
+    ui.update(Message::SignIn(sign_in::Message::Cancel));
+    hear(&mut ui, Event::SignedIn(account()));
+    assert!(matches!(commands.try_recv(), Ok(Command::SignOut)));
+    hear(&mut ui, Event::SignedOut(None));
+    assert_eq!(trouble(&ui), None);
+}
+
+/// The thread with the session ends at once if another app runs, and tells that itself.
+#[test]
+fn a_thread_that_is_over_is_no_problem_of_its_own() {
+    let (mut ui, commands) = signing_in(UiLocale::SHIPPED[0], SIZES[0], 1.0);
+    drop(commands);
+    type_text(&mut ui, "geheim");
+    press(&mut ui, KeyName::Enter, false);
+    assert_eq!(trouble(&ui), None);
+    hear(&mut ui, Event::RunsAlready);
+    assert!(matches!(ui.app().screen, Screen::AlreadyOpen));
 }
 
 /// What is wrong is in view in the smallest window too, wherever the user was before.
@@ -373,7 +398,6 @@ fn what_is_wrong_is_in_view() {
             // The part of the text that shows, and all of it in a window with room.
             let [shown, all] = [SIZES[1], (SIZES[1].0, 3000)].map(|size| {
                 let (mut ui, _commands) = signing_in(UiLocale::SHIPPED[0], size, 1.0);
-                ui.event(WindowEvent::Access(access::Event::Activated));
                 ui.update(Message::SignIn(sign_in::Message::New(is_new)));
                 hear(&mut ui, Event::SignedOut(Some(problem)));
                 draw(&mut ui);
@@ -387,8 +411,9 @@ fn what_is_wrong_is_in_view() {
     }
 }
 
-/// The text with these words, as a screen reader sees it.
+/// What has these words, as a screen reader sees it.
 fn in_tree(ui: &mut Ui, name: &str) -> Node {
+    ui.event(WindowEvent::Access(access::Event::Activated));
     ui.draw(&mut Scene::new());
     let tree = ui.take_access_tree().expect("a tree");
     let mut ids = vec![NodeId::WINDOW];
@@ -421,6 +446,8 @@ fn what_the_store_did_not_do_can_be_tried_again() {
         ui.update(Message::SignIn(sign_in::Message::TryAgain));
         ui.update(Message::SignIn(sign_in::Message::Submit));
         assert!(commands.try_recv().is_err());
+        // Nothing else can be asked meanwhile.
+        assert!(in_tree(&mut ui, &say(Key::TryAgain).expect("words")).disabled);
         // It did not work, and whatever else the user does here, they can still try again.
         hear(&mut ui, Event::SignedOut(Some(problem)));
         ui.update(Message::SignIn(sign_in::Message::New(true)));
@@ -430,6 +457,11 @@ fn what_the_store_did_not_do_can_be_tried_again() {
         assert_eq!(trouble(&ui), say(Key::ErrorUnreachable));
         ui.update(Message::SignIn(sign_in::Message::TryAgain));
         commands.try_recv().expect("asked once more");
+        // Something else is wrong now, which does not mean that the store did it.
+        hear(&mut ui, Event::SignedOut(Some(Problem::System)));
+        assert_eq!(trouble(&ui), say(Key::ErrorSystem));
+        ui.update(Message::SignIn(sign_in::Message::TryAgain));
+        commands.try_recv().expect("asked a third time");
         // Now it did, and there is nothing left to try.
         hear(&mut ui, Event::SignedOut(None));
         assert_eq!(trouble(&ui), None);

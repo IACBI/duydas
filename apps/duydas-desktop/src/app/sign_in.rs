@@ -188,11 +188,18 @@ impl Form {
         let is_late = self.is_unwanted();
         let waited = self.waiting.take();
         let is_stores = matches!(problem, Some(Problem::StoreClosed | Problem::NotForgotten));
-        if is_stores || matches!(waited, Some(Waiting::Store)) {
+        // Either way, what the store had is gone: it did what was asked, or a new session took the
+        // place of the old one before that was signed out again.
+        let is_store_done = matches!(waited, Some(Waiting::Store)) && problem.is_none();
+        let was_signed_in = is_late && self.is_signed_in;
+        if is_store_done || was_signed_in {
+            self.store = None;
+        }
+        if is_stores {
             self.store = problem;
             self.refuse(None);
         } else {
-            let made = is_late && self.is_new && self.is_signed_in;
+            let made = was_signed_in && self.is_new;
             let problem = problem.or(made.then_some(Problem::MayHaveAccount));
             self.refuse(problem.map(Wrong::Problem));
         }
