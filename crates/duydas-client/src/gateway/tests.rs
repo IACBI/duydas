@@ -1,0 +1,1011 @@
+use std::net::{Ipv4Addr, TcpListener};
+use std::sync::Arc;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, TryRecvError};
+use std::thread::{self, JoinHandle};
+
+use super::*;
+use crate::session::Memory;
+use crate::stand_in::{Asked, Reply, StandIn, Talk, answer, nobody, refuse, written};
+use duydas_proto::requests::Tokens;
+use duydas_proto::v1::ServerFrameKind as Frame;
+use duydas_proto::v1::{self, ChannelGone, Event, MessageSent, Ready, Resync};
+
+const QUARTER: u32 = 15 * 60 * 1000;
+const PATIENCE: Duration = Duration::from_secs(20);
+
+/// So that nobody waits for long.
+fn quick() -> Pace {
+    Pace {
+        ready: PATIENCE,
+        first_wait: Duration::from_millis(1),
+        longest_wait: Duration::from_millis(5),
+        good_after: PATIENCE,
+        next_token: Duration::from_millis(20),
+        replaced_within: PATIENCE,
+        websocket: Limits::default(),
+    }
+}
+
+fn tokens(number: usize, access_for_ms: u32) -> Tokens {
+    Tokens {
+        access_token: format!("duydas_a_{number}"),
+        refresh_token: format!("duydas_r_{number}"),
+        access_for_ms,
+    }
+}
+
+fn talk(talk: impl FnOnce(&mut Talk<'_>) + 'static) -> Reply {
+    Reply::Talk(Box::new(talk))
+}
+
+/// A server whose tokens hold for a quarter of an hour, with this at the gateway. The first number
+/// says how many came to the gateway before.
+fn gateway(reply: impl Fn(usize, &Asked) -> Reply + Send + Sync + 'static) -> StandIn {
+    let came = Mutex::new(0);
+    StandIn::new(move |before, asked| {
+        if asked.line != "GET /v1/gateway" {
+            return answer(200, &tokens(before, QUARTER));
+        }
+        let mut came = came.lock().expect("no panic");
+        *came += 1;
+        reply(*came - 1, asked)
+    })
+}
+
+fn ready() -> Frame {
+    Frame::Ready(Ready {
+        protocol_version: PROTOCOL_VERSION,
+        server_version: "test".to_owned(),
+        user_id: 7,
+        max_content_bytes: 4000,
+    })
+}
+
+fn message(content: &str) -> MessageCreated {
+    MessageCreated {
+        author_id: 9,
+        created_at_ms: 5,
+        content: content.to_owned(),
+        send_id: vec![1; 16],
+    }
+}
+
+fn event(channel_id: u64, sequence: u64) -> Frame {
+    Frame::Event(Event {
+        channel_id,
+        sequence,
+        kind: Some(EventKind::MessageCreated(message(&sequence.to_string()))),
+    })
+}
+
+fn resync(channel_id: u64, sequence: u64) -> Frame {
+    Frame::Resync(Resync {
+        channel_id,
+        sequence,
+    })
+}
+
+const ONLINE: Update = Update::Online {
+    user_id: 7,
+    max_content_bytes: 4000,
+};
+
+fn told(channel_id: u64, sequence: u64) -> Update {
+    Update::Message {
+        channel_id,
+        sequence,
+        message: message(&sequence.to_string()),
+    }
+}
+
+/// A client that runs.
+struct Client {
+    session: Arc<Mutex<Session>>,
+    interrupt: Interrupt,
+    updates: Receiver<Update>,
+    thread: JoinHandle<(Gateway, End)>,
+}
+
+impl Client {
+    fn start(stand_in: &StandIn, positions: &[(u64, u64)], pace: Pace) -> Self {
+        let password = Secret::new("correct horse battery".to_owned());
+        let vault = Box::new(Memory::default());
+        let session = Session::sign_in(stand_in.server(), vault, "ada", &password, "laptop");
+        let session = Arc::new(Mutex::new(session.expect("a session")));
+        let mut gateway = Gateway::new(positions.iter().copied());
+        gateway.pace = pace;
+        let interrupt = Interrupt::new();
+        let (tell, updates) = mpsc::channel();
+        let (its_session, its_interrupt) = (Arc::clone(&session), interrupt.clone());
+        let thread = thread::spawn(move || {
+            let mut tell = |update| {
+                let _ = tell.send(update);
+            };
+            let end = gateway.run(&its_session, &its_interrupt, &mut tell);
+            (gateway, end)
+        });
+        Self {
+            session,
+            interrupt,
+            updates,
+            thread,
+        }
+    }
+
+    fn next(&self) -> Update {
+        self.updates.recv_timeout(PATIENCE).expect("an update")
+    }
+
+    /// Why there is no connection, which is the next thing told.
+    fn lost(&self) -> (Reason, Duration) {
+        match self.next() {
+            Update::Offline { reason, retry_in } => (reason, retry_in),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn stop(self) -> Vec<(u64, u64)> {
+        self.interrupt.stop();
+        let (gateway, end) = self.thread.join().expect("no panic");
+        assert_eq!(end, End::Stopped);
+        gateway.positions().collect()
+    }
+}
+
+/// Until the client leaves.
+fn listen(talk: &mut Talk<'_>) {
+    while talk.next().is_some() {}
+}
+
+#[test]
+fn what_happens_is_told_in_order() {
+    let stand_in = gateway(|_, asked| {
+        assert_eq!(asked.token(), Some("duydas_a_0"));
+        talk(|talk| {
+            let hello = talk.hello();
+            assert_eq!((hello.newest_version, hello.oldest_version), (1, 1));
+            assert_eq!(hello.client_version, env!("CARGO_PKG_VERSION"));
+            assert_eq!(
+                hello.positions,
+                [
+                    ChannelPosition {
+                        channel_id: 3,
+                        sequence: 11
+                    },
+                    ChannelPosition {
+                        channel_id: 4,
+                        sequence: 2
+                    }
+                ]
+            );
+            talk.say(ready());
+            talk.say(event(3, 12));
+            talk.say(resync(5, 40));
+            talk.say(event(5, 41));
+            talk.say(event(3, 13));
+            talk.say(Frame::ChannelGone(ChannelGone { channel_id: 4 }));
+            // A channel that comes back, and something of a later version.
+            talk.say(resync(4, 0));
+            talk.say(Frame::Event(Event {
+                channel_id: 4,
+                sequence: 1,
+                kind: None,
+            }));
+            talk.raw(&[]);
+            talk.say(Frame::MessageSent(MessageSent::default()));
+            talk.say(Frame::Error(v1::Error {
+                code: ErrorCode::TOO_LONG,
+                send_id: Some(vec![1; 16]),
+                retry_after_ms: None,
+            }));
+            talk.say(event(4, 2));
+            listen(talk);
+        })
+    });
+    let client = Client::start(&stand_in, &[(4, 2), (3, 11)], quick());
+    for update in [
+        ONLINE,
+        told(3, 12),
+        Update::Resync {
+            channel_id: 5,
+            sequence: 40,
+        },
+        told(5, 41),
+        told(3, 13),
+        Update::Gone { channel_id: 4 },
+        Update::Resync {
+            channel_id: 4,
+            sequence: 0,
+        },
+        Update::Unknown {
+            channel_id: 4,
+            sequence: 1,
+        },
+        told(4, 2),
+    ] {
+        assert_eq!(client.next(), update);
+    }
+    assert_eq!(client.stop(), [(3, 13), (4, 2), (5, 41)]);
+}
+
+#[test]
+fn after_a_break_it_goes_on_from_where_it_was() {
+    let stand_in = gateway(|came, _| {
+        talk(move |talk| {
+            let sequence = 11 + came as u64;
+            assert_eq!(talk.hello().positions[0].sequence, sequence);
+            talk.say(ready());
+            talk.say(event(3, sequence + 1));
+            // And then nothing: the connection is cut.
+        })
+    });
+    let client = Client::start(&stand_in, &[(3, 11)], quick());
+    for sequence in 12..20 {
+        assert_eq!(client.next(), ONLINE);
+        assert_eq!(client.next(), told(3, sequence));
+        assert_eq!(client.lost().0, Reason::Unreachable);
+    }
+    client.stop();
+}
+
+/// What the server says of a channel counts for the next connection too.
+#[test]
+fn it_asks_for_what_it_has_and_nothing_else() {
+    let stand_in = gateway(|came, _| {
+        talk(move |talk| {
+            let positions = talk.hello().positions;
+            talk.say(ready());
+            if came == 0 {
+                talk.say(resync(3, 40));
+                talk.say(event(3, 41));
+                talk.say(Frame::ChannelGone(ChannelGone { channel_id: 4 }));
+            } else {
+                let at = |sequence| ChannelPosition {
+                    channel_id: 3,
+                    sequence,
+                };
+                assert_eq!(positions, [at(41)]);
+                talk.say(event(3, 42));
+                listen(talk);
+            }
+        })
+    });
+    let client = Client::start(&stand_in, &[(3, 11), (4, 2)], quick());
+    assert_eq!(client.next(), ONLINE);
+    assert!(matches!(client.next(), Update::Resync { .. }));
+    assert_eq!(client.next(), told(3, 41));
+    assert_eq!(client.next(), Update::Gone { channel_id: 4 });
+    assert_eq!(client.lost().0, Reason::Unreachable);
+    assert_eq!(client.next(), ONLINE);
+    assert_eq!(client.next(), told(3, 42));
+    assert_eq!(client.stop(), [(3, 42)]);
+}
+
+/// Whoever says something that cannot be is not followed any further, and nothing of it is told.
+#[test]
+fn a_server_that_makes_no_sense_is_left() {
+    type Say = fn(&mut Talk<'_>);
+    let cases: [(bool, Say); 11] = [
+        (true, |talk| talk.say(event(3, 13))),
+        (true, |talk| talk.say(event(3, 11))),
+        (true, |talk| talk.say(event(3, 0))),
+        (true, |talk| talk.say(event(8, 1))),
+        (true, |talk| talk.say(ready())),
+        (true, |talk| talk.text("hello")),
+        (true, |talk| talk.raw(&[0xff])),
+        (false, |talk| talk.say(event(3, 12))),
+        (false, |talk| talk.say(resync(3, 12))),
+        (false, |talk| talk.raw(&[])),
+        (false, |talk| {
+            talk.say(Frame::Ready(Ready {
+                protocol_version: 2,
+                ..Ready::default()
+            }));
+        }),
+    ];
+    for (number, (is_ready, say)) in cases.into_iter().enumerate() {
+        let stand_in = gateway(move |_, _| {
+            talk(move |talk| {
+                assert_eq!(talk.hello().positions[0].sequence, 11, "{number}");
+                if is_ready {
+                    talk.say(ready());
+                }
+                say(talk);
+                // If that was taken, this is told.
+                talk.say(if is_ready { event(3, 12) } else { ready() });
+                listen(talk);
+            })
+        });
+        let client = Client::start(&stand_in, &[(3, 11)], quick());
+        for _ in 0..2 {
+            if is_ready {
+                assert_eq!(client.next(), ONLINE, "{number}");
+            }
+            assert_eq!(client.lost().0, Reason::NotDuydas, "{number}");
+        }
+        assert_eq!(client.stop(), [(3, 11)]);
+    }
+}
+
+#[test]
+fn an_error_of_the_connections_own_ends_it() {
+    let stand_in = gateway(|_, _| {
+        talk(|talk| {
+            talk.hello();
+            talk.say(Frame::Error(v1::Error {
+                code: ErrorCode::CLIENT_TOO_OLD,
+                send_id: None,
+                retry_after_ms: Some(70_000),
+            }));
+            listen(talk);
+        })
+    });
+    let client = Client::start(&stand_in, &[], quick());
+    let refused = Reason::Refused(ErrorCode::CLIENT_TOO_OLD);
+    let (reason, retry_in) = client.lost();
+    let on_top = Duration::from_millis(5);
+    assert_eq!(reason, refused);
+    let wanted = Duration::from_secs(70);
+    assert!(
+        (wanted..=wanted + on_top).contains(&retry_in),
+        "{retry_in:?}"
+    );
+    assert!(retry_in > wanted, "all of them would come at once");
+    // Not even such a wait is waited for once it is stopped.
+    client.stop();
+}
+
+#[test]
+fn what_is_no_gateway_is_tried_again() {
+    let stand_in = gateway(|came, _| {
+        match came {
+        0 => refuse(503, ErrorCode::INTERNAL, None),
+        1 => Reply::Say(written(200, "text/html", "", b"<html>")),
+        2 => Reply::Say(written(502, "text/html", "", b"<html>")),
+        3 => Reply::Say(b"HTTP/1.1 101 x\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n".to_vec()),
+        4 => Reply::Cut(Vec::new()),
+        5 => refuse(429, ErrorCode::RATE_LIMITED, Some(30)),
+        _ => talk(|talk| {
+            talk.hello();
+            talk.say(ready());
+            listen(talk);
+        }),
+    }
+    });
+    let client = Client::start(&stand_in, &[], quick());
+    for reason in [
+        Reason::Refused(ErrorCode::INTERNAL),
+        Reason::NotDuydas,
+        Reason::Refused(ErrorCode::INTERNAL),
+        Reason::NotDuydas,
+        Reason::Unreachable,
+    ] {
+        assert_eq!(client.lost().0, reason);
+    }
+    let limited = Reason::Refused(ErrorCode::RATE_LIMITED);
+    let (reason, retry_in) = client.lost();
+    assert_eq!(reason, limited);
+    assert!(retry_in >= Duration::from_millis(30));
+    assert_eq!(client.next(), ONLINE);
+    client.stop();
+}
+
+/// The tokens run out at once until the client has come to the gateway. After that, `refresh` says
+/// what it gets, for the first time, the second and so on.
+fn renewing(
+    refresh: impl Fn(usize) -> Reply + Send + Sync + 'static,
+    reply: impl Fn(&Asked) -> Reply + Send + Sync + 'static,
+) -> StandIn {
+    let refreshes = Mutex::new(None);
+    StandIn::new(move |_, asked| {
+        let mut refreshes = refreshes.lock().expect("no panic");
+        match (&*asked.line, &mut *refreshes) {
+            ("POST /v1/sessions/refresh", Some(count)) => {
+                *count += 1;
+                refresh(*count)
+            }
+            ("GET /v1/gateway", _) => {
+                refreshes.get_or_insert(0);
+                reply(asked)
+            }
+            // A slow machine may be here before it connects, or even twice.
+            _ => answer(200, &tokens(0, 100)),
+        }
+    })
+}
+
+#[test]
+fn a_connection_outlives_its_token() {
+    let refresh = |count| match count {
+        // The server has trouble, and the connection goes on all the same.
+        1 | 2 => refuse(503, ErrorCode::INTERNAL, None),
+        _ => answer(200, &tokens(count, if count < 5 { 100 } else { QUARTER })),
+    };
+    let stand_in = renewing(refresh, |_| {
+        talk(|talk| {
+            talk.hello();
+            talk.say(ready());
+            for number in 3..=5 {
+                let Some(ClientFrameKind::Renew(renew)) = talk.next() else {
+                    panic!("no token");
+                };
+                assert_eq!(renew.access_token, format!("duydas_a_{number}"));
+            }
+            talk.say(resync(3, 1));
+            listen(talk);
+        })
+    });
+    let client = Client::start(&stand_in, &[], quick());
+    assert_eq!(client.next(), ONLINE);
+    assert!(matches!(client.next(), Update::Resync { .. }));
+    client.stop();
+}
+
+#[test]
+fn a_token_that_does_not_hold_is_replaced() {
+    let stand_in = gateway(|came, asked| {
+        let token = asked.token().expect("a token").to_owned();
+        match came {
+            // The clock of whoever slept does not say that it ran out.
+            0 => refuse(401, ErrorCode::UNAUTHORIZED, None),
+            1 => {
+                assert_eq!(token, "duydas_a_2");
+                talk(|talk| {
+                    talk.hello();
+                    talk.say(ready());
+                    talk.close(close::UNAUTHORIZED);
+                })
+            }
+            _ => {
+                assert_eq!(token, "duydas_a_4");
+                talk(|talk| {
+                    talk.hello();
+                    talk.say(ready());
+                    listen(talk);
+                })
+            }
+        }
+    });
+    let client = Client::start(&stand_in, &[], quick());
+    assert_eq!(client.next(), ONLINE);
+    assert_eq!(client.lost().0, Reason::Closed(Some(close::UNAUTHORIZED)));
+    assert_eq!(client.next(), ONLINE);
+    client.stop();
+}
+
+/// A server that takes no token at all is not asked without a pause.
+#[test]
+fn a_new_token_is_tried_once() {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let all = Arc::clone(&seen);
+    let stand_in = gateway(move |_, asked| {
+        let token = asked.token().expect("a token").to_owned();
+        all.lock().expect("no panic").push(token);
+        refuse(401, ErrorCode::UNAUTHORIZED, None)
+    });
+    let client = Client::start(&stand_in, &[], quick());
+    for _ in 0..3 {
+        assert_eq!(client.lost().0, Reason::Refused(ErrorCode::UNAUTHORIZED));
+    }
+    client.stop();
+    let mut seen = seen.lock().expect("no panic").clone();
+    let tries = seen.len();
+    assert!(tries >= 4, "{tries}");
+    seen.dedup();
+    assert_eq!(seen.len(), tries, "one that was refused came again");
+}
+
+#[test]
+fn nobody_gets_a_second_token_before_it_says_who_it_is() {
+    let refreshes = Arc::new(Mutex::new(0));
+    let count = Arc::clone(&refreshes);
+    let stand_in = renewing(
+        move |number| {
+            *count.lock().expect("no panic") = number;
+            answer(200, &tokens(number, QUARTER))
+        },
+        move |_| {
+            let refreshes = Arc::clone(&refreshes);
+            talk(move |talk| {
+                talk.hello();
+                // The token has run out by then.
+                thread::sleep(Duration::from_millis(300));
+                assert_eq!(*refreshes.lock().expect("no panic"), 0);
+                talk.say(ready());
+                assert!(matches!(talk.next(), Some(ClientFrameKind::Renew(_))));
+                talk.say(resync(3, 1));
+                listen(talk);
+            })
+        },
+    );
+    let client = Client::start(&stand_in, &[], quick());
+    assert_eq!(client.next(), ONLINE);
+    assert!(matches!(client.next(), Update::Resync { .. }));
+    client.stop();
+}
+
+/// It is the newest token that does not hold, not the one that the connection began with.
+#[test]
+fn a_renewed_token_that_does_not_hold_is_replaced() {
+    let refresh = |count| answer(200, &tokens(count, QUARTER));
+    let came = Mutex::new(0);
+    let stand_in = renewing(refresh, move |asked| {
+        let mut came = came.lock().expect("no panic");
+        *came += 1;
+        if *came == 1 {
+            return talk(|talk| {
+                talk.hello();
+                talk.say(ready());
+                assert!(matches!(talk.next(), Some(ClientFrameKind::Renew(_))));
+                talk.close(close::UNAUTHORIZED);
+            });
+        }
+        assert_eq!(asked.token(), Some("duydas_a_2"));
+        talk(|talk| {
+            talk.hello();
+            talk.say(ready());
+            listen(talk);
+        })
+    });
+    let client = Client::start(&stand_in, &[], quick());
+    assert_eq!(client.next(), ONLINE);
+    assert_eq!(client.lost().0, Reason::Closed(Some(close::UNAUTHORIZED)));
+    assert_eq!(client.next(), ONLINE);
+    client.stop();
+}
+
+#[test]
+fn a_session_that_is_over_ends_it() {
+    // When it connects, and while it is connected.
+    for connects in [false, true] {
+        let over = || refuse(401, ErrorCode::UNAUTHORIZED, None);
+        let stand_in = if connects {
+            renewing(
+                move |_| over(),
+                |_| {
+                    talk(|talk| {
+                        talk.hello();
+                        talk.say(ready());
+                        listen(talk);
+                    })
+                },
+            )
+        } else {
+            StandIn::new(move |_, asked| match &*asked.line {
+                "POST /v1/sessions" => answer(200, &tokens(0, 0)),
+                _ => over(),
+            })
+        };
+        let client = Client::start(&stand_in, &[(3, 11)], quick());
+        if connects {
+            assert_eq!(client.next(), ONLINE);
+        }
+        let last = client.updates.recv_timeout(PATIENCE);
+        assert_eq!(last, Err(RecvTimeoutError::Disconnected));
+        let (gateway, end) = client.thread.join().expect("no panic");
+        assert_eq!(end, End::SignedOut);
+        assert_eq!(gateway.positions().collect::<Vec<_>>(), [(3, 11)]);
+        assert!(lock(&client.session).is_over());
+    }
+}
+
+/// Once may be a connection of its own that came late. But two apps with one session would throw
+/// each other out without an end.
+#[test]
+fn whoever_was_replaced_twice_does_not_come_back() {
+    let stand_in = gateway(|_, _| {
+        talk(|talk| {
+            talk.hello();
+            talk.say(ready());
+            talk.close(close::REPLACED);
+        })
+    });
+    let client = Client::start(&stand_in, &[], quick());
+    let replaced = Reason::Closed(Some(close::REPLACED));
+    assert_eq!(client.next(), ONLINE);
+    assert_eq!(client.lost().0, replaced);
+    assert_eq!(client.next(), ONLINE);
+    let last = client.updates.recv_timeout(PATIENCE);
+    assert_eq!(last, Err(RecvTimeoutError::Disconnected));
+    let (_, end) = client.thread.join().expect("no panic");
+    assert_eq!(end, End::Replaced);
+    assert!(!lock(&client.session).is_over());
+
+    // Not if the last time is long ago.
+    let pace = Pace {
+        replaced_within: Duration::ZERO,
+        ..quick()
+    };
+    let client = Client::start(&stand_in, &[], pace);
+    for _ in 0..4 {
+        assert_eq!(client.next(), ONLINE);
+        assert_eq!(client.lost().0, replaced);
+    }
+    client.stop();
+}
+
+/// Whoever reads a long history has the session meanwhile, and a new token may take its time.
+#[test]
+fn nothing_waits_for_the_session() {
+    let stand_in = renewing(
+        |_| Reply::Nothing,
+        |_| {
+            talk(|talk| {
+                talk.hello();
+                talk.say(ready());
+                // The token runs out in this time.
+                thread::sleep(Duration::from_millis(200));
+                talk.say(resync(3, 1));
+                thread::sleep(Duration::from_millis(200));
+                talk.say(resync(4, 1));
+                listen(talk);
+            })
+        },
+    );
+    let client = Client::start(&stand_in, &[], quick());
+    assert_eq!(client.next(), ONLINE);
+    let session = Arc::clone(&client.session);
+    let session = lock(&session);
+    assert!(matches!(
+        client.next(),
+        Update::Resync { channel_id: 3, .. }
+    ));
+    drop(session);
+    // Now it asks, and gets no answer.
+    assert!(matches!(
+        client.next(),
+        Update::Resync { channel_id: 4, .. }
+    ));
+    client.stop();
+
+    // Nor does a stop, also before there is a connection.
+    let stand_in = StandIn::new(|_, asked| match &*asked.line {
+        "POST /v1/sessions" => answer(200, &tokens(0, 0)),
+        _ => Reply::Nothing,
+    });
+    let client = Client::start(&stand_in, &[], quick());
+    let session = Arc::clone(&client.session);
+    let start = Instant::now();
+    let session = lock(&session);
+    client.stop();
+    drop(session);
+    assert!(start.elapsed() < Duration::from_secs(10));
+}
+
+/// A server in trouble is not asked for a token again and again without a pause.
+#[test]
+fn a_token_that_does_not_come_is_asked_for_with_pauses() {
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let times = Arc::clone(&asked);
+    let stand_in = renewing(
+        move |count| {
+            times.lock().expect("no panic").push(Instant::now());
+            // The second time it says itself how long it needs.
+            refuse(503, ErrorCode::INTERNAL, (count == 2).then_some(300))
+        },
+        |_| {
+            talk(|talk| {
+                talk.hello();
+                talk.say(ready());
+                listen(talk);
+            })
+        },
+    );
+    let client = Client::start(&stand_in, &[], quick());
+    assert_eq!(client.next(), ONLINE);
+    let start = Instant::now();
+    while asked.lock().expect("no panic").len() < 4 {
+        assert!(start.elapsed() < PATIENCE);
+        thread::sleep(Duration::from_millis(5));
+    }
+    client.stop();
+    let asked = asked.lock().expect("no panic");
+    let pause = |number: usize| asked[number + 1] - asked[number];
+    // Each is measured where it arrives, so the way there may have been longer the time before.
+    assert!(pause(0) >= Duration::from_millis(10), "{:?}", pause(0));
+    assert!(pause(1) >= Duration::from_millis(250), "{:?}", pause(1));
+}
+
+/// The connection broke while a token was asked for, and that failed too. By the time of the next
+/// connection, that is old.
+#[test]
+fn a_failure_counts_once() {
+    let (asked, was_asked) = mpsc::channel();
+    let was_asked = Arc::new(Mutex::new(was_asked));
+    let stand_in = renewing(
+        move |count| {
+            if count > 1 {
+                return answer(200, &tokens(count, QUARTER));
+            }
+            asked.send(()).expect("someone waits");
+            thread::sleep(Duration::from_millis(50));
+            refuse(503, ErrorCode::INTERNAL, Some(60_000))
+        },
+        move |asked| {
+            let first = asked.token() == Some("duydas_a_0");
+            let was_asked = Arc::clone(&was_asked);
+            talk(move |talk| {
+                talk.hello();
+                talk.say(ready());
+                if first {
+                    let was_asked = was_asked.lock().expect("no panic");
+                    was_asked.recv_timeout(PATIENCE).expect("a renewal");
+                } else {
+                    listen(talk);
+                }
+            })
+        },
+    );
+    let pace = Pace {
+        first_wait: Duration::from_secs(2),
+        longest_wait: Duration::from_secs(2),
+        ..quick()
+    };
+    let client = Client::start(&stand_in, &[], pace);
+    assert_eq!(client.next(), ONLINE);
+    assert_eq!(client.lost().0, Reason::Unreachable);
+    assert_eq!(client.next(), ONLINE);
+    client.stop();
+}
+
+#[test]
+fn a_server_does_not_keep_anyone_away_for_ever() {
+    let stand_in = gateway(|_, _| {
+        talk(|talk| {
+            talk.hello();
+            talk.say(Frame::Error(v1::Error {
+                code: ErrorCode::INTERNAL,
+                send_id: None,
+                retry_after_ms: Some(u32::MAX),
+            }));
+            listen(talk);
+        })
+    });
+    let client = Client::start(&stand_in, &[], quick());
+    let (_, retry_in) = client.lost();
+    assert!(
+        retry_in < LONGEST_WAIT + Duration::from_secs(1),
+        "{retry_in:?}"
+    );
+    client.stop();
+}
+
+/// The server looks at the first ones only, and does not take a greeting of any length.
+#[test]
+fn a_greeting_has_an_end() {
+    let stand_in = gateway(|_, _| {
+        talk(|talk| {
+            assert_eq!(talk.hello().positions.len(), POSITIONS);
+            talk.say(ready());
+            for channel_id in 1201..=1500 {
+                talk.say(resync(channel_id, 1));
+            }
+            // One that is there already, and one too many for anyone.
+            talk.say(resync(1500, 2));
+            talk.say(resync(1501, 1));
+            listen(talk);
+        })
+    });
+    let positions: Vec<_> = (1..=1200).map(|channel| (channel, 1)).collect();
+    let client = Client::start(&stand_in, &positions, quick());
+    assert_eq!(client.next(), ONLINE);
+    for _ in 1201..=1501 {
+        assert!(matches!(client.next(), Update::Resync { .. }));
+    }
+    assert_eq!(client.lost().0, Reason::NotDuydas);
+    assert_eq!(client.stop().len(), 1500);
+}
+
+#[test]
+fn a_server_that_says_nothing_is_left() {
+    let silent = || {
+        gateway(|_, _| {
+            talk(|talk| {
+                talk.hello();
+                // It takes everything and answers nothing, not even pings.
+                talk.sleep();
+            })
+        })
+    };
+    let stand_in = silent();
+    let pace = Pace {
+        ready: Duration::from_millis(50),
+        ..quick()
+    };
+    let client = Client::start(&stand_in, &[], pace);
+    assert_eq!(client.lost().0, Reason::NotDuydas);
+    client.stop();
+
+    // The beginning of a frame is no sign of life for longer than anything else.
+    let cut_short = gateway(|_, _| {
+        talk(|talk| {
+            talk.hello();
+            talk.bytes(&[0x82]);
+            talk.sleep();
+        })
+    });
+    for stand_in in [silent(), cut_short] {
+        let mut pace = quick();
+        pace.websocket.ping_after = Duration::from_millis(30);
+        pace.websocket.answer_within = Duration::from_millis(30);
+        let client = Client::start(&stand_in, &[], pace);
+        assert_eq!(client.lost().0, Reason::Unreachable);
+        client.stop();
+    }
+}
+
+/// Every ping is answered, but not for a server that hardly takes the answers.
+#[test]
+fn a_server_that_only_asks_is_left() {
+    let stand_in = gateway(|_, _| {
+        talk(|talk| {
+            talk.hello();
+            talk.say(ready());
+            talk.flood([0x89, 0]);
+        })
+    });
+    let client = Client::start(&stand_in, &[], quick());
+    assert_eq!(client.next(), ONLINE);
+    assert_eq!(client.lost().0, Reason::Unreachable);
+    client.stop();
+}
+
+/// However little it takes at a time, and however often.
+#[test]
+fn only_so_much_waits_for_the_server() {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a port");
+    let port = listener.local_addr().expect("an address").port();
+    let address = format!("http://localhost:{port}").parse().expect("one");
+    let trust = StandIn::new(|_, _| Reply::Nothing).trust();
+    let mut wire = Wire::open(&address, &trust, &Interrupt::new()).expect("a connection");
+    let mut line = Line {
+        websocket: Connection::client(Limits::default(), Instant::now()),
+        wire: &mut wire,
+        token: Secret::default(),
+        out: Vec::new(),
+    };
+    assert_eq!(line.wait(Some(Instant::now())), Ok(false));
+    while line.wire.unsent() <= MOST_UNSENT {
+        line.wire.send(&vec![0; 256 * 1024]);
+    }
+    let left = Err(Reason::Unreachable.into());
+    assert_eq!(line.wait(Some(Instant::now())), left);
+}
+
+/// One that answers pings is there, however little happens.
+#[test]
+fn a_quiet_server_is_not_left() {
+    let stand_in = gateway(|_, _| {
+        talk(|talk| {
+            talk.hello();
+            talk.say(ready());
+            listen(talk);
+        })
+    });
+    let mut pace = quick();
+    pace.websocket.ping_after = Duration::from_millis(20);
+    pace.websocket.answer_within = Duration::from_secs(1);
+    let client = Client::start(&stand_in, &[], pace);
+    assert_eq!(client.next(), ONLINE);
+    let more = client.updates.recv_timeout(Duration::from_millis(1500));
+    assert_eq!(more, Err(RecvTimeoutError::Timeout));
+    client.stop();
+}
+
+#[test]
+fn a_stop_ends_only_this() {
+    // While it listens, and while nobody answers.
+    for answers in [true, false] {
+        let stand_in = StandIn::new(move |_, asked| match &*asked.line {
+            "GET /v1/gateway" if answers => talk(|talk| {
+                talk.hello();
+                talk.say(ready());
+                listen(talk);
+            }),
+            "GET /v1/gateway" => Reply::Nothing,
+            "DELETE /v1/sessions/current" => answer(204, &Tokens::default()),
+            _ => answer(200, &tokens(0, QUARTER)),
+        });
+        let client = Client::start(&stand_in, &[], quick());
+        if answers {
+            assert_eq!(client.next(), ONLINE);
+        } else {
+            while stand_in.lines().len() < 2 {
+                thread::sleep(Duration::from_millis(1));
+            }
+        }
+        let session = Arc::clone(&client.session);
+        client.interrupt.stop();
+        let (_, end) = client.thread.join().expect("no panic");
+        assert_eq!(end, End::Stopped);
+        // It did not lose the connection, so it does not say so.
+        assert_eq!(client.updates.try_recv(), Err(TryRecvError::Disconnected));
+        lock(&session).sign_out().expect("the session goes on");
+    }
+}
+
+/// Also if it lets the client in and leaves it at once.
+#[test]
+fn a_server_that_is_away_is_waited_for_longer_each_time() {
+    for lets_in in [false, true] {
+        let stand_in = gateway(move |_, _| {
+            if !lets_in {
+                return Reply::Cut(Vec::new());
+            }
+            talk(|talk| {
+                talk.hello();
+                talk.say(ready());
+            })
+        });
+        let pace = Pace {
+            first_wait: Duration::from_millis(8),
+            longest_wait: Duration::from_millis(64),
+            ..quick()
+        };
+        let client = Client::start(&stand_in, &[], pace);
+        for failures in 0..6 {
+            if lets_in {
+                assert_eq!(client.next(), ONLINE);
+            }
+            let longest = Duration::from_millis(8 << failures.min(3));
+            let (reason, retry_in) = client.lost();
+            assert_eq!(reason, Reason::Unreachable);
+            assert!((longest / 4..=longest).contains(&retry_in), "{retry_in:?}");
+        }
+        client.stop();
+    }
+}
+
+#[test]
+fn after_a_good_connection_the_waits_begin_anew() {
+    let stand_in = gateway(|_, _| {
+        talk(|talk| {
+            talk.hello();
+            talk.say(ready());
+        })
+    });
+    let pace = Pace {
+        first_wait: Duration::from_millis(2),
+        longest_wait: PATIENCE,
+        good_after: Duration::ZERO,
+        ..quick()
+    };
+    let client = Client::start(&stand_in, &[], pace);
+    for _ in 0..12 {
+        assert_eq!(client.next(), ONLINE);
+        let (_, retry_in) = client.lost();
+        assert!(retry_in <= Duration::from_millis(2), "{retry_in:?}");
+    }
+    client.stop();
+}
+
+#[test]
+fn the_waits_have_their_limits() {
+    let pace = Pace::default();
+    let seconds = |failures, chance| pace.wait(failures, chance).as_secs_f64();
+    for (failures, longest) in [(0, 2.0), (1, 4.0), (4, 32.0), (5, 60.0), (u32::MAX, 60.0)] {
+        assert!((seconds(failures, u32::MAX) - longest).abs() < 1e-6);
+        assert!((seconds(failures, 0) - longest / 4.0).abs() < 1e-6);
+    }
+}
+
+#[test]
+fn why_there_is_no_connection_is_told_apart() {
+    let port = nobody().port();
+    let address: crate::address::Address = format!("http://127.0.0.1:{port}").parse().expect("one");
+    let stand_in = StandIn::with(true, |_, _| answer(200, &tokens(0, QUARTER)));
+    let reason = |server: crate::server::Server| {
+        let token = Secret::new("duydas_a_0".to_owned());
+        match Over::from(server.gateway(&token).expect_err("no gateway")) {
+            Over::Lost(reason, _) => reason,
+            end => panic!("{end:?}"),
+        }
+    };
+    let away = crate::server::Server::new(address, stand_in.trust(), Interrupt::new());
+    assert_eq!(reason(away), Reason::Unreachable);
+    // Someone else's certificate.
+    let other = StandIn::with(true, |_, _| Reply::Nothing);
+    let wrong = crate::server::Server::new(stand_in.address(), other.trust(), Interrupt::new());
+    assert_eq!(reason(wrong), Reason::Untrusted);
+    assert_eq!(reason(stand_in.server()), Reason::NotDuydas);
+}

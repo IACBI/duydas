@@ -7,9 +7,13 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use duydas_net::http;
 use duydas_net::tls::{ClientConfig, ServerConfig, Stream};
+use duydas_net::websocket;
 use duydas_proto::Message;
-use duydas_proto::v1::{self, ErrorCode};
+use duydas_proto::v1::{
+    self, ClientFrame, ClientFrameKind, ErrorCode, Hello, ServerFrame, ServerFrameKind,
+};
 use duydas_sys::crypto::issue::{Request, issue};
 
 use crate::address::Address;
@@ -50,6 +54,104 @@ pub(crate) enum Reply {
     Part(Vec<u8>, Vec<u8>, usize, bool),
     /// Nothing, for as long as the client waits.
     Nothing,
+    /// Goes on as a WebSocket, whose end is this one's as well.
+    Talk(Box<dyn FnOnce(&mut Talk<'_>)>),
+}
+
+/// The server's end of a WebSocket.
+pub(crate) struct Talk<'a> {
+    peer: &'a mut Peer,
+    websocket: websocket::Connection,
+}
+
+impl<'a> Talk<'a> {
+    fn begin(peer: &'a mut Peer, asked: &Asked) -> Self {
+        let mut http = http::Connection::new(http::Limits::default());
+        let head = format!("{}\r\n\r\n", asked.head);
+        let mut out = Vec::new();
+        let accept = match http.receive(head.as_bytes(), Instant::now()) {
+            Ok((_, Some(http::Event::Request(request)))) => websocket::accept(&request),
+            other => panic!("{other:?}"),
+        };
+        let accept = accept.expect("a WebSocket");
+        accept.switch(&mut http, &mut out).expect("it switches");
+        peer.say(&out);
+        let websocket = websocket::Connection::new(websocket::Limits::default(), Instant::now());
+        Self { peer, websocket }
+    }
+
+    /// What the client says next. `None` once it leaves.
+    pub(crate) fn next(&mut self) -> Option<ClientFrameKind> {
+        loop {
+            let mut out = Vec::new();
+            let input = self.peer.stream.input();
+            let received = self.websocket.receive(input, Instant::now(), &mut out);
+            let (used, event) = received.expect("the protocol");
+            self.peer.stream.consume(used);
+            self.peer.say(&out);
+            match event {
+                Some(websocket::Event::Binary(bytes)) => {
+                    return ClientFrame::decode(&bytes).expect("a frame").kind;
+                }
+                Some(websocket::Event::Close { .. }) => return None,
+                Some(websocket::Event::Text(text)) => panic!("{text}"),
+                None if !self.peer.more() => return None,
+                None => {}
+            }
+        }
+    }
+
+    pub(crate) fn hello(&mut self) -> Hello {
+        match self.next() {
+            Some(ClientFrameKind::Hello(hello)) => hello,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    pub(crate) fn say(&mut self, kind: ServerFrameKind) {
+        self.raw(&ServerFrame { kind: Some(kind) }.encode());
+    }
+
+    /// A message of these bytes, whatever they are.
+    pub(crate) fn raw(&mut self, bytes: &[u8]) {
+        let mut out = Vec::new();
+        websocket::binary(&mut out, bytes);
+        self.peer.say(&out);
+    }
+
+    pub(crate) fn text(&mut self, text: &str) {
+        let mut out = Vec::new();
+        websocket::text(&mut out, text);
+        self.peer.say(&out);
+    }
+
+    /// These bytes as they are, which may be a part of a frame.
+    pub(crate) fn bytes(&mut self, bytes: &[u8]) {
+        self.peer.say(bytes);
+    }
+
+    /// Sends 16 KiB of these again and again, and takes as much of what comes each time.
+    pub(crate) fn flood(&mut self, bytes: [u8; 2]) {
+        let piece = bytes.repeat(8192);
+        let mut taken = vec![0; piece.len()];
+        let socket = &mut self.peer.socket;
+        while socket.write_all(&piece).is_ok() && socket.read(&mut taken).is_ok_and(|read| read > 0)
+        {
+        }
+    }
+
+    /// Takes what comes, and answers nothing.
+    pub(crate) fn sleep(&mut self) {
+        while self.peer.more() {}
+    }
+
+    pub(crate) fn close(&mut self, code: u16) {
+        let mut out = Vec::new();
+        self.websocket
+            .close(&mut out, websocket::Code(code), "", Instant::now());
+        self.peer.say(&out);
+        while self.next().is_some() {}
+    }
 }
 
 /// An answer of the server's own.
@@ -217,6 +319,11 @@ impl Peer {
                     let _ = self.socket.write_all(rest);
                 }
                 Reply::Nothing => while self.more() {},
+                Reply::Talk(talk) => {
+                    talk(&mut Talk::begin(&mut self, &asked));
+                    let _ = self.socket.shutdown(Shutdown::Both);
+                    return;
+                }
             }
         }
     }

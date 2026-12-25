@@ -78,4 +78,5 @@ Each ADR records one decision: context, decision, consequences. Copy [`template.
 | [0072](0072-the-servers-program.md) | The server's program: settings by name, one server for a database, and commands beside it | Accepted |
 | [0073](0073-the-clients-session.md) | The client's session: a connection that can be stopped, and tokens that are saved before they are used | Accepted |
 | [0074](0074-where-the-tokens-are-kept.md) | Where the tokens are kept: the system's own store for secrets, on each system | Accepted |
+| [0075](0075-the-clients-live-connection.md) | The client's live connection: one rule for events, and a new connection for every doubt | Accepted |
 | [0078](0078-fields-for-secrets.md) | Fields for secrets: dots, and nothing that leaves the field | Accepted |

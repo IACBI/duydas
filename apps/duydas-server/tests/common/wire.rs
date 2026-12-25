@@ -146,7 +146,12 @@ impl Wire {
                     offer.check(&response).expect("a WebSocket");
                     true
                 }
-                Some(client::Event::Response(response)) => return Err(Status(response.status.0)),
+                Some(client::Event::Response(response)) => {
+                    // The client takes one of another kind for a proxy's.
+                    let kind = response.fields.get("content-type");
+                    assert_eq!(kind, Some("application/x-protobuf"));
+                    return Err(Status(response.status.0));
+                }
                 _ => false,
             };
             stream.consume(used);
