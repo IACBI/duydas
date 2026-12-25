@@ -88,6 +88,8 @@ pub struct Sent {
     pub created_at_ms: u64,
     /// Whether this call wrote it. If not, an earlier one did, with the same `send_id`.
     pub new: bool,
+    /// What the author is called now.
+    pub author_name: String,
 }
 
 /// Writes a message and its entry in the channel's log, and gives it the channel's next number.
@@ -143,7 +145,7 @@ pub fn send_message(
              INSERT INTO messages (channel_id, sequence, author_id, send_id, created_at, content)
              SELECT $1, last_sequence, $3, $4, clock_timestamp(), $5 FROM next
              ON CONFLICT (author_id, send_id) DO NOTHING
-             RETURNING sequence, created_at";
+             RETURNING sequence, created_at, (SELECT name FROM users WHERE id = $3)";
         let values = [
             channel.into(),
             MESSAGE_CREATED.into(),
@@ -157,6 +159,7 @@ pub fn send_message(
                 sequence: row.get(0)?,
                 created_at_ms: milliseconds(row.get(1)?),
                 new: true,
+                author_name: row.get(2)?,
             })
         })?;
         if let Some(sent) = written {
@@ -173,8 +176,8 @@ fn sent_before(
     send_id: [u8; 16],
 ) -> Result<Option<Sent>, Error> {
     transaction.query_optional(
-        "SELECT channel_id, sequence, created_at FROM messages
-         WHERE author_id = $1 AND send_id = $2",
+        "SELECT channel_id, sequence, created_at, (SELECT name FROM users WHERE id = $1)
+         FROM messages WHERE author_id = $1 AND send_id = $2",
         &[author.into(), send_id.into()],
         |row| {
             Ok(Sent {
@@ -182,6 +185,7 @@ fn sent_before(
                 sequence: row.get(1)?,
                 created_at_ms: milliseconds(row.get(2)?),
                 new: false,
+                author_name: row.get(3)?,
             })
         },
     )
@@ -246,7 +250,8 @@ pub fn events_after(
     let end = after.saturating_add(i64::from(most.clamp(1, LONGEST_PAGE)));
     // A member gets at least one row, without an event if there is none.
     let rows = connection.query(
-        "SELECT e.sequence, e.kind, m.author_id, m.created_at, m.content, m.send_id
+        "SELECT e.sequence, e.kind, m.author_id, m.created_at, m.content, m.send_id,
+             (SELECT name FROM users WHERE id = m.author_id)
          FROM channel_members AS c
          LEFT JOIN events AS e
              ON e.channel_id = c.channel_id AND e.sequence > $3 AND e.sequence <= $4
@@ -290,7 +295,8 @@ pub(crate) fn log_after(
     };
     let end = after.saturating_add(i64::from(most.clamp(1, LONGEST_PAGE)));
     let rows = connection.query(
-        "SELECT e.sequence, e.kind, m.author_id, m.created_at, m.content, m.send_id
+        "SELECT e.sequence, e.kind, m.author_id, m.created_at, m.content, m.send_id,
+             (SELECT name FROM users WHERE id = m.author_id)
          FROM events AS e
          LEFT JOIN LATERAL (
              SELECT * FROM messages
@@ -341,7 +347,8 @@ pub fn messages_before(
     // The `SELECT` hides the number from the planner. If it knows nothing about the table yet, as
     // after a restored backup, it would otherwise read the whole history before `before`.
     let rows = connection.query(
-        "SELECT m.sequence, m.author_id, m.created_at, m.content, m.send_id
+        "SELECT m.sequence, m.author_id, m.created_at, m.content, m.send_id,
+             (SELECT name FROM users WHERE id = m.author_id)
          FROM channel_members AS c
          LEFT JOIN LATERAL (
              SELECT * FROM messages
@@ -369,13 +376,15 @@ pub fn messages_before(
     Ok(messages)
 }
 
-/// The author, the time, the content and the `send_id`, from the column `at` on.
+/// The author, the time, the content, the `send_id` and the author's name, from the column `at`
+/// on.
 fn message(row: &Row<'_>, at: usize) -> Result<MessageCreated, Error> {
     Ok(MessageCreated {
         author_id: row.get::<i64>(at)? as u64,
         created_at_ms: milliseconds(row.get(at + 1)?),
         content: row.get(at + 2)?,
         send_id: row.get::<[u8; 16]>(at + 3)?.to_vec(),
+        author_name: row.get(at + 4)?,
     })
 }
 

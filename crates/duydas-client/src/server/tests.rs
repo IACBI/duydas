@@ -31,6 +31,7 @@ fn page(sequences: &[u64], more: bool) -> Messages {
         created_at_ms: 1,
         content: "selam".to_owned(),
         send_id: vec![1; 16],
+        author_name: "ada".to_owned(),
     };
     Messages {
         messages: sequences.iter().map(message).collect(),
@@ -376,6 +377,7 @@ fn an_answer_that_is_too_long_is_not_read() {
                 created_at_ms: 1,
                 content: "x".repeat(length),
                 send_id: vec![1; 16],
+                author_name: "x".repeat(32),
             })
             .collect(),
         more: true,

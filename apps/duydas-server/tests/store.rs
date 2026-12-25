@@ -44,6 +44,12 @@ fn is_whole(connection: &mut Connection, channel: i64, last: i64) {
     assert_eq!(numbers, [last, last, 1, last, last, last]);
 }
 
+fn name_of(connection: &mut Connection, user: i64) -> String {
+    let sql = "SELECT name FROM users WHERE id = $1";
+    let rows = connection.query(sql, &[user.into()]).expect("rows");
+    rows.get(0).expect("a row").get(0).expect("a name")
+}
+
 #[test]
 fn a_message_is_written_and_read_again() {
     in_database!("duydas_s_written", |config| {
@@ -56,6 +62,7 @@ fn a_message_is_written_and_read_again() {
         let sent =
             store::send_message(connection, ada, channel, [7; 16], content, LONGEST).expect("sent");
         assert_eq!((sent.channel, sent.sequence, sent.new), (channel, 1, true));
+        assert_eq!(sent.author_name, name_of(connection, ada));
         // The database's clock, which here is the same computer's, or a container's on it.
         let before = before
             .duration_since(UNIX_EPOCH)
@@ -81,6 +88,7 @@ fn a_message_is_written_and_read_again() {
         assert_eq!(message.created_at_ms, sent.created_at_ms);
         assert_eq!(message.content, content);
         assert_eq!(message.send_id, [7; 16]);
+        assert_eq!(message.author_name, sent.author_name);
         let history = store::messages_before(connection, ada, channel, i64::MAX, ALL);
         let history = history.expect("messages");
         assert_eq!((history.len(), history[0].0, history[1].0), (2, 2, 1));
@@ -250,6 +258,7 @@ fn a_message_sent_again_is_written_once() {
             let again = store::send_message(connection, ada, place, [1; 16], content, LONGEST);
             let again = again.expect("sent");
             assert!(!again.new);
+            assert_eq!(again.author_name, first.author_name);
             assert_eq!(
                 (again.channel, again.sequence, again.created_at_ms),
                 (first.channel, first.sequence, first.created_at_ms)

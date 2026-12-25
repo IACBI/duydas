@@ -419,6 +419,8 @@ pub struct HistoryMessage {
     pub created_at_ms: u64,
     pub content: String,
     pub send_id: Vec<u8>,
+    /// The author's name today.
+    pub author_name: String,
 }
 
 impl Message for HistoryMessage {
@@ -439,6 +441,9 @@ impl Message for HistoryMessage {
         if !self.send_id.is_empty() {
             len += wire::bytes_len(5, self.send_id.len());
         }
+        if !self.author_name.is_empty() {
+            len += wire::bytes_len(6, self.author_name.len());
+        }
         len
     }
 
@@ -458,6 +463,9 @@ impl Message for HistoryMessage {
         if !self.send_id.is_empty() {
             wire::put_bytes(out, 5, &self.send_id);
         }
+        if !self.author_name.is_empty() {
+            wire::put_bytes(out, 6, self.author_name.as_bytes());
+        }
     }
 
     fn merge_field(&mut self, number: u32, value: Value<'_>) -> Result<(), DecodeError> {
@@ -467,6 +475,7 @@ impl Message for HistoryMessage {
             (3, Value::Varint(value)) => self.created_at_ms = value,
             (4, Value::Bytes(value)) => self.content = wire::text(value)?,
             (5, Value::Bytes(value)) => self.send_id = value.to_vec(),
+            (6, Value::Bytes(value)) => self.author_name = wire::text(value)?,
             _ => {}
         }
         Ok(())
@@ -481,6 +490,7 @@ impl fmt::Debug for HistoryMessage {
             .field("created_at_ms", &self.created_at_ms)
             .field("content", &wire::Redacted(self.content.len()))
             .field("send_id", &self.send_id)
+            .field("author_name", &self.author_name)
             .finish()
     }
 }

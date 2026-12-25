@@ -470,6 +470,9 @@ pub struct MessageCreated {
     pub content: String,
     /// As its author sent it. The author's client finds a message that it still waits for by it.
     pub send_id: Vec<u8>,
+    /// The author's name when this was sent to the client. Of two for one author_id, the one of the
+    /// later message is the newer.
+    pub author_name: String,
 }
 
 impl Message for MessageCreated {
@@ -487,6 +490,9 @@ impl Message for MessageCreated {
         if !self.send_id.is_empty() {
             len += wire::bytes_len(4, self.send_id.len());
         }
+        if !self.author_name.is_empty() {
+            len += wire::bytes_len(5, self.author_name.len());
+        }
         len
     }
 
@@ -503,6 +509,9 @@ impl Message for MessageCreated {
         if !self.send_id.is_empty() {
             wire::put_bytes(out, 4, &self.send_id);
         }
+        if !self.author_name.is_empty() {
+            wire::put_bytes(out, 5, self.author_name.as_bytes());
+        }
     }
 
     fn merge_field(&mut self, number: u32, value: Value<'_>) -> Result<(), DecodeError> {
@@ -511,6 +520,7 @@ impl Message for MessageCreated {
             (2, Value::Varint(value)) => self.created_at_ms = value,
             (3, Value::Bytes(value)) => self.content = wire::text(value)?,
             (4, Value::Bytes(value)) => self.send_id = value.to_vec(),
+            (5, Value::Bytes(value)) => self.author_name = wire::text(value)?,
             _ => {}
         }
         Ok(())
@@ -524,6 +534,7 @@ impl fmt::Debug for MessageCreated {
             .field("created_at_ms", &self.created_at_ms)
             .field("content", &wire::Redacted(self.content.len()))
             .field("send_id", &self.send_id)
+            .field("author_name", &self.author_name)
             .finish()
     }
 }

@@ -112,6 +112,7 @@ fn send<C>(
             created_at_ms: sent.created_at_ms,
             content: write.content.clone(),
             send_id: write.send_id.to_vec(),
+            author_name: sent.author_name.clone(),
         })),
     });
     Ok((sent, event))

@@ -67,6 +67,7 @@ fn message(content: &str) -> MessageCreated {
         created_at_ms: 5,
         content: content.to_owned(),
         send_id: vec![1; 16],
+        author_name: "ada".to_owned(),
     }
 }
 
@@ -374,6 +375,7 @@ fn back(message: &SendMessage, author_id: u64, sequence: u64) -> Frame {
             created_at_ms: 5,
             content: message.content.clone(),
             send_id: message.send_id.clone(),
+            author_name: "ada".to_owned(),
         })),
     })
 }

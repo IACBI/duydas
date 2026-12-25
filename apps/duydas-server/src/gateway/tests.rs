@@ -108,6 +108,7 @@ impl World {
                 created_at_ms: 0,
                 content,
                 send_id: send_id.to_vec(),
+                author_name: format!("user{author}"),
             })),
         };
         log.push(event.clone());
@@ -384,6 +385,7 @@ impl World {
             sequence: event.sequence.cast_signed(),
             created_at_ms: 0,
             new,
+            author_name: format!("user{}", write.user),
         };
         Ok((sent, new.then_some(event)))
     }
