@@ -463,6 +463,7 @@ impl Shared {
         let Some(field) = state.tree.get(id).and_then(|node| node.text.as_ref()) else {
             return false;
         };
+        let is_protected = state.tree.get(id).is_some_and(|node| node.protected);
         let pending = state.edits.get(&id);
         let text = pending
             .and_then(|pending| pending.text.as_deref())
@@ -474,6 +475,12 @@ impl Shared {
         let Some(action) = make(text, caret) else {
             return false;
         };
+        // What stands for a new secret is not known before the window shows it, and no place in
+        // it either.
+        let is_new = pending.is_some_and(|pending| pending.text.is_some());
+        if is_protected && is_new && !matches!(action, access::Action::SetText(_)) {
+            return false;
+        }
         let asked = action.clone();
         if !Self::queue(&mut state, id, action) {
             return false;
@@ -487,7 +494,7 @@ impl Shared {
         pending.number = number;
         match asked {
             access::Action::SetText(text) => {
-                pending.text = Some(text);
+                pending.text = Some(if is_protected { String::new() } else { text });
                 pending.caret = None;
             }
             access::Action::SetSelection { focus, .. } => pending.caret = Some(focus),

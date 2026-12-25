@@ -1179,12 +1179,14 @@ fn a_field_for_a_secret_says_so() {
         assert!(tree.push(NodeId::WINDOW, NodeId(2), field("abc")));
         tree
     };
-    let _window = Window::open(&desktop, secret);
+    let window = Window::open(&desktop, secret);
     let name = desktop
         .plugs
         .recv_timeout(LONG)
         .expect("in the desktop's tree");
     let mut client = Client::new(&desktop, name);
+    client.ok(ROOT, PEER, "Ping", &Body::default());
+    client.heard.clear();
     let empty = Body::default();
     client.ok(&node(0), ACCESSIBLE, "GetRole", &empty);
     for (id, role, name) in [(1, 40, "password text"), (2, 79, "entry")] {
@@ -1193,6 +1195,54 @@ fn a_field_for_a_secret_says_so() {
         let told = client.ok(&node(id), ACCESSIBLE, "GetRoleName", &empty);
         assert_eq!(string(&told), name);
     }
+    assert_eq!(window.next(), Event::Activated);
+
+    // A new text is one, but no edit is made from the dots.
+    window.hold();
+    let insert = Body::with("isi", |w| {
+        w.i32(1);
+        w.str("x");
+        w.i32(1);
+    });
+    let mut asks =
+        |interface, member, body: &Body| boolean(&client.ok(&node(1), interface, member, body));
+    assert!(!asks(EDITABLE, "InsertText", &insert));
+    let delete = Body::with("ii", |w| {
+        w.i32(0);
+        w.i32(1);
+    });
+    assert!(!asks(EDITABLE, "DeleteText", &delete));
+    let caret = Body::with("i", |w| w.i32(1));
+    assert!(asks(TEXT, "SetCaretOffset", &caret));
+    let text = Body::default().str("yeni");
+    assert!(asks(EDITABLE, "SetTextContents", &text));
+    // Nobody knows yet where that would be in the new one.
+    assert!(!asks(TEXT, "SetCaretOffset", &caret));
+    window.handle();
+    window.bridge.set_tree(secret());
+    assert!(asks(TEXT, "SetCaretOffset", &caret));
+
+    // When it is shown, it is told. When it is hidden again, it is not.
+    client.listen();
+    let mut shown = secret();
+    let mut plain = Tree::new();
+    assert!(plain.push(NodeId::WINDOW, NodeId(1), field("sır")));
+    let other = shown.get(NodeId(2)).expect("a node").clone();
+    assert!(plain.push(NodeId::WINDOW, NodeId(2), other));
+    std::mem::swap(&mut shown, &mut plain);
+    window.bridge.set_tree(shown);
+    let events = client.events();
+    assert!(
+        events.iter().any(|event| event.contains("sır")),
+        "{events:#?}"
+    );
+    window.bridge.set_tree(secret());
+    let events = client.events();
+    assert!(!events.is_empty());
+    assert!(
+        !events.iter().any(|event| event.contains("sır")),
+        "{events:#?}"
+    );
 }
 
 #[test]

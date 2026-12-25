@@ -152,8 +152,9 @@ impl Content {
         }
     }
 
-    /// Empty content for a secret, such as a password. Editors show a dot for each character of
-    /// it, and it never goes to the clipboard, to an input method or to a screen reader. There is
+    /// Empty content for a secret, such as a password. It never goes to the clipboard or to an
+    /// input method. Editors show a dot for each character of it, and give screen readers the
+    /// dots too, unless the user has it [revealed](crate::widgets::TextEditor::reveal). There is
     /// no undo, as the history would keep what was deleted, and the text is wiped from memory
     /// when it changes and when it goes. What is typed still passes through events and
     /// [`Action`]s, which are not wiped.

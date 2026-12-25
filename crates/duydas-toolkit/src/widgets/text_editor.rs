@@ -50,10 +50,10 @@ const DOUBLE_CLICK_SLOP: f32 = 4.0;
 /// Without an [`on_action`](Self::on_action) the editor is disabled: it cannot be focused and
 /// does not react.
 ///
-/// For [a secret](Content::secret) it is always single-line, shows dots, and gives nothing away:
-/// nothing is copied or cut, no input method takes part, and moving, deleting and double-clicking
-/// by words take all of it, as the words would tell where the spaces are.
-/// [`reveal`](Self::reveal) shows it.
+/// For [a secret](Content::secret) it is always single-line, nothing is copied or cut, and no
+/// input method takes part. It shows dots, among which moving, deleting and double-clicking by
+/// words take all of it, as the words would tell where the spaces are. [`reveal`](Self::reveal)
+/// shows the text.
 pub struct TextEditor<'a, M> {
     content: &'a Content,
     on_action: Option<Box<dyn Fn(Action) -> M + 'a>>,
@@ -127,8 +127,8 @@ impl<'a, M> TextEditor<'a, M> {
         self
     }
 
-    /// Whether a secret is shown as it is, for users who want to check what they typed. It is
-    /// still not copied.
+    /// Whether a secret is shown as it is, for users who want to check what they typed. Screen
+    /// readers get it too then, as from any other field. It is still not copied.
     #[must_use]
     pub fn reveal(mut self, reveal: bool) -> Self {
         self.reveal = reveal;
@@ -362,7 +362,11 @@ impl<M: Clone> Widget<M> for TextEditor<'_, M> {
         // Lines leave room for the caret at their end.
         let wrap =
             (self.multiline && inner.is_finite()).then_some((inner - caret_width).max(0.0) * scale);
-        let paragraph = cx.paragraph(&shown, &self.style, wrap);
+        let paragraph = if self.content.is_secret() {
+            cx.secret_paragraph(&shown, &self.style)
+        } else {
+            cx.paragraph(&shown, &self.style, wrap)
+        };
         let placeholder = hint.map(|hint| cx.paragraph(hint, &self.style, wrap));
         // Wrapped lines are aligned in the wrap width, so only a single line's ends say how far
         // it reaches.
@@ -652,7 +656,7 @@ impl<M: Clone> Widget<M> for TextEditor<'_, M> {
                 }
                 Status::Captured
             }
-            Event::Ime(ime) if target => {
+            Event::Ime(ime) if target && !self.content.is_secret() => {
                 self.ime(cx, node, ime);
                 Status::Captured
             }
@@ -1236,11 +1240,6 @@ impl<M: Clone> TextEditor<'_, M> {
     }
 
     fn ime(&self, cx: &mut EventCx<'_, M>, node: &Node, ime: &ImeEvent) {
-        // The system was told that it takes no part. Whole text from it, as from a palette of
-        // symbols, is typed text all the same.
-        if self.content.is_secret() && !matches!(ime, ImeEvent::Commit(_)) {
-            return;
-        }
         let state = cx.state::<State>(node);
         match ime {
             ImeEvent::Start => state.preedit = Some(Preedit::default()),

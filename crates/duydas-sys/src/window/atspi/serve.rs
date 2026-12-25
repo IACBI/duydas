@@ -1045,6 +1045,8 @@ fn editable_text(shared: &Shared, target: &Target<'_>, call: &Message, member: &
             let text = args(call, "s")?.str().ok_or(INVALID_ARGS)?.to_owned();
             shared.edit(id, |_| Some(text))
         }
+        // They would be made from what stands for the secret, and put that in its place.
+        "InsertText" | "DeleteText" if target.node.protected => false,
         "InsertText" => {
             let mut body = args(call, "isi")?;
             let (position, text, length) = (body.i32(), body.str(), body.i32());
@@ -1222,7 +1224,14 @@ pub(super) fn changes(view: &View, old: &Tree, new: &Tree) -> Vec<Signal> {
             }
             Change::Text(id) => {
                 if let (Some(before), Some(now)) = (text_of(old, id), text_of(new, id)) {
-                    text_changed(id, before, now, &mut later);
+                    let is_protected = |tree: &Tree| tree.get(id).is_some_and(|n| n.protected);
+                    if is_protected(new) && !is_protected(old) {
+                        // The user hid it, so it is not told once more.
+                        let hidden = "\u{2022}".repeat(before.chars().count());
+                        text_changed(id, &hidden, now, &mut later);
+                    } else {
+                        text_changed(id, before, now, &mut later);
+                    }
                 }
             }
             Change::Selection(id) => {

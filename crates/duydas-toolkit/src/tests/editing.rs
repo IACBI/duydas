@@ -1521,3 +1521,40 @@ fn an_input_method_takes_no_part_in_a_secret() {
     ui.update(Msg::Edit(1, Action::Insert("x".into())));
     assert!(!ui.ime_allowed(), "nor while it is shown");
 }
+
+#[test]
+fn a_secret_that_is_hidden_again_leaves_the_text_cache() {
+    let mut ui = password_ui("gizli");
+    ui.layout_tree();
+    assert!(!ui.has_text("gizli"));
+    ui.update(Msg::Edit(1, Action::Insert("x".into())));
+    ui.layout_tree();
+    assert!(ui.has_text("gizli"));
+    typed(&mut ui, "!");
+    ui.layout_tree();
+    assert!(ui.has_text("gizli!") && !ui.has_text("gizli"));
+    ui.update(Msg::Edit(1, Action::Undo));
+    ui.layout_tree();
+    assert!(!ui.has_text("gizli!") && ui.has_text("••••••"));
+}
+
+#[test]
+fn macos_moves_among_the_dots_of_a_secret() {
+    let mut ui = password_ui("bir iki üç");
+    ui.set_keymap(Keymap::Mac);
+    let end = "bir iki üç".len();
+    moves(
+        &mut ui,
+        &[
+            (Key::ArrowUp, Modifiers::default(), caret(0)),
+            (Key::ArrowDown, Modifiers::default(), caret(end)),
+            (Key::ArrowLeft, OPTION, caret(0)),
+            (Key::ArrowRight, OPTION, caret(end)),
+            (Key::ArrowLeft, COMMAND, caret(0)),
+            (Key::ArrowRight, with_shift(COMMAND), range(0, end)),
+        ],
+    );
+    ui.update(Msg::Edit(0, Action::Select(caret(5))));
+    chord(&mut ui, Key::Backspace, OPTION);
+    assert_eq!(content(&ui).text(), "ki üç");
+}
