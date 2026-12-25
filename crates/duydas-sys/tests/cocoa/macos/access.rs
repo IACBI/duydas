@@ -23,6 +23,7 @@ const SEND: NodeId = NodeId(5);
 const OFF: NodeId = NodeId(6);
 const TITLE: NodeId = NodeId(7);
 const LANGUAGE: NodeId = NodeId(8);
+const SECRET: NodeId = NodeId(9);
 
 /// Ten pixels a byte and twenty a line, which only line breaks end; characters are code points.
 #[derive(Debug)]
@@ -158,6 +159,18 @@ fn tree(text: &'static str, short: bool) -> Tree {
         at(Role::Heading(1), "Başlık", (0, 140, 200, 20))
     ));
     assert!(tree.push(NodeId::WINDOW, LANGUAGE, language));
+    let secret = Node {
+        text: Some(Text {
+            layout: Arc::new(Plain("••")),
+            anchor: 0,
+            focus: 0,
+            composing: false,
+        }),
+        focusable: true,
+        protected: true,
+        ..at(Role::TextInput, "Parola", (0, 180, 200, 20))
+    };
+    assert!(tree.push(NodeId::WINDOW, SECRET, secret));
     tree.set_focus(Some(FIELD));
     tree
 }
@@ -328,7 +341,7 @@ pub(super) fn screen_readers() {
         ]
     );
     // The first answer already had the tree: the handler gave it before the view answered.
-    assert_eq!(ANSWERED.get(), Some(6));
+    assert_eq!(ANSWERED.get(), Some(7));
     // The window is gone: its objects stand for nothing, and say so.
     for element in kept.borrow().iter() {
         assert!(!yes(element.as_ptr(), sel!(c"isAccessibilityElement")));
@@ -351,11 +364,15 @@ fn check(scale: f32, kept: &RefCell<Vec<Id>>) {
         "AXButton",
         "AXHeading",
         "AXPopUpButton",
+        "AXTextField",
     ];
     assert_eq!(roles, expected);
-    let [field, list, button, off, title, language] = top[..] else {
-        unreachable!("six roles");
+    let [field, list, button, off, title, language, secret] = top[..] else {
+        unreachable!("seven roles");
     };
+    let subrole = |element| read(get(element, sel!(c"accessibilitySubrole")));
+    assert_eq!(subrole(secret).as_deref(), Some("AXSecureTextField"));
+    assert_eq!(subrole(field), None);
     assert_eq!(
         objects(get(view, children)),
         top,

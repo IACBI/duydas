@@ -437,6 +437,7 @@ impl Element {
             ffi::IS_FOCUSABLE => Variant::bool(node.focusable),
             ffi::IS_ENABLED => Variant::bool(!node.disabled),
             ffi::IS_CONTROL | ffi::IS_CONTENT => Variant::bool(true),
+            ffi::IS_PASSWORD => Variant::bool(node.protected),
             ffi::IS_OFFSCREEN => Variant::bool(node.offscreen),
             ffi::POSITION_IN_SET => count(node.position.map(|(at, _)| at)),
             ffi::SIZE_OF_SET => count(node.position.map(|(_, of)| of)),

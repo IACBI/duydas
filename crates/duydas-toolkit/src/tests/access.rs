@@ -22,12 +22,16 @@ struct Form {
     words: Vec<&'static str>,
     picked: &'static str,
     rows: Vec<String>,
+    reveal: bool,
 }
 
 fn apply(form: &mut Form, message: &Msg) {
     match message {
         Msg::Edit(_, action) => form.content.perform(action.clone()),
         Msg::Pick(option) => form.picked = option,
+        Msg::Toggle("secret") => form.content = Content::secret(),
+        Msg::Toggle("reveal") => form.reveal = true,
+        Msg::Toggle("hide") => form.reveal = false,
         Msg::Toggle("more") => form.words.insert(0, "zero"),
         _ => {}
     }
@@ -52,6 +56,7 @@ fn view(form: &Form) -> Element<'_, Msg> {
         text_editor(&form.content)
             .on_action(|a| Msg::Edit(0, a))
             .placeholder("Message")
+            .reveal(form.reveal)
             .size(16.0)
             .into(),
         row([
@@ -70,6 +75,7 @@ fn form_ui(rows: usize) -> UserInterface<Harness<Form>> {
             content: Content::with_text("abc"),
             words: WORDS.to_vec(),
             picked: "two",
+            reveal: false,
             rows: (0..rows).map(|i| format!("row {i}")).collect(),
         },
         view,
@@ -121,6 +127,7 @@ fn nothing_is_described_until_something_asks() {
             words: WORDS.to_vec(),
             picked: "one",
             rows: Vec::new(),
+            reveal: false,
         },
         view,
         update: apply,
@@ -563,4 +570,52 @@ fn announcements_wait_for_the_window() {
     ui.update(Msg::Toggle("announce"));
     assert_eq!(ui.take_announcements(), ["hello"]);
     assert!(ui.take_announcements().is_empty());
+}
+
+#[test]
+fn a_secret_is_told_as_dots_and_as_a_secret() {
+    let mut ui = form_ui(3);
+    let field = find(&tree(&mut ui), Role::TextInput, "Message");
+    assert!(!node(&tree(&mut ui), Role::TextInput, "Message").protected);
+    // The app's own message, so that the content is one for a secret from here on.
+    ui.update(Msg::Toggle("secret"));
+    ask(&mut ui, field, AccessAction::SetText("üç söz\n".into()));
+    assert_eq!(ui.app().state.content.text(), "üç söz");
+    let now = node(&tree(&mut ui), Role::TextInput, "Message");
+    assert!(now.protected);
+    assert_eq!(text_of(&now), ("••••••".into(), 18, 18));
+    ask(
+        &mut ui,
+        field,
+        AccessAction::SetSelection {
+            anchor: 3,
+            focus: 6,
+        },
+    );
+    assert_eq!(ui.app().state.content.selected_text(), "ç");
+    let now = node(&tree(&mut ui), Role::TextInput, "Message");
+    assert_eq!(text_of(&now), ("••••••".into(), 3, 6));
+    // Who has it shown wants to hear it as well. The caret stays in view.
+    ask(&mut ui, field, AccessAction::SetText("ü".repeat(100)));
+    for reveal in ["reveal", "hide", "reveal"] {
+        ui.update(Msg::Toggle(reveal));
+        let now = node(&tree(&mut ui), Role::TextInput, "Message");
+        assert_eq!(now.protected, reveal == "hide");
+        let (text, _, focus) = text_of(&now);
+        assert_eq!(text.contains('ü'), reveal == "reveal");
+        let layout = &now.text.as_ref().expect("text").layout;
+        assert!(layout.caret(focus).is_some(), "{reveal}");
+    }
+}
+
+#[test]
+fn a_secret_in_place_of_a_field_that_composes_takes_keys() {
+    let mut ui = form_ui(3);
+    let field = find(&tree(&mut ui), Role::TextInput, "Message");
+    ask(&mut ui, field, AccessAction::Focus);
+    ui.event(window::Event::Ime(ImeEvent::Start));
+    ui.update(Msg::Toggle("secret"));
+    tree(&mut ui);
+    ui.event(window::Event::Char('a'));
+    assert_eq!(ui.app().state.content.text(), "a");
 }

@@ -82,11 +82,22 @@ pub(super) struct Shared {
 #[derive(Debug)]
 struct Pending {
     /// The text asked last, if any.
-    text: Option<String>,
+    text: Option<NewText>,
     /// Where the caret was asked to go last, if since the text.
     caret: Option<usize>,
     /// The number of the action that asked the last of them.
     number: u64,
+}
+
+fn is_protected(state: &State, id: NodeId) -> bool {
+    state.tree.get(id).is_some_and(|node| node.protected)
+}
+
+#[derive(Debug)]
+enum NewText {
+    Known(String),
+    /// Nobody knows what will stand for it before the window shows it.
+    Secret,
 }
 
 /// Where messages go to be sent.
@@ -446,8 +457,14 @@ impl Shared {
         Self::queue(&mut self.lock(), id, action)
     }
 
+    /// Asks a field for this text in place of the one it has.
+    pub(super) fn set_text(&self, id: NodeId, text: String) -> bool {
+        Self::ask_text(&mut self.lock(), id, access::Action::SetText(text))
+    }
+
     /// Asks a field for a new text, made from the one it has, or from the last one asked of it
     /// that it does not show yet: two edits in a row both count. None from `edit` asks nothing.
+    /// A secret has none, as it would be made from what stands for it.
     pub(super) fn edit(&self, id: NodeId, edit: impl FnOnce(&str) -> Option<String>) -> bool {
         self.with_text(id, |text, _| edit(text).map(access::Action::SetText))
     }
@@ -464,9 +481,11 @@ impl Shared {
             return false;
         };
         let pending = state.edits.get(&id);
-        let text = pending
-            .and_then(|pending| pending.text.as_deref())
-            .unwrap_or(field.layout.text());
+        let text = match pending.and_then(|pending| pending.text.as_ref()) {
+            None => field.layout.text(),
+            Some(NewText::Known(text)) => text,
+            Some(NewText::Secret) => return false,
+        };
         let caret = pending
             .and_then(|pending| pending.caret)
             .unwrap_or(field.focus);
@@ -474,10 +493,19 @@ impl Shared {
         let Some(action) = make(text, caret) else {
             return false;
         };
-        let asked = action.clone();
-        if !Self::queue(&mut state, id, action) {
+        if is_protected(&state, id) && matches!(action, access::Action::SetText(_)) {
             return false;
         }
+        Self::ask_text(&mut state, id, action)
+    }
+
+    /// Queues what a client asks of a field, and keeps it for what is asked next.
+    fn ask_text(state: &mut State, id: NodeId, action: access::Action) -> bool {
+        let asked = action.clone();
+        if !Self::queue(state, id, action) {
+            return false;
+        }
+        let is_protected = is_protected(state, id);
         let number = state.actions;
         let pending = state.edits.entry(id).or_insert(Pending {
             text: None,
@@ -487,7 +515,11 @@ impl Shared {
         pending.number = number;
         match asked {
             access::Action::SetText(text) => {
-                pending.text = Some(text);
+                pending.text = Some(if is_protected {
+                    NewText::Secret
+                } else {
+                    NewText::Known(text)
+                });
                 pending.caret = None;
             }
             access::Action::SetSelection { focus, .. } => pending.caret = Some(focus),
