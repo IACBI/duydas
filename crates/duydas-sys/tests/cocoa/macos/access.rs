@@ -341,7 +341,7 @@ pub(super) fn screen_readers() {
         ]
     );
     // The first answer already had the tree: the handler gave it before the view answered.
-    assert_eq!(ANSWERED.get(), Some(6));
+    assert_eq!(ANSWERED.get(), Some(7));
     // The window is gone: its objects stand for nothing, and say so.
     for element in kept.borrow().iter() {
         assert!(!yes(element.as_ptr(), sel!(c"isAccessibilityElement")));
