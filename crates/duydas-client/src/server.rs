@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use duydas_net::http::client::{self, Ask, Client, Event};
 use duydas_net::http::{Misuse, Status};
 use duydas_net::tls::ClientConfig;
+use duydas_net::websocket::Offer;
 use duydas_proto::Message;
 use duydas_proto::requests::{ChangePassword, Channels, Messages, Refresh, SignIn, SignUp, Tokens};
 use duydas_proto::v1::{self, ErrorCode};
@@ -23,6 +24,8 @@ mod tests;
 const PROTOBUF: &str = "application/x-protobuf";
 /// The most messages that a page of the history has.
 pub const LONGEST_PAGE: u32 = 100;
+/// The server goes on with the protocol that it was offered.
+const SWITCHED: Status = Status(101);
 /// Bytes of the longest answer that is only tokens or an error, and by far.
 const SHORT: u64 = 16 * 1024;
 /// Bytes of the longest page of the history. The server ends one at 256 KiB of text.
@@ -32,7 +35,7 @@ const LIST: u64 = 1024 * 1024;
 /// No token is longer, by far.
 const LONGEST_TOKEN: usize = 512;
 /// The longest wait that a server can ask for: a wrong number must not silence the client for days.
-const LONGEST_WAIT: Duration = Duration::from_secs(60 * 60);
+pub(crate) const LONGEST_WAIT: Duration = Duration::from_secs(60 * 60);
 
 /// Why there is no answer to a request, or not the one that was wanted.
 #[derive(Debug)]
@@ -299,6 +302,47 @@ impl Server {
         answer
     }
 
+    /// The same server, for connections that something else ends.
+    pub(crate) fn another(&self, interrupt: &Interrupt) -> Self {
+        let (address, trust) = (self.address.clone(), Arc::clone(&self.trust));
+        Self::new(address, trust, interrupt.clone())
+    }
+
+    /// A new connection that the server made a WebSocket of.
+    pub(crate) fn gateway(&self, token: &Secret) -> Result<Wire, Error> {
+        let offer = Offer::new().map_err(Error::Random)?;
+        let host = self.address.host();
+        let bearer = Secret::new(format!("Bearer {}", token.text()));
+        let ask = Ask {
+            method: "GET",
+            host: &host,
+            target: "/v1/gateway",
+            fields: &[("Authorization", bearer.text())],
+        };
+        let mut line = self.line()?;
+        let mut out = Vec::with_capacity(4096);
+        let written = offer.request(&mut line.http, &mut out, Instant::now(), &ask);
+        if let Err(misuse) = written {
+            debug_assert!(false, "{misuse}");
+            return Err(Error::NoAnswer);
+        }
+        line.wire.send(&out);
+        wipe(&mut out);
+        let answer = line.answer(SHORT, Some(&offer)).map_err(failure)?;
+        match answer.status {
+            SWITCHED => Ok(line.wire),
+            Status(status @ 200..300) => Err(Error::NotDuydas(status)),
+            _ => Err(refusal(&answer)),
+        }
+    }
+
+    fn line(&self) -> Result<Line, ConnectError> {
+        Ok(Line {
+            wire: Wire::open(&self.address, &self.trust, &self.interrupt)?,
+            http: Client::new(client::Limits::default()),
+        })
+    }
+
     /// Asks, and gives the answer if it is one of success. A body of more than `longest` bytes is
     /// not read: a small one can take far more room once it is decoded.
     fn ask(
@@ -343,10 +387,7 @@ impl Server {
                 .over(None, &ask, body, longest)
                 .unwrap_or(Err(Trouble::Lost));
         }
-        let answer = result.map_err(|trouble| match trouble {
-            Trouble::Unseen | Trouble::Lost => Error::NoAnswer,
-            Trouble::Nonsense(status) => Error::NotDuydas(status),
-        })?;
+        let answer = result.map_err(failure)?;
         if (200..300).contains(&answer.status.0) {
             Ok(answer)
         } else {
@@ -364,10 +405,7 @@ impl Server {
     ) -> Result<Result<Answer, Trouble>, ConnectError> {
         let mut line = match line {
             Some(line) => line,
-            None => Line {
-                wire: Wire::open(&self.address, &self.trust, &self.interrupt)?,
-                http: Client::new(client::Limits::default()),
-            },
+            None => self.line()?,
         };
         let answer = line.ask(ask, body, longest);
         if answer.is_ok() && line.http.is_idle() && !line.http.closes() && !line.wire.has_ended() {
@@ -402,10 +440,12 @@ impl Line {
         }
         self.wire.send(&out);
         wipe(&mut out);
-        self.answer(longest)
+        self.answer(longest, None)
     }
 
-    fn answer(&mut self, longest: u64) -> Result<Answer, Trouble> {
+    /// With an offer, the server may go along with it. Then the answer has the status 101 and
+    /// nothing else, and what comes after it is left where it is.
+    fn answer(&mut self, longest: u64, offer: Option<&Offer>) -> Result<Answer, Trouble> {
         let mut answer = Answer {
             status: Status(0),
             protobuf: false,
@@ -434,7 +474,14 @@ impl Line {
                 }
                 Some(Event::Body(piece)) => append(&mut answer.body, piece),
                 Some(Event::End) => done = true,
-                Some(Event::Switched(_)) => return Err(Trouble::Nonsense(101)),
+                Some(Event::Switched(response)) => {
+                    if offer.is_none_or(|offer| offer.check(&response).is_err()) {
+                        return Err(Trouble::Nonsense(SWITCHED.0));
+                    }
+                    answer.status = SWITCHED;
+                    self.wire.consume(used);
+                    return Ok(answer);
+                }
                 None => waits = true,
             }
             self.wire.consume(used);
@@ -459,6 +506,13 @@ impl Line {
                 return Ok(answer);
             }
         }
+    }
+}
+
+fn failure(trouble: Trouble) -> Error {
+    match trouble {
+        Trouble::Unseen | Trouble::Lost => Error::NoAnswer,
+        Trouble::Nonsense(status) => Error::NotDuydas(status),
     }
 }
 

@@ -3,20 +3,23 @@
 
 mod common;
 
-use std::sync::{Arc, Mutex};
+use std::collections::BTreeMap;
+use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use common::wire::Running;
 use common::{in_database, open, waiting};
 use duydas_client::Interrupt;
+use duydas_client::gateway::{End, Gateway, Reason, Update};
 use duydas_client::secret::Secret;
 use duydas_client::server::{Error, Server};
 use duydas_client::session::{Session, Vault, VaultError};
 use duydas_net::tls::{ClientConfig, ServerConfig};
-use duydas_postgres::{Config, Isolation};
+use duydas_postgres::{Config, Connection, Isolation};
 use duydas_proto::v1::ErrorCode;
-use duydas_server::serve::Rules;
+use duydas_server::serve::{News, Rules};
 use duydas_server::{account, store};
 use duydas_sys::crypto::issue::{Request, issue};
 
@@ -70,8 +73,50 @@ impl Vault for Shared {
     }
 }
 
+/// Passes on what comes, until it is told to cut all connections.
+struct Between {
+    port: u16,
+    sockets: Arc<Mutex<Vec<TcpStream>>>,
+}
+
+impl Between {
+    fn new(server: SocketAddr) -> Self {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a port");
+        let port = listener.local_addr().expect("an address").port();
+        let sockets = Arc::new(Mutex::new(Vec::new()));
+        let all = Arc::clone(&sockets);
+        thread::spawn(move || {
+            for client in listener.incoming().flatten() {
+                let Ok(server) = TcpStream::connect(server) else {
+                    return;
+                };
+                let clone = |socket: &TcpStream| socket.try_clone().expect("a socket");
+                let ways = [
+                    (clone(&client), clone(&server)),
+                    (clone(&server), clone(&client)),
+                ];
+                all.lock().expect("no panic").extend([client, server]);
+                for (mut from, mut to) in ways {
+                    thread::spawn(move || {
+                        let _ = std::io::copy(&mut from, &mut to);
+                        let _ = to.shutdown(Shutdown::Write);
+                    });
+                }
+            }
+        });
+        Self { port, sockets }
+    }
+
+    fn cut(&self) {
+        for socket in self.sockets.lock().expect("no panic").drain(..) {
+            let _ = socket.shutdown(Shutdown::Both);
+        }
+    }
+}
+
 struct Site {
     running: Running,
+    between: Between,
     trust: Arc<ClientConfig>,
 }
 
@@ -80,14 +125,16 @@ impl Site {
         let own = issue(&Request::default(), None).expect("a certificate");
         let tls = ServerConfig::new(own.certificate.as_bytes(), own.key.as_bytes());
         let trust = ClientConfig::new(own.certificate.as_bytes()).expect("an authority");
+        let running = Running::with(config, Some(Arc::new(tls.expect("they fit"))), RULES);
         Self {
-            running: Running::with(config, Some(Arc::new(tls.expect("they fit"))), RULES),
+            between: Between::new(running.address),
+            running,
             trust: Arc::new(trust),
         }
     }
 
     fn server(&self, interrupt: &Interrupt) -> Server {
-        let address = format!("localhost:{}", self.running.address.port());
+        let address = format!("localhost:{}", self.between.port);
         let address = address.parse().expect("an address");
         Server::new(address, Arc::clone(&self.trust), interrupt.clone())
     }
@@ -261,5 +308,116 @@ fn a_wait_for_the_server_can_be_ended() {
         assert!(matches!(stopped, Err(Error::NoAnswer)), "{stopped:?}");
         assert!(start.elapsed() < Duration::from_secs(5));
         held.rollback().expect("the end");
+    });
+}
+
+/// Writes a message as someone else's client would, and tells the gateway to look.
+fn write(site: &Site, database: &mut Connection, author: i64, channel: i64, text: &str) {
+    let mut send_id = [0; 16];
+    duydas_sys::crypto::fill_random(&mut send_id).expect("random");
+    store::send_message(database, author, channel, send_id, text, 4000).expect("sent");
+    site.running.tell(News::changed(author));
+}
+
+/// The connection is cut twice and the token does not hold any more, while messages are written.
+/// Whoever listens still gets each once and in order.
+#[test]
+fn someone_who_listens_misses_nothing() {
+    in_database!("duydas_client_listens", |config| {
+        let site = Site::new(config);
+        let session = site.sign_up(&Shared::default()).expect("a user");
+        let database = &mut open(config);
+        let ada = account::password_of(database, "ada")
+            .expect("read")
+            .expect("a user")
+            .0;
+        let channel = store::create_channel(database, ada, "genel").expect("a channel");
+        let id = u64::try_from(channel).expect("a number");
+        for number in 0..60 {
+            let send_id = [number; 16];
+            let text = format!("önce {number}");
+            store::send_message(database, ada, channel, send_id, &text, 4000).expect("sent");
+        }
+
+        let session = Arc::new(Mutex::new(session));
+        let interrupt = interrupt();
+        let (tell, updates) = mpsc::channel();
+        let (its_session, its_interrupt) = (Arc::clone(&session), interrupt.clone());
+        let client = thread::spawn(move || {
+            // It has the first ten.
+            let mut gateway = Gateway::new([(id, 10)]);
+            let end = gateway.run(&its_session, &its_interrupt, &mut |update| {
+                let _ = tell.send(update);
+            });
+            (gateway.positions().collect::<BTreeMap<_, _>>(), end)
+        });
+        let next = || updates.recv_timeout(common::PATIENCE).expect("an update");
+        assert!(matches!(next(), Update::Online { user_id, .. } if user_id == ada.cast_unsigned()));
+        let mut at = 10;
+        let mut hears = |until: u64, breaks: &mut u32| {
+            while at < until {
+                match next() {
+                    Update::Message {
+                        channel_id,
+                        sequence,
+                        message,
+                    } => {
+                        at += 1;
+                        assert_eq!((channel_id, sequence), (id, at));
+                        assert_eq!(message.author_id, ada.cast_unsigned());
+                        let word = if at <= 60 { "önce" } else { "sonra" };
+                        assert_eq!(message.content, format!("{word} {}", at - 1));
+                    }
+                    Update::Offline { reason, .. } => {
+                        assert_eq!(reason, Reason::Unreachable);
+                        *breaks += 1;
+                    }
+                    Update::Online { .. } => {}
+                    other => panic!("{other:?}"),
+                }
+            }
+        };
+        let mut breaks = 0;
+        hears(60, &mut breaks);
+        assert_eq!(breaks, 0);
+        for number in 60..90 {
+            if number % 20 == 5 {
+                // It is back since the last time.
+                hears(number, &mut breaks);
+                // The one it comes back with does not hold any more.
+                let sql = "UPDATE sessions SET access_until = now() - interval '1 second'";
+                open(config).batch(sql).expect("they ran out");
+                site.between.cut();
+            }
+            write(&site, database, ada, channel, &format!("sonra {number}"));
+        }
+        hears(90, &mut breaks);
+        assert!(breaks >= 2, "{breaks}");
+        site.between.cut();
+        while !matches!(next(), Update::Online { .. }) {}
+
+        // A new channel, and one that is taken away.
+        let other = store::create_channel(database, ada, "yeni").expect("a channel");
+        site.running.tell(News::changed(ada));
+        let other = u64::try_from(other).expect("a number");
+        let new = Update::Resync {
+            channel_id: other,
+            sequence: 0,
+        };
+        while next() != new {}
+        store::remove_member(database, channel, ada).expect("out");
+        site.running.tell(News::changed(ada));
+        while next() != (Update::Gone { channel_id: id }) {}
+
+        // The session goes on after the gateway, and ends it if it ends itself.
+        assert!(!client.is_finished());
+        session
+            .lock()
+            .expect("no panic")
+            .sign_out()
+            .expect("the server knows");
+        let (positions, end) = client.join().expect("no panic");
+        assert_eq!(end, End::SignedOut);
+        assert_eq!(positions, BTreeMap::from([(other, 0)]));
     });
 }

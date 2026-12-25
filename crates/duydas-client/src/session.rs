@@ -454,6 +454,29 @@ impl Session {
             .is_some_and(|access| access.until > now)
     }
 
+    /// The server, for a connection beside the session's own.
+    pub(crate) fn server(&self, interrupt: &Interrupt) -> Server {
+        self.server.another(interrupt)
+    }
+
+    /// An access token as [`access_token`](Self::access_token) gives it, and how long it is used.
+    pub(crate) fn access(&mut self) -> Result<(Secret, Instant), Error> {
+        let token = self.access_token()?;
+        let until = self.access.as_ref().map(|access| access.until);
+        Ok((token, until.unwrap_or_else(Instant::now)))
+    }
+
+    /// The server says that this token does not hold. It is not used again.
+    pub(crate) fn refused(&mut self, token: &Secret) {
+        if self
+            .access
+            .as_ref()
+            .is_some_and(|access| access.token == *token)
+        {
+            self.access = None;
+        }
+    }
+
     /// An access token, a new one if the last has less than a minute left. It may have run out
     /// already if it comes from a refresh that had to be repeated.
     ///

@@ -11,7 +11,7 @@ use std::net::{SocketAddr, TcpListener};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
-use duydas_net::http::{self, Request, Status};
+use duydas_net::http::{self, Request};
 use duydas_net::server::{self, Closed, Connections, Handle, Id, Link, Server, Service};
 use duydas_net::tls::{ServerConfig, Stream};
 use duydas_net::websocket::{self, Accept, Code, Limits};
@@ -244,12 +244,13 @@ impl Visitor {
         }
     }
 
-    /// Answers the request for a WebSocket.
-    fn answer(&mut self, status: Status, fields: &[(&str, &str)]) {
+    /// Answers the request for a WebSocket, as any other: a client believes a refusal only if it is
+    /// written as the server writes them, and not if a proxy on the way made it up.
+    fn answer(&mut self, answer: &Answer) {
         if let Talk::Entering(http, ..) = &mut self.talk {
             let mut out = Vec::new();
             http.close_after_response();
-            let _ = http.respond(&mut out, SystemTime::now(), status, fields, b"");
+            respond(http, &mut out, answer);
             self.say(&out);
         }
     }
@@ -471,14 +472,14 @@ impl Site {
             }
             Act::Accept(id) => reach.with(id, |visitor, link| self.accept(visitor, link)),
             Act::Refuse(id) => reach.with(id, |visitor, link| {
-                visitor.answer(Status::UNAUTHORIZED, &[("WWW-Authenticate", "Bearer")]);
+                visitor.answer(&Answer::unauthorized());
                 self.hand_on(visitor, link);
             }),
             Act::Defer(id) => reach.with(id, |visitor, link| {
                 if let Talk::Entering(_, _, place) = visitor.talk {
                     self.web.token_was_not_wrong(place);
                 }
-                visitor.answer(Status::SERVICE_UNAVAILABLE, &[("Retry-After", "1")]);
+                visitor.answer(&Answer::failed());
                 self.hand_on(visitor, link);
             }),
             Act::Send(id, Frame(frame)) => reach.with(id, |visitor, link| {
@@ -914,7 +915,7 @@ impl Service for Site {
             Talk::Http(http, _) | Talk::Working(http) => http.end_of_input(),
             Talk::Gone => {}
             Talk::Entering(..) => {
-                visitor.answer(Status::SERVICE_UNAVAILABLE, &[("Retry-After", "1")]);
+                visitor.answer(&Answer::failed());
             }
             Talk::WebSocket(_) => visitor.close(Code::GOING_AWAY, "", link.now()),
         }
