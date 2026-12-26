@@ -58,6 +58,7 @@ fn ready() -> Frame {
         server_version: "test".to_owned(),
         user_id: 7,
         max_content_bytes: 4000,
+        log_id: LOG.to_vec(),
     })
 }
 
@@ -85,6 +86,8 @@ fn resync(channel_id: u64, sequence: u64) -> Frame {
         sequence,
     })
 }
+
+const LOG: LogId = [4; 16];
 
 const ONLINE: Update = Update::Online {
     user_id: 7,
@@ -114,7 +117,7 @@ impl Client {
         let vault = Box::new(Memory::default());
         let session = Session::sign_in(stand_in.server(), vault, "ada", &password, "laptop");
         let session = Arc::new(Mutex::new(session.expect("a session")));
-        let mut gateway = Gateway::new(positions.iter().copied());
+        let mut gateway = Gateway::new(Some(LOG), positions.iter().copied());
         gateway.pace = pace;
         let (interrupt, outbox) = (Interrupt::new(), Outbox::default());
         let (tell, updates) = mpsc::channel();
@@ -159,6 +162,41 @@ impl Client {
 /// Until the client leaves.
 fn listen(talk: &mut Talk<'_>) {
     while talk.next().is_some() {}
+}
+
+#[test]
+fn positions_do_not_outlive_the_logs_they_are_in() {
+    const OTHER: LogId = [5; 16];
+    let stand_in = gateway(|before, _| {
+        talk(move |talk| {
+            let hello = talk.hello();
+            let positions: Vec<_> = hello.positions.iter().map(|at| at.sequence).collect();
+            let Frame::Ready(mut ready) = ready() else {
+                unreachable!()
+            };
+            ready.log_id = OTHER.to_vec();
+            if before == 0 {
+                assert_eq!((hello.log_id, positions), (LOG.to_vec(), vec![11, 2]));
+                talk.say(Frame::Ready(ready));
+                talk.say(resync(3, 5));
+                return;
+            }
+            assert_eq!((hello.log_id, positions), (OTHER.to_vec(), vec![5]));
+            talk.say(Frame::Ready(ready));
+            listen(talk);
+        })
+    });
+    let client = Client::start(&stand_in, &[(3, 11), (4, 2)], quick());
+    assert_eq!(client.next(), Update::NewLog { log_id: OTHER });
+    assert_eq!(client.next(), ONLINE);
+    let resync = Update::Resync {
+        channel_id: 3,
+        sequence: 5,
+    };
+    assert_eq!(client.next(), resync);
+    client.lost();
+    assert_eq!(client.next(), ONLINE, "the logs are the same as before");
+    assert_eq!(client.stop(), [(3, 5)]);
 }
 
 #[test]
@@ -292,7 +330,7 @@ fn it_asks_for_what_it_has_and_nothing_else() {
 #[test]
 fn a_server_that_makes_no_sense_is_left() {
     type Say = fn(&mut Talk<'_>);
-    let cases: [(bool, Say); 14] = [
+    let cases: [(bool, Say); 15] = [
         (true, |talk| talk.say(event(3, 13))),
         (true, |talk| talk.say(event(3, 11))),
         (true, |talk| talk.say(event(3, 0))),
@@ -312,6 +350,16 @@ fn a_server_that_makes_no_sense_is_left() {
         (false, |talk| {
             talk.say(Frame::Ready(Ready {
                 protocol_version: PROTOCOL_VERSION,
+                log_id: LOG.to_vec(),
+                ..Ready::default()
+            }));
+        }),
+        (false, |talk| {
+            // The logs have no name.
+            talk.say(Frame::Ready(Ready {
+                protocol_version: PROTOCOL_VERSION,
+                max_content_bytes: 4000,
+                log_id: vec![4; 15],
                 ..Ready::default()
             }));
         }),
@@ -321,6 +369,8 @@ fn a_server_that_makes_no_sense_is_left() {
         (false, |talk| {
             talk.say(Frame::Ready(Ready {
                 protocol_version: 2,
+                max_content_bytes: 4000,
+                log_id: LOG.to_vec(),
                 ..Ready::default()
             }));
         }),

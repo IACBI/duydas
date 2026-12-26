@@ -21,11 +21,12 @@ use duydas_proto::v1::{
 };
 use duydas_server::account::{self, Attempt, Token, Tokens};
 use duydas_server::password::Stored;
-use duydas_server::serve::{GATEWAY, News};
+use duydas_server::serve::{GATEWAY, News, Rules};
 use duydas_server::store;
+use duydas_server::store::LogId;
 use duydas_sys::crypto::issue::{Request, issue};
 
-fn hello(positions: &[(i64, u64)]) -> ClientFrameKind {
+fn hello(log: LogId, positions: &[(i64, u64)]) -> ClientFrameKind {
     let positions = positions
         .iter()
         .map(|&(channel, sequence)| ChannelPosition {
@@ -37,6 +38,7 @@ fn hello(positions: &[(i64, u64)]) -> ClientFrameKind {
         oldest_version: 1,
         client_version: "test".to_owned(),
         positions: positions.collect(),
+        log_id: log.to_vec(),
     })
 }
 
@@ -80,7 +82,7 @@ fn sign_in(connection: &mut Connection, user: i64) -> Tokens {
 
 fn connect(server: &Running, token: &Token, positions: &[(i64, u64)]) -> Wire {
     let mut wire = Wire::open(server.address, None, GATEWAY, Some(&token.text())).expect("open");
-    wire.send(hello(positions)).expect("sent");
+    wire.send(hello(server.log, positions)).expect("sent");
     let ready = wire.next().expect("ready");
     assert!(matches!(ready, ServerFrameKind::Ready(_)), "{ready:?}");
     wire
@@ -136,7 +138,7 @@ fn a_certificate_can_be_renewed() {
         let enter = |trust, token: &str| {
             let wire = Wire::open(running.address, Some(trust), GATEWAY, Some(token));
             let mut wire = wire.expect("let in");
-            wire.send(hello(&[])).expect("sent");
+            wire.send(hello(running.log, &[])).expect("sent");
             assert!(matches!(wire.next(), Ok(ServerFrameKind::Ready(_))));
             wire
         };
@@ -176,7 +178,7 @@ fn a_message_goes_to_everyone_in_the_channel() {
             });
             let at = u64::from(secure) * 2;
             for (wire, user) in [(&mut first, ada), (&mut second, bora), (&mut stranger, cem)] {
-                wire.send(hello(&[])).expect("sent");
+                wire.send(hello(running.log, &[])).expect("sent");
                 match wire.next() {
                     Ok(ServerFrameKind::Ready(ready)) => {
                         assert_eq!(ready.user_id, user.cast_unsigned());
@@ -320,7 +322,7 @@ fn a_database_that_is_away_is_not_a_wrong_token() {
         };
         let mut away = config.clone();
         away.database = "duydas_g_no_such_database".to_owned();
-        let server = Running::new(&away, None);
+        let server = Running::with_log(&away, [7; 16], None, Rules::default());
         let token = tokens.access.text();
         let status = Wire::open(server.address, None, GATEWAY, Some(&token)).err();
         assert_eq!(status, Some(Status(503)));
@@ -485,7 +487,7 @@ fn a_client_may_speak_before_it_has_the_answer() {
         let tokens = sign_in(database, ada);
         let server = Running::new(config, None);
         let token = tokens.access.text();
-        let early = Some(hello(&[]));
+        let early = Some(hello(LogId::default(), &[]));
         let wire = Wire::open_and_say(server.address, None, GATEWAY, Some(&token), early);
         let ready = wire.expect("open").next();
         assert!(matches!(ready, Ok(ServerFrameKind::Ready(_))), "{ready:?}");
@@ -698,7 +700,7 @@ fn write_and_read(
             continue;
         };
         let at = log.len() as u64;
-        if wire.send(hello(&[(channel, at)])).is_err() {
+        if wire.send(hello(server.log, &[(channel, at)])).is_err() {
             continue;
         }
         let id = |n: u128| (who + 1) << 64 | n;

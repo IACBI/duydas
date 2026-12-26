@@ -345,9 +345,10 @@ fn someone_who_listens_misses_nothing() {
         let interrupt = interrupt();
         let (tell, updates) = mpsc::channel();
         let (its_session, its_interrupt) = (Arc::clone(&session), interrupt.clone());
+        let log = store::log_id(database).expect("a name");
         let client = thread::spawn(move || {
             // It has the first ten.
-            let mut gateway = Gateway::new([(id, 10)]);
+            let mut gateway = Gateway::new(Some(log), [(id, 10)]);
             let end = gateway.run(
                 &its_session,
                 &Outbox::default(),
@@ -452,7 +453,7 @@ fn whatever_is_written_arrives_once() {
         let (its_session, its_interrupt) = (Arc::clone(&session), interrupt.clone());
         let its_outbox = outbox.clone();
         let client = thread::spawn(move || {
-            Gateway::new([]).run(&its_session, &its_outbox, &its_interrupt, &mut |update| {
+            Gateway::new(None, []).run(&its_session, &its_outbox, &its_interrupt, &mut |update| {
                 let _ = tell.send(update);
             })
         });
@@ -588,7 +589,7 @@ fn run(
     mut goes_on: impl FnMut(&Cache, &Update) -> bool,
 ) {
     let interrupt = interrupt();
-    let mut gateway = Gateway::new(cache.positions());
+    let mut gateway = Gateway::new(cache.log_id(), cache.positions());
     let end = gateway.run(session, outbox, &interrupt, &mut |update| {
         cache.apply(&update);
         cache.keep_unsent(outbox);

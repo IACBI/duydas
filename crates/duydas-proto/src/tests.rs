@@ -52,8 +52,9 @@ fn the_bytes_are_those_of_protobuf() {
                     sequence: 0,
                 },
             ],
+            log_id: vec![1, 2, 3],
         })),
-        "0a1f080310021a05302e312e302205080710ac02220b08ffffffffffffffffff01",
+        "0a24080310021a05302e312e302205080710ac02220b08ffffffffffffffffff012a03010203",
     );
     check(
         &client(ClientFrameKind::SendMessage(SendMessage {
@@ -76,8 +77,9 @@ fn the_bytes_are_those_of_protobuf() {
             server_version: "0.2.0".into(),
             user_id: 42,
             max_content_bytes: 8000,
+            log_id: vec![1, 2, 3],
         })),
-        "0a0e08031205302e322e30182a20c03e",
+        "0a1308031205302e322e30182a20c03e2a03010203",
     );
     // A message without anything in it still says which one it is.
     check(&server(ServerFrameKind::Ready(Ready::default())), "0a00");

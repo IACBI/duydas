@@ -53,7 +53,7 @@ Each binary WebSocket message is one `ClientFrame` or one `ServerFrame`. The sch
 
 The bodies of the requests over HTTPS (signing in, history) are in `requests.proto` (ADR 0071).
 
-**Not solved:** if a backup is restored and the log has grown past the client's position again before the client returns, neither side notices that the events in between are others. A name for the log, new after each restore, would tell. It can be added later as a field in `Hello` and `Ready`.
+**Solved since (ADR 0083):** if a backup was restored and the log has grown past the client's position again before the client returned, neither side noticed that the events in between were others. The logs have a name now, in `Hello` and `Ready`, and a restored backup gets a new one.
 
 ## How it was tested
 

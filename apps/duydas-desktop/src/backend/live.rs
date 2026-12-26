@@ -157,7 +157,7 @@ impl Live {
                 })?;
         }
         {
-            let mut gateway = Gateway::new(cache.positions());
+            let mut gateway = Gateway::new(cache.log_id(), cache.positions());
             let (session, work) = (Arc::clone(&session), work.clone());
             let (outbox, stop) = (outbox.clone(), gateway_stop.clone());
             std::thread::Builder::new()
@@ -333,6 +333,12 @@ impl Live {
     fn update(&mut self, update: Update, tell: &impl Fn(Event)) {
         self.cache.apply(&update);
         match update {
+            // Those that were written may be gone with the old logs, and if not, they come with the
+            // new ones.
+            Update::NewLog { .. } => {
+                self.tell_pending(None, tell);
+                self.tell_shown(tell);
+            }
             Update::Online {
                 max_content_bytes, ..
             } => {

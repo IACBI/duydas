@@ -14,7 +14,10 @@ use common::{PATIENCE, open};
 use duydas_postgres::{Config, Connection, Host};
 use duydas_proto::Message;
 use duydas_proto::requests::{SignIn, SignUp, Tokens};
-use duydas_proto::v1::{ClientFrameKind, EventKind, Hello, SendMessage, ServerFrameKind};
+use duydas_proto::v1::{
+    ChannelPosition, ClientFrameKind, EventKind, Hello, SendMessage, ServerFrameKind,
+};
+use duydas_server::account::{self, AccountError, Attempt, Token};
 use duydas_server::serve::GATEWAY;
 
 const PASSWORD: &str = "bir uzun parola, evet";
@@ -172,6 +175,10 @@ fn sign_in(address: SocketAddr, name: &str, password: &str) -> Reply {
 
 /// Signs in, and connects to the gateway.
 fn connect(address: SocketAddr, name: &str) -> Wire {
+    greet(address, name, Hello::default())
+}
+
+fn greet(address: SocketAddr, name: &str, hello: Hello) -> Wire {
     let reply = sign_in(address, name, PASSWORD);
     assert_eq!(reply.status, 200);
     let tokens = Tokens::decode(&reply.body).expect("tokens");
@@ -180,7 +187,7 @@ fn connect(address: SocketAddr, name: &str) -> Wire {
     let hello = Hello {
         newest_version: 1,
         oldest_version: 1,
-        ..Hello::default()
+        ..hello
     };
     wire.send(ClientFrameKind::Hello(hello)).expect("sent");
     wire
@@ -330,8 +337,12 @@ fn a_second_server_does_not_start() {
 }
 
 /// Whether the server ended by itself, as another one took over.
-fn is_replaced(mut server: Serving) {
-    server.says("another server is running on this database");
+fn is_replaced(server: Serving) {
+    gives_up(server, "another server is running on this database");
+}
+
+fn gives_up(mut server: Serving, why: &str) {
+    server.says(why);
     assert_eq!(server.child.wait().expect("ended").code(), Some(1));
 }
 
@@ -553,4 +564,187 @@ fn what_is_wrong_is_said_at_once() {
     assert_eq!(open.status.code(), Some(1));
     let said = String::from_utf8_lossy(&open.stderr);
     assert!(said.contains("reached from elsewhere") && !said.contains("geheim"));
+}
+
+/// The database's own programs, in the container that it runs in.
+fn tool(container: &str, config: &Config, words: &[&str], input: &[u8]) -> Vec<u8> {
+    let mut child = Command::new("docker")
+        .args(["exec", "-i", "-e", "PGPASSWORD", container])
+        .args(words)
+        .args([
+            "-h",
+            "localhost",
+            "-U",
+            &config.user,
+            "-d",
+            &config.database,
+        ])
+        .env(
+            "PGPASSWORD",
+            std::env::var_os("DUYDAS_TEST_POSTGRES_PASSWORD").unwrap_or_default(),
+        )
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("docker is there");
+    child
+        .stdin
+        .take()
+        .expect("its input")
+        .write_all(input)
+        .expect("taken");
+    let output = child.wait_with_output().expect("it ran");
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{words:?}: {said}");
+    output.stdout
+}
+
+/// Connects as Ada with a position, and gives the name of the logs and what comes first.
+fn read_on(server: &Serving, log_id: &[u8], channel_id: u64, sequence: u64) -> (Vec<u8>, String) {
+    let hello = Hello {
+        positions: vec![ChannelPosition {
+            channel_id,
+            sequence,
+        }],
+        log_id: log_id.to_vec(),
+        ..Hello::default()
+    };
+    let mut wire = greet(server.address, "ada", hello);
+    let Ok(ServerFrameKind::Ready(ready)) = wire.next() else {
+        panic!("not ready");
+    };
+    let first = match wire.next().expect("connected") {
+        ServerFrameKind::Resync(resync) => format!("all to {}", resync.sequence),
+        other => match event(other) {
+            Some(EventKind::MessageCreated(message)) => message.content,
+            None => panic!("neither"),
+        },
+    };
+    (ready.log_id, first)
+}
+
+/// With `pg_dump` and `pg_restore` where the environment names the database's container, or else
+/// with the database's own way to copy one.
+#[test]
+fn a_backup_that_is_restored_has_other_logs() {
+    let Some(config) = &empty_database!("duydas_p_restored") else {
+        return;
+    };
+    let maker = &mut open(&Config {
+        statement_within: PATIENCE,
+        ..common::config().expect("there is one")
+    });
+    maker
+        .batch("DROP DATABASE IF EXISTS duydas_p_restored_2")
+        .expect("none");
+    let container = std::env::var("DUYDAS_TEST_POSTGRES_CONTAINER").ok();
+    let typed = &format!("{PASSWORD}\n");
+
+    let server = Serving::new(&mut program(config));
+    done(config, &["user", "add", "ada"], typed);
+    let channel = done(config, &["channel", "add", "genel", "ada"], "");
+    let channel: u64 = channel.trim().parse().expect("a number");
+    heard(config);
+    let say = |server: &Serving, texts: &[&str], first: u8| {
+        let wire = &mut connect(server.address, "ada");
+        for (text, number) in texts.iter().zip(first..) {
+            write(wire, channel, number, text);
+            hear(wire, text);
+        }
+    };
+    say(&server, &["bir", "iki"], 1);
+    let (old, first) = read_on(&server, &[], channel, 1);
+    assert_eq!(first, "all to 2", "it did not say which logs");
+    assert_eq!(
+        read_on(&server, &old, channel, 1),
+        (old.clone(), "iki".to_owned())
+    );
+    drop(server);
+    let tokens = {
+        // It is closed again, as a database in use cannot be copied.
+        let database = &mut open(config);
+        let ada = account::password_of(database, "ada").expect("read");
+        let (ada, stored) = ada.expect("there is one");
+        let begun = account::sign_in(database, ada, &stored, None, "test");
+        begun.expect("signed in").tokens
+    };
+
+    let dump = container.as_deref().map(|container| {
+        let words = ["pg_dump", "--format=custom"];
+        tool(container, config, &words, &[])
+    });
+    if dump.is_none() {
+        maker
+            .batch("CREATE DATABASE duydas_p_restored_2 TEMPLATE duydas_p_restored")
+            .expect("a copy");
+    }
+    let renewed = |token: &Token, attempt| {
+        account::refresh(&mut open(config), token, &Attempt::new([attempt; 16]))
+    };
+    let later = renewed(&tokens.refresh, 1).expect("it is the session's");
+    // The same database goes on as before, and what is written now will be lost.
+    let server = Serving::new(&mut program(config));
+    say(&server, &["üç"], 3);
+    assert_eq!(
+        read_on(&server, &old, channel, 2),
+        (old.clone(), "üç".to_owned())
+    );
+    drop(server);
+
+    let mut restore = || {
+        maker
+            .batch("DROP DATABASE duydas_p_restored WITH (FORCE)")
+            .expect("lost");
+        if let (Some(container), Some(dump)) = (&container, &dump) {
+            maker
+                .batch("CREATE DATABASE duydas_p_restored")
+                .expect("a database");
+            tool(container, config, &["pg_restore", "--exit-on-error"], dump);
+        } else {
+            maker
+                .batch("CREATE DATABASE duydas_p_restored TEMPLATE duydas_p_restored_2")
+                .expect("restored");
+        }
+    };
+    restore();
+    // The backup does not know a token that came after it.
+    assert!(matches!(
+        renewed(&later.refresh, 2),
+        Err(AccountError::Reused(_))
+    ));
+    let server = Serving::new(&mut program(config));
+    // By now the logs have grown past where the client was.
+    say(&server, &["başka", "dört"], 4);
+    let (new, first) = read_on(&server, &old, channel, 3);
+    assert_ne!(new, old);
+    assert_eq!(first, "all to 4", "its third message is not the one of now");
+    assert_eq!(
+        read_on(&server, &new, channel, 3),
+        (new.clone(), "dört".to_owned())
+    );
+
+    // Files that were put back look like the database they are of, so the operator says it.
+    assert!(refused(config, &["restored"], "").contains("stop it first"));
+    drop(server);
+    done(config, &["restored"], "");
+    let server = Serving::new(&mut program(config));
+    let (newest, first) = read_on(&server, &new, channel, 3);
+    assert!(newest != new && newest != old);
+    assert_eq!(first, "all to 4");
+
+    // Its clients would go on from where they were in the logs that are gone.
+    restore();
+    gives_up(server, "a backup was restored");
+    let server = Serving::new(&mut program(config));
+    let (last, first) = read_on(&server, &newest, channel, 1);
+    assert!(![&old, &new, &newest].contains(&&last));
+    assert_eq!(first, "all to 2");
+    drop(server);
+
+    // One from before an upgrade: no server may serve it with its old name.
+    open(config)
+        .batch("DROP TABLE logs; DELETE FROM public.duydas_migrations WHERE version = 4")
+        .expect("older");
+    done(config, &["restored"], "");
 }
