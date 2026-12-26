@@ -6,6 +6,7 @@
 
 pub mod access;
 pub mod audio;
+pub mod clock;
 #[cfg(windows)]
 mod com;
 pub mod crypto;

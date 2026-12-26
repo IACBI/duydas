@@ -29,7 +29,7 @@ Rules:
 
 - Never build sentences by concatenating strings; give translators the whole sentence with variables.
 - Pass **numbers** as integers when a plural form depends on them. An integer variable selects the plural variant and is inserted with locale grouping (`1.234` in Turkish).
-- Format dates with `l10n.format_date`, never by hand.
+- Format dates and times with `l10n.format_date` and `l10n.format_time`, never by hand.
 - Uppercase with `l10n.uppercase`. `str::to_uppercase` turns Turkish `i` into `I` instead of `İ`.
 - Don't inflect the product name inside Turkish sentences (`Duydaş'a`); phrase around it.
 - Limits on user input count grapheme clusters, not bytes or `char`s. `duydas-text` provides the segmentation; the current shell has no input limits yet.
@@ -43,7 +43,7 @@ Rules:
 
 ## Adding a language
 
-Open a [new language issue](https://github.com/IACBI/duydas/issues/new?template=new_language.yml), then add `locales/<tag>/` with all files. In `crates/duydas-i18n/src/locale.rs`, add the `UiLocale` variant and its `SHIPPED` entry, and update the tag lookup, autonym, negotiation and the `UiLocale::lang()` mapping (adding a `Lang` variant in `format.rs` if needed). Then add the language's CLDR rules (plural categories, grouping separator, long date pattern and month names, any casing rules) to `crates/duydas-i18n/src/format.rs` with tests.
+Open a [new language issue](https://github.com/IACBI/duydas/issues/new?template=new_language.yml), then add `locales/<tag>/` with all files. In `crates/duydas-i18n/src/locale.rs`, add the `UiLocale` variant and its `SHIPPED` entry, and update the tag lookup, autonym, negotiation and the `UiLocale::lang()` mapping (adding a `Lang` variant in `format.rs` if needed). Then add the language's CLDR rules (plural categories, grouping separator, long date pattern and month names, short time pattern, any casing rules) to `crates/duydas-i18n/src/format.rs` with tests.
 
 ## Text input (IME) test matrix
 

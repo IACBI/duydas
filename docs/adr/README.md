@@ -85,3 +85,4 @@ Each ADR records one decision: context, decision, consequences. Copy [`template.
 | [0079](0079-signing-in.md) | Signing in: a form, and one thread that has the session | Accepted |
 | [0080](0080-names-of-authors.md) | A message says what its author is called | Accepted |
 | [0081](0081-channels-in-the-app.md) | Channels in the app: what is shown is a copy, and one thread has the rest | Accepted |
+| [0082](0082-when-a-message-was-written.md) | When a message was written: the system's clock rules, and our own words | Accepted |

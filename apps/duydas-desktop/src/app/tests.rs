@@ -18,6 +18,7 @@ use super::conversation::Row;
 use super::sign_in::Field;
 use super::*;
 use crate::backend::{Draft, Offline, Pending, Refusal, State};
+use duydas_i18n::local_time;
 use duydas_toolkit::editor::Action;
 
 /// What the settings ask for at the start, and the least the user can resize the window to.
@@ -166,9 +167,10 @@ fn conversation(ui: &Ui) -> &Conversation {
 }
 
 fn rows(ui: &Ui) -> Vec<&str> {
-    let rows = conversation(ui).rows.iter().map(|row| match row {
-        Row::Written(message) => message.content.as_str(),
-        Row::Pending(message) => message.content.as_str(),
+    let rows = conversation(ui).rows.iter().filter_map(|row| match row {
+        Row::Day { .. } => None,
+        Row::Written(written) => Some(written.message.content.as_str()),
+        Row::Pending(message) => Some(message.content.as_str()),
     });
     rows.collect()
 }
@@ -349,22 +351,26 @@ fn a_channel_that_is_chosen_has_the_keys_and_begins_at_its_end() {
 }
 
 fn scroll_up_to(ui: &mut Ui, content: &str) {
-    let list = in_tree(ui, &say(Key::MessageHistory).expect("words")).bounds;
-    let (x, y) = (list.x + 20, list.y + 20);
-    move_to(ui, (x, y));
     for _ in 0..100 {
         if is_in_view(ui, content) {
             return;
         }
-        ui.event(WindowEvent::Wheel {
-            dx: 0.0,
-            dy: 3.0,
-            x,
-            y,
-        });
-        draw(ui);
+        scroll_up(ui, &Localizer::new(UiLocale::SHIPPED[0]));
     }
     panic!("{content} does not come into view");
+}
+
+fn scroll_up(ui: &mut Ui, l: &Localizer) {
+    let list = in_tree(ui, &l.tr(Key::MessageHistory)).bounds;
+    let (x, y) = (list.x + 20, list.y + 20);
+    move_to(ui, (x, y));
+    ui.event(WindowEvent::Wheel {
+        dx: 0.0,
+        dy: 3.0,
+        x,
+        y,
+    });
+    draw(ui);
 }
 
 #[test]
@@ -406,25 +412,52 @@ fn the_newest_messages_come_above_one_that_waits() {
 
 #[test]
 fn older_messages_leave_the_place_alone() {
-    let (mut ui, commands) = start(UiLocale::SHIPPED[0], SIZES[0], 1.0);
-    hear(&mut ui, shown(3, 51..101, true));
-    scroll_up_to(&mut ui, "text 51");
-    assert!(commands.try_iter().any(|c| matches!(c, Command::Older)));
-    let before = walk(&mut ui, |node| node.name.ends_with("text 52")).expect("there");
-    let Event::Shown { messages, .. } = shown(3, 1..51, false) else {
-        unreachable!()
+    const DAY: u64 = 24 * 60 * 60 * 1000;
+    let page = |sequences: Range<u64>, day: u64| {
+        let of_day = |sequence| HistoryMessage {
+            created_at_ms: (10 + day) * DAY + sequence,
+            ..written(sequence)
+        };
+        sequences.map(of_day).collect::<Vec<_>>()
     };
-    hear(
-        &mut ui,
-        Event::Older {
-            channel_id: 3,
-            messages,
-            has_older: false,
-        },
-    );
-    let after = walk(&mut ui, |node| node.name.ends_with("text 52")).expect("there");
-    assert_eq!(after.bounds, before.bounds);
-    assert!(commands.try_iter().all(|c| !matches!(c, Command::Older)));
+    // Of the same day, of another one, and that there are none: the last two bring a date.
+    for older in [page(1..51, 9), page(1..51, 3), Vec::new()] {
+        for is_at_the_top in [false, true] {
+            let (mut ui, commands) = start(UiLocale::SHIPPED[0], SIZES[0], 1.0);
+            let channel_id = 3;
+            hear(
+                &mut ui,
+                Event::Shown {
+                    channel_id,
+                    messages: page(51..101, 9),
+                    has_older: true,
+                },
+            );
+            scroll_up_to(&mut ui, "text 51");
+            if is_at_the_top {
+                for _ in 0..5 {
+                    scroll_up(&mut ui, &Localizer::new(UiLocale::SHIPPED[0]));
+                }
+            }
+            assert!(commands.try_iter().any(|c| matches!(c, Command::Older)));
+            let place = |ui: &mut Ui| {
+                let node = walk(ui, |node| node.name.ends_with("text 52"));
+                node.expect("there").bounds
+            };
+            let before = place(&mut ui);
+            let messages = older.clone();
+            hear(
+                &mut ui,
+                Event::Older {
+                    channel_id,
+                    messages,
+                    has_older: false,
+                },
+            );
+            assert_eq!(place(&mut ui), before, "{} older", older.len());
+            assert!(commands.try_iter().all(|c| !matches!(c, Command::Older)));
+        }
+    }
 }
 
 fn not_taken(channel_id: u64, content: &str, why: Refusal) -> Event {
@@ -436,6 +469,109 @@ fn not_taken(channel_id: u64, content: &str, why: Refusal) -> Event {
         },
         why,
     )
+}
+
+/// The rows from top to bottom: each message by its content alone, and each date.
+fn history(ui: &mut Ui, dates: &[String]) -> Vec<String> {
+    let mut rows = Vec::new();
+    walk(ui, |node| {
+        let at = node.name.rfind("text ");
+        if at.is_some() || dates.contains(&node.name) {
+            rows.push((node.bounds.y, node.name[at.unwrap_or(0)..].to_owned()));
+        }
+        false
+    });
+    rows.sort();
+    rows.into_iter().map(|(_, row)| row).collect()
+}
+
+#[test]
+fn a_message_has_its_time_and_each_day_its_date() {
+    // Five past an hour in UTC, and so five past or 20, 35 or 50 past it anywhere. What is a
+    // minute later is of the same day everywhere, and what is two days later is not.
+    const FIRST: u64 = 1_798_200_300_000;
+    const MINUTE: u64 = 60_000;
+    const TWO_DAYS: u64 = 2 * 24 * 60 * MINUTE;
+    let at = |sequence, created_at_ms| HistoryMessage {
+        created_at_ms,
+        ..written(sequence)
+    };
+    let has = |ui: &mut Ui, content: &str, time: &str| {
+        let row = names(ui).into_iter().find(|name| name.ends_with(content));
+        assert!(row.expect("there").contains(time), "{content}: {time}");
+    };
+    for locale in UiLocale::SHIPPED {
+        let l = Localizer::new(locale);
+        let time = |ms| {
+            let time = local_time(ms).expect("a time");
+            l.format_time(time.hour, time.minute).expect("in words")
+        };
+        let days = [FIRST, FIRST + TWO_DAYS, FIRST + 2 * TWO_DAYS].map(|ms| {
+            let day = local_time(ms).expect("a time");
+            l.format_date(day.year, day.month, day.day)
+                .expect("in words")
+        });
+        // Tall enough for all of them.
+        let (mut ui, _commands) = start(locale, (SIZES[1].0, 1200), 1.0);
+        let channel_id = 3;
+        // No clock shows the time of the second one.
+        let messages = vec![
+            at(5, FIRST + MINUTE),
+            at(6, u64::MAX),
+            at(7, FIRST + MINUTE),
+            at(8, FIRST + TWO_DAYS),
+        ];
+        hear(
+            &mut ui,
+            Event::Shown {
+                channel_id,
+                messages,
+                has_older: true,
+            },
+        );
+        let live = |ui: &mut Ui, sequence, ms| {
+            let message = at(sequence, ms);
+            hear(
+                ui,
+                Event::Message {
+                    channel_id,
+                    message,
+                    pending: None,
+                },
+            );
+        };
+        live(&mut ui, 9, FIRST + TWO_DAYS + MINUTE);
+        has(&mut ui, "text 5", &time(FIRST + MINUTE));
+        has(&mut ui, "text 9", &time(FIRST + TWO_DAYS + MINUTE));
+        // Nobody knows yet whether the first one is the first of its day.
+        let second = days[1].as_str();
+        let mut expected = vec!["text 5", "text 6", "text 7", second, "text 8", "text 9"];
+        assert_eq!(history(&mut ui, &days), expected);
+        // Another day comes while the channel is on the screen.
+        live(&mut ui, 10, FIRST + 2 * TWO_DAYS);
+        expected.extend([days[2].as_str(), "text 10"]);
+        assert_eq!(history(&mut ui, &days), expected);
+        // There is an older one of that day, and nothing before it.
+        hear(
+            &mut ui,
+            Event::Older {
+                channel_id,
+                messages: vec![at(4, FIRST)],
+                has_older: false,
+            },
+        );
+        // They came above what is on the screen.
+        for _ in 0..5 {
+            scroll_up(&mut ui, &l);
+        }
+        expected.splice(..0, [days[0].as_str(), "text 4"]);
+        assert_eq!(history(&mut ui, &days), expected);
+        // Nobody knows yet when the server will have this one.
+        let waits = pending(3, "yolda", State::Waiting);
+        hear(&mut ui, Event::Pending(vec![waits]));
+        let row = names(&mut ui).into_iter().find(|n| n.contains("yolda"));
+        assert!(!row.expect("there").contains(':'));
+    }
 }
 
 fn message(channel_id: u64, sequence: u64, pending: Option<Vec<Pending>>) -> Event {

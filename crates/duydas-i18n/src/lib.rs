@@ -29,6 +29,7 @@ pub mod schema;
 
 use std::borrow::Cow;
 
+pub use duydas_sys::clock::{LocalTime, local_time};
 pub use locale::{UiLocale, detect_system_locale, negotiate};
 pub use localizer::{Localizer, validate_shipped_bundles};
 

@@ -72,6 +72,13 @@ impl Localizer {
         self.ui_locale.lang().format_date(year, month, day)
     }
 
+    /// Formats the time of a day in the locale's short style (`3:05 PM` / `15:05` / `15:05`).
+    ///
+    /// Returns `None` for a time that does not exist.
+    pub fn format_time(&self, hour: u8, minute: u8) -> Option<String> {
+        self.ui_locale.lang().format_time(hour, minute)
+    }
+
     /// Uppercases with the locale's rules (Turkish: `i` → `İ`). Never use `str::to_uppercase`
     /// on user-visible text.
     pub fn uppercase(&self, text: &str) -> String {

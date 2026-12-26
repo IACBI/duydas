@@ -456,7 +456,7 @@ mod tests {
     use duydas_toolkit::editor::Action;
 
     use super::*;
-    use crate::app::conversation::{Conversation, Message, Row};
+    use crate::app::conversation::{Conversation, Message, Row, Written};
     use crate::chat::Chat;
 
     const PATIENCE: Duration = Duration::from_secs(30);
@@ -750,13 +750,16 @@ mod tests {
     /// a mark in front.
     fn rows(conversation: &Conversation) -> Vec<String> {
         let row = |row: &Row| match row {
-            Row::Written(message) => format!("{}: {}", message.author_name, message.content),
-            Row::Pending(message) => match message.state {
+            Row::Day { .. } => None,
+            Row::Written(Written { message, .. }) => {
+                Some(format!("{}: {}", message.author_name, message.content))
+            }
+            Row::Pending(message) => Some(match message.state {
                 State::Waiting | State::Written(_) => format!("? {}", message.content),
                 State::Refused(_) => format!("! {}", message.content),
-            },
+            }),
         };
-        conversation.rows.iter().map(row).collect()
+        conversation.rows.iter().filter_map(row).collect()
     }
 
     #[test]
@@ -764,18 +767,18 @@ mod tests {
         let chat = Chat::new(&[(3, "genel", 120), (9, "oyun", 0)]);
         let mut ada = Person::sign_in(&chat, None);
         // The first channel, from its last messages.
-        ada.until(|conversation| conversation.rows.len() == 50);
+        ada.until(|conversation| rows(conversation).len() == 50);
         assert_eq!(ada.rows()[0], "bora: genel 71");
         assert_eq!(ada.rows()[49], "bora: genel 120");
         for count in [100, 120] {
             ada.act(Message::Older);
-            ada.until(|conversation| conversation.rows.len() == count);
+            ada.until(|conversation| rows(conversation).len() == count);
         }
         let all = (1..=120).map(|n| format!("bora: genel {n}"));
         assert_eq!(ada.rows(), all.collect::<Vec<_>>());
 
         chat.write(3, "cem", "selam");
-        ada.until(|conversation| conversation.rows.len() == 121);
+        ada.until(|conversation| rows(conversation).len() == 121);
         ada.write("merhaba 👋");
         ada.until(|conversation| {
             rows(conversation)
@@ -792,7 +795,7 @@ mod tests {
         for n in 0..5 {
             ada.write(&n.to_string());
         }
-        ada.until(|conversation| conversation.unsent() == 0 && conversation.rows.len() == 6);
+        ada.until(|conversation| conversation.unsent() == 0 && rows(conversation).len() == 6);
         assert_eq!(chat.contents(9)[1..], ["0", "1", "2", "3", "4"]);
     }
 
@@ -837,7 +840,7 @@ mod tests {
             chat.write(3, "bora", &format!("ara {n}"));
             ada.write(&format!("yanıt {n}"));
         }
-        ada.until(|conversation| conversation.unsent() == 0 && conversation.rows.len() == 7);
+        ada.until(|conversation| conversation.unsent() == 0 && rows(conversation).len() == 7);
         let mut texts: Vec<_> = ada.rows();
         let on_server: Vec<_> = chat.contents(3);
         assert!(
@@ -912,7 +915,7 @@ mod tests {
         for by_server in [false, true] {
             let chat = Chat::new(&[(3, "genel", 5)]);
             let mut ada = Person::sign_in(&chat, Some(folder.clone()));
-            ada.until(|conversation| conversation.rows.len() == 5);
+            ada.until(|conversation| rows(conversation).len() == 5);
             assert!(files().iter().any(|name| name == "cache"), "{:?}", files());
             let problem = if by_server {
                 chat.end();
