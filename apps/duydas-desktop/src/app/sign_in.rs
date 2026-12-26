@@ -92,6 +92,7 @@ impl Wrong {
                 Problem::NotTrusted => Key::ErrorNotTrusted,
                 Problem::MayHaveAccount => Key::ErrorMayHaveAccount,
                 Problem::NoAnswer => Key::ErrorNoAnswer,
+                Problem::SessionOver => Key::ErrorSessionOver,
                 Problem::StoreClosed => Key::ErrorStoreClosed,
                 Problem::NotForgotten => Key::ErrorNotForgotten,
                 Problem::System => Key::ErrorSystem,

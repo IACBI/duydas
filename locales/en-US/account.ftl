@@ -84,3 +84,16 @@ error-may-have-account = The server may have created the account already. Try to
 error-store-closed = Your system didn't open its password store, so your last session can't be read. Try again, or sign in anew.
 error-not-forgotten = You are signed out, but your system's password store may still have the session. Try again to delete it.
 error-system = Something that { app-name } needs is missing on this system.
+# After the server ended the session, such as because the password was changed on another device.
+error-session-over = The server ended your session. Sign in again.
+# Asks before signing out while messages have not been sent.
+# Variables:
+#   $count (Number) - number of messages; use only for choosing the plural form
+#   $countText (String) - the same number formatted for display
+sign-out-unsent =
+    { $count ->
+        [one] One message has not been sent yet. If you sign out now, it is lost.
+       *[other] { $countText } messages have not been sent yet. If you sign out now, they are lost.
+    }
+# Button below that. The other one is "cancel".
+sign-out-anyway = Sign out anyway

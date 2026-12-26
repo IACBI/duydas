@@ -1,0 +1,587 @@
+//! What goes on while someone is signed in: the connection to the server, what is kept on this
+//! device, what is still to be sent, and what is asked for meanwhile.
+//!
+//! One thread has all of it, and does one [`Work`] after the other. Two more only wait: one for
+//! what the server tells, the other for its answers.
+
+use std::fmt;
+use std::io;
+use std::path::Path;
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
+
+use duydas_client::Interrupt;
+use duydas_client::cache::Cache;
+use duydas_client::gateway::{End, Gateway, Reason, Update};
+use duydas_client::outbox::{self, Outbox, SendId};
+use duydas_client::server::Error;
+use duydas_client::session::Session;
+use duydas_proto::requests::{Channels, HistoryMessage, Messages};
+use duydas_proto::v1::ErrorCode;
+
+use super::{Draft, Event, Problem, Work};
+
+/// How many messages are asked for at once.
+const PAGE: u32 = 50;
+/// What is asked for again after it did not work waits so long, and twice as long each time.
+const AGAIN: Duration = Duration::from_secs(2);
+const LONGEST_AGAIN: Duration = Duration::from_secs(60);
+
+/// A message of the user's that is not among those of the channel yet.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct Pending {
+    pub(crate) send_id: SendId,
+    pub(crate) channel_id: u64,
+    pub(crate) content: String,
+    pub(crate) state: State,
+}
+
+impl fmt::Debug for Pending {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Pending")
+            .field("channel_id", &self.channel_id)
+            .field("bytes", &self.content.len())
+            .field("state", &self.state)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum State {
+    Waiting,
+    /// The server does not take it, and it goes only if the user says so.
+    Refused(Refusal),
+    /// The server has written it under this number, and the channel is not that far here.
+    Written(u64),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Refusal {
+    TooLong,
+    /// The user may not write there any more.
+    NotAllowed,
+    Other,
+}
+
+/// Why nothing comes at the moment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Offline {
+    Unreachable,
+    NotTrusted,
+    /// The server has too much to do, or fails.
+    Refused,
+    NotDuydas,
+    AppTooOld,
+    ServerTooOld,
+    /// The same session is in use elsewhere. Nothing comes until the app starts anew.
+    Replaced,
+}
+
+/// What came from the other two threads.
+#[derive(Debug)]
+pub(super) enum News {
+    Update(Update),
+    Ended(End),
+    Channels(Result<Channels, Error>),
+    Older {
+        channel_id: u64,
+        before: u64,
+        page: Result<Messages, Error>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ask {
+    Channels,
+    Older { channel_id: u64, before: u64 },
+}
+
+/// What was asked for and is not there yet.
+#[derive(Debug)]
+struct Asked {
+    ask: Ask,
+    /// It did not work, and is asked for again.
+    has_failed: bool,
+}
+
+pub(super) struct Live {
+    /// Which one it is. News of an earlier one still come after its end.
+    pub(super) number: u64,
+    session: Arc<Mutex<Session>>,
+    /// Ends what the session waits for.
+    session_stop: Interrupt,
+    gateway_stop: Interrupt,
+    asks: Sender<Ask>,
+    asked: Vec<Asked>,
+    /// What changed while the channels were asked for. The answer may not know of it yet.
+    new: Vec<u64>,
+    gone: Vec<u64>,
+    /// When what failed is asked for again, and how long it is until the next time.
+    again: Option<Instant>,
+    pause: Duration,
+    cache: Cache,
+    outbox: Outbox,
+    pending: Vec<Pending>,
+    shown: Option<u64>,
+}
+
+impl Live {
+    /// Begins with what is kept on this device. `base` is the app's folder, if it keeps anything.
+    pub(super) fn start(
+        number: u64,
+        mut session: Session,
+        base: Option<&Path>,
+        work: &Sender<Work>,
+        tell: &impl Fn(Event),
+    ) -> io::Result<Self> {
+        let session_stop = Interrupt::new();
+        session.use_interrupt(&session_stop);
+        // What cannot be opened is not needed: the server has all but what was still to be sent.
+        let cache = base
+            .zip(session.cache_key())
+            .and_then(|(base, key)| Cache::open(base, key).ok())
+            .unwrap_or_else(Cache::in_memory);
+        let _ = cache.sweep();
+        let outbox = Outbox::new(cache.unsent().iter().cloned());
+        let session = Arc::new(Mutex::new(session));
+        let gateway_stop = Interrupt::new();
+        let (asks, wanted) = channel();
+        {
+            let (session, work) = (Arc::clone(&session), work.clone());
+            let stop = session_stop.clone();
+            std::thread::Builder::new()
+                .name("requests".to_owned())
+                .spawn(move || {
+                    requests(&session, &stop, &wanted, &|news| said(&work, number, news));
+                })?;
+        }
+        {
+            let mut gateway = Gateway::new(cache.positions());
+            let (session, work) = (Arc::clone(&session), work.clone());
+            let (outbox, stop) = (outbox.clone(), gateway_stop.clone());
+            std::thread::Builder::new()
+                .name("gateway".to_owned())
+                .spawn(move || {
+                    let end = gateway.run(&session, &outbox, &stop, &mut |update| {
+                        said(&work, number, News::Update(update));
+                    });
+                    said(&work, number, News::Ended(end));
+                })?;
+        }
+        let mut live = Self {
+            number,
+            session,
+            session_stop,
+            gateway_stop,
+            asks,
+            asked: Vec::new(),
+            new: Vec::new(),
+            gone: Vec::new(),
+            again: None,
+            pause: AGAIN,
+            cache,
+            outbox,
+            pending: Vec::new(),
+            shown: None,
+        };
+        tell(Event::Channels(live.cache.channels().to_vec()));
+        live.refresh_pending(None);
+        if !live.pending.is_empty() {
+            tell(Event::Pending(live.pending.clone()));
+        }
+        Ok(live)
+    }
+
+    /// The user looks at this channel now.
+    pub(super) fn show(&mut self, channel_id: Option<u64>, tell: &impl Fn(Event)) {
+        self.shown = channel_id;
+        self.cache.show(channel_id);
+        // Nobody waits for older messages of another one any more.
+        self.asked.retain(|asked| {
+            !asked.has_failed
+                || !matches!(asked.ask, Ask::Older { channel_id: of, .. } if Some(of) != channel_id)
+        });
+        self.tell_shown(tell);
+        self.fill();
+    }
+
+    /// Older messages of the channel that the user looks at.
+    pub(super) fn older(&mut self) {
+        let older = self.shown.and_then(|channel_id| {
+            let before = self.cache.timeline(channel_id)?.older()?;
+            Some(Ask::Older { channel_id, before })
+        });
+        if let Some(ask) = older {
+            self.ask(ask);
+        }
+    }
+
+    pub(super) fn send(&mut self, draft: Draft, tell: &impl Fn(Event)) {
+        match self.outbox.add(draft.channel_id, draft.content.clone()) {
+            Ok(_) => self.tell_pending(None, tell),
+            Err(outbox::Error::TooLong) => tell(Event::NotTaken(draft, Refusal::TooLong)),
+            Err(_) => tell(Event::NotTaken(draft, Refusal::Other)),
+        }
+    }
+
+    pub(super) fn retry(&mut self, send_id: &SendId, tell: &impl Fn(Event)) {
+        self.outbox.retry(send_id);
+        self.tell_pending(None, tell);
+    }
+
+    pub(super) fn discard(&mut self, send_id: &SendId, tell: &impl Fn(Event)) {
+        self.outbox.remove(send_id);
+        self.tell_pending(None, tell);
+    }
+
+    /// `Some` if it is over with the session, and why.
+    pub(super) fn hear(&mut self, news: News, tell: &impl Fn(Event)) -> Option<Problem> {
+        match news {
+            News::Update(update) => self.update(update, tell),
+            News::Ended(End::SignedOut)
+            | News::Channels(Err(Error::SignedOut))
+            | News::Older {
+                page: Err(Error::SignedOut),
+                ..
+            } => return Some(Problem::SessionOver),
+            News::Ended(End::Replaced) => tell(Event::Offline(Offline::Replaced)),
+            News::Ended(End::Stopped) => {}
+            News::Channels(answer) => {
+                self.answered(Ask::Channels, answer.is_ok());
+                if let Ok(mut answer) = answer {
+                    let gone = std::mem::take(&mut self.gone);
+                    answer.channels.retain(|c| !gone.contains(&c.id));
+                    let mut new = std::mem::take(&mut self.new);
+                    new.retain(|id| !answer.channels.iter().any(|c| c.id == *id));
+                    self.cache.set_channels(answer.channels);
+                    tell(Event::Channels(self.cache.channels().to_vec()));
+                    // Once more, and not again and again if the server never tells of it.
+                    if !new.is_empty() {
+                        self.ask(Ask::Channels);
+                    }
+                }
+            }
+            News::Older {
+                channel_id,
+                before,
+                page,
+            } => {
+                let is_no = matches!(
+                    page,
+                    Err(Error::Refused {
+                        code: ErrorCode::NOT_ALLOWED,
+                        ..
+                    })
+                );
+                // The gateway tells that the channel is gone, if it is.
+                self.answered(Ask::Older { channel_id, before }, page.is_ok() || is_no);
+                let Ok(page) = page else {
+                    return None;
+                };
+                let does_fit = self.cache.add_older(channel_id, before, &page);
+                if self.shown != Some(channel_id) {
+                    return None;
+                }
+                if !does_fit {
+                    // The channel began anew meanwhile.
+                    self.tell_shown(tell);
+                } else {
+                    let mut messages = page.messages;
+                    messages.reverse();
+                    tell(Event::Older {
+                        channel_id,
+                        messages,
+                        has_older: self.has_older(channel_id),
+                    });
+                }
+            }
+        }
+        None
+    }
+
+    /// When something is to be asked for [`again`](Self::ask_again).
+    pub(super) fn again_at(&self) -> Option<Instant> {
+        self.again
+    }
+
+    pub(super) fn ask_again(&mut self) {
+        self.again = None;
+        for asked in &mut self.asked {
+            if asked.has_failed {
+                asked.has_failed = false;
+                let _ = self.asks.send(asked.ask);
+            }
+        }
+    }
+
+    /// The app ends, or something else ended the session. What waits is stopped.
+    pub(super) fn stop(&self) {
+        self.gateway_stop.stop();
+        self.session_stop.stop();
+    }
+
+    /// Takes the session and everything of it from this device.
+    pub(super) fn sign_out(mut self) -> Option<Problem> {
+        self.stop();
+        let left = leave(&self.session);
+        // Without the key nobody can read what cannot be deleted. The next session tries again.
+        let _ = self.cache.clear();
+        left
+    }
+
+    fn update(&mut self, update: Update, tell: &impl Fn(Event)) {
+        self.cache.apply(&update);
+        match update {
+            Update::Online {
+                max_content_bytes, ..
+            } => {
+                let longest = usize::try_from(max_content_bytes).unwrap_or(usize::MAX);
+                tell(Event::Online { longest });
+                // Channels may have got another name meanwhile.
+                self.ask(Ask::Channels);
+                self.pause = AGAIN;
+                self.ask_again();
+            }
+            Update::Message {
+                channel_id,
+                sequence,
+                message,
+            } => {
+                let is_shown = self.shown == Some(channel_id);
+                let pending = self.changed_pending(None);
+                if is_shown {
+                    let message = HistoryMessage {
+                        sequence,
+                        author_id: message.author_id,
+                        created_at_ms: message.created_at_ms,
+                        content: message.content,
+                        send_id: message.send_id,
+                        author_name: message.author_name,
+                    };
+                    tell(Event::Message {
+                        channel_id,
+                        message,
+                        pending,
+                    });
+                } else if let Some(pending) = pending {
+                    tell(Event::Pending(pending));
+                }
+            }
+            Update::Unknown { .. } => self.tell_pending(None, tell),
+            Update::Resync { channel_id, .. } => {
+                // It may be a new one, whose name nobody knows here.
+                self.gone.retain(|gone| *gone != channel_id);
+                if !self.cache.channels().iter().any(|c| c.id == channel_id) {
+                    self.new.push(channel_id);
+                    self.ask(Ask::Channels);
+                }
+                self.tell_pending(None, tell);
+                if self.shown == Some(channel_id) {
+                    self.tell_shown(tell);
+                    self.fill();
+                }
+            }
+            Update::Sent {
+                send_id,
+                channel_id,
+                sequence,
+                ..
+            } => self.tell_pending(Some((send_id, channel_id, sequence)), tell),
+            Update::NotSent { .. } => self.tell_pending(None, tell),
+            Update::Gone { channel_id } => {
+                self.new.retain(|new| *new != channel_id);
+                if self.asked.iter().any(|asked| asked.ask == Ask::Channels) {
+                    self.gone.push(channel_id);
+                }
+                if self.shown == Some(channel_id) {
+                    self.shown = None;
+                    self.cache.show(None);
+                }
+                self.tell_pending(None, tell);
+                tell(Event::Channels(self.cache.channels().to_vec()));
+            }
+            Update::Offline { reason, .. } => tell(Event::Offline(offline(reason))),
+            _ => {}
+        }
+    }
+
+    fn tell_shown(&self, tell: &impl Fn(Event)) {
+        let Some(channel_id) = self.shown else {
+            return;
+        };
+        let timeline = self.cache.timeline(channel_id);
+        tell(Event::Shown {
+            channel_id,
+            messages: timeline
+                .map(|timeline| timeline.messages().cloned().collect())
+                .unwrap_or_default(),
+            has_older: self.has_older(channel_id),
+        });
+    }
+
+    /// Whether there is more than what is here, or nobody knows yet.
+    fn has_older(&self, channel_id: u64) -> bool {
+        let timeline = self.cache.timeline(channel_id);
+        timeline.is_none_or(|timeline| timeline.older().is_some())
+    }
+
+    /// Has older messages come, if there are too few here to fill a window. That is so after a
+    /// channel that nobody has looked at yet got a new message or two.
+    fn fill(&mut self) {
+        let is_short = self
+            .shown
+            .and_then(|channel_id| self.cache.timeline(channel_id))
+            .is_some_and(|timeline| timeline.messages().len() < PAGE as usize);
+        if is_short {
+            self.older();
+        }
+    }
+
+    fn ask(&mut self, ask: Ask) {
+        // What failed comes again by itself.
+        if !self.asked.iter().any(|asked| asked.ask == ask) {
+            self.asked.push(Asked {
+                ask,
+                has_failed: false,
+            });
+            let _ = self.asks.send(ask);
+        }
+    }
+
+    fn answered(&mut self, ask: Ask, is_done: bool) {
+        let shown = self.shown;
+        let is_wanted = match ask {
+            Ask::Channels => true,
+            Ask::Older { channel_id, .. } => shown == Some(channel_id),
+        };
+        if is_done || !is_wanted {
+            self.asked.retain(|asked| asked.ask != ask);
+            if is_done {
+                self.pause = AGAIN;
+            }
+            return;
+        }
+        for asked in &mut self.asked {
+            asked.has_failed |= asked.ask == ask;
+        }
+        if self.again.is_none() {
+            self.again = Some(Instant::now() + self.pause);
+            self.pause = (self.pause * 2).min(LONGEST_AGAIN);
+        }
+    }
+
+    /// Brings what is still to be shown as the user's own up to date. `written` is a message that
+    /// the server has.
+    fn refresh_pending(&mut self, written: Option<(SendId, u64, u64)>) {
+        let mut pending = std::mem::take(&mut self.pending);
+        for message in &mut pending {
+            if let Some((send_id, channel_id, sequence)) = written
+                && message.send_id == send_id
+            {
+                message.channel_id = channel_id;
+                message.state = State::Written(sequence);
+            }
+        }
+        pending.retain(|message| match message.state {
+            State::Written(sequence) => self
+                .cache
+                .positions()
+                .any(|(id, position)| id == message.channel_id && position < sequence),
+            State::Waiting | State::Refused(_) => false,
+        });
+        let unsent = self.outbox.messages().into_iter().map(|unsent| Pending {
+            send_id: unsent.send_id,
+            channel_id: unsent.channel_id,
+            content: unsent.content,
+            state: match unsent.refused {
+                None => State::Waiting,
+                Some(ErrorCode::TOO_LONG) => State::Refused(Refusal::TooLong),
+                Some(ErrorCode::NOT_ALLOWED) => State::Refused(Refusal::NotAllowed),
+                Some(_) => State::Refused(Refusal::Other),
+            },
+        });
+        pending.extend(unsent);
+        self.pending = pending;
+    }
+
+    /// All of them, if anything changed.
+    fn changed_pending(&mut self, written: Option<(SendId, u64, u64)>) -> Option<Vec<Pending>> {
+        let before = self.pending.clone();
+        // They are on the disk before they are shown as what will be sent.
+        self.cache.keep_unsent(&self.outbox);
+        self.refresh_pending(written);
+        (self.pending != before).then(|| self.pending.clone())
+    }
+
+    fn tell_pending(&mut self, written: Option<(SendId, u64, u64)>, tell: &impl Fn(Event)) {
+        if let Some(pending) = self.changed_pending(written) {
+            tell(Event::Pending(pending));
+        }
+    }
+}
+
+fn offline(reason: Reason) -> Offline {
+    match reason {
+        Reason::Unreachable | Reason::Closed(_) => Offline::Unreachable,
+        Reason::Untrusted => Offline::NotTrusted,
+        Reason::Refused(ErrorCode::CLIENT_TOO_OLD) => Offline::AppTooOld,
+        Reason::Refused(ErrorCode::SERVER_TOO_OLD) => Offline::ServerTooOld,
+        Reason::Refused(_) => Offline::Refused,
+        Reason::NotDuydas => Offline::NotDuydas,
+        _ => Offline::Unreachable,
+    }
+}
+
+/// The session is gone from here when this returns, whether or not the app ends then. The server
+/// is told meanwhile, as that may take long. If it cannot be told, the session ends there by
+/// itself, and nobody has its tokens any more.
+pub(super) fn leave(session: &Arc<Mutex<Session>>) -> Option<Problem> {
+    let mut ending = lock(session);
+    // What it waited for is stopped, and so would this be.
+    ending.use_interrupt(&Interrupt::new());
+    let is_left = ending.forget().is_err();
+    drop(ending);
+    let session = Arc::clone(session);
+    let _ = std::thread::Builder::new()
+        .name("sign-out".to_owned())
+        .spawn(move || lock(&session).tell_server());
+    is_left.then_some(Problem::NotForgotten)
+}
+
+fn said(work: &Sender<Work>, number: u64, news: News) {
+    let _ = work.send(Work::News(number, news));
+}
+
+fn lock(session: &Mutex<Session>) -> MutexGuard<'_, Session> {
+    session.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Asks the server for one thing after the other, until nobody wants anything any more.
+fn requests(
+    session: &Mutex<Session>,
+    stop: &Interrupt,
+    asks: &Receiver<Ask>,
+    tell: &impl Fn(News),
+) {
+    for ask in asks {
+        let mut session = lock(session);
+        // Whoever signs out has stopped this before they took the lock.
+        if stop.is_stopped() {
+            return;
+        }
+        let news = match ask {
+            Ask::Channels => News::Channels(session.channels()),
+            Ask::Older { channel_id, before } => News::Older {
+                channel_id,
+                before,
+                page: session.history(channel_id, Some(before), PAGE),
+            },
+        };
+        drop(session);
+        tell(news);
+    }
+}
+
+#[cfg(test)]
+mod tests;

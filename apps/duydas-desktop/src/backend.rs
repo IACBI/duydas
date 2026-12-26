@@ -1,21 +1,29 @@
-//! What waits for the network, the disk or the system's store for secrets: the session, on a
-//! thread of its own. The interface sends [`Command`]s and gets [`Event`]s.
+//! What waits for the network, the disk or the system's store for secrets: the session and all that
+//! belongs to it, on a thread of its own. The interface sends [`Command`]s and gets [`Event`]s.
 
+use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::mpsc::{self, Receiver, Sender};
-use std::time::Duration;
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use duydas_client::address::Address;
 use duydas_client::cache::{self, OnlyApp};
 use duydas_client::keychain::Keychain;
+use duydas_client::outbox::SendId;
 use duydas_client::secret::Secret;
 use duydas_client::server::{Error, Server};
 use duydas_client::session::{Memory, Session, Vault, VaultError};
 use duydas_client::{ConnectError, Interrupt};
 use duydas_net::tls::{ClientConfig, Failure};
+use duydas_proto::requests::{Channel, HistoryMessage};
 use duydas_proto::v1::ErrorCode;
+
+use live::{Live, News};
+pub(crate) use live::{Offline, Pending, Refusal, State};
+
+mod live;
 
 /// Set to anything, the app keeps nothing on this device: the session ends with it, and it runs
 /// beside others.
@@ -29,6 +37,39 @@ pub(crate) enum Command {
     SignOut,
     /// Tries once more to take what is left of a session out of the system's store.
     Forget,
+    /// The user looks at this channel now.
+    Show(Option<u64>),
+    /// The user has come to the first message of that channel that is here.
+    Older,
+    Send(Draft),
+    /// Sends one again that the server did not take.
+    Retry(SendId),
+    /// Does not send it any more.
+    Discard(SendId),
+}
+
+/// What the thread with the session does next.
+enum Work {
+    Do(Command),
+    /// Of the [`Live`] with this number.
+    News(u64, News),
+    /// The app ends.
+    End,
+}
+
+/// To the thread with the session. It ends when this is gone.
+pub(crate) struct Commands(Sender<Work>);
+
+impl Commands {
+    pub(crate) fn send(&self, command: Command) {
+        let _ = self.0.send(Work::Do(command));
+    }
+}
+
+impl Drop for Commands {
+    fn drop(&mut self) {
+        let _ = self.0.send(Work::End);
+    }
 }
 
 #[derive(Debug)]
@@ -49,6 +90,53 @@ pub(crate) enum Event {
     SignedIn(Account),
     /// Nobody is signed in, and why, if someone was or wanted to be.
     SignedOut(Option<Problem>),
+    /// The server is there. It takes messages of so many bytes.
+    Online {
+        longest: usize,
+    },
+    Offline(Offline),
+    /// The channels the user is in.
+    Channels(Vec<Channel>),
+    /// All there is of the channel that the user looks at, the oldest first.
+    Shown {
+        channel_id: u64,
+        messages: Vec<HistoryMessage>,
+        /// The server has more, or nobody knows yet.
+        has_older: bool,
+    },
+    /// Someone wrote in that channel.
+    Message {
+        channel_id: u64,
+        message: HistoryMessage,
+        /// As [`Pending`](Self::Pending), if that changed with it.
+        pending: Option<Vec<Pending>>,
+    },
+    /// What comes before the first message of that channel, the oldest first.
+    Older {
+        channel_id: u64,
+        messages: Vec<HistoryMessage>,
+        has_older: bool,
+    },
+    /// What the user wrote in all channels and the server has not yet, in its order.
+    Pending(Vec<Pending>),
+    /// The message could not even be kept to be sent, and why.
+    NotTaken(Draft, Refusal),
+}
+
+/// What the user wrote, and where.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct Draft {
+    pub(crate) channel_id: u64,
+    pub(crate) content: String,
+}
+
+impl fmt::Debug for Draft {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Draft")
+            .field("channel_id", &self.channel_id)
+            .field("bytes", &self.content.len())
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -83,6 +171,8 @@ pub(crate) enum Problem {
     NoAnswer,
     /// Nobody knows whether the server made the account.
     MayHaveAccount,
+    /// The server ended the session.
+    SessionOver,
     /// The session of the last start could not be read. It may be there still.
     StoreClosed,
     /// The user signed out, but the session may still be in the system's store.
@@ -150,11 +240,11 @@ impl Keeping {
     }
 }
 
-/// Starts the thread. It ends when the sender is gone.
+/// Starts the thread.
 pub(crate) fn start(
     keeping: Keeping,
     tell: impl Fn(Event) + Send + 'static,
-) -> io::Result<Sender<Command>> {
+) -> io::Result<Commands> {
     let folder = match keeping {
         Keeping::InTheSystem => cache::folder(),
         Keeping::Nothing => None,
@@ -166,18 +256,20 @@ fn start_in(
     folder: Option<PathBuf>,
     keeping: Keeping,
     tell: impl Fn(Event) + Send + 'static,
-) -> io::Result<Sender<Command>> {
-    let (sender, commands) = mpsc::channel();
+) -> io::Result<Commands> {
+    let (sender, work) = mpsc::channel();
+    let own = sender.clone();
     std::thread::Builder::new()
         .name("session".to_owned())
-        .spawn(move || run(folder.as_deref(), keeping, &commands, &tell))?;
-    Ok(sender)
+        .spawn(move || run(folder.as_deref(), keeping, &own, &work, &tell))?;
+    Ok(Commands(sender))
 }
 
 fn run(
     folder: Option<&Path>,
     keeping: Keeping,
-    commands: &Receiver<Command>,
+    own: &Sender<Work>,
+    work: &Receiver<Work>,
     tell: &impl Fn(Event),
 ) {
     let _only = match folder.map(OnlyApp::new) {
@@ -186,26 +278,98 @@ fn run(
         // A folder that cannot be written to does not keep anybody from signing in.
         Some(Err(_)) | None => None,
     };
-    let mut session = None;
-    for command in commands {
-        tell(match command {
-            Command::Resume => match resume(keeping) {
-                Ok(resumed) => {
-                    session = resumed;
-                    session.as_ref().map_or(Event::SignedOut(None), signed_in)
+    let mut worker = Worker {
+        folder,
+        keeping,
+        own,
+        tell,
+        number: 0,
+        live: None,
+    };
+    loop {
+        let again = worker.live.as_ref().and_then(Live::again_at);
+        let next = match again {
+            Some(at) => work.recv_timeout(at.saturating_duration_since(Instant::now())),
+            None => work.recv().map_err(|_| RecvTimeoutError::Disconnected),
+        };
+        match next {
+            Ok(Work::Do(command)) => worker.run(command),
+            Ok(Work::News(number, news)) => worker.hear(number, news),
+            Err(RecvTimeoutError::Timeout) => {
+                if let Some(live) = &mut worker.live {
+                    live.ask_again();
                 }
-                Err(problem) => Event::SignedOut(Some(problem)),
-            },
-            Command::SignIn(wanted) => match sign_in(keeping, *wanted) {
-                Ok(new) => signed_in(session.insert(new)),
-                Err(problem) => Event::SignedOut(problem),
-            },
-            Command::SignOut => Event::SignedOut(session.take().and_then(sign_out)),
-            Command::Forget => {
-                let is_left = keeping.vault().clear().is_err();
-                Event::SignedOut(is_left.then_some(Problem::NotForgotten))
             }
-        });
+            Ok(Work::End) | Err(RecvTimeoutError::Disconnected) => break,
+        }
+    }
+    if let Some(live) = worker.live {
+        live.stop();
+    }
+}
+
+struct Worker<'a, T> {
+    folder: Option<&'a Path>,
+    keeping: Keeping,
+    /// To this thread itself.
+    own: &'a Sender<Work>,
+    tell: &'a T,
+    /// Of the last [`Live`].
+    number: u64,
+    live: Option<Live>,
+}
+
+impl<T: Fn(Event)> Worker<'_, T> {
+    fn run(&mut self, command: Command) {
+        let tell = self.tell;
+        match command {
+            Command::Resume => match resume(self.keeping) {
+                Ok(Some(session)) => self.begin(session),
+                Ok(None) => tell(Event::SignedOut(None)),
+                Err(problem) => tell(Event::SignedOut(Some(problem))),
+            },
+            Command::SignIn(wanted) => match sign_in(self.keeping, *wanted) {
+                Ok(session) => self.begin(session),
+                Err(problem) => tell(Event::SignedOut(problem)),
+            },
+            Command::SignOut => {
+                let problem = self.live.take().and_then(Live::sign_out);
+                tell(Event::SignedOut(problem));
+            }
+            Command::Forget => {
+                let is_left = self.keeping.vault().clear().is_err();
+                tell(Event::SignedOut(is_left.then_some(Problem::NotForgotten)));
+            }
+            Command::Show(channel_id) => self.with(|live| live.show(channel_id, tell)),
+            Command::Older => self.with(Live::older),
+            Command::Send(draft) => self.with(|live| live.send(draft, tell)),
+            Command::Retry(send_id) => self.with(|live| live.retry(&send_id, tell)),
+            Command::Discard(send_id) => self.with(|live| live.discard(&send_id, tell)),
+        }
+    }
+
+    /// Without a session, the interface has not heard of its end yet.
+    fn with(&mut self, act: impl FnOnce(&mut Live)) {
+        if let Some(live) = &mut self.live {
+            act(live);
+        }
+    }
+
+    fn hear(&mut self, number: u64, news: News) {
+        let live = self.live.as_mut().filter(|live| live.number == number);
+        if let Some(problem) = live.and_then(|live| live.hear(news, self.tell)) {
+            let left = self.live.take().and_then(Live::sign_out);
+            (self.tell)(Event::SignedOut(left.or(Some(problem))));
+        }
+    }
+
+    fn begin(&mut self, session: Session) {
+        (self.tell)(signed_in(&session));
+        self.number += 1;
+        match Live::start(self.number, session, self.folder, self.own, self.tell) {
+            Ok(live) => self.live = Some(live),
+            Err(_) => (self.tell)(Event::SignedOut(Some(Problem::System))),
+        }
     }
 }
 
@@ -251,7 +415,8 @@ fn sign_in(keeping: Keeping, wanted: SignIn) -> Result<Session, Option<Problem>>
             // What ends this wait must not end what the session asks later, such as to sign out.
             session.use_interrupt(&Interrupt::new());
             if interrupt.is_stopped() {
-                Err(sign_out(session).or(is_new.then_some(Problem::MayHaveAccount)))
+                let left = live::leave(&Arc::new(Mutex::new(session)));
+                Err(left.or(is_new.then_some(Problem::MayHaveAccount)))
             } else {
                 Ok(session)
             }
@@ -268,17 +433,6 @@ fn sign_in(keeping: Keeping, wanted: SignIn) -> Result<Session, Option<Problem>>
     }
 }
 
-/// The session is gone from here when this returns, whether or not the app ends then. The server
-/// is told meanwhile, as that may take long. If it cannot be told, the session ends there by
-/// itself, and nobody has its tokens any more.
-fn sign_out(mut session: Session) -> Option<Problem> {
-    let is_left = session.forget().is_err();
-    let _ = std::thread::Builder::new()
-        .name("sign-out".to_owned())
-        .spawn(move || session.tell_server());
-    is_left.then_some(Problem::NotForgotten)
-}
-
 /// What the user will know the session by. The computer's own name could tell more than they want
 /// the server to know.
 fn device() -> &'static str {
@@ -292,24 +446,39 @@ fn device() -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    use std::ffi::OsString;
     use std::io::{Read, Write};
     use std::net::TcpListener;
 
-    use duydas_proto::Message;
     use duydas_proto::requests::Tokens;
     use duydas_proto::v1;
 
+    use duydas_toolkit::editor::Action;
+
     use super::*;
+    use crate::app::conversation::{Conversation, Message, Row};
+    use crate::chat::Chat;
 
     const PATIENCE: Duration = Duration::from_secs(30);
 
     /// The thread, and what it tells.
-    fn backend() -> (Sender<Command>, Receiver<Event>) {
+    fn backend() -> (Commands, Receiver<Event>) {
         let (tell, events) = mpsc::channel();
         let commands = start(Keeping::Nothing, move |event| {
             let _ = tell.send(event);
         });
         (commands.expect("a thread"), events)
+    }
+
+    /// Takes what comes until nobody is signed in any more, and says why.
+    fn until_out(events: &Receiver<Event>, patience: Duration) -> Option<Problem> {
+        loop {
+            match events.recv_timeout(patience) {
+                Ok(Event::SignedOut(problem)) => return problem,
+                Ok(_) => {}
+                Err(error) => panic!("{error}"),
+            }
+        }
     }
 
     /// A server that gives this answer to each request, or none, and closes the connection.
@@ -335,7 +504,7 @@ mod tests {
         (address.parse().expect("an address"), asked)
     }
 
-    fn answer(status: u16, body: &impl Message) -> Option<Vec<u8>> {
+    fn answer(status: u16, body: &impl duydas_proto::Message) -> Option<Vec<u8>> {
         let body = body.encode();
         let head = format!(
             "HTTP/1.1 {status} x\r\nContent-Type: application/x-protobuf\r\n\
@@ -370,9 +539,9 @@ mod tests {
         };
         let (address, asked) = server(answer(200, &tokens));
         let (commands, events) = backend();
-        commands.send(Command::Resume).expect("it runs");
+        commands.send(Command::Resume);
         assert_eq!(events.recv_timeout(PATIENCE), Ok(Event::SignedOut(None)));
-        commands.send(sign_in(address.clone()).0).expect("it runs");
+        commands.send(sign_in(address.clone()).0);
         let account = Account {
             name: "ada".to_owned(),
             server: address.to_string(),
@@ -381,9 +550,8 @@ mod tests {
         assert_eq!(events.recv_timeout(PATIENCE), Ok(Event::SignedIn(account)));
         asked.recv_timeout(PATIENCE).expect("asked for a session");
         // The server's odd answer does not keep anybody signed in.
-        commands.send(Command::SignOut).expect("it runs");
-        assert_eq!(events.recv_timeout(PATIENCE), Ok(Event::SignedOut(None)));
-        asked.recv_timeout(PATIENCE).expect("told that it is over");
+        commands.send(Command::SignOut);
+        assert_eq!(until_out(&events, PATIENCE), None);
     }
 
     #[test]
@@ -406,7 +574,7 @@ mod tests {
             (server(too_many).0, Problem::TooMany(Some(2))),
             (server(Some(page.to_vec())).0, Problem::NotDuydas),
         ] {
-            commands.send(sign_in(address).0).expect("it runs");
+            commands.send(sign_in(address).0);
             let told = events.recv_timeout(PATIENCE);
             assert_eq!(told, Ok(Event::SignedOut(Some(problem))));
         }
@@ -418,7 +586,7 @@ mod tests {
             let (address, asked) = server(None);
             let (commands, events) = backend();
             let (command, interrupt) = ask(address, is_new);
-            commands.send(command).expect("it runs");
+            commands.send(command);
             asked.recv_timeout(PATIENCE).expect("asked");
             interrupt.stop();
             let told = events.recv_timeout(PATIENCE);
@@ -440,7 +608,7 @@ mod tests {
                 };
                 let (commands, events) = backend();
                 let command = ask(server(answer.clone()).0, is_new).0;
-                commands.send(command).expect("it runs");
+                commands.send(command);
                 let told = events.recv_timeout(PATIENCE);
                 assert_eq!(told, Ok(Event::SignedOut(Some(problem))));
             }
@@ -474,17 +642,15 @@ mod tests {
         });
         let (commands, events) = backend();
         let (command, interrupt) = sign_in(address.parse().expect("an address"));
-        commands.send(command).expect("it runs");
+        commands.send(command);
         let told = events.recv_timeout(PATIENCE);
         assert!(matches!(told, Ok(Event::SignedIn(_))), "{told:?}");
         // Too late to end the wait, which must not keep the server from being told.
         interrupt.stop();
-        commands.send(Command::SignOut).expect("it runs");
+        commands.send(Command::SignOut);
         // Well before the client gives up on a server, which it does after 30 seconds.
-        let told = events.recv_timeout(Duration::from_secs(10));
-        assert_eq!(told, Ok(Event::SignedOut(None)));
-        assert_eq!(asked.recv_timeout(PATIENCE), Ok(false));
-        assert_eq!(asked.recv_timeout(PATIENCE), Ok(true));
+        assert_eq!(until_out(&events, Duration::from_secs(10)), None);
+        while !asked.recv_timeout(PATIENCE).expect("told that it is over") {}
     }
 
     #[test]
@@ -498,7 +664,7 @@ mod tests {
             });
             let commands = commands.expect("a thread");
             // The thread may be over already.
-            let _ = commands.send(Command::Resume);
+            commands.send(Command::Resume);
             (commands, events)
         };
         let (first, events) = begin();
@@ -512,6 +678,257 @@ mod tests {
         assert_eq!(events.recv_timeout(PATIENCE), Ok(Event::SignedOut(None)));
         drop(_third);
         let _ = events.recv_timeout(PATIENCE);
+        std::fs::remove_dir_all(&folder).expect("removed");
+    }
+
+    /// Someone who uses the app without a window.
+    struct Person {
+        commands: Commands,
+        events: Receiver<Event>,
+        conversation: Conversation,
+    }
+
+    impl Person {
+        fn sign_in(chat: &Chat, folder: Option<PathBuf>) -> Self {
+            let (tell, events) = mpsc::channel();
+            let commands = start_in(folder, Keeping::Nothing, move |event| {
+                let _ = tell.send(event);
+            });
+            let commands = commands.expect("a thread");
+            let address = chat.address.parse().expect("an address");
+            commands.send(sign_in(address).0);
+            let conversation = match events.recv_timeout(PATIENCE) {
+                Ok(Event::SignedIn(account)) => Conversation::new(account),
+                other => panic!("{other:?}"),
+            };
+            Self {
+                commands,
+                events,
+                conversation,
+            }
+        }
+
+        fn act(&mut self, message: Message) {
+            if let Some(command) = self.conversation.update(message) {
+                self.commands.send(command);
+            }
+        }
+
+        fn write(&mut self, content: &str) {
+            self.act(Message::Edit(Action::Insert(content.to_owned())));
+            self.act(Message::Send);
+        }
+
+        /// Takes what comes until that is so.
+        fn until(&mut self, is_so: impl Fn(&Conversation) -> bool) {
+            while !is_so(&self.conversation) {
+                match self.events.recv_timeout(PATIENCE) {
+                    Ok(event) => {
+                        if let Some(command) = self.conversation.hear(event) {
+                            self.commands.send(command);
+                        }
+                    }
+                    Err(_) => panic!("it did not come: {:?}", self.rows()),
+                }
+            }
+        }
+
+        fn rows(&self) -> Vec<String> {
+            rows(&self.conversation)
+        }
+
+        fn until_rows(&mut self, expected: &[&str]) {
+            self.until(|conversation| rows(conversation) == expected);
+        }
+
+        fn until_out(&mut self) -> Option<Problem> {
+            until_out(&self.events, PATIENCE)
+        }
+    }
+
+    /// The authors and the messages of the channel that is shown. Those that are not there yet have
+    /// a mark in front.
+    fn rows(conversation: &Conversation) -> Vec<String> {
+        let row = |row: &Row| match row {
+            Row::Written(message) => format!("{}: {}", message.author_name, message.content),
+            Row::Pending(message) => match message.state {
+                State::Waiting | State::Written(_) => format!("? {}", message.content),
+                State::Refused(_) => format!("! {}", message.content),
+            },
+        };
+        conversation.rows.iter().map(row).collect()
+    }
+
+    #[test]
+    fn someone_reads_and_writes() {
+        let chat = Chat::new(&[(3, "genel", 120), (9, "oyun", 0)]);
+        let mut ada = Person::sign_in(&chat, None);
+        // The first channel, from its last messages.
+        ada.until(|conversation| conversation.rows.len() == 50);
+        assert_eq!(ada.rows()[0], "bora: genel 71");
+        assert_eq!(ada.rows()[49], "bora: genel 120");
+        for count in [100, 120] {
+            ada.act(Message::Older);
+            ada.until(|conversation| conversation.rows.len() == count);
+        }
+        let all = (1..=120).map(|n| format!("bora: genel {n}"));
+        assert_eq!(ada.rows(), all.collect::<Vec<_>>());
+
+        chat.write(3, "cem", "selam");
+        ada.until(|conversation| conversation.rows.len() == 121);
+        ada.write("merhaba 👋");
+        ada.until(|conversation| {
+            rows(conversation)
+                .last()
+                .is_some_and(|row| row == "ada: merhaba 👋")
+        });
+        assert_eq!(ada.conversation.unsent(), 0);
+        assert_eq!(chat.contents(3)[120..], ["selam", "merhaba 👋"]);
+
+        // What was written in the other one meanwhile is there at once.
+        chat.write(9, "bora", "oynayalım mı?");
+        ada.act(Message::Show(9));
+        ada.until_rows(&["bora: oynayalım mı?"]);
+        for n in 0..5 {
+            ada.write(&n.to_string());
+        }
+        ada.until(|conversation| conversation.unsent() == 0 && conversation.rows.len() == 6);
+        assert_eq!(chat.contents(9)[1..], ["0", "1", "2", "3", "4"]);
+    }
+
+    #[test]
+    fn a_refused_message_waits_for_the_user() {
+        let chat = Chat::new(&[(3, "genel", 1)]);
+        let mut ada = Person::sign_in(&chat, None);
+        ada.until_rows(&["bora: genel 1"]);
+        for is_sent_again in [false, true] {
+            chat.refuse(ErrorCode::INVALID);
+            ada.write("hayır");
+            ada.until_rows(&["bora: genel 1", "! hayır"]);
+            let Some(Row::Pending(refused)) = ada.conversation.rows.last() else {
+                panic!("{:?}", ada.rows());
+            };
+            let send_id = refused.send_id;
+            if is_sent_again {
+                ada.act(Message::Retry(send_id));
+                ada.until_rows(&["bora: genel 1", "ada: hayır"]);
+            } else {
+                ada.act(Message::Discard(send_id));
+                ada.until_rows(&["bora: genel 1"]);
+            }
+        }
+        assert_eq!(chat.contents(3), ["genel 1", "hayır"]);
+    }
+
+    #[test]
+    fn nothing_is_missing_after_the_connection_broke() {
+        let chat = Chat::new(&[(3, "genel", 1), (9, "oyun", 0)]);
+        // The first page does not come at once, either.
+        chat.fail(1);
+        let mut ada = Person::sign_in(&chat, None);
+        ada.until_rows(&["bora: genel 1"]);
+        for n in 0..3 {
+            let until = Instant::now() + PATIENCE;
+            while !chat.is_heard() {
+                assert!(Instant::now() < until, "it does not come back");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            chat.cut();
+            chat.write(3, "bora", &format!("ara {n}"));
+            ada.write(&format!("yanıt {n}"));
+        }
+        ada.until(|conversation| conversation.unsent() == 0 && conversation.rows.len() == 7);
+        let mut texts: Vec<_> = ada.rows();
+        let on_server: Vec<_> = chat.contents(3);
+        assert!(
+            texts
+                .iter()
+                .zip(&on_server)
+                .all(|(row, text)| row.ends_with(text))
+        );
+        texts.sort();
+        texts.dedup();
+        assert_eq!(texts.len(), 7, "none twice");
+    }
+
+    #[test]
+    fn channels_come_and_go_while_someone_is_there() {
+        let chat = Chat::new(&[(3, "genel", 1)]);
+        let mut ada = Person::sign_in(&chat, None);
+        ada.until_rows(&["bora: genel 1"]);
+        chat.open(9, "oyun");
+        ada.act(Message::Show(9));
+        ada.until(|conversation| conversation.title().as_deref() == Some("#oyun"));
+        chat.write(9, "bora", "ilk");
+        ada.until_rows(&["bora: ilk"]);
+        chat.close(9);
+        ada.until(|conversation| conversation.title().is_none());
+        ada.act(Message::Show(3));
+        ada.until_rows(&["bora: genel 1"]);
+    }
+
+    /// Such as an answer that was on its way when the user signed out.
+    #[test]
+    fn news_of_an_earlier_session_change_nothing() {
+        let chat = Chat::new(&[(3, "genel", 1)]);
+        let mut ada = Person::sign_in(&chat, None);
+        ada.commands.send(Command::SignOut);
+        assert_eq!(ada.until_out(), None);
+        let address = chat.address.parse().expect("an address");
+        ada.commands.send(sign_in(address).0);
+        ada.until_rows(&["bora: genel 1"]);
+        for number in [1, 2] {
+            let over = live::News::Ended(duydas_client::gateway::End::SignedOut);
+            let Commands(own) = &ada.commands;
+            own.send(Work::News(number, over)).expect("it runs");
+            if number == 1 {
+                ada.write("hâlâ burada");
+                ada.until_rows(&["bora: genel 1", "ada: hâlâ burada"]);
+            }
+        }
+        assert_eq!(ada.until_out(), Some(Problem::SessionOver));
+    }
+
+    #[test]
+    fn whatever_ends_the_session_leaves_nothing_behind() {
+        let name = format!("duydas-live-{}", std::process::id());
+        let folder = std::env::temp_dir().join(name);
+        let files = || {
+            let mut files = Vec::new();
+            let mut folders = vec![folder.clone()];
+            while let Some(next) = folders.pop() {
+                for entry in std::fs::read_dir(next).expect("a folder").flatten() {
+                    let path = entry.path();
+                    if path.is_dir() {
+                        folders.push(path);
+                    } else {
+                        files.push(path.file_name().expect("a name").to_owned());
+                    }
+                }
+            }
+            files.sort();
+            files
+        };
+        for by_server in [false, true] {
+            let chat = Chat::new(&[(3, "genel", 5)]);
+            let mut ada = Person::sign_in(&chat, Some(folder.clone()));
+            ada.until(|conversation| conversation.rows.len() == 5);
+            assert!(files().iter().any(|name| name == "cache"), "{:?}", files());
+            let problem = if by_server {
+                chat.end();
+                Some(Problem::SessionOver)
+            } else {
+                ada.commands.send(Command::SignOut);
+                None
+            };
+            assert_eq!(ada.until_out(), problem);
+            let is_lock = |name: &OsString| name == "lock" || name == "app";
+            assert!(files().iter().all(is_lock), "{by_server}: {:?}", files());
+            // Neither does anything that is asked for now.
+            ada.commands.send(Command::Older);
+            ada.commands.send(Command::Resume);
+            assert_eq!(ada.until_out(), None);
+        }
         std::fs::remove_dir_all(&folder).expect("removed");
     }
 }

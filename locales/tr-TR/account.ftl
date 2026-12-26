@@ -46,3 +46,7 @@ error-may-have-account = Sunucu hesabı açmış olabilir. Giriş yapmayı deney
 error-store-closed = Sisteminiz parola deposunu açmadı, bu yüzden son oturumunuz okunamıyor. Yeniden deneyin ya da baştan giriş yapın.
 error-not-forgotten = Çıkış yaptınız ama oturum sisteminizin parola deposunda kalmış olabilir. Silmek için yeniden deneyin.
 error-system = { app-name } için gereken bir şey bu sistemde eksik.
+error-session-over = Sunucu oturumunuzu sonlandırdı. Yeniden giriş yapın.
+# Turkish nouns stay singular after a number, so no plural selector is needed.
+sign-out-unsent = { $countText } mesaj henüz gönderilmedi. Şimdi çıkış yaparsanız kaybolur.
+sign-out-anyway = Yine de çıkış yap
