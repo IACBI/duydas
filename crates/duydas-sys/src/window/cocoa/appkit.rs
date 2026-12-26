@@ -304,6 +304,7 @@ pub(super) const KEY_UP: usize = 11;
 pub(super) const APPLICATION_DEFINED: usize = 15;
 
 /// `NSEventModifierFlags`: these and the ones that follow.
+pub(super) const CAPS_LOCK: usize = 1 << 16;
 pub(super) const SHIFT: usize = 1 << 17;
 pub(super) const CONTROL: usize = 1 << 18;
 pub(super) const OPTION: usize = 1 << 19;

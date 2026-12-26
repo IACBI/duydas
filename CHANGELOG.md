@@ -179,6 +179,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Security
 
+- On macOS other programs cannot read what is typed into a password field, and dead keys work in it (ADR 0078).
 - CI runs clippy on Windows and macOS too, so platform-specific `unsafe` code is linted where it compiles.
 - nextest stops a hung test after 2 minutes.
 - CI installs typos and cargo-deny through `taiki-e/install-action`, which verifies SHA256 checksums of downloaded binaries.

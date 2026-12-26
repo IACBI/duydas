@@ -9,7 +9,7 @@ use std::cell::{Cell, RefCell};
 use super::super::{Event, ImeEvent, Key, KeyEvent, Rect};
 use super::Inner;
 use super::appkit::{NSArray, NSEvent, NSPoint, NSRange, NSRect, NSSize};
-use super::keys;
+use super::{keys, layout};
 
 #[derive(Debug)]
 pub(super) struct Text {
@@ -26,6 +26,14 @@ pub(super) struct Text {
     held: RefCell<Option<Vec<Event>>>,
     /// The input method left the key being handled to the app.
     passed_on: Cell<bool>,
+    /// What dead keys left for the next key, where no input method takes part.
+    dead: Cell<u32>,
+    /// What is typed is a secret.
+    secret: Cell<bool>,
+    /// The window has the keyboard.
+    focused: Cell<bool>,
+    /// Other programs cannot read the keys.
+    secure: Cell<bool>,
 }
 
 impl Default for Text {
@@ -38,6 +46,10 @@ impl Default for Text {
             discarding: Cell::new(false),
             held: RefCell::new(None),
             passed_on: Cell::new(false),
+            dead: Cell::new(0),
+            secret: Cell::new(false),
+            focused: Cell::new(false),
+            secure: Cell::new(false),
         }
     }
 }
@@ -87,13 +99,7 @@ impl Inner {
         }
         let composing = self.text.composing();
         if !self.text.allowed.get() {
-            self.push(Event::Key(key));
-            if !key.modifiers.control && !key.modifiers.logo {
-                let text = event.characters().map_or(String::new(), |s| s.text());
-                for c in keys::typed(&text) {
-                    self.push(Event::Char(c));
-                }
-            }
+            self.key_down_alone(event, key);
             return;
         }
         *self.text.held.borrow_mut() = Some(Vec::new());
@@ -114,6 +120,58 @@ impl Inner {
             ..key
         }));
         self.extend(typed);
+    }
+
+    /// A key press that no input method hears of. AppKit composes dead keys only with one, so that
+    /// is done here.
+    fn key_down_alone(&self, event: &NSEvent, key: KeyEvent) {
+        let type_text = |text: &str| {
+            for c in keys::typed(text) {
+                self.push(Event::Char(c));
+            }
+        };
+        let mut dead = self.text.dead.take();
+        if key.modifiers.control || key.modifiers.logo {
+            self.push(Event::Key(key));
+            return;
+        }
+        let text = event.characters().map_or(String::new(), |s| s.text());
+        let by_layout = |dead: &mut u32| layout::translate(event.key_code(), event.flags(), dead);
+        if text.is_empty() && key.repeat {
+            self.text.dead.set(dead);
+            self.push(Event::Key(key));
+            return;
+        }
+        if dead == 0 {
+            if text.is_empty() {
+                by_layout(&mut dead);
+                self.text.dead.set(dead);
+            }
+            self.push(Event::Key(key));
+            type_text(&text);
+            return;
+        }
+        if matches!(key.key, Key::Backspace | Key::Escape) {
+            // It only takes the dead key back.
+            self.push(Event::Key(KeyEvent {
+                key: Key::ImeProcess,
+                ..key
+            }));
+            return;
+        }
+        // Programs that type for the user, such as password managers, may send any text with any
+        // key code. The layout says nothing about that.
+        let is_typed = text.is_empty() || text == by_layout(&mut 0);
+        let composed = if is_typed { by_layout(&mut dead) } else { text };
+        self.text.dead.set(if is_typed { dead } else { 0 });
+        if matches!(key.key, Key::Character(_) | Key::Space | Key::Other(_)) {
+            self.push(Event::Key(key));
+            type_text(&composed);
+        } else {
+            // The accent alone, and then what the key does, such as Enter.
+            type_text(&composed);
+            self.push(Event::Key(key));
+        }
     }
 
     /// Shortcuts every app has, which its menu would handle.
@@ -204,8 +262,30 @@ impl Inner {
 
     pub(super) fn set_ime_allowed(&self, allowed: bool) {
         self.text.allowed.set(allowed);
+        self.text.dead.set(0);
         if !allowed {
             self.finish_composition();
+        }
+    }
+
+    pub(super) fn focused(&self, focused: bool) {
+        self.text.focused.set(focused);
+        self.text.dead.set(0);
+        self.update_secure_input();
+        self.push(Event::Focused(focused));
+    }
+
+    pub(super) fn set_secret_input(&self, secret: bool) {
+        self.text.secret.set(secret);
+        self.text.dead.set(0);
+        self.update_secure_input();
+    }
+
+    /// It is for all programs, so it holds only while the user types here.
+    fn update_secure_input(&self) {
+        let wanted = self.text.secret.get() && self.text.focused.get();
+        if self.text.secure.get() != wanted && layout::set_secure_input(wanted) {
+            self.text.secure.set(wanted);
         }
     }
 

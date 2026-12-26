@@ -462,11 +462,11 @@ extern "C" fn window_should_close(_: RawId, _: RawSel, _: RawId) -> RawBool {
 }
 
 extern "C" fn became_key(_: RawId, _: RawSel, _: RawId) {
-    with(|inner| inner.push(Event::Focused(true)));
+    with(|inner| inner.focused(true));
 }
 
 extern "C" fn resigned_key(_: RawId, _: RawSel, _: RawId) {
-    with(|inner| inner.push(Event::Focused(false)));
+    with(|inner| inner.focused(false));
 }
 
 extern "C" fn geometry_changed(_: RawId, _: RawSel, _: RawId) {

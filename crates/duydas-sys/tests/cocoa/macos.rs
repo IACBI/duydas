@@ -16,6 +16,7 @@ use duydas_sys::window::{
 use crate::objc::*;
 
 mod access;
+mod keyboard;
 
 const TESTS: &[(&str, fn())] = &[
     ("startup_reports_scale_then_size", startup),
@@ -30,6 +31,11 @@ const TESTS: &[(&str, fn())] = &[
     ("command_keys_do_what_menus_would", command_keys),
     ("input_methods_compose_and_commit", composing),
     ("disallowing_input_methods_commits", disallowing),
+    (
+        "dead_keys_compose_without_an_input_method",
+        keyboard::dead_keys,
+    ),
+    ("secrets_are_typed_in_private", keyboard::secure_input),
     ("the_candidate_window_follows_the_cursor", candidate_window),
     ("the_pointer_moves_clicks_and_scrolls", pointing),
     ("the_color_scheme_is_followed", color_scheme),
@@ -185,9 +191,15 @@ methods!(NSArray {
     window = c"objectAtIndex:"(index: usize) -> NSWindow;
 });
 
+methods!(NSObject {
+    became_key = c"windowDidBecomeKey:"(notification: Option<&NSObject>) -> ();
+    resigned_key = c"windowDidResignKey:"(notification: Option<&NSObject>) -> ();
+});
+
 methods!(NSWindow {
     content_view = c"contentView"() -> Option<NSObject>;
     is_visible = c"isVisible"() -> bool;
+    delegate = c"delegate"() -> Option<NSObject>;
     appearance = c"appearance"() -> Option<NSAppearance>;
     number = c"windowNumber"() -> isize;
     set_content_size = c"setContentSize:"(size: NSSize) -> ();
