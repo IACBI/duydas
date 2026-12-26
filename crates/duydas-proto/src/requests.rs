@@ -87,7 +87,7 @@ impl fmt::Debug for SignUp {
 }
 
 /// POST /v1/sessions: begins a session. The answer is Tokens, or UNAUTHORIZED if the name or the
-/// password is wrong; the server does not say which.
+/// password is wrong; the server does not say which. If both are right, it can be BANNED.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct SignIn {
     pub name: String,
@@ -1070,5 +1070,292 @@ impl Message for NewRole {
             _ => {}
         }
         Ok(())
+    }
+}
+
+/// DELETE /v1/users/{id}, with an access token, for those who may remove users: takes a user out of
+/// all channels, and takes their roles and invites. The account stays. The answer is empty, or
+/// NOT_ALLOWED. Whoever does it has to be allowed all that the other one may do, and more.
+///
+/// PUT /v1/bans/{user_id}, with an empty body, for those who may ban: the same, and the user cannot
+/// sign in any more. DELETE /v1/bans/{user_id} lets them back. The answer is empty, also if they were
+/// banned already or were not, or NOT_ALLOWED.
+///
+/// The answer to GET /v1/bans, for those who may ban: those who are banned, the last one
+/// first. There are at most 1000 of them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Bans {
+    pub bans: Vec<Ban>,
+    /// Whether there are more.
+    pub more: bool,
+}
+
+impl Message for Bans {
+    fn encoded_len(&self) -> usize {
+        let mut len = 0;
+        for value in &self.bans {
+            len += wire::message_len(1, value);
+        }
+        if self.more {
+            len += wire::number_len(2, u64::from(self.more));
+        }
+        len
+    }
+
+    fn encode_to(&self, out: &mut Vec<u8>) {
+        for value in &self.bans {
+            wire::put_message(out, 1, value);
+        }
+        if self.more {
+            wire::put_number(out, 2, u64::from(self.more));
+        }
+    }
+
+    fn merge_field(&mut self, number: u32, value: Value<'_>) -> Result<(), DecodeError> {
+        match (number, value) {
+            (1, Value::Bytes(value)) => self.bans.push(Ban::decode(value)?),
+            (2, Value::Varint(value)) => self.more = value != 0,
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Ban {
+    pub user_id: u64,
+    pub name: String,
+    /// In milliseconds since 1970.
+    pub at_ms: u64,
+    /// By whom. Empty if it was the operator.
+    pub by: String,
+}
+
+impl Message for Ban {
+    fn encoded_len(&self) -> usize {
+        let mut len = 0;
+        if self.user_id != 0 {
+            len += wire::number_len(1, self.user_id);
+        }
+        if !self.name.is_empty() {
+            len += wire::bytes_len(2, self.name.len());
+        }
+        if self.at_ms != 0 {
+            len += wire::number_len(3, self.at_ms);
+        }
+        if !self.by.is_empty() {
+            len += wire::bytes_len(4, self.by.len());
+        }
+        len
+    }
+
+    fn encode_to(&self, out: &mut Vec<u8>) {
+        if self.user_id != 0 {
+            wire::put_number(out, 1, self.user_id);
+        }
+        if !self.name.is_empty() {
+            wire::put_bytes(out, 2, self.name.as_bytes());
+        }
+        if self.at_ms != 0 {
+            wire::put_number(out, 3, self.at_ms);
+        }
+        if !self.by.is_empty() {
+            wire::put_bytes(out, 4, self.by.as_bytes());
+        }
+    }
+
+    fn merge_field(&mut self, number: u32, value: Value<'_>) -> Result<(), DecodeError> {
+        match (number, value) {
+            (1, Value::Varint(value)) => self.user_id = value,
+            (2, Value::Bytes(value)) => self.name = wire::text(value)?,
+            (3, Value::Varint(value)) => self.at_ms = value,
+            (4, Value::Bytes(value)) => self.by = wire::text(value)?,
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+/// The answer to GET /v1/record?before={id}&limit={limit}, with the access token of an administrator:
+/// what users and the operator did to others, the newest first. Both numbers can be left out, and
+/// then it begins with the newest. There are at most 100 at once, and 50 without `limit`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Record {
+    pub entries: Vec<Entry>,
+    /// Whether there are older ones.
+    pub more: bool,
+}
+
+impl Message for Record {
+    fn encoded_len(&self) -> usize {
+        let mut len = 0;
+        for value in &self.entries {
+            len += wire::message_len(1, value);
+        }
+        if self.more {
+            len += wire::number_len(2, u64::from(self.more));
+        }
+        len
+    }
+
+    fn encode_to(&self, out: &mut Vec<u8>) {
+        for value in &self.entries {
+            wire::put_message(out, 1, value);
+        }
+        if self.more {
+            wire::put_number(out, 2, u64::from(self.more));
+        }
+    }
+
+    fn merge_field(&mut self, number: u32, value: Value<'_>) -> Result<(), DecodeError> {
+        match (number, value) {
+            (1, Value::Bytes(value)) => self.entries.push(Entry::decode(value)?),
+            (2, Value::Varint(value)) => self.more = value != 0,
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Entry {
+    pub id: u64,
+    /// In milliseconds since 1970.
+    pub at_ms: u64,
+    /// Who did it. Empty if it was the operator.
+    pub by: String,
+    pub act: Act,
+    /// To whom.
+    pub user_id: u64,
+    pub name: String,
+    /// In which channel, for the first three.
+    pub channel_id: u64,
+    pub channel_name: String,
+    /// The number of the message that was deleted.
+    pub message: u64,
+    /// What the role was called then.
+    pub role_name: String,
+}
+
+impl Message for Entry {
+    fn encoded_len(&self) -> usize {
+        let mut len = 0;
+        if self.id != 0 {
+            len += wire::number_len(1, self.id);
+        }
+        if self.at_ms != 0 {
+            len += wire::number_len(2, self.at_ms);
+        }
+        if !self.by.is_empty() {
+            len += wire::bytes_len(3, self.by.len());
+        }
+        if self.act != Act::UNSPECIFIED {
+            len += wire::number_len(4, i64::from(self.act.0) as u64);
+        }
+        if self.user_id != 0 {
+            len += wire::number_len(5, self.user_id);
+        }
+        if !self.name.is_empty() {
+            len += wire::bytes_len(6, self.name.len());
+        }
+        if self.channel_id != 0 {
+            len += wire::number_len(7, self.channel_id);
+        }
+        if !self.channel_name.is_empty() {
+            len += wire::bytes_len(8, self.channel_name.len());
+        }
+        if self.message != 0 {
+            len += wire::number_len(9, self.message);
+        }
+        if !self.role_name.is_empty() {
+            len += wire::bytes_len(10, self.role_name.len());
+        }
+        len
+    }
+
+    fn encode_to(&self, out: &mut Vec<u8>) {
+        if self.id != 0 {
+            wire::put_number(out, 1, self.id);
+        }
+        if self.at_ms != 0 {
+            wire::put_number(out, 2, self.at_ms);
+        }
+        if !self.by.is_empty() {
+            wire::put_bytes(out, 3, self.by.as_bytes());
+        }
+        if self.act != Act::UNSPECIFIED {
+            wire::put_number(out, 4, i64::from(self.act.0) as u64);
+        }
+        if self.user_id != 0 {
+            wire::put_number(out, 5, self.user_id);
+        }
+        if !self.name.is_empty() {
+            wire::put_bytes(out, 6, self.name.as_bytes());
+        }
+        if self.channel_id != 0 {
+            wire::put_number(out, 7, self.channel_id);
+        }
+        if !self.channel_name.is_empty() {
+            wire::put_bytes(out, 8, self.channel_name.as_bytes());
+        }
+        if self.message != 0 {
+            wire::put_number(out, 9, self.message);
+        }
+        if !self.role_name.is_empty() {
+            wire::put_bytes(out, 10, self.role_name.as_bytes());
+        }
+    }
+
+    fn merge_field(&mut self, number: u32, value: Value<'_>) -> Result<(), DecodeError> {
+        match (number, value) {
+            (1, Value::Varint(value)) => self.id = value,
+            (2, Value::Varint(value)) => self.at_ms = value,
+            (3, Value::Bytes(value)) => self.by = wire::text(value)?,
+            (4, Value::Varint(value)) => self.act = Act(value as i32),
+            (5, Value::Varint(value)) => self.user_id = value,
+            (6, Value::Bytes(value)) => self.name = wire::text(value)?,
+            (7, Value::Varint(value)) => self.channel_id = value,
+            (8, Value::Bytes(value)) => self.channel_name = wire::text(value)?,
+            (9, Value::Varint(value)) => self.message = value,
+            (10, Value::Bytes(value)) => self.role_name = wire::text(value)?,
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+/// What someone did to someone else.
+///
+/// A number that this version does not know is kept as it is.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct Act(pub i32);
+
+impl Act {
+    /// Also one that this version does not know.
+    pub const UNSPECIFIED: Self = Self(0);
+    pub const DELETED_MESSAGE: Self = Self(1);
+    pub const TOOK_IN: Self = Self(2);
+    pub const TOOK_OUT: Self = Self(3);
+    pub const GAVE_ROLE: Self = Self(4);
+    pub const TOOK_ROLE: Self = Self(5);
+    pub const REMOVED: Self = Self(6);
+    pub const BANNED: Self = Self(7);
+    pub const LET_BACK: Self = Self(8);
+}
+
+impl fmt::Debug for Act {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match *self {
+            Self::UNSPECIFIED => f.write_str("UNSPECIFIED"),
+            Self::DELETED_MESSAGE => f.write_str("DELETED_MESSAGE"),
+            Self::TOOK_IN => f.write_str("TOOK_IN"),
+            Self::TOOK_OUT => f.write_str("TOOK_OUT"),
+            Self::GAVE_ROLE => f.write_str("GAVE_ROLE"),
+            Self::TOOK_ROLE => f.write_str("TOOK_ROLE"),
+            Self::REMOVED => f.write_str("REMOVED"),
+            Self::BANNED => f.write_str("BANNED"),
+            Self::LET_BACK => f.write_str("LET_BACK"),
+            Self(number) => write!(f, "Act({number})"),
+        }
     }
 }

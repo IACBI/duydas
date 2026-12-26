@@ -67,6 +67,7 @@ password-too-short = The password needs at least { $count } characters.
 password-too-long = This password is too long.
 error-unauthorized = The user name or the password is wrong.
 error-name-taken = Someone already has this user name.
+error-banned = You are banned from this server.
 error-sign-up-closed = You need an invite to create an account on this server. Ask whoever runs it.
 error-invite-not-valid = This invite doesn't work. It may have expired or been used up. Ask for a new one.
 error-too-many = Too many attempts. Wait a while and try again.

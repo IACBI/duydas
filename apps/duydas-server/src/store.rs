@@ -15,6 +15,8 @@ use duydas_core::{ChannelNameError, ContentError, check_channel_name, check_cont
 use duydas_postgres::{Connection, Error, Isolation, Migration, Row, Rows, Transaction};
 use duydas_proto::v1::{Event, EventKind, MessageCreated, MessageDeleted};
 
+use crate::ban;
+use crate::record::{self, What};
 use crate::role;
 
 /// The server's tables, for [`migrate`](duydas_postgres::migrate).
@@ -51,6 +53,10 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "deleted messages",
         sql: include_str!("store/008_deletions.sql"),
     },
+    Migration {
+        name: "bans and the record of moderation",
+        sql: include_str!("store/009_moderation.sql"),
+    },
 ];
 
 /// The name of the server's event logs. Positions in them mean something only together with it.
@@ -72,6 +78,8 @@ pub enum StoreError {
     NotAllowed,
     /// The user is in the channel, but has no role that lets them do this.
     NoRole,
+    /// The user is banned, and is in no channel until they are let back.
+    Banned,
     /// The message cannot be one.
     Content(ContentError),
     /// The channel's name cannot be one.
@@ -86,6 +94,7 @@ impl fmt::Display for StoreError {
         match self {
             Self::NotAllowed => f.write_str("not allowed, or there is no such thing"),
             Self::NoRole => f.write_str("no role of the user allows this"),
+            Self::Banned => f.write_str("the user is banned"),
             Self::Content(error) => error.fmt(f),
             Self::ChannelName(error) => error.fmt(f),
             Self::Database(error) => error.fmt(f),
@@ -96,7 +105,7 @@ impl fmt::Display for StoreError {
 impl std::error::Error for StoreError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::NotAllowed | Self::NoRole => None,
+            Self::NotAllowed | Self::NoRole | Self::Banned => None,
             Self::Content(error) => Some(error),
             Self::ChannelName(error) => Some(error),
             Self::Database(error) => Some(error),
@@ -638,6 +647,7 @@ pub fn new_log(connection: &mut Connection) -> Result<LogId, StoreError> {
 /// # Errors
 ///
 /// - [`StoreError::ChannelName`] if it cannot be one.
+/// - [`StoreError::Banned`] if the user is banned.
 /// - [`StoreError::Database`] if the database fails, also because there is no such user.
 pub fn create_channel(
     connection: &mut Connection,
@@ -646,6 +656,9 @@ pub fn create_channel(
 ) -> Result<i64, StoreError> {
     check_channel_name(name).map_err(StoreError::ChannelName)?;
     let mut transaction = connection.begin(Isolation::ReadCommitted)?;
+    if ban::lock(&mut transaction, user)? == Some(true) {
+        return Err(StoreError::Banned);
+    }
     let sql = "INSERT INTO channels (name) VALUES ($1) RETURNING id";
     let id: Option<i64> = transaction.query_optional(sql, &[name.into()], |row| row.get(0))?;
     let id = id.ok_or(Error::Count)?;
@@ -654,6 +667,7 @@ pub fn create_channel(
         &[id.into(), user.into()],
     )?;
     note_change(&mut transaction, user)?;
+    record::note(&mut transaction, None, user, What::TookIn { channel: id })?;
     transaction.commit()?;
     Ok(id)
 }
@@ -663,19 +677,24 @@ pub fn create_channel(
 ///
 /// # Errors
 ///
-/// If the database fails, also because there is no such user or channel.
+/// - [`StoreError::Banned`] if the user is banned.
+/// - [`StoreError::Database`] if the database fails, also because there is no such user or channel.
 pub fn add_member(
     connection: &mut Connection,
     channel: i64,
     user: i64,
 ) -> Result<bool, StoreError> {
     let mut transaction = connection.begin(Isolation::ReadCommitted)?;
+    if ban::lock(&mut transaction, user)? == Some(true) {
+        return Err(StoreError::Banned);
+    }
     let added = transaction.execute(
         "INSERT INTO channel_members (channel_id, user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
         &[channel.into(), user.into()],
     )?;
     if added > 0 {
         note_change(&mut transaction, user)?;
+        record::note(&mut transaction, None, user, What::TookIn { channel })?;
     }
     transaction.commit()?;
     Ok(added > 0)
@@ -699,6 +718,7 @@ pub fn remove_member(
     )?;
     if removed > 0 {
         note_change(&mut transaction, user)?;
+        record::note(&mut transaction, None, user, What::TookOut { channel })?;
     }
     transaction.commit()?;
     Ok(removed > 0)

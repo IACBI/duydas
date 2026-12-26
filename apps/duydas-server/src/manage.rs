@@ -1,5 +1,6 @@
 //! What users do to run the server from the app (ADR 0087): channels, who is in them, invites,
-//! deleting messages (ADR 0091), and in [`roles`] who may do what.
+//! deleting messages (ADR 0091), in [`roles`] who may do what, and in [`users`] removing and banning
+//! (ADR 0092).
 //!
 //! Each function looks itself whether the user may, in the transaction that does it. Whoever's
 //! channels change gets a note for the gateway in the same one, as with the operator's commands.
@@ -8,6 +9,7 @@
 //! That is before the commit, so also if nobody knows whether it went through.
 
 pub mod roles;
+pub mod users;
 
 use std::fmt;
 
@@ -15,7 +17,9 @@ use duydas_core::permissions::Permissions;
 use duydas_core::{ChannelNameError, check_channel_name};
 use duydas_postgres::{Connection, Error, Isolation, Transaction};
 
+use crate::ban;
 use crate::invite::{self, Code, Ids, Invite, InviteError};
+use crate::record::{self, What};
 use crate::role::{self, RoleError};
 use crate::store::{self, note_change};
 
@@ -143,7 +147,7 @@ pub fn create_channel(
 ) -> Result<i64, ManageError> {
     check_channel_name(name).map_err(ManageError::ChannelName)?;
     let mut transaction = connection.begin(Isolation::ReadCommitted)?;
-    needs(&mut transaction, user, Permissions::MANAGE_CHANNELS)?;
+    needs_to_make(&mut transaction, user, Permissions::MANAGE_CHANNELS)?;
     let sql = "SELECT count(*) FROM channels WHERE made_by = $1";
     let by_user = count(&mut transaction, sql, Some(user))?;
     let there = count(&mut transaction, "SELECT count(*) FROM channels", None)?;
@@ -200,6 +204,17 @@ pub fn add_member(
     changed: &mut Option<i64>,
 ) -> Result<bool, ManageError> {
     let mut transaction = connection.begin(Isolation::ReadCommitted)?;
+    // Without a lock first, or those who may not do this could hold up others.
+    let sql = "SELECT 1 FROM channel_members WHERE channel_id = $1 AND user_id = $2";
+    if transaction
+        .query(sql, &[channel.into(), user.into()])?
+        .is_empty()
+    {
+        return Err(ManageError::NotThere);
+    }
+    needs(&mut transaction, user, Permissions::MANAGE_CHANNELS)?;
+    // First the user and then who is in a channel, as when someone is banned.
+    let new = user_named(&mut transaction, name)?;
     // As when they write: whoever takes the user out waits until this is done, or this waits and
     // then finds nothing. Only one at a time gets this lock, or they could keep the other out for
     // ever.
@@ -210,8 +225,11 @@ pub fn add_member(
         return Err(ManageError::NotThere);
     }
     needs(&mut transaction, user, Permissions::MANAGE_CHANNELS)?;
-    let new = user_named(&mut transaction, name)?;
     let joined = join(&mut transaction, channel, new, changed)?;
+    // Whoever is in it already, as the user is, does not join.
+    if joined {
+        record::note(&mut transaction, Some(user), new, What::TookIn { channel })?;
+    }
     transaction.commit()?;
     Ok(joined)
 }
@@ -249,6 +267,14 @@ pub fn remove_member(
     transaction.execute(sql, &[channel.into(), member.into()])?;
     *changed = Some(member);
     note_change(&mut transaction, member)?;
+    if member != user {
+        record::note(
+            &mut transaction,
+            Some(user),
+            member,
+            What::TookOut { channel },
+        )?;
+    }
     transaction.commit()?;
     Ok(true)
 }
@@ -308,6 +334,10 @@ pub fn delete_message(
         }
     }
     let event = store::delete_message(&mut transaction, user, channel, message)?;
+    if event.is_some() && author != user {
+        let deleted = What::DeletedMessage { channel, message };
+        record::note(&mut transaction, Some(user), author, deleted)?;
+    }
     transaction.commit()?;
     Ok(event)
 }
@@ -331,7 +361,7 @@ pub fn create_invite(
     }
     let channels = Ids::new(channels);
     let mut transaction = connection.begin(Isolation::ReadCommitted)?;
-    needs(&mut transaction, user, Permissions::CREATE_INVITES)?;
+    needs_to_make(&mut transaction, user, Permissions::CREATE_INVITES)?;
     let sql = "SELECT count(*) FROM invites
          WHERE made_by = $1 AND uses_left > 0 AND until > clock_timestamp()";
     if count(&mut transaction, sql, Some(user))? >= MOST_INVITES {
@@ -385,10 +415,16 @@ fn whose(transaction: &mut Transaction<'_>, user: i64) -> Result<Option<i64>, Er
     Ok((!permissions.allows(Permissions::ADMINISTRATOR)).then_some(user))
 }
 
+/// The user with this name, who is not banned before the transaction ends. Someone who is counts as
+/// nobody.
 fn user_named(transaction: &mut Transaction<'_>, name: &str) -> Result<i64, ManageError> {
     let sql = "SELECT id FROM users WHERE name = $1";
     let id = transaction.query_optional(sql, &[name.into()], |row| row.get(0))?;
-    id.ok_or(ManageError::NoUser)
+    let id = id.ok_or(ManageError::NoUser)?;
+    match ban::lock(transaction, id)? {
+        Some(false) => Ok(id),
+        Some(true) | None => Err(ManageError::NoUser),
+    }
 }
 
 fn needs(
@@ -398,6 +434,17 @@ fn needs(
 ) -> Result<(), ManageError> {
     let has = role::of_user(transaction, user)?.allows(permission);
     has.then_some(()).ok_or(ManageError::NoRole)
+}
+
+/// The same for something that is taken away when the user is removed or banned. Whoever does that
+/// waits until this is done and takes it away too, or this waits and finds no permission.
+fn needs_to_make(
+    transaction: &mut Transaction<'_>,
+    user: i64,
+    permission: Permissions,
+) -> Result<(), ManageError> {
+    ban::lock(transaction, user)?;
+    needs(transaction, user, permission)
 }
 
 fn count(

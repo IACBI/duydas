@@ -21,6 +21,7 @@ use duydas_client::session::{Session, Vault, VaultError};
 use duydas_core::permissions::Permissions;
 use duydas_net::tls::{ClientConfig, ServerConfig};
 use duydas_postgres::{Config, Connection, Isolation};
+use duydas_proto::requests::Act;
 use duydas_proto::v1::ErrorCode;
 use duydas_server::serve::{News, Rules};
 use duydas_server::{account, invite, role, store};
@@ -152,6 +153,13 @@ impl Site {
             &password,
             "Dizüstü",
         )
+    }
+
+    /// With the password that they signed up with.
+    fn sign_in_first(&self, vault: &Shared, name: &str) -> Result<Session, Error> {
+        let vault = Box::new(vault.clone());
+        let password = Secret::new(FIRST.to_owned());
+        Session::sign_in(self.server(&interrupt()), vault, name, &password, "Tablet")
     }
 
     fn sign_up(&self, vault: &Shared) -> Result<Session, Error> {
@@ -336,7 +344,36 @@ fn a_server_is_run_from_the_client() {
         ada.take_role(role.id, bob_id).expect("taken");
         let no = bob.create_invite(1, 7, &[]).expect_err("no role");
         assert_eq!(refused(&no), Some(ErrorCode::NOT_ALLOWED));
+        ada.give_role(role.id, "cem").expect("given");
+        ada.remove_user(cem_id).expect("removed");
+        assert_eq!(ada.role_members(role.id).expect("read"), []);
         ada.remove_role(role.id).expect("removed");
+
+        for _ in 0..2 {
+            ada.ban(cem_id).expect("banned");
+        }
+        let bans = ada.bans().expect("read");
+        assert_eq!(
+            (bans.bans.len(), &*bans.bans[0].name, bans.more),
+            (1, "cem", false)
+        );
+        let banned = site
+            .sign_in_first(&Shared::default(), "cem")
+            .expect_err("banned");
+        assert_eq!(refused(&banned), Some(ErrorCode::BANNED));
+        ada.let_back(cem_id).expect("back");
+        site.sign_in_first(&Shared::default(), "cem")
+            .expect("signed in");
+        let record = ada.record(None, 2).expect("read");
+        let acts: Vec<_> = record.entries.iter().map(|entry| entry.act).collect();
+        assert_eq!(
+            (acts, record.more),
+            (vec![Act::LET_BACK, Act::BANNED], true)
+        );
+        let older = ada.record(Some(record.entries[1].id), 1).expect("read");
+        assert_eq!(older.entries[0].act, Act::REMOVED);
+        let no = bob.record(None, 1).expect_err("not for bob");
+        assert_eq!(refused(&no), Some(ErrorCode::NOT_ALLOWED));
         assert_eq!(ada.roles().expect("read").len(), 2);
     });
 }

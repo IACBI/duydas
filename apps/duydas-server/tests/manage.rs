@@ -770,7 +770,7 @@ fn nobody_gives_more_than_they_have() {
             let no = make(connection, root, taken, none);
             assert!(matches!(no, Err(ManageError::NameTaken)), "{no:?}");
         }
-        for (name, permissions) in [(" a", none), ("a", Permissions::KICK_MEMBERS)] {
+        for (name, permissions) in [(" a", none), ("a", Permissions::SPEAK)] {
             let no = make(connection, root, name, permissions);
             assert!(matches!(no, Err(ManageError::Role(_))), "{no:?}");
         }

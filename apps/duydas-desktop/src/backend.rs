@@ -274,6 +274,8 @@ pub(crate) enum Problem {
     /// The name or the password is wrong.
     Unauthorized,
     NameTaken,
+    /// The password is right, but the account is banned.
+    Banned,
     /// The server does not let people sign up without an invite.
     SignUpClosed,
     /// The invite does not hold, or not any more.
@@ -322,6 +324,7 @@ impl From<&Error> for Problem {
             Error::Refused { code, retry_after } => match *code {
                 ErrorCode::UNAUTHORIZED => Self::Unauthorized,
                 ErrorCode::NAME_TAKEN => Self::NameTaken,
+                ErrorCode::BANNED => Self::Banned,
                 ErrorCode::NOT_ALLOWED => Self::SignUpClosed,
                 ErrorCode::INVITE_NOT_VALID => Self::InviteNotValid,
                 ErrorCode::RATE_LIMITED => {
@@ -630,6 +633,7 @@ mod tests {
         for (code, problem) in [
             (ErrorCode::UNAUTHORIZED, Problem::Unauthorized),
             (ErrorCode::NAME_TAKEN, Problem::NameTaken),
+            (ErrorCode::BANNED, Problem::Banned),
             (ErrorCode::NOT_ALLOWED, Problem::SignUpClosed),
             (ErrorCode::INVITE_NOT_VALID, Problem::InviteNotValid),
             (ErrorCode::RATE_LIMITED, Problem::TooMany(Some(2))),

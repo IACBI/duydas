@@ -95,3 +95,4 @@ Each ADR records one decision: context, decision, consequences. Copy [`template.
 | [0089](0089-running-the-server-in-the-app.md) | The app's pages for channels, people and invites | Accepted |
 | [0090](0090-roles-in-the-app.md) | The app's pages for roles | Accepted |
 | [0091](0091-deleting-messages.md) | Deleting messages: the text goes, the number stays | Accepted |
+| [0092](0092-removing-and-banning-users.md) | Removing and banning users, and a record of who did what | Accepted |

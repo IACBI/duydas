@@ -124,7 +124,7 @@ fn roles_are_made_given_and_removed() {
             let taken = role::create(connection, taken, NOTHING);
             assert!(matches!(taken, Err(RoleError::NameTaken)), "{taken:?}");
         }
-        let unused = Permissions::KICK_MEMBERS;
+        let unused = Permissions::SPEAK;
         for result in [
             role::create(connection, "yeni", WRITE | unused),
             role::set(connection, "boş", WRITE | unused),

@@ -187,4 +187,6 @@ enum ErrorCode {
   ERROR_CODE_NO_SUCH_USER = 11;
   // There are as many as there may be. Only in answers over HTTPS.
   ERROR_CODE_TOO_MANY = 12;
+  // The user is banned from the server. Only in answers over HTTPS, to whoever has the password.
+  ERROR_CODE_BANNED = 13;
 }

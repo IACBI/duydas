@@ -34,6 +34,7 @@ password-too-short = Parola en az { $count } karakter olmalı.
 password-too-long = Bu parola çok uzun.
 error-unauthorized = Kullanıcı adı ya da parola yanlış.
 error-name-taken = Bu kullanıcı adını başkası almış.
+error-banned = Bu sunucudan yasaklandınız.
 error-sign-up-closed = Bu sunucuda hesap açmak için davet gerekiyor. Sunucuyu işleten kişiden isteyin.
 error-invite-not-valid = Bu davet geçerli değil. Süresi dolmuş ya da hakkı bitmiş olabilir. Yenisini isteyin.
 error-too-many = Çok fazla deneme yapıldı. Biraz bekleyip yeniden deneyin.

@@ -83,6 +83,8 @@ pub enum AccountError {
     /// The refresh token is not the session's present one. It was used before, or made up by
     /// someone who had a token. The session is over, and its live connections have to end.
     Reused(SessionId),
+    /// The user is banned (ADR 0092).
+    Banned,
     /// There is no randomness, or the hash function failed.
     Crypto(crypto::Error),
     /// The database did not do it, or the connection broke. If it broke while a change was being
@@ -99,6 +101,7 @@ impl fmt::Display for AccountError {
             Self::Device(error) => error.fmt(f),
             Self::Refused => f.write_str("the token does not hold"),
             Self::Changed => f.write_str("the password was changed meanwhile"),
+            Self::Banned => f.write_str("the user is banned"),
             Self::Reused(_) => f.write_str("the refresh token is not the present one"),
             Self::Crypto(error) => error.fmt(f),
             Self::Database(error) => error.fmt(f),
@@ -113,9 +116,12 @@ impl std::error::Error for AccountError {
             Self::Crypto(error) => Some(error),
             Self::Database(error) => Some(error),
             Self::Device(error) => Some(error),
-            Self::NameTaken | Self::Invite | Self::Refused | Self::Changed | Self::Reused(_) => {
-                None
-            }
+            Self::NameTaken
+            | Self::Invite
+            | Self::Refused
+            | Self::Changed
+            | Self::Banned
+            | Self::Reused(_) => None,
         }
     }
 }
@@ -370,6 +376,7 @@ pub fn password_of_user(connection: &mut Connection, user: i64) -> Result<Stored
 ///
 /// - [`AccountError::Device`] if the device's name cannot be one.
 /// - [`AccountError::Changed`] if something else is stored by now.
+/// - [`AccountError::Banned`] if the user is.
 /// - [`AccountError::Crypto`] or [`AccountError::Database`] if those fail.
 pub fn sign_in(
     connection: &mut Connection,
@@ -383,10 +390,13 @@ pub fn sign_in(
     // The user's row is locked, so that a change of the password either ends this session too, or
     // is seen here. Only one at a time gets this lock: with one that is shared, someone who signs
     // in all the time could keep the change out.
-    let sql = "SELECT id FROM users WHERE id = $1 AND password = $2 FOR NO KEY UPDATE";
+    let sql = "SELECT banned_at IS NOT NULL FROM users WHERE id = $1 AND password = $2
+         FOR NO KEY UPDATE";
     let values = [user.into(), checked.as_str().into()];
-    let found = transaction.query_optional(sql, &values, |row| row.get::<i64>(0))?;
-    found.ok_or(AccountError::Changed)?;
+    let is_banned = transaction.query_optional(sql, &values, |row| row.get(0))?;
+    if is_banned.ok_or(AccountError::Changed)? {
+        return Err(AccountError::Banned);
+    }
     if let Some(renewed) = renewed {
         let sql = "UPDATE users SET password = $2 WHERE id = $1";
         transaction.execute(sql, &[user.into(), renewed.as_str().into()])?;
@@ -404,7 +414,7 @@ pub fn sign_in(
 /// # Errors
 ///
 /// - [`AccountError::Device`] if the device's name cannot be one.
-/// - [`AccountError::Changed`] if something else is stored by now.
+/// - [`AccountError::Changed`] if something else is stored by now, or the user is banned.
 /// - [`AccountError::Crypto`] or [`AccountError::Database`] if those fail.
 pub fn change_password(
     connection: &mut Connection,
@@ -415,7 +425,9 @@ pub fn change_password(
 ) -> Result<Begun, AccountError> {
     check_device_name(device).map_err(AccountError::Device)?;
     let mut transaction = connection.begin(Isolation::ReadCommitted)?;
-    let sql = "UPDATE users SET password = $3 WHERE id = $1 AND password = $2";
+    // Someone who was banned since the old one was checked gets no session here.
+    let sql = "UPDATE users SET password = $3
+         WHERE id = $1 AND password = $2 AND banned_at IS NULL";
     let values = [user.into(), checked.as_str().into(), new.as_str().into()];
     if transaction.execute(sql, &values)? == 0 {
         return Err(AccountError::Changed);

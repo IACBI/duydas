@@ -83,6 +83,7 @@ impl Wrong {
             Self::Problem(problem) => match problem {
                 Problem::Unauthorized => Key::ErrorUnauthorized,
                 Problem::NameTaken => Key::ErrorNameTaken,
+                Problem::Banned => Key::ErrorBanned,
                 Problem::SignUpClosed => Key::ErrorSignUpClosed,
                 Problem::InviteNotValid => Key::ErrorInviteNotValid,
                 Problem::TooMany(None) => Key::ErrorTooMany,

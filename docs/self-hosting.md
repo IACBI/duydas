@@ -254,13 +254,29 @@ These are the permissions so far:
 | `send-messages` | Write in the channels that one is in |
 | `manage-messages` | Delete the messages of those who may do less than oneself, in the channels that one is in. Everyone can delete their own |
 | `manage-channels` | Make channels, take users into those that one is in, and take those who may do less than oneself out of them |
+| `kick-members` | Take those who may do less than oneself out of all channels at once, with their roles and invites |
+| `ban-members` | The same, and keep them from signing in. See who is banned, and let them back |
 | `create-invites` | Make invites into the channels that one is in |
 | `manage-roles` | Give roles to users who may still do less than oneself with them, and take roles from such users |
-| `administrator` | All of these, also those that later versions bring, seeing everyone's invites, and making, changing and removing roles, except for those with `administrator` |
+| `administrator` | All of these, also those that later versions bring, seeing everyone's invites and the [record](#removing-and-banning), and making, changing and removing roles, except for those with `administrator` |
 
 The app has pages for channels, invites and roles. Give `administrator` to few; everyone cannot have it, and only these commands can give and take it. It does not let anyone read channels that they are not in. `role take` takes a role from a user, and `role remove` removes it altogether.
 
-If you take a role from someone whom you no longer trust, the invites that they made no longer hold, but **the roles that they gave to others stay**. The same goes for roles that an administrator made. So look at `role list` and at `role members` for each role, and take back what should not be there.
+If you take a role from someone whom you no longer trust, the invites that they made no longer hold, but **the roles that they gave to others stay**. The same goes for roles that an administrator made. So look at `role list` and at `role members` for each role, and take back what should not be there. The [record](#removing-and-banning) says who gave which role to whom.
+
+## Removing and banning
+
+This takes someone out of all channels, and takes their roles and the invites that they made. They can still sign in, and someone can take them into a channel again:
+
+```sh
+sudo -u duydas /usr/local/bin/duydas-server --settings /etc/duydas/server.conf user remove bob
+```
+
+`user ban` does the same, ends their sessions within a second or two, and lets them sign in no more. `user banned` shows who is banned, and `user unban` lets someone back. They are in no channel then. Those with a role for it can do the same to users who may do less than they may; the app has no pages for it yet. Anyone with `ban-members` can also let back someone whom you banned.
+
+**A ban is for an account.** On a server that is open to everyone the same person can make another one, and otherwise anyone who may invite can let them in. Their messages stay.
+
+`record` shows what users and these commands did to others, the newest first: messages of others that were deleted, who was taken into a channel or out of one, roles that were given and taken, and who was removed, banned and let back. `-` in place of a name is a command. Everything in it is deleted after a year.
 
 ## Upgrades and backups
 
@@ -292,10 +308,10 @@ After any restored backup ([ADR 0083](adr/0083-restored-backups.md)):
 
 - Messages from after the backup are gone, on the apps' side too.
 - Whoever used the app for a while since the backup has to sign in again, and loses messages that were not sent yet.
-- Passwords, members of channels, roles, sessions and invites are as they were then. If you changed a password because someone else knew it, took someone out of a channel, or took a role or an invite back, do it again before you start the server for everyone. Messages that were deleted since the backup are there again too, with their text and for everyone, and have to be deleted again. Look at `role list` too. After a backup from before there were roles, everyone may write.
+- Passwords, members of channels, roles, sessions and invites are as they were then. If you changed a password because someone else knew it, took someone out of a channel, banned someone, or took a role or an invite back, do it again before you start the server for everyone. Messages that were deleted since the backup are there again too, with their text and for everyone, and have to be deleted again. Look at `role list` too. After a backup from before there were roles, everyone may write.
 
 ## Not there yet
 
 - Releases, packages and container images to download.
 - An address to ask whether the server is well, and figures on how it does.
-- Rights that differ from channel to channel, and deleting users or channels.
+- Rights that differ from channel to channel, and deleting accounts or channels.

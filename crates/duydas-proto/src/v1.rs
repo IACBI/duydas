@@ -811,6 +811,8 @@ impl ErrorCode {
     pub const NO_SUCH_USER: Self = Self(11);
     /// There are as many as there may be. Only in answers over HTTPS.
     pub const TOO_MANY: Self = Self(12);
+    /// The user is banned from the server. Only in answers over HTTPS, to whoever has the password.
+    pub const BANNED: Self = Self(13);
 }
 
 impl fmt::Debug for ErrorCode {
@@ -829,6 +831,7 @@ impl fmt::Debug for ErrorCode {
             Self::INVITE_NOT_VALID => f.write_str("INVITE_NOT_VALID"),
             Self::NO_SUCH_USER => f.write_str("NO_SUCH_USER"),
             Self::TOO_MANY => f.write_str("TOO_MANY"),
+            Self::BANNED => f.write_str("BANNED"),
             Self(number) => write!(f, "ErrorCode({number})"),
         }
     }

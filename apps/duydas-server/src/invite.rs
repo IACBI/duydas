@@ -298,7 +298,10 @@ pub(crate) fn remove_of(
 ///
 /// If the database fails.
 pub fn clear(connection: &mut Connection) -> Result<u64, InviteError> {
-    let sql = "DELETE FROM invites WHERE uses_left = 0 OR until <= clock_timestamp()";
+    // Not those that someone else is just taking away: the two could wait for each other.
+    let sql = "DELETE FROM invites WHERE id IN (
+             SELECT id FROM invites WHERE uses_left = 0 OR until <= clock_timestamp()
+             FOR UPDATE SKIP LOCKED)";
     Ok(connection.execute(sql, &[])?)
 }
 

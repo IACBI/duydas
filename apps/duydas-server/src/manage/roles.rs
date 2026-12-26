@@ -5,6 +5,7 @@ use duydas_core::permissions::Permissions;
 use duydas_postgres::{Connection, Error, Isolation, Transaction};
 
 use super::{ManageError, count, needs, user_named};
+use crate::record::{self, What};
 use crate::role::{self, RoleError};
 
 /// The most roles that there are for one to be made in the app.
@@ -30,7 +31,8 @@ pub fn list(connection: &mut Connection, user: i64) -> Result<Vec<Role>, ManageE
     let mut transaction = connection.begin(Isolation::ReadCommitted)?;
     needs(&mut transaction, user, Permissions::MANAGE_ROLES)?;
     let sql = "SELECT id, name, permissions, is_everyone,
-             CASE WHEN is_everyone THEN (SELECT count(*) FROM users)
+             CASE WHEN is_everyone THEN (
+                 SELECT count(*) FROM users WHERE banned_at IS NULL)
              ELSE (SELECT count(*) FROM user_roles WHERE role_id = id) END
          FROM roles ORDER BY is_everyone DESC, id";
     let rows = transaction.query(sql, &[])?;
@@ -171,6 +173,14 @@ pub fn give(
     }
     let sql = "INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2) ON CONFLICT DO NOTHING";
     let given = transaction.execute(sql, &[member.into(), role.into()])?;
+    if given > 0 {
+        record::note(
+            &mut transaction,
+            Some(user),
+            member,
+            What::GaveRole(&found.name),
+        )?;
+    }
     transaction.commit()?;
     Ok(given > 0)
 }
@@ -199,6 +209,15 @@ pub fn take(
     }
     let sql = "DELETE FROM user_roles WHERE user_id = $1 AND role_id = $2";
     let taken = transaction.execute(sql, &[member.into(), role.into()])?;
+    // What someone does to themselves is nobody else's business.
+    if taken > 0 && member != user {
+        record::note(
+            &mut transaction,
+            Some(user),
+            member,
+            What::TookRole(&found.name),
+        )?;
+    }
     transaction.commit()?;
     Ok(taken > 0)
 }
@@ -206,7 +225,7 @@ pub fn take(
 /// Begins to change something, if `user` has the permission for it. Only one at a time does so in the
 /// app. So what is looked at here stays so until it is done, except for what the operator does
 /// meanwhile.
-fn begin(
+pub(super) fn begin(
     connection: &mut Connection,
     user: i64,
     permission: Permissions,
