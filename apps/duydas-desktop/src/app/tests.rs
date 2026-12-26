@@ -568,9 +568,36 @@ fn a_message_has_its_time_and_each_day_its_date() {
         }
         expected.splice(..0, [days[0].as_str(), "text 4"]);
         assert_eq!(history(&mut ui, &days), expected);
+        // What is deleted goes, and its date too if it was the only one of that day.
+        for sequence in [6, 10, 77] {
+            hear(
+                &mut ui,
+                Event::Deleted {
+                    channel_id,
+                    sequence,
+                },
+            );
+        }
+        hear(
+            &mut ui,
+            Event::Deleted {
+                channel_id: 9,
+                sequence: 5,
+            },
+        );
+        expected.retain(|row| ![days[2].as_str(), "text 10", "text 6"].contains(row));
+        assert_eq!(history(&mut ui, &days), expected);
         // Nobody knows yet when the server will have this one.
         let waits = pending(3, "yolda", State::Waiting);
         hear(&mut ui, Event::Pending(vec![waits]));
+        // It stays when another one goes.
+        hear(
+            &mut ui,
+            Event::Deleted {
+                channel_id,
+                sequence: 9,
+            },
+        );
         let row = names(&mut ui).into_iter().find(|n| n.contains("yolda"));
         assert!(!row.expect("there").contains(':'));
     }

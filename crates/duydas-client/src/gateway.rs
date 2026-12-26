@@ -66,6 +66,15 @@ pub enum Update {
         /// The message.
         message: MessageCreated,
     },
+    /// A message was deleted, by its author or by someone who may.
+    Deleted {
+        /// Where.
+        channel_id: u64,
+        /// The number of this in the channel.
+        sequence: u64,
+        /// The number of the message. If it is the same, the message was gone before it came here.
+        message: u64,
+    },
     /// Something happened in the channel that this version does not know. The app has to remember
     /// that: once it is updated, it loads the channel anew.
     Unknown {
@@ -514,6 +523,11 @@ impl Gateway {
                 if position.checked_add(1) != Some(sequence) {
                     return broken();
                 }
+                if let Some(EventKind::MessageDeleted(deleted)) = &event.kind
+                    && !(1..=sequence).contains(&deleted.sequence)
+                {
+                    return broken();
+                }
                 *position = sequence;
                 if let (Some(EventKind::MessageCreated(message)), Stage::Ready { user_id, .. }) =
                     (&event.kind, stage)
@@ -527,6 +541,11 @@ impl Gateway {
                         channel_id,
                         sequence,
                         message,
+                    },
+                    Some(EventKind::MessageDeleted(deleted)) => Update::Deleted {
+                        channel_id,
+                        sequence,
+                        message: deleted.sequence,
                     },
                     None => Update::Unknown {
                         channel_id,

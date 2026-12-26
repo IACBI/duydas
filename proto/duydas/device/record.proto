@@ -44,6 +44,8 @@ message Timeline {
   // loads the channel anew.
   string left_out_by = 5;
   repeated KeptMessage messages = 6;
+  // The sequence of a message that was deleted, or 0. It is taken out last.
+  uint64 deleted = 7;
 }
 
 message KeptMessage {

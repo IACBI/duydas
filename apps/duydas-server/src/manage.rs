@@ -1,5 +1,5 @@
-//! What users do to run the server from the app (ADR 0087): channels, who is in them, invites, and
-//! in [`roles`] who may do what.
+//! What users do to run the server from the app (ADR 0087): channels, who is in them, invites,
+//! deleting messages (ADR 0091), and in [`roles`] who may do what.
 //!
 //! Each function looks itself whether the user may, in the transaction that does it. Whoever's
 //! channels change gets a note for the gateway in the same one, as with the operator's commands.
@@ -17,7 +17,7 @@ use duydas_postgres::{Connection, Error, Isolation, Transaction};
 
 use crate::invite::{self, Code, Ids, Invite, InviteError};
 use crate::role::{self, RoleError};
-use crate::store::note_change;
+use crate::store::{self, note_change};
 
 /// The most channels that there are for one to be made in the app. The gateway looks at so many of
 /// a client (ADR 0070).
@@ -270,6 +270,46 @@ fn may_take_out(
     let [own, theirs] = role::of_both(transaction, user, member)?;
     let may = own.allows(Permissions::MANAGE_CHANNELS) && own.is_above(theirs);
     may.then_some(()).ok_or(ManageError::NoRole)
+}
+
+/// Deletes a message in a channel that `user` is in, and gives the number of the event that says so,
+/// or `None` if it was deleted before. Everyone may delete their own. For those of others `user` has
+/// to be allowed more than the author.
+///
+/// If the database fails, nobody knows whether there is such an event.
+///
+/// # Errors
+///
+/// - [`ManageError::NotThere`] or [`ManageError::NoRole`].
+/// - [`ManageError::Database`] if the database fails.
+pub fn delete_message(
+    connection: &mut Connection,
+    user: i64,
+    channel: i64,
+    message: i64,
+) -> Result<Option<i64>, ManageError> {
+    let mut transaction = connection.begin(Isolation::ReadCommitted)?;
+    // As when they write: whoever takes the user out waits until this is done, or this waits and
+    // then finds nothing.
+    let sql = "SELECT 1 FROM channel_members WHERE channel_id = $1 AND user_id = $2
+         FOR NO KEY UPDATE";
+    let rows = transaction.query(sql, &[channel.into(), user.into()])?;
+    if rows.is_empty() {
+        return Err(ManageError::NotThere);
+    }
+    let sql = "SELECT author_id FROM messages WHERE channel_id = $1 AND sequence = $2";
+    let values = [channel.into(), message.into()];
+    let author = transaction.query_optional(sql, &values, |row| row.get(0))?;
+    let author: i64 = author.ok_or(ManageError::NotThere)?;
+    if author != user {
+        let [own, theirs] = role::of_both(&mut transaction, user, author)?;
+        if !own.allows(Permissions::MANAGE_MESSAGES) || !own.is_above(theirs) {
+            return Err(ManageError::NoRole);
+        }
+    }
+    let event = store::delete_message(&mut transaction, user, channel, message)?;
+    transaction.commit()?;
+    Ok(event)
 }
 
 /// Makes an invite to channels that `user` is in, and gives its number and code.

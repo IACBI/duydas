@@ -23,7 +23,7 @@ const LONGEST: usize = 8000;
 fn text(event: &Event) -> &str {
     match &event.kind {
         Some(EventKind::MessageCreated(message)) => &message.content,
-        None => panic!("no message"),
+        _ => panic!("no message"),
     }
 }
 
@@ -248,7 +248,7 @@ fn a_message_has_its_authors_name() {
         let events = store::events_after(connection, bora, channel, 0, ALL).expect("events");
         let of_events = events.iter().map(|event| match &event.kind {
             Some(EventKind::MessageCreated(message)) => message.author_name.as_str(),
-            None => panic!("no message"),
+            _ => panic!("no message"),
         });
         assert_eq!(of_events.collect::<Vec<_>>(), names);
         let history = store::messages_before(connection, bora, channel, i64::MAX, ALL);
@@ -621,9 +621,13 @@ fn an_event_whose_message_is_gone_keeps_nobody_from_the_next() {
         let events = store::events_after(connection, ada, channel, 0, ALL).expect("events");
         let there: Vec<_> = events
             .iter()
-            .map(|e| (e.sequence, e.kind.is_some()))
+            .map(|e| match &e.kind {
+                Some(EventKind::MessageDeleted(deleted)) => (e.sequence, Some(deleted.sequence)),
+                Some(EventKind::MessageCreated(_)) => (e.sequence, None),
+                None => panic!("neither"),
+            })
             .collect();
-        assert_eq!(there, [(1, true), (2, false), (3, true)]);
+        assert_eq!(there, [(1, None), (2, Some(2)), (3, None)]);
         let history = store::messages_before(connection, ada, channel, i64::MAX, ALL);
         let numbers: Vec<_> = history.expect("messages").iter().map(|m| m.0).collect();
         assert_eq!(numbers, [3, 1]);
@@ -637,9 +641,9 @@ fn read(connection: &mut Connection) -> i64 {
         .batch("SELECT pg_stat_force_next_flush()")
         .expect("counted");
     let sql = "SELECT (SELECT sum(idx_tup_read) FROM pg_stat_user_indexes
-                 WHERE relname IN ('events', 'messages'))::bigint
+                 WHERE relname IN ('events', 'messages', 'deletions'))::bigint
              + (SELECT sum(seq_tup_read) FROM pg_stat_user_tables
-                 WHERE relname IN ('events', 'messages'))::bigint";
+                 WHERE relname IN ('events', 'messages', 'deletions'))::bigint";
     let rows = connection.query(sql, &[]).expect("rows");
     rows.get(0).expect("a row").get(0).expect("a number")
 }
@@ -656,9 +660,11 @@ fn no_more_is_read_than_is_asked_for() {
                 "ALTER TABLE events SET (autovacuum_enabled = false);
                  ALTER TABLE messages SET (autovacuum_enabled = false);
                  UPDATE channels SET last_sequence = 30000;
-                 INSERT INTO events SELECT id, n, 1 FROM channels, generate_series(1, 30000) AS n;
+                 INSERT INTO events SELECT id, n, CASE WHEN n > 29000 THEN 2 ELSE 1 END
+                 FROM channels, generate_series(1, 30000) AS n;
+                 INSERT INTO deletions SELECT id, n, 1 FROM channels, generate_series(29001, 30000) AS n;
                  INSERT INTO messages SELECT channels.id, n, users.id, gen_random_uuid(), now(), 'x'
-                 FROM channels, users, generate_series(1, 30000) AS n",
+                 FROM channels, users, generate_series(1, 29000) AS n",
             )
             .expect("messages");
         // Without knowing anything about the tables, as after a restored backup, and with.
@@ -677,10 +683,14 @@ fn no_more_is_read_than_is_asked_for() {
                     let events = store::events_after(connection, ada, channel, 9000, most);
                     assert_eq!(events.expect("events").len() as i64, rows);
                     let between = read(connection);
-                    let messages = store::messages_before(connection, ada, channel, 29_000, most);
+                    let messages = store::messages_before(connection, ada, channel, 28_000, most);
                     assert_eq!(messages.expect("messages").len() as i64, rows);
                     let after = read(connection);
                     let what = format!("{plans}, known: {known}, {most} asked for");
+                    let deletions = store::events_after(connection, ada, channel, 29_000, most);
+                    assert_eq!(deletions.expect("events").len() as i64, rows);
+                    let last = read(connection);
+                    assert_eq!(last - after, 2 * rows, "{what}: with what they are about");
                     // An event is read together with its message.
                     assert_eq!(
                         [between - before, after - between],

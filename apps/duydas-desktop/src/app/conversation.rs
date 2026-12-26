@@ -341,11 +341,15 @@ impl Conversation {
                 self.is_asking = false;
                 self.has_older = has_older;
                 let mut all: Vec<_> = messages.into_iter().map(Written::from).collect();
-                let rows = std::mem::take(&mut self.rows);
-                all.extend(rows.into_iter().filter_map(|row| match row {
-                    Row::Written(written) => Some(written),
-                    Row::Day { .. } | Row::Pending(_) => None,
-                }));
+                all.extend(self.take_written());
+                self.set_written(all);
+            }
+            Event::Deleted {
+                channel_id,
+                sequence,
+            } if self.shown == Some(channel_id) => {
+                let mut all = self.take_written();
+                all.retain(|written| written.message.sequence != sequence);
                 self.set_written(all);
             }
             Event::Pending(pending) => {
@@ -387,6 +391,15 @@ impl Conversation {
         self.set_written(messages.into_iter().map(Written::from).collect());
         self.is_asking = false;
         self.to_end += 1;
+    }
+
+    fn take_written(&mut self) -> Vec<Written> {
+        let rows = std::mem::take(&mut self.rows).into_iter();
+        let written = rows.filter_map(|row| match row {
+            Row::Written(written) => Some(written),
+            Row::Day { .. } | Row::Pending(_) => None,
+        });
+        written.collect()
     }
 
     /// These are all that are here, from the oldest on.

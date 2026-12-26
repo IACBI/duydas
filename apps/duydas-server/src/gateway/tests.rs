@@ -2,7 +2,7 @@
 //! fail, and what a client is sent is checked with each frame.
 
 use super::*;
-use duydas_proto::v1::{ChannelPosition, EventKind, MessageCreated, Renew};
+use duydas_proto::v1::{ChannelPosition, EventKind, MessageCreated, MessageDeleted, Renew};
 use std::collections::BTreeMap;
 
 /// Random numbers that are the same in each run (xorshift).
@@ -57,6 +57,10 @@ struct World {
     results: Vec<Done<u32>>,
     /// Jobs and results that a test has put aside.
     aside: usize,
+    /// What the deleted messages were, by their `send_id`.
+    deleted: BTreeMap<[u8; 16], Event>,
+    /// Deletions of which the gateway is not told yet, or that may have failed.
+    untold: Vec<(i64, Option<Event>)>,
     /// Commits that nobody waits for any more. They still go through, or not. Whoever locks the
     /// channel waits for that.
     hanging: Vec<(i64, i64, [u8; 16], String)>,
@@ -90,6 +94,8 @@ impl World {
             jobs: Vec::new(),
             results: Vec::new(),
             aside: 0,
+            deleted: BTreeMap::new(),
+            untold: Vec::new(),
             hanging: Vec::new(),
             failures: true,
             next: 0,
@@ -127,6 +133,9 @@ impl World {
     }
 
     fn written(&self, send_id: [u8; 16]) -> Option<Event> {
+        if let Some(event) = self.deleted.get(&send_id) {
+            return Some(event.clone());
+        }
         let mut all = self.logs.values().flatten();
         all.find(|event| matches!(&event.kind, Some(EventKind::MessageCreated(m)) if m.send_id == send_id))
             .cloned()
@@ -142,6 +151,46 @@ impl World {
             } else {
                 self.append(commit.0, commit.1, commit.2, commit.3);
             }
+        }
+    }
+
+    /// Someone deletes a message, if there is that one, and the gateway hears of it later.
+    fn delete(&mut self, channel: i64, message: usize) {
+        self.unhang(Some(channel));
+        if self.failures && self.random.one_in(4) {
+            self.untold.push((channel, None));
+            if self.random.one_in(2) {
+                return;
+            }
+        }
+        let log = self.logs.get_mut(&channel).expect("a channel");
+        let sequence = message as u64 + 1;
+        let Some(before) = log.get_mut(message) else {
+            return;
+        };
+        let Some(EventKind::MessageCreated(created)) = &before.kind else {
+            return;
+        };
+        let send_id = created.send_id.as_slice().try_into().expect("16 bytes");
+        let gone = Some(EventKind::MessageDeleted(MessageDeleted { sequence }));
+        let kind = gone.clone();
+        let before = mem::replace(before, Event { kind, ..*before });
+        self.deleted.insert(send_id, before);
+        let event = Event {
+            channel_id: channel.cast_unsigned(),
+            sequence: log.len() as u64 + 1,
+            kind: gone,
+        };
+        log.push(event.clone());
+        self.untold.push((channel, Some(event)));
+    }
+
+    fn tell_deleted(&mut self) {
+        if !self.untold.is_empty() {
+            let at = self.random.below(self.untold.len());
+            let (channel, event) = self.untold.swap_remove(at);
+            self.gateway.logged(channel, event);
+            self.follow();
         }
     }
 
@@ -225,7 +274,17 @@ impl World {
                 let at = client.has.get_mut(&channel).expect("a channel it has");
                 *at += 1;
                 assert_eq!(event.sequence.cast_signed(), *at, "a gap, or one twice");
-                assert_eq!(event, self.logs[&channel][*at as usize - 1]);
+                let logged = &self.logs[&channel][*at as usize - 1];
+                // It may have been on its way when it was deleted.
+                let is_late = |created: &MessageCreated| {
+                    let before = self.deleted.get(&created.send_id[..]);
+                    before == Some(&event)
+                };
+                assert!(
+                    event == *logged
+                        || matches!(&event.kind, Some(EventKind::MessageCreated(c)) if is_late(c)),
+                    "{event:?}, {logged:?}"
+                );
                 let left = self.left.get(&(channel, client.user));
                 assert!(left.is_none_or(|last| *at <= *last), "they left before");
             }
@@ -489,7 +548,13 @@ impl World {
         self.now += Duration::from_millis(self.random.below(60) as u64);
         match self.random.below(100) {
             0 => self.unhang(None),
-            1..30 => self.work(),
+            1..4 => self.tell_deleted(),
+            4..6 => {
+                let channel = 1 + self.random.below(3) as i64;
+                let message = self.random.below(self.logs[&channel].len() + 1);
+                self.delete(channel, message);
+            }
+            6..30 => self.work(),
             30..60 => self.answer(),
             60..64 => {
                 let session = self.random.below(12) as u8;
@@ -577,6 +642,9 @@ impl World {
             self.hello(connection);
         }
         self.follow();
+        while !self.untold.is_empty() {
+            self.tell_deleted();
+        }
         loop {
             while !self.jobs.is_empty() || !self.results.is_empty() {
                 self.work();
@@ -918,7 +986,7 @@ fn messages_keep_their_order() {
     world.settle();
     let log = world.logs[&1].iter().map(|event| match &event.kind {
         Some(EventKind::MessageCreated(message)) => message.send_id.clone(),
-        None => Vec::new(),
+        _ => Vec::new(),
     });
     assert!(log.eq(ids.iter().map(|id| id.to_vec())));
     assert_eq!(world.clients[&all[1]].has[&1], 9);
@@ -1213,6 +1281,32 @@ fn what_was_written_elsewhere_is_found() {
         world.append(1, 9, [100 + n; 16], String::new());
     }
     world.send(all[0], 1);
+    world.settle();
+    world.check();
+}
+
+/// Whoever is there hears of it at once, and whoever comes later never gets the text.
+#[test]
+fn a_deleted_message_is_told_and_not_read_again() {
+    let (mut world, all) = World::with(&[(1, 2), (1, 3), (1, 4)], &[1, 2]);
+    world.send(all[0], 1);
+    world.settle();
+    (world.tails, world.caught_up, world.published) = (0, 0, 0);
+    world.failures = false;
+    world.delete(1, 0);
+    world.tell_deleted();
+    assert_eq!((world.published, world.tails), (1, 0));
+    assert_eq!(world.clients[&all[1]].has[&1], 2);
+    // One of which nobody knows makes it look.
+    world.append(1, 9, [9; 16], String::new());
+    world.untold.push((1, None));
+    world.tell_deleted();
+    world.settle();
+    assert_eq!(world.clients[&all[1]].has[&1], 3);
+    world.sessions.insert(3, 4);
+    world.connect(3);
+    world.settle();
+    world.greet(world.next, &[(1, 0)]);
     world.settle();
     world.check();
 }

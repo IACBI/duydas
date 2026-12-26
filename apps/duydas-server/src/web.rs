@@ -123,6 +123,10 @@ enum Route {
         channel: i64,
         member: i64,
     },
+    DeleteMessage {
+        channel: i64,
+        message: i64,
+    },
     Invites,
     NewInvite,
     RemoveInvite {
@@ -176,6 +180,7 @@ impl Asked {
             | Route::Me
             | Route::Members { .. }
             | Route::RemoveMember { .. }
+            | Route::DeleteMessage { .. }
             | Route::Invites
             | Route::RemoveInvite { .. }
             | Route::Roles
@@ -332,6 +337,10 @@ pub(crate) enum Manage {
         channel: i64,
         member: i64,
     },
+    DeleteMessage {
+        channel: i64,
+        message: i64,
+    },
     Invites,
     NewInvite {
         accounts: i32,
@@ -391,6 +400,21 @@ impl fmt::Debug for Step {
     }
 }
 
+/// What the gateway has to hear of.
+pub(crate) enum Changed {
+    /// Something about the user with this number: the channels, or perhaps the sessions.
+    User(i64),
+    Log(Box<Logged>),
+}
+
+/// A message was deleted in this channel.
+pub(crate) struct Logged {
+    pub(crate) channel: i64,
+    /// The number of that event and the message's, or nothing if nobody knows whether there is such
+    /// an event.
+    pub(crate) deletion: Option<(i64, i64)>,
+}
+
 /// What a client is answered, and what the server's other parts have to hear.
 pub(crate) struct Answer {
     status: Status,
@@ -398,7 +422,7 @@ pub(crate) struct Answer {
     retry_after: Option<Duration>,
     allow: Option<&'static str>,
     pub(crate) ended: Vec<SessionId>,
-    pub(crate) changed: Option<i64>,
+    pub(crate) changed: Option<Changed>,
     /// It may have ended, or not.
     pub(crate) doubtful: Option<SessionId>,
     /// A token did not hold, which counts for the address that it came from.
@@ -486,7 +510,7 @@ impl Answer {
     /// The same, and it may have changed something about this user's sessions.
     fn failed_for(user: i64) -> Self {
         Self {
-            changed: Some(user),
+            changed: Some(Changed::User(user)),
             ..Self::failed()
         }
     }
@@ -877,6 +901,10 @@ impl<C> Web<C> {
                 let remove = Manage::RemoveMember { channel, member };
                 Step::Database(Query::Manage(token, remove))
             }
+            (Route::DeleteMessage { channel, message }, Some(token)) => {
+                let delete = Manage::DeleteMessage { channel, message };
+                Step::Database(Query::Manage(token, delete))
+            }
             (Route::Invites, Some(token)) => Step::Database(Query::Manage(token, Manage::Invites)),
             (Route::NewInvite, Some(token)) => {
                 let new: NewInvite = read(&asked.body)?;
@@ -1003,6 +1031,10 @@ fn route(request: &Request<'_>) -> Result<(Route, &'static str), Answer> {
         ["channels"] if posts => (Route::NewChannel, "GET, POST"),
         ["channels"] => (Route::Channels, "GET, POST"),
         ["channels", channel, "messages"] => (page(id(channel)?, request.query)?, "GET"),
+        ["channels", channel, "messages", message] => {
+            let (channel, message) = (id(channel)?, id(message)?);
+            (Route::DeleteMessage { channel, message }, "DELETE")
+        }
         ["channels", channel, "members"] => {
             let channel = id(channel)?;
             let route = if posts {
@@ -1318,6 +1350,7 @@ fn step(query: Query, database: &mut Connection) -> Result<Step, Answer> {
 fn run(database: &mut Connection, user: i64, what: Manage) -> Answer {
     // The gateway is told at once, and does not have to wait until someone looks for the note.
     let mut changed = None;
+    let mut logged = None;
     let answer = match what {
         Manage::Me => manage::me(database, user).map(|me| {
             let me = Me {
@@ -1341,6 +1374,16 @@ fn run(database: &mut Connection, user: i64, what: Manage) -> Answer {
         Manage::RemoveMember { channel, member } => {
             manage::remove_member(database, user, channel, member, &mut changed)
                 .map(|_| Answer::done())
+        }
+        Manage::DeleteMessage { channel, message } => {
+            let done = manage::delete_message(database, user, channel, message);
+            let deletion = match done {
+                Ok(Some(event)) => Some(Some((event, message))),
+                Err(ManageError::Database(_)) => Some(None),
+                Ok(None) | Err(_) => None,
+            };
+            logged = deletion.map(|deletion| Logged { channel, deletion });
+            done.map(|_| Answer::done())
         }
         Manage::Invites => manage::invites(database, user).map(|invites| {
             let invites = invites.into_iter().map(|invite| Invite {
@@ -1410,7 +1453,13 @@ fn run(database: &mut Connection, user: i64, what: Manage) -> Answer {
         }
     };
     let answer = answer.unwrap_or_else(|error| not_managed(&error));
-    Answer { changed, ..answer }
+    Answer {
+        changed: match logged {
+            Some(logged) => Some(Changed::Log(Box::new(logged))),
+            None => changed.map(Changed::User),
+        },
+        ..answer
+    }
 }
 
 fn not_managed(error: &ManageError) -> Answer {
@@ -1541,6 +1590,11 @@ mod tests {
         assert_eq!(of("/v1/channels/7/members"), Ok(Route::Members { channel }));
         let member = Route::RemoveMember { channel, member };
         assert_eq!(of("/v1/channels/7/members/9"), Ok(member));
+        let message = Route::DeleteMessage {
+            channel,
+            message: 9,
+        };
+        assert_eq!(of("/v1/channels/7/messages/9"), Ok(message));
         assert_eq!(of("/v1/invites"), Ok(Route::Invites));
         assert_eq!(of("/v1/invites/3"), Ok(Route::RemoveInvite { id: 3 }));
         assert_eq!(of("/v1/roles"), Ok(Route::Roles));

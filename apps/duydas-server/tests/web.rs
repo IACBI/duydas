@@ -18,7 +18,7 @@ use duydas_proto::requests::{
     ChangePassword, Channel, ChannelId, Channels, Invites, MadeInvite, Me, Members, Messages,
     NewChannel, NewInvite, NewMember, NewRole, Refresh, Role, Roles, SignIn, SignUp, Tokens,
 };
-use duydas_proto::v1::{ClientFrameKind, Error, ErrorCode, Hello, ServerFrameKind};
+use duydas_proto::v1::{ClientFrameKind, Error, ErrorCode, EventKind, Hello, ServerFrameKind};
 use duydas_proto::{Message, close};
 use duydas_server::account;
 use duydas_server::invite;
@@ -1281,5 +1281,118 @@ fn channels_and_invites_are_made_over_https() {
             (other.status, other.field("allow")),
             (405, Some("GET, POST"))
         );
+    });
+}
+
+fn deleted(wire: &mut Wire) -> (u64, u64) {
+    match wire.next() {
+        Ok(ServerFrameKind::Event(event)) => match event.kind {
+            Some(EventKind::MessageDeleted(deleted)) => (event.sequence, deleted.sequence),
+            other => panic!("{other:?}"),
+        },
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A channel with ada and bob, who are connected, and three messages of bob.
+fn a_channel(config: &Config, server: &Running) -> (i64, [String; 2], [Wire; 2]) {
+    let browser = &mut Browser::new(server.address);
+    let tokens = ["ada", "bob"].map(|name| tokens(&sign_up(browser, name)).access_token);
+    let [ada, bob] = ["ada", "bob"].map(|name| user_of(config, name));
+    let database = &mut open(config);
+    let channel = store::create_channel(database, ada, "genel").expect("a channel");
+    store::add_member(database, channel, bob).expect("in");
+    for id in 1..=3 {
+        store::send_message(database, bob, channel, [id; 16], "metin", 8000).expect("sent");
+    }
+    let wires = tokens.each_ref().map(|token| {
+        let mut wire = connect(server, token);
+        let resync = wire.next();
+        assert!(
+            matches!(&resync, Ok(ServerFrameKind::Resync(r)) if r.sequence == 3),
+            "{resync:?}"
+        );
+        wire
+    });
+    (channel, tokens, wires)
+}
+
+/// Whoever is connected hears of it at once.
+#[test]
+fn messages_are_deleted_over_https() {
+    in_database!("duydas_w_delete", |config| {
+        let server = Running::with(config, None, OPEN);
+        let (channel, [ada, bob], mut wires) = a_channel(config, &server);
+        let browser = &mut Browser::new(server.address);
+        let path = |message: &str| format!("/v1/channels/{channel}/messages/{message}");
+        let no = ask(browser, "DELETE", &path("1"), &ada);
+        refused(&no, 403, ErrorCode::NOT_ALLOWED);
+        let none = ask(browser, "DELETE", &path("9"), &bob);
+        refused(&none, 404, ErrorCode::NOT_ALLOWED);
+        let database = &mut open(config);
+        role::create(database, "düzen", Permissions::MANAGE_MESSAGES).expect("a role");
+        role::give(database, "düzen", user_of(config, "ada")).expect("given");
+        for (token, message, number) in [(&bob, 2, 4), (&ada, 3, 5)] {
+            for _ in 0..2 {
+                let done = ask(browser, "DELETE", &path(&message.to_string()), token);
+                assert_eq!((done.status, done.body.len()), (204, 0));
+            }
+            for wire in &mut wires {
+                assert_eq!(deleted(wire), (number, message));
+            }
+        }
+        let all = format!("/v1/channels/{channel}/messages");
+        let left = ask(browser, "GET", &all, &ada);
+        let left = Messages::decode(&left.body).expect("messages");
+        let numbers: Vec<_> = left.messages.iter().map(|m| m.sequence).collect();
+        assert_eq!((numbers, left.more), (vec![1], false));
+        let other = ask(browser, "GET", &path("1"), &ada);
+        assert_eq!(other.status, 405);
+        assert_eq!(ask(browser, "DELETE", &path("x"), &ada).status, 404);
+    });
+}
+
+/// If the connection to the database breaks, perhaps it was done all the same. The gateway then
+/// looks, and tells what is there.
+#[test]
+fn a_deletion_of_which_nobody_knows_is_looked_for() {
+    in_database!("duydas_w_unknown", |config| {
+        let server = Running::with(config, None, OPEN);
+        let (channel, [_, bob], mut wires) = a_channel(config, &server);
+        let database = &mut open(config);
+        let mut other = open(config);
+        let mut first = other.begin(Isolation::ReadCommitted).expect("begun");
+        for sql in [
+            "UPDATE channels SET last_sequence = 6 WHERE id = $1",
+            "INSERT INTO events VALUES ($1, 4, 2), ($1, 5, 1), ($1, 6, 2)",
+            "INSERT INTO deletions VALUES ($1, 4, 1), ($1, 6, 5)",
+            // One that was written and deleted since.
+            "INSERT INTO messages (channel_id, sequence, author_id, send_id, created_at, deleted_at,
+                 deleted_by)
+             SELECT $1::bigint, 5, author_id, repeat('09', 16)::uuid, now(), now(), author_id
+             FROM messages WHERE channel_id = $1 AND sequence = 1",
+        ] {
+            first.execute(sql, &[channel.into()]).expect("written");
+        }
+        thread::scope(|scope| {
+            let asked = scope.spawn(|| {
+                let browser = &mut Browser::new(server.address);
+                let path = format!("/v1/channels/{channel}/messages/2");
+                ask(browser, "DELETE", &path, &bob).status
+            });
+            let waits = "SELECT count(*) FROM pg_stat_activity
+                 WHERE datname = current_database() AND wait_event_type = 'Lock'";
+            waiting(config, waits);
+            let cut = "SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+                 WHERE datname = current_database() AND wait_event_type = 'Lock'";
+            database.query(cut, &[]).expect("cut");
+            assert_eq!(asked.join().expect("answered"), 503);
+        });
+        first.commit().expect("done");
+        for wire in &mut wires {
+            for event in [(4, 1), (5, 5), (6, 5)] {
+                assert_eq!(deleted(wire), event);
+            }
+        }
     });
 }

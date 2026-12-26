@@ -223,6 +223,11 @@ pub(crate) enum Event {
         /// As [`Pending`](Self::Pending), if that changed with it.
         pending: Option<Vec<Pending>>,
     },
+    /// A message of that channel is not there any more.
+    Deleted {
+        channel_id: u64,
+        sequence: u64,
+    },
     /// What comes before the first message of that channel, the oldest first.
     Older {
         channel_id: u64,

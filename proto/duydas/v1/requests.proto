@@ -90,6 +90,11 @@ message Messages {
   bool more = 2;
 }
 
+// DELETE /v1/channels/{id}/messages/{sequence}, with an access token: deletes a message in a channel
+// that the user is in. The answer is empty, also if it was deleted already, or NOT_ALLOWED. Everyone
+// may delete their own. Those of others can only be deleted by those who may manage messages, and
+// who may do all that the author may, and more.
+
 // A message as it is today.
 message HistoryMessage {
   uint64 sequence = 1;

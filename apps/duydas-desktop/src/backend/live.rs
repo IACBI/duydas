@@ -317,13 +317,18 @@ impl Live {
                     // The channel began anew meanwhile.
                     self.tell_shown(tell);
                 } else {
-                    let mut messages = page.messages;
-                    messages.reverse();
+                    // Not as they came: some may have been deleted since the server read them.
+                    let timeline = self.cache.timeline(channel_id);
+                    let messages = timeline
+                        .into_iter()
+                        .flat_map(|timeline| timeline.messages());
+                    let messages = messages.take_while(|message| message.sequence < before);
                     tell(Event::Older {
                         channel_id,
-                        messages,
+                        messages: messages.cloned().collect(),
                         has_older: self.has_older(channel_id),
                     });
+                    self.fill();
                 }
             }
             News::Me(answer) => {
@@ -444,6 +449,20 @@ impl Live {
                     });
                 } else if let Some(pending) = pending {
                     tell(Event::Pending(pending));
+                }
+            }
+            Update::Deleted {
+                channel_id,
+                message,
+                ..
+            } => {
+                self.tell_pending(None, tell);
+                if self.shown == Some(channel_id) {
+                    tell(Event::Deleted {
+                        channel_id,
+                        sequence: message,
+                    });
+                    self.fill();
                 }
             }
             Update::Unknown { .. } => self.tell_pending(None, tell),

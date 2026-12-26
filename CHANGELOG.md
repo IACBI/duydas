@@ -161,6 +161,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - Invites (ADR 0085). `duydas-server invite add` makes a code with which people create their accounts themselves in the app, also on a server that is not open to everyone, and are in the channels it names at once. It is good for so many accounts and days as the operator says.
 - Roles (ADR 0086). They say who may write in the channels they are in, and `duydas-server role` makes, changes, gives and takes them. As before, everyone may write until the operator decides otherwise.
 - The server lets those with a role for it make channels and invites, take users into and out of channels, and give roles (ADRs 0087 and 0088).
+- The server lets users delete their own messages, and those with a role for it the messages of those who may do less than they may (ADR 0091). They disappear from everyone's app. The app has no button for it yet.
 
 ### Changed
 

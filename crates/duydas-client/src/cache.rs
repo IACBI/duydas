@@ -5,7 +5,7 @@
 //! secrets. When the session ends, the key goes, and nobody can read the file any more, nor a copy
 //! of it in a backup.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ffi::OsString;
 use std::fmt;
 use std::fs::{self, File, TryLockError};
@@ -168,6 +168,12 @@ impl Timeline {
         (self.floor > 0).then(|| self.floor.saturating_add(1))
     }
 
+    fn place(&self, message: u64) -> Option<usize> {
+        self.messages
+            .binary_search_by_key(&message, |m| m.sequence)
+            .ok()
+    }
+
     /// How many of the first messages are too many.
     fn too_many(&self, most: Most) -> usize {
         let mut text = 0;
@@ -209,6 +215,7 @@ impl Timeline {
                 floor: self.floor,
                 left_out_by: self.left_out_by.clone(),
                 messages,
+                deleted: 0,
             })),
         }
     }
@@ -231,6 +238,9 @@ pub struct Cache {
     /// Which of the server's logs the timelines are from.
     log_id: Option<LogId>,
     timelines: BTreeMap<u64, Timeline>,
+    /// Messages that were deleted before they came here, with their channels. An answer of the
+    /// server may still have them, if it was asked before.
+    deleted: BTreeSet<(u64, u64)>,
     unsent: Vec<Unsent>,
     /// The channel that the user looks at.
     shown: Option<u64>,
@@ -404,6 +414,11 @@ impl Cache {
                 };
                 self.event(*channel_id, *sequence, Some(message));
             }
+            Update::Deleted {
+                channel_id,
+                sequence,
+                message,
+            } => self.delete(*channel_id, *sequence, *message),
             Update::Unknown {
                 channel_id,
                 sequence,
@@ -459,11 +474,16 @@ impl Cache {
         if !has_all {
             VERSION.clone_into(&mut timeline.left_out_by);
         }
-        for message in &page.messages {
+        let deleted = &self.deleted;
+        let is_there = |m: &&HistoryMessage| !deleted.contains(&(channel_id, m.sequence));
+        for message in page.messages.iter().filter(is_there) {
             timeline.messages.push_front(message.clone());
         }
-        let messages = page.messages.iter().rev().map(kept).collect();
+        let messages = page.messages.iter().rev().filter(is_there);
+        let messages = messages.map(kept).collect();
         let record = timeline.record(channel_id, false, messages);
+        // What the server is asked for from now on does not have them.
+        self.deleted.retain(|(channel, _)| *channel != channel_id);
         self.keep(&record, false);
         true
     }
@@ -582,24 +602,60 @@ impl Cache {
         }
     }
 
-    fn event(&mut self, channel_id: u64, sequence: u64, message: Option<HistoryMessage>) {
-        let most = self.most();
-        let Some(timeline) = self.timelines.get_mut(&channel_id) else {
-            debug_assert!(false, "the gateway began from somewhere else");
+    /// The timeline of an event that comes next in it, which it then has.
+    fn next_event(&mut self, channel_id: u64, sequence: u64) -> Option<&mut Timeline> {
+        let timeline = self.timelines.get_mut(&channel_id);
+        let timeline = timeline.filter(|t| t.position.checked_add(1) == Some(sequence));
+        debug_assert!(timeline.is_some(), "the gateway began from somewhere else");
+        let timeline = timeline?;
+        timeline.position = sequence;
+        Some(timeline)
+    }
+
+    /// How much stays of a channel that nobody looks at, if it is time to drop what is older. That is
+    /// not after each event, so that it does not begin anew with each.
+    fn trims_at(&self, channel_id: u64, sequence: u64) -> Option<Most> {
+        let is_time = self.shown != Some(channel_id) && sequence.is_multiple_of(IN_A_RECORD as u64);
+        is_time.then(|| self.most())
+    }
+
+    fn delete(&mut self, channel_id: u64, sequence: u64, message: u64) {
+        let trims = self.trims_at(channel_id, sequence);
+        let Some(timeline) = self.next_event(channel_id, sequence) else {
             return;
         };
-        if timeline.position.checked_add(1) != Some(sequence) {
-            debug_assert!(false, "the gateway began from somewhere else");
-            return;
+        let place = timeline.place(message);
+        if let Some(place) = place {
+            timeline.messages.remove(place);
         }
-        timeline.position = sequence;
+        let is_older = message <= timeline.floor;
+        // A version of the app that does not know this kind of event would keep the message.
+        VERSION.clone_into(&mut timeline.left_out_by);
+        if let Some(most) = trims {
+            timeline.trim(most);
+        }
+        let mut record = timeline.record(channel_id, false, Vec::new());
+        if let Some(RecordKind::Timeline(timeline)) = &mut record.kind {
+            // Also if it is not in memory: the file may have more.
+            timeline.deleted = message;
+        }
+        if is_older {
+            self.deleted.insert((channel_id, message));
+        }
+        self.keep(&record, false);
+    }
+
+    fn event(&mut self, channel_id: u64, sequence: u64, message: Option<HistoryMessage>) {
+        let trims = self.trims_at(channel_id, sequence);
+        let Some(timeline) = self.next_event(channel_id, sequence) else {
+            return;
+        };
         if message.is_none() {
             VERSION.clone_into(&mut timeline.left_out_by);
         }
         let messages = message.iter().map(kept).collect();
         timeline.messages.extend(message);
-        // Not one by one, so that it does not begin anew with each.
-        if self.shown != Some(channel_id) && sequence.is_multiple_of(IN_A_RECORD as u64) {
+        if let Some(most) = trims {
             timeline.trim(most);
         }
         let record = timeline.record(channel_id, false, messages);
@@ -648,6 +704,9 @@ impl Cache {
                 let floor = timeline.floor;
                 let is_dropped = |message: &mut HistoryMessage| message.sequence <= floor;
                 while timeline.messages.pop_front_if(is_dropped).is_some() {}
+                if let Some(place) = timeline.place(record.deleted) {
+                    timeline.messages.remove(place);
+                }
             }
             RecordKind::Dropped(ChannelDropped { channel_id }) => {
                 self.drop_channel(channel_id);
@@ -708,6 +767,7 @@ impl Cache {
     fn begin_log(&mut self, log_id: Option<LogId>) {
         self.log_id = log_id;
         self.timelines.clear();
+        self.deleted.clear();
     }
 
     /// Says whether it was there.

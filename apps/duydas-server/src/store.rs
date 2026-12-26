@@ -13,7 +13,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use duydas_core::permissions::Permissions;
 use duydas_core::{ChannelNameError, ContentError, check_channel_name, check_content};
 use duydas_postgres::{Connection, Error, Isolation, Migration, Row, Rows, Transaction};
-use duydas_proto::v1::{Event, EventKind, MessageCreated};
+use duydas_proto::v1::{Event, EventKind, MessageCreated, MessageDeleted};
 
 use crate::role;
 
@@ -47,6 +47,10 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "who made an invite or a channel",
         sql: include_str!("store/007_makers.sql"),
     },
+    Migration {
+        name: "deleted messages",
+        sql: include_str!("store/008_deletions.sql"),
+    },
 ];
 
 /// The name of the server's event logs. Positions in them mean something only together with it.
@@ -54,6 +58,7 @@ pub type LogId = [u8; 16];
 
 /// The kinds of events in the log. The numbers are in the database and never change.
 const MESSAGE_CREATED: i16 = 1;
+const MESSAGE_DELETED: i16 = 2;
 
 /// The most events or messages that are read at once. More would make a large answer of long
 /// messages, and the database would rather read a whole channel than look for each.
@@ -284,13 +289,18 @@ pub fn events_after(
     // A member gets at least one row, without an event if there is none.
     let rows = connection.query(
         "SELECT e.sequence, e.kind, m.author_id, m.created_at, m.content, m.send_id,
-             (SELECT name FROM users WHERE id = m.author_id)
+             (SELECT name FROM users WHERE id = m.author_id),
+             CASE WHEN e.kind = 2 THEN (
+                 SELECT message FROM deletions
+                 WHERE channel_id = e.channel_id AND sequence = e.sequence
+             ) END
          FROM channel_members AS c
          LEFT JOIN events AS e
              ON e.channel_id = c.channel_id AND e.sequence > $3 AND e.sequence <= $4
          LEFT JOIN LATERAL (
              SELECT * FROM messages
-             WHERE channel_id = c.channel_id AND sequence = e.sequence LIMIT 1
+             WHERE channel_id = c.channel_id AND sequence = e.sequence AND content IS NOT NULL
+             LIMIT 1
          ) AS m ON true
          WHERE c.channel_id = $1 AND c.user_id = $2 ORDER BY e.sequence",
         &[channel.into(), user.into(), after.into(), end.into()],
@@ -329,11 +339,16 @@ pub(crate) fn log_after(
     let end = after.saturating_add(i64::from(most.clamp(1, LONGEST_PAGE)));
     let rows = connection.query(
         "SELECT e.sequence, e.kind, m.author_id, m.created_at, m.content, m.send_id,
-             (SELECT name FROM users WHERE id = m.author_id)
+             (SELECT name FROM users WHERE id = m.author_id),
+             CASE WHEN e.kind = 2 THEN (
+                 SELECT message FROM deletions
+                 WHERE channel_id = e.channel_id AND sequence = e.sequence
+             ) END
          FROM events AS e
          LEFT JOIN LATERAL (
              SELECT * FROM messages
-             WHERE channel_id = e.channel_id AND sequence = e.sequence LIMIT 1
+             WHERE channel_id = e.channel_id AND sequence = e.sequence AND content IS NOT NULL
+             LIMIT 1
          ) AS m ON true
          WHERE e.channel_id = $1 AND e.sequence > $2 AND e.sequence <= $3 ORDER BY e.sequence",
         &[channel.into(), after.into(), end.into()],
@@ -347,11 +362,13 @@ fn events(channel: i64, rows: &Rows) -> Result<Vec<Event>, StoreError> {
         let Some(sequence) = row.get::<Option<i64>>(0)? else {
             break;
         };
-        // One that a newer server wrote, or whose message is gone, goes out as one that the
-        // client does not know. It must not keep the client from those after it.
         let there = row.get::<Option<i64>>(2)?.is_some();
         let kind = match row.get::<i16>(1)? {
             MESSAGE_CREATED if there => Some(EventKind::MessageCreated(message(&row, 2)?)),
+            MESSAGE_CREATED => Some(deleted(sequence)),
+            MESSAGE_DELETED => row.get::<Option<i64>>(7)?.map(deleted),
+            // One that a newer server wrote goes out as one that the client does not know. It must
+            // not keep the client from those after it.
             _ => None,
         };
         events.push(Event {
@@ -361,6 +378,63 @@ fn events(channel: i64, rows: &Rows) -> Result<Vec<Event>, StoreError> {
         });
     }
     Ok(events)
+}
+
+fn deleted(message: i64) -> EventKind {
+    EventKind::MessageDeleted(MessageDeleted {
+        sequence: message.cast_unsigned(),
+    })
+}
+
+/// What everyone in the channel hears of a deleted message.
+pub(crate) fn deletion(channel: i64, sequence: i64, message: i64) -> Event {
+    Event {
+        channel_id: channel.cast_unsigned(),
+        sequence: sequence.cast_unsigned(),
+        kind: Some(deleted(message)),
+    }
+}
+
+/// Takes the text of a message away and writes that to the channel's log. This gives the number of
+/// that event, or `None` if the message is not there or was deleted already. Who may do this is not
+/// looked at here.
+pub(crate) fn delete_message(
+    transaction: &mut Transaction<'_>,
+    by: i64,
+    channel: i64,
+    message: i64,
+) -> Result<Option<i64>, Error> {
+    // Whoever asks for it again and again does not hold up those who write.
+    let there = "SELECT 1 FROM messages
+         WHERE channel_id = $1 AND sequence = $2 AND content IS NOT NULL";
+    if transaction
+        .query(there, &[channel.into(), message.into()])?
+        .is_empty()
+    {
+        return Ok(None);
+    }
+    // As for a message, the channel's row is locked first, and until the end. Someone who sends the
+    // message once more has that one, and waits for the message's.
+    let lock = "SELECT 1 FROM channels WHERE id = $1 FOR NO KEY UPDATE";
+    transaction.query(lock, &[channel.into()])?;
+    let sql = "UPDATE messages
+         SET content = NULL, deleted_at = clock_timestamp(), deleted_by = $3
+         WHERE channel_id = $1 AND sequence = $2 AND content IS NOT NULL";
+    if transaction.execute(sql, &[channel.into(), message.into(), by.into()])? == 0 {
+        return Ok(None);
+    }
+    let sql = "WITH next AS (
+             UPDATE channels SET last_sequence = last_sequence + 1 WHERE id = $1
+             RETURNING last_sequence
+         ), event AS (
+             INSERT INTO events (channel_id, sequence, kind)
+             SELECT $1, last_sequence, $2 FROM next
+         )
+         INSERT INTO deletions (channel_id, sequence, message)
+         SELECT $1, last_sequence, $3 FROM next RETURNING sequence";
+    let values = [channel.into(), MESSAGE_DELETED.into(), message.into()];
+    let sequence = transaction.query_optional(sql, &values, |row| row.get(0))?;
+    Ok(Some(sequence.ok_or(Error::Count)?))
 }
 
 /// Up to `most` messages of a channel before `before`, the newest first, each with its sequence.
@@ -385,7 +459,7 @@ pub fn messages_before(
          FROM channel_members AS c
          LEFT JOIN LATERAL (
              SELECT * FROM messages
-             WHERE channel_id = c.channel_id AND sequence < $3
+             WHERE channel_id = c.channel_id AND sequence < $3 AND content IS NOT NULL
              ORDER BY sequence DESC LIMIT (SELECT $4::bigint)
          ) AS m ON true
          WHERE c.channel_id = $1 AND c.user_id = $2 ORDER BY m.sequence DESC",

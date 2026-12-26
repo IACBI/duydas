@@ -106,7 +106,7 @@ fn named(wire: &mut Wire) -> (u64, String, String) {
     match wire.next() {
         Ok(ServerFrameKind::Event(event)) => match event.kind {
             Some(EventKind::MessageCreated(m)) => (event.sequence, m.content, m.author_name),
-            None => panic!("an event without a kind"),
+            other => panic!("{other:?}"),
         },
         other => panic!("{other:?}"),
     }

@@ -8,7 +8,9 @@ use crate::session::Memory;
 use crate::stand_in::{Asked, Reply, StandIn, Talk, answer, nobody, refuse, written};
 use duydas_proto::requests::Tokens;
 use duydas_proto::v1::ServerFrameKind as Frame;
-use duydas_proto::v1::{self, ChannelGone, Event, MessageSent, Ready, Resync, SendMessage};
+use duydas_proto::v1::{
+    self, ChannelGone, Event, MessageDeleted, MessageSent, Ready, Resync, SendMessage,
+};
 
 const QUARTER: u32 = 15 * 60 * 1000;
 const PATIENCE: Duration = Duration::from_secs(20);
@@ -100,6 +102,16 @@ fn told(channel_id: u64, sequence: u64) -> Update {
         sequence,
         message: message(&sequence.to_string()),
     }
+}
+
+fn deleted(channel_id: u64, sequence: u64, message: u64) -> Frame {
+    Frame::Event(Event {
+        channel_id,
+        sequence,
+        kind: Some(EventKind::MessageDeleted(MessageDeleted {
+            sequence: message,
+        })),
+    })
 }
 
 /// A client that runs.
@@ -244,6 +256,9 @@ fn what_happens_is_told_in_order() {
                 retry_after_ms: None,
             }));
             talk.say(event(4, 2));
+            talk.say(deleted(4, 3, 1));
+            // One that was gone before it was read.
+            talk.say(deleted(4, 4, 4));
             listen(talk);
         })
     });
@@ -267,10 +282,20 @@ fn what_happens_is_told_in_order() {
             sequence: 1,
         },
         told(4, 2),
+        Update::Deleted {
+            channel_id: 4,
+            sequence: 3,
+            message: 1,
+        },
+        Update::Deleted {
+            channel_id: 4,
+            sequence: 4,
+            message: 4,
+        },
     ] {
         assert_eq!(client.next(), update);
     }
-    assert_eq!(client.stop(), [(3, 13), (4, 2), (5, 41)]);
+    assert_eq!(client.stop(), [(3, 13), (4, 4), (5, 41)]);
 }
 
 #[test]
@@ -330,7 +355,10 @@ fn it_asks_for_what_it_has_and_nothing_else() {
 #[test]
 fn a_server_that_makes_no_sense_is_left() {
     type Say = fn(&mut Talk<'_>);
-    let cases: [(bool, Say); 15] = [
+    let cases: [(bool, Say); 17] = [
+        // Nothing can be deleted before it is there.
+        (true, |talk| talk.say(deleted(3, 12, 13))),
+        (true, |talk| talk.say(deleted(3, 12, 0))),
         (true, |talk| talk.say(event(3, 13))),
         (true, |talk| talk.say(event(3, 11))),
         (true, |talk| talk.say(event(3, 0))),
