@@ -152,6 +152,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - The app signs in to a server, makes accounts, goes on with the last session at the next start, and signs out (ADR 0079). It runs once for each user.
 - A message says what its author is called (ADR 0080), in the live connection, in the history and in the cache on the device.
 - The app shows the server's channels and their history, gets new messages as they are written, and sends the user's own (ADR 0081). It opens with what is on the device, also without a network, and sends later what was written meanwhile.
+- Each message shows when it was written, and there is a date above the first of each day, by the clock and the time zone of the user's system (ADR 0082).
 
 ### Changed
 

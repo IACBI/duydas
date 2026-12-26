@@ -31,7 +31,7 @@ The client can hear what is written (ADR 0075), send without losing or repeating
 
 ## Not covered
 
-- When a message was written is not shown. That needs the user's time zone, which comes from the system on each platform.
+- When a message was written is not shown. That needs the user's time zone, which comes from the system on each platform (ADR 0082).
 - There is no mark for channels with something new, and nothing tells the user of it, a screen reader's user included.
 - To a screen reader, all channels are buttons alike. Which one is shown it learns from the heading and from the name of the composer.
 - Drafts are lost when the app ends. If the app cannot keep anything on the device, so are messages that were not sent yet.

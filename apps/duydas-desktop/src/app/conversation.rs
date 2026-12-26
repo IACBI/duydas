@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use duydas_client::outbox::SendId;
-use duydas_i18n::{Key, Localizer, args};
+use duydas_i18n::{Key, LocalTime, Localizer, args, local_time};
 use duydas_proto::requests::{Channel, HistoryMessage};
 use duydas_toolkit::editor::{Action, Content};
 use duydas_toolkit::widgets::{
@@ -38,14 +38,42 @@ enum Status {
     Offline(Offline),
 }
 
+/// Year, month and day.
+type Day = (i32, u8, u8);
+
 #[derive(Debug)]
 pub(crate) enum Row {
-    Written(HistoryMessage),
+    /// What is below it was written on that day. It is a row of its own, so that the messages stay
+    /// where they are when it comes above one that is on the screen.
+    Day {
+        day: Day,
+        /// The first message below it.
+        sequence: u64,
+    },
+    Written(Written),
     Pending(Pending),
+}
+
+/// A message that the server has.
+#[derive(Debug)]
+pub(crate) struct Written {
+    pub(crate) message: HistoryMessage,
+    /// When it was written, as a clock here showed it.
+    time: Option<LocalTime>,
+}
+
+impl From<HistoryMessage> for Written {
+    fn from(message: HistoryMessage) -> Self {
+        Self {
+            time: local_time(message.created_at_ms),
+            message,
+        }
+    }
 }
 
 #[derive(Hash)]
 enum RowKey {
+    Day(u64),
     Written(u64),
     Pending(SendId),
 }
@@ -53,7 +81,8 @@ enum RowKey {
 impl Row {
     fn key(&self) -> RowKey {
         match self {
-            Self::Written(message) => RowKey::Written(message.sequence),
+            Self::Day { sequence, .. } => RowKey::Day(*sequence),
+            Self::Written(written) => RowKey::Written(written.message.sequence),
             Self::Pending(message) => RowKey::Pending(message.send_id),
         }
     }
@@ -75,8 +104,11 @@ pub(crate) struct Conversation {
     /// This device or the server said which ones there are.
     is_known: bool,
     pub(crate) shown: Option<u64>,
-    /// The messages of that channel, and then those of the user's that it has not yet.
+    /// The messages of that channel with their dates, and then those of the user's that it has not
+    /// yet.
     pub(crate) rows: Vec<Row>,
+    /// The day of the last message here that has one.
+    last_day: Option<Day>,
     has_older: bool,
     /// Older ones are on their way.
     is_asking: bool,
@@ -112,6 +144,7 @@ impl Conversation {
             is_known: false,
             shown: None,
             rows: Vec::new(),
+            last_day: None,
             has_older: true,
             is_asking: false,
             pending: Vec::new(),
@@ -245,7 +278,7 @@ impl Conversation {
                 }
                 if self.shown == Some(channel_id) {
                     self.drop_pending_rows();
-                    self.rows.push(Row::Written(message));
+                    self.push_written(message.into());
                     self.add_pending_rows();
                 }
             }
@@ -256,9 +289,13 @@ impl Conversation {
             } if self.shown == Some(channel_id) => {
                 self.is_asking = false;
                 self.has_older = has_older;
-                self.rows
-                    .splice(..0, messages.into_iter().map(Row::Written));
-                self.revision += 1;
+                let mut all: Vec<_> = messages.into_iter().map(Written::from).collect();
+                let rows = std::mem::take(&mut self.rows);
+                all.extend(rows.into_iter().filter_map(|row| match row {
+                    Row::Written(written) => Some(written),
+                    Row::Day { .. } | Row::Pending(_) => None,
+                }));
+                self.set_written(all);
             }
             Event::Pending(pending) => {
                 self.set_pending(pending);
@@ -286,16 +323,38 @@ impl Conversation {
     }
 
     fn set_messages(&mut self, messages: Vec<HistoryMessage>, has_older: bool) {
-        self.rows.clear();
-        self.rows.extend(messages.into_iter().map(Row::Written));
         self.has_older = has_older;
+        self.set_written(messages.into_iter().map(Written::from).collect());
         self.is_asking = false;
         self.to_end += 1;
+    }
+
+    /// These are all that are here, from the oldest on.
+    fn set_written(&mut self, all: Vec<Written>) {
+        self.rows.clear();
+        self.last_day = None;
+        for written in all {
+            self.push_written(written);
+        }
         self.add_pending_rows();
     }
 
+    /// Adds a message at the end, and its date if it is the first of its day. Nobody knows that of
+    /// the very first one while there may be older ones.
+    fn push_written(&mut self, written: Written) {
+        let day = written.time.map(|time| (time.year, time.month, time.day));
+        if let Some(day) = day.filter(|day| self.last_day != Some(*day)) {
+            if self.last_day.is_some() || !self.has_older {
+                let sequence = written.message.sequence;
+                self.rows.push(Row::Day { day, sequence });
+            }
+            self.last_day = Some(day);
+        }
+        self.rows.push(Row::Written(written));
+    }
+
     fn has_written(&self) -> bool {
-        matches!(self.rows.first(), Some(Row::Written(_)))
+        self.rows.iter().any(|row| matches!(row, Row::Written(_)))
     }
 
     fn drop_pending_rows(&mut self) {
@@ -474,13 +533,27 @@ impl Conversation {
             ..ContainerStyle::default()
         };
         let list = virtual_list(&self.rows, Row::key, move |row| {
+            let quiet = |said| text(said).size(type_scale::CAPTION).color(theme.text_muted);
             let (author, body, state) = match row {
-                Row::Written(message) if message.author_name.is_empty() => {
+                Row::Day {
+                    day: (year, month, day),
+                    ..
+                } => {
+                    let day = l.format_date(*year, *month, *day).unwrap_or_default();
+                    // As wide as a message, with room for the ring around what has the focus.
+                    return container(quiet(day).weight(Weight::Semibold))
+                        .padding(space::SM)
+                        .width(Length::Fill)
+                        .into();
+                }
+                Row::Written(Written { message, .. }) if message.author_name.is_empty() => {
                     let number = message.author_id.to_string();
                     let author = l.tr_args(Key::AuthorUnknown, &args!(number = number.as_str()));
                     (author, &message.content, None)
                 }
-                Row::Written(message) => (message.author_name.clone(), &message.content, None),
+                Row::Written(Written { message, .. }) => {
+                    (message.author_name.clone(), &message.content, None)
+                }
                 Row::Pending(message) => {
                     let state = match message.state {
                         State::Waiting => Some((Key::MessageWaiting, theme.text_muted)),
@@ -490,14 +563,19 @@ impl Conversation {
                     (self.account.name.clone(), &message.content, state)
                 }
             };
-            let author = text(author)
-                .size(type_scale::CAPTION)
-                .weight(Weight::Semibold)
-                .color(theme.text_muted);
+            let author = quiet(author).weight(Weight::Semibold);
+            let time = match row {
+                Row::Written(Written { time, .. }) => *time,
+                Row::Day { .. } | Row::Pending(_) => None,
+            };
+            let time = time.and_then(|time| l.format_time(time.hour, time.minute));
+            let time = time.map(|time| quiet(time).into());
+            let head = duydas_toolkit::widgets::row([author.into()].into_iter().chain(time))
+                .spacing(space::SM);
             let body = text(body.as_str()).size(type_scale::BODY);
             let state =
                 state.map(|(key, color)| text(l.tr(key)).size(type_scale::CAPTION).color(color));
-            let parts = [author.into(), body.into()];
+            let parts = [head.into(), body.into()];
             container(column(parts.into_iter().chain(state.map(Element::from))))
                 .padding(space::SM)
                 .width(Length::Fill)
@@ -510,7 +588,7 @@ impl Conversation {
         .follow_end(true)
         .jump(self.to_end, Jump::end())
         .on_reach_start(AppMessage::Conversation(Message::Older))
-        // Tab reaches the history, and the arrow keys go from message to message, which is how
+        // Tab reaches the history, and the arrow keys go from row to row, which is how
         // a screen reader reads it.
         .browsable(true)
         .label(l.tr(Key::MessageHistory));

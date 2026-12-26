@@ -1,5 +1,5 @@
 //! Locale data and formatting for the shipped languages: plural categories, integer grouping,
-//! long dates and case mapping. Hand-written from CLDR 46 for en, tr and ja; adding a language
+//! long dates, short times and case mapping. Hand-written from CLDR 46 for en, tr and ja; adding a language
 //! means adding its rules here (see docs/i18n-guide.md).
 
 /// The language whose rules apply. Region does not change any rule the app uses yet.
@@ -67,6 +67,23 @@ impl Lang {
             Lang::En => format!("{} {day}, {year}", EN_MONTHS[index]),
             Lang::Tr => format!("{day} {} {year}", TR_MONTHS[index]),
             Lang::Ja => format!("{year}年{month}月{day}日"),
+        })
+    }
+
+    /// The time of a day (CLDR's short time: `h:mm a`, `HH:mm` and `H:mm`), or None if there is no
+    /// such time.
+    pub(crate) fn format_time(self, hour: u8, minute: u8) -> Option<String> {
+        if hour > 23 || minute > 59 {
+            return None;
+        }
+        Some(match self {
+            Lang::En => {
+                let half = if hour < 12 { "AM" } else { "PM" };
+                let hour = (hour + 11) % 12 + 1;
+                format!("{hour}:{minute:02}\u{202f}{half}")
+            }
+            Lang::Tr => format!("{hour:02}:{minute:02}"),
+            Lang::Ja => format!("{hour}:{minute:02}"),
         })
     }
 
@@ -212,6 +229,23 @@ mod tests {
         assert!(Lang::En.format_date(2026, 13, 1).is_none());
         assert!(Lang::En.format_date(2026, 1, 0).is_none());
         assert!(Lang::En.format_date(0, 1, 1).is_none());
+    }
+
+    #[test]
+    fn times_of_a_day() {
+        for (hour, minute, en, tr, ja) in [
+            (0, 0, "12:00\u{202f}AM", "00:00", "0:00"),
+            (9, 5, "9:05\u{202f}AM", "09:05", "9:05"),
+            (12, 0, "12:00\u{202f}PM", "12:00", "12:00"),
+            (23, 59, "11:59\u{202f}PM", "23:59", "23:59"),
+        ] {
+            for (lang, expected) in [(Lang::En, en), (Lang::Tr, tr), (Lang::Ja, ja)] {
+                let time = lang.format_time(hour, minute);
+                assert_eq!(time.as_deref(), Some(expected));
+            }
+        }
+        assert_eq!(Lang::En.format_time(24, 0), None);
+        assert_eq!(Lang::Tr.format_time(0, 60), None);
     }
 
     #[test]
