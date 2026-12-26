@@ -575,7 +575,7 @@ fn sign_in(keeping: &Keeping, wanted: SignIn) -> Result<Session, Option<Problem>
     let asked = if is_new {
         Session::sign_up(server, vault, &name, &password, invite.as_ref(), device())
     } else {
-        Session::sign_in(server, vault, &name, &password, device())
+        Session::sign_in(server, vault, &name, &password, None, device())
     };
     match asked {
         Ok(mut session) => {

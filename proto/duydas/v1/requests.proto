@@ -33,11 +33,15 @@ message SignUp {
 }
 
 // POST /v1/sessions: begins a session. The answer is Tokens, or UNAUTHORIZED if the name or the
-// password is wrong; the server does not say which. If both are right, it can be BANNED.
+// password is wrong; the server does not say which. If both are right, it can be BANNED,
+// or if the user has an authenticator, CODE_NEEDED, CODE_WRONG or CODES_PAUSED.
 message SignIn {
   string name = 1;
   string password = 2 [debug_redact = true];
   string device = 3;
+  // From the user's authenticator app, or one of their recovery codes. Empty until the server asks
+  // for one.
+  string code = 4 [debug_redact = true];
 }
 
 // POST /v1/sessions/refresh: gives a session new tokens. The ones from before do not hold any more.
@@ -52,11 +56,50 @@ message Refresh {
 // POST /v1/password, with an access token: changes the user's password. All sessions of the user
 // end, also this one, and a new one begins. The answer is its Tokens, or NOT_ALLOWED if the old
 // password is wrong. If it is not known whether it was done, and the token does not hold any more,
-// the client signs in with the new password.
+// the client signs in with the new password. A user with an authenticator needs a code as for
+// SignIn.
 message ChangePassword {
   string old_password = 1 [debug_redact = true];
   string new_password = 2 [debug_redact = true];
   string device = 3;
+  string code = 4 [debug_redact = true];
+}
+
+// POST /v1/authenticator, with an access token: makes a secret for an authenticator app (RFC 6238,
+// with SHA-1, six digits and 30 seconds). Nothing is asked for until it is confirmed, and until then
+// the client may ask for another one. The answer is Authenticator, NOT_ALLOWED if the password is
+// wrong, or HAS_AUTHENTICATOR.
+message NewAuthenticator {
+  string password = 1 [debug_redact = true];
+}
+
+message Authenticator {
+  // In base32 (RFC 4648), as the apps take it.
+  string secret = 1 [debug_redact = true];
+}
+
+// POST /v1/authenticator/confirm, with an access token: from now on the user needs a code to sign
+// in. The answer is RecoveryCodes, CODE_WRONG, or NOT_ALLOWED if there is nothing to confirm. If no
+// answer comes, Me says whether it was done, and then the user has no recovery codes and should turn
+// it off and on again.
+message ConfirmAuthenticator {
+  string code = 1 [debug_redact = true];
+}
+
+message RecoveryCodes {
+  repeated RecoveryCode codes = 1;
+}
+
+// It takes the place of a code once. Nobody can see it again.
+message RecoveryCode {
+  string code = 1 [debug_redact = true];
+}
+
+// POST /v1/authenticator/remove, with an access token: the user needs no code any more. The answer
+// is empty, NOT_ALLOWED if the password is wrong, or about the code as for SignIn.
+message RemoveAuthenticator {
+  string password = 1 [debug_redact = true];
+  string code = 2 [debug_redact = true];
 }
 
 // What a session goes on with.
@@ -114,6 +157,8 @@ message Me {
   // What the user's roles allow, as the bits of duydas-core. A client leaves out those that it does
   // not know. They may change at any time, and the server looks at each request itself.
   uint64 permissions = 3;
+  // Whether the user needs a code to sign in.
+  bool has_authenticator = 4;
 }
 
 // POST /v1/channels, with an access token: makes a channel with the user in it. The answer is the

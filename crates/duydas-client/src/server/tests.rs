@@ -234,7 +234,7 @@ fn only_what_does_no_harm_is_asked_twice() {
     let mut server = stand_in.server();
     server.channels(&token()).expect("an answer");
     let password = Secret::new("correct horse battery".to_owned());
-    let lost = server.sign_in("ada", &password, "laptop");
+    let lost = server.sign_in("ada", &password, None, "laptop");
     assert!(matches!(lost, Err(Error::NoAnswer)), "{lost:?}");
     let connections: Vec<usize> = stand_in.lines().iter().map(|line| line.0).collect();
     assert_eq!(connections, [0, 1]);
@@ -390,7 +390,7 @@ fn a_token_that_cannot_be_sent_is_not_taken() {
         };
         let stand_in = StandIn::new(move |_, _| answer(200, &tokens));
         let password = Secret::new("correct horse battery".to_owned());
-        let refused = stand_in.server().sign_in("ada", &password, "laptop");
+        let refused = stand_in.server().sign_in("ada", &password, None, "laptop");
         assert!(matches!(refused, Err(Error::NotDuydas(200))), "{refused:?}");
     }
 }
@@ -470,8 +470,11 @@ fn whoever_stops_does_not_know_what_was_done() {
     let mut server = Server::new(stand_in.address(), stand_in.trust(), interrupt.clone());
     let password = Secret::new("correct horse battery".to_owned());
     let client = thread::spawn(move || {
-        let first = server.sign_in("ada", &password, "laptop").map(drop);
-        (first, server.sign_in("ada", &password, "laptop").map(drop))
+        let first = server.sign_in("ada", &password, None, "laptop").map(drop);
+        (
+            first,
+            server.sign_in("ada", &password, None, "laptop").map(drop),
+        )
     });
     while stand_in.lines().is_empty() {
         thread::sleep(Duration::from_millis(5));

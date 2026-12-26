@@ -9,15 +9,17 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use common::codes::code;
 use common::wire::{Browser, Reply, Running, Status, Wire, hear_after_the_end};
 use common::{NO_COMMIT, PATIENCE, in_database, open, waiting};
 use duydas_core::permissions::Permissions;
 use duydas_net::tls::{ClientConfig, ServerConfig};
 use duydas_postgres::{Config, Isolation};
 use duydas_proto::requests::{
-    Act, Bans, ChangePassword, Channel, ChannelId, Channels, Invites, MadeInvite, Me, Members,
-    Messages, NewChannel, NewInvite, NewMember, NewRole, Record, Refresh, Role, Roles, SignIn,
-    SignUp, Tokens,
+    Act, Authenticator, Bans, ChangePassword, Channel, ChannelId, Channels, ConfirmAuthenticator,
+    Invites, MadeInvite, Me, Members, Messages, NewAuthenticator, NewChannel, NewInvite, NewMember,
+    NewRole, Record, RecoveryCodes, Refresh, RemoveAuthenticator, Role, Roles, SignIn, SignUp,
+    Tokens,
 };
 use duydas_proto::v1::{ClientFrameKind, Error, ErrorCode, EventKind, Hello, ServerFrameKind};
 use duydas_proto::{Message, close};
@@ -172,6 +174,7 @@ fn sign_in(browser: &mut Browser, name: &str, password: &str) -> Reply {
         name: name.to_owned(),
         password: password.to_owned(),
         device: "Dizüstü".to_owned(),
+        code: String::new(),
     };
     post(browser, "/v1/sessions", None, &body)
 }
@@ -189,6 +192,7 @@ fn change(browser: &mut Browser, token: &str, old: &str, new: &str) -> Reply {
         old_password: old.to_owned(),
         new_password: new.to_owned(),
         device: "Masaüstü".to_owned(),
+        code: String::new(),
     };
     post(browser, "/v1/password", Some(token), &body)
 }
@@ -528,6 +532,7 @@ fn what_makes_no_sense_is_refused() {
                 name: name.to_owned(),
                 password: FIRST.to_owned(),
                 device: device.to_owned(),
+                code: String::new(),
             };
             let reply = post(&mut browser, "/v1/sessions", None, &body);
             refused(&reply, 400, ErrorCode::INVALID);
@@ -663,6 +668,7 @@ fn no_session_begins_for_a_client_that_left() {
             name: "ada".to_owned(),
             password: FIRST.to_owned(),
             device: "x".to_owned(),
+            code: String::new(),
         };
         leaves.say("POST", "/v1/sessions", &[PROTOBUF], &body.encode());
         waiting(config, WAITS);
@@ -835,6 +841,7 @@ fn an_address_has_only_so_much_room() {
                 name: "nobody".to_owned(),
                 password: FIRST.to_owned(),
                 device: "x".to_owned(),
+                code: String::new(),
             };
             let fields = [PROTOBUF, ("X-Forwarded-For", address)];
             browser.say("POST", "/v1/sessions", &fields, &body.encode());
@@ -1289,6 +1296,186 @@ fn channels_and_invites_are_made_over_https() {
             (other.status, other.field("allow")),
             (405, Some("GET, POST"))
         );
+    });
+}
+
+#[test]
+fn whoever_has_an_authenticator_signs_in_with_a_code() {
+    in_database!("duydas_w_second", |config| {
+        let server = Running::with(config, None, OPEN);
+        let browser = &mut Browser::new(server.address);
+        let database = &mut open(config);
+        let ada = tokens(&sign_up(browser, "ada")).access_token;
+        let (new, confirm, remove) = (
+            "/v1/authenticator",
+            "/v1/authenticator/confirm",
+            "/v1/authenticator/remove",
+        );
+        let with = |password: &str| NewAuthenticator {
+            password: password.to_owned(),
+        };
+        let shown = |code: &str| ConfirmAuthenticator {
+            code: code.to_owned(),
+        };
+        let off = |password: &str, code: &str| RemoveAuthenticator {
+            password: password.to_owned(),
+            code: code.to_owned(),
+        };
+        let sign_in = |browser: &mut Browser, code: &str| {
+            let sign_in = SignIn {
+                name: "ada".to_owned(),
+                password: FIRST.to_owned(),
+                device: "Telefon".to_owned(),
+                code: code.to_owned(),
+            };
+            post(browser, "/v1/sessions", None, &sign_in)
+        };
+        let has_one = |browser: &mut Browser| {
+            let me = ask(browser, "GET", "/v1/me", &ada);
+            Me::decode(&me.body).expect("me").has_authenticator
+        };
+
+        let none = post(browser, confirm, Some(&ada), &shown("123456"));
+        refused(&none, 403, ErrorCode::NOT_ALLOWED);
+        let no = post(browser, new, Some(&ada), &with(SECOND));
+        refused(&no, 403, ErrorCode::NOT_ALLOWED);
+        // It is not read to its end, so that connection is over.
+        let other = &mut Browser::new(server.address);
+        assert_eq!(post(other, new, None, &with(FIRST)).status, 401);
+        let made = post(browser, new, Some(&ada), &with(FIRST));
+        assert_eq!(made.status, 200);
+        let secret = Authenticator::decode(&made.body).expect("one").secret;
+        let old = code(database, &secret, -5);
+        let no = post(browser, confirm, Some(&ada), &shown(&old));
+        refused(&no, 403, ErrorCode::CODE_WRONG);
+        assert!(!has_one(browser));
+        let now = code(database, &secret, 0);
+        let on = post(browser, confirm, Some(&ada), &shown(&now));
+        assert_eq!(on.status, 200);
+        let codes = RecoveryCodes::decode(&on.body).expect("codes").codes;
+        assert_eq!(codes.len(), 10);
+        assert!(has_one(browser));
+        let another = post(browser, new, Some(&ada), &with(FIRST));
+        refused(&another, 403, ErrorCode::HAS_AUTHENTICATOR);
+
+        // The app asks without one at first, so that costs nothing.
+        for _ in 0..12 {
+            refused(&sign_in(browser, ""), 403, ErrorCode::CODE_NEEDED);
+        }
+        let next = code(database, &secret, 1);
+        tokens(&sign_in(browser, &next));
+        tokens(&sign_in(browser, &codes[0].code));
+
+        // The old password alone does not do either.
+        let change = |code: &str| ChangePassword {
+            old_password: FIRST.to_owned(),
+            new_password: SECOND.to_owned(),
+            device: "Dizüstü".to_owned(),
+            code: code.to_owned(),
+        };
+        let no = post(browser, "/v1/password", Some(&ada), &change(""));
+        refused(&no, 403, ErrorCode::CODE_NEEDED);
+        let no = post(browser, remove, Some(&ada), &off(FIRST, ""));
+        refused(&no, 403, ErrorCode::CODE_NEEDED);
+        let no = post(browser, remove, Some(&ada), &off(SECOND, &codes[1].code));
+        refused(&no, 403, ErrorCode::NOT_ALLOWED);
+        let done = post(browser, remove, Some(&ada), &off(FIRST, &codes[1].code));
+        assert_eq!((done.status, done.body.len()), (204, 0));
+        assert!(!has_one(browser));
+        tokens(&sign_in(browser, ""));
+
+        // It can be turned on again.
+        let made = post(browser, new, Some(&ada), &with(FIRST));
+        let secret = Authenticator::decode(&made.body).expect("one").secret;
+        let now = code(database, &secret, 0);
+        let on = post(browser, confirm, Some(&ada), &shown(&now));
+        assert_eq!(on.status, 200);
+        // After very many wrong ones only a recovery code is good.
+        let sql = "UPDATE authenticators SET wrong = 100";
+        database.batch(sql).expect("set");
+        let codes = RecoveryCodes::decode(&on.body).expect("codes").codes;
+        let next = code(database, &secret, 1);
+        refused(&sign_in(browser, &next), 403, ErrorCode::CODES_PAUSED);
+        tokens(&sign_in(browser, &codes[0].code));
+    });
+}
+
+/// Whoever has the password and guesses codes is held up like one who guesses passwords, and so is
+/// whoever has a session and guesses the password.
+#[test]
+fn wrong_codes_cost_as_much_as_wrong_passwords() {
+    in_database!("duydas_w_costs", |config| {
+        let server = Running::with(config, None, OPEN);
+        let browser = &mut Browser::new(server.address);
+        let database = &mut open(config);
+        let new = |browser: &mut Browser, token: &str, password: &str| {
+            let new = NewAuthenticator {
+                password: password.to_owned(),
+            };
+            post(browser, "/v1/authenticator", Some(token), &new)
+        };
+        let remove = |browser: &mut Browser, token: &str, code: &str| {
+            let remove = RemoveAuthenticator {
+                password: FIRST.to_owned(),
+                code: code.to_owned(),
+            };
+            post(browser, "/v1/authenticator/remove", Some(token), &remove)
+        };
+        // Gives a code that is wrong, and one for recovery.
+        let turn_on =
+            |browser: &mut Browser, database: &mut duydas_postgres::Connection, token: &str| {
+                let made = new(browser, token, FIRST);
+                let secret = Authenticator::decode(&made.body).expect("one").secret;
+                let confirm = ConfirmAuthenticator {
+                    code: code(database, &secret, 0),
+                };
+                let on = post(browser, "/v1/authenticator/confirm", Some(token), &confirm);
+                let codes = RecoveryCodes::decode(&on.body).expect("codes").codes;
+                (code(database, &secret, -5), codes[0].code.clone())
+            };
+        let sign_in = |browser: &mut Browser, name: &str, code: &str| {
+            let sign_in = SignIn {
+                name: name.to_owned(),
+                password: FIRST.to_owned(),
+                device: "Telefon".to_owned(),
+                code: code.to_owned(),
+            };
+            post(browser, "/v1/sessions", None, &sign_in)
+        };
+        let [ada, bob, cem] =
+            ["ada", "bob", "cem"].map(|name| tokens(&sign_up(browser, name)).access_token);
+
+        // Right ones cost nothing, and there are more than five here.
+        for _ in 0..4 {
+            let (_, recovery) = turn_on(browser, database, &cem);
+            assert_eq!(remove(browser, &cem, &recovery).status, 204);
+        }
+        for _ in 0..5 {
+            refused(&new(browser, &cem, SECOND), 403, ErrorCode::NOT_ALLOWED);
+        }
+        refused(&new(browser, &cem, FIRST), 429, ErrorCode::RATE_LIMITED);
+
+        let (wrong, recovery) = turn_on(browser, database, &ada);
+        for _ in 0..10 {
+            refused(&sign_in(browser, "ada", &wrong), 403, ErrorCode::CODE_WRONG);
+        }
+        let last = sign_in(browser, "ada", &recovery);
+        refused(&last, 429, ErrorCode::RATE_LIMITED);
+        for _ in 0..5 {
+            refused(&remove(browser, &ada, &wrong), 403, ErrorCode::CODES_PAUSED);
+        }
+        let last = remove(browser, &ada, &recovery);
+        refused(&last, 429, ErrorCode::RATE_LIMITED);
+
+        let (wrong, recovery) = turn_on(browser, database, &bob);
+        let sql = "UPDATE authenticators SET wrong = 100";
+        database.batch(sql).expect("set");
+        for _ in 0..10 {
+            let paused = sign_in(browser, "bob", &wrong);
+            refused(&paused, 403, ErrorCode::CODES_PAUSED);
+        }
+        let last = sign_in(browser, "bob", &recovery);
+        refused(&last, 429, ErrorCode::RATE_LIMITED);
     });
 }
 

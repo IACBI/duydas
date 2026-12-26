@@ -10,6 +10,7 @@ use duydas_postgres::{Connection, Isolation};
 use duydas_server::account::{
     self, AccountError, Attempt, Begun, Kind, MOST_SESSIONS, Token, Tokens,
 };
+use duydas_server::authenticator::Given;
 use duydas_server::password::Stored;
 
 fn stored(text: &str) -> Stored {
@@ -17,11 +18,25 @@ fn stored(text: &str) -> Stored {
 }
 
 fn sign_in(connection: &mut Connection, user: i64, password: &str) -> Result<Begun, AccountError> {
-    account::sign_in(connection, user, &stored(password), None, "telefon")
+    account::sign_in(
+        connection,
+        user,
+        &stored(password),
+        None,
+        &Given::none(),
+        "telefon",
+    )
 }
 
 fn change(connection: &mut Connection, user: i64, old: &str) -> Result<Begun, AccountError> {
-    account::change_password(connection, user, &stored(old), &stored("two"), "telefon")
+    account::change_password(
+        connection,
+        user,
+        &stored(old),
+        &stored("two"),
+        &Given::none(),
+        "telefon",
+    )
 }
 
 fn ada(connection: &mut Connection) -> (i64, Tokens) {
@@ -145,9 +160,9 @@ fn a_device_has_a_name() {
         let (user, _) = ada(connection);
         let one = &stored("one");
         for name in ["", "a\0", &"x".repeat(65)] {
-            let begun = account::sign_in(connection, user, one, None, name);
+            let begun = account::sign_in(connection, user, one, None, &Given::none(), name);
             assert!(matches!(begun, Err(AccountError::Device(_))), "{begun:?}");
-            let begun = account::change_password(connection, user, one, one, name);
+            let begun = account::change_password(connection, user, one, one, &Given::none(), name);
             assert!(matches!(begun, Err(AccountError::Device(_))), "{begun:?}");
         }
         assert_eq!(sessions(connection), 1);
@@ -322,7 +337,14 @@ fn a_password_is_renewed_with_the_sign_in() {
         let connection = &mut open(config);
         let (user, here) = ada(connection);
         let new = &stored("one, dearer");
-        let begun = account::sign_in(connection, user, &stored("one"), Some(new), "tablet");
+        let begun = account::sign_in(
+            connection,
+            user,
+            &stored("one"),
+            Some(new),
+            &Given::none(),
+            "tablet",
+        );
         assert!(begun.expect("signed in").ended.is_empty());
         holds(connection, &here, user);
         changed(account::sign_in(
@@ -330,6 +352,7 @@ fn a_password_is_renewed_with_the_sign_in() {
             user,
             &stored("one"),
             Some(new),
+            &Given::none(),
             "tablet",
         ));
         let found = account::password_of(connection, "ada").expect("read");

@@ -160,7 +160,8 @@ fn a_channel_from_the_last_time_is_there_at_the_start() {
     let to_server = Server::new(address, Arc::new(trust), Interrupt::new());
     let password = Secret::new("correct horse battery".to_owned());
     let vault = Box::new(profile.keychain());
-    let session = Session::sign_in(to_server, vault, "ada", &password, "test").expect("signed in");
+    let session =
+        Session::sign_in(to_server, vault, "ada", &password, None, "test").expect("signed in");
     assert!(session.is_kept(), "the system has a store");
     drop(session);
 

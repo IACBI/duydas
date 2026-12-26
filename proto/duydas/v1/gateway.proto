@@ -189,4 +189,13 @@ enum ErrorCode {
   ERROR_CODE_TOO_MANY = 12;
   // The user is banned from the server. Only in answers over HTTPS, to whoever has the password.
   ERROR_CODE_BANNED = 13;
+  // The password is right, and a code from the user's authenticator app is needed too. Only in
+  // answers over HTTPS, like the next three.
+  ERROR_CODE_CODE_NEEDED = 14;
+  // The code is wrong, ran out, or was used before.
+  ERROR_CODE_CODE_WRONG = 15;
+  // There were too many wrong codes. For now only a recovery code is taken.
+  ERROR_CODE_CODES_PAUSED = 16;
+  // The user has an authenticator already.
+  ERROR_CODE_HAS_AUTHENTICATOR = 17;
 }

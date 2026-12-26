@@ -626,7 +626,9 @@ impl Site {
                             Some(http::Event::End) => {
                                 if let Some(asked) = asked.take() {
                                     match self.web.begin(asked, link.now()) {
-                                        Ok((ticket, step)) => next = Some(Next::Work(ticket, step)),
+                                        Ok((ticket, step)) => {
+                                            next = Some(Next::Work(ticket, Box::new(step)))
+                                        }
                                         Err(answer) => respond(http, &mut out, &answer),
                                     }
                                 }
@@ -641,7 +643,7 @@ impl Site {
                                 Next::Enter(accept, place) => Talk::Entering(http, accept, place),
                                 Next::Work(ticket, step) => {
                                     // The first step is never the answer.
-                                    self.go_on(link.id(), ticket, step, &mut Reach::None);
+                                    self.go_on(link.id(), ticket, *step, &mut Reach::None);
                                     Talk::Working(http)
                                 }
                             };
@@ -778,7 +780,7 @@ impl Site {
 /// What a request leads to.
 enum Next {
     Enter(Accept, Place),
-    Work(Ticket, Step),
+    Work(Ticket, Box<Step>),
 }
 
 /// Answers a request for the gateway, unless it is one that brings a token.

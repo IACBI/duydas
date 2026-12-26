@@ -6,13 +6,13 @@ use super::*;
 use crate::session::Memory;
 use crate::stand_in::{Reply, StandIn, answer, refuse};
 
-fn session(stand_in: &StandIn) -> Session {
+pub(crate) fn session(stand_in: &StandIn) -> Session {
     let password = Secret::new("correct horse battery".to_owned());
     let vault = Box::new(Memory::default());
-    Session::sign_in(stand_in.server(), vault, "ada", &password, "laptop").expect("a session")
+    Session::sign_in(stand_in.server(), vault, "ada", &password, None, "laptop").expect("a session")
 }
 
-fn tokens() -> Reply {
+pub(crate) fn tokens() -> Reply {
     let tokens = Tokens {
         access_token: "duydas_a_1".to_owned(),
         refresh_token: "duydas_r_1".to_owned(),
@@ -21,7 +21,7 @@ fn tokens() -> Reply {
     answer(200, &tokens)
 }
 
-fn done() -> Reply {
+pub(crate) fn done() -> Reply {
     answer(204, &Channels::default())
 }
 
@@ -35,6 +35,7 @@ fn each_thing_is_asked_for_in_its_way() {
                 user_id: 1,
                 name: "ada".to_owned(),
                 permissions: 3,
+                ..Me::default()
             },
         ),
         (_, "POST /v1/channels") => answer(
@@ -154,7 +155,7 @@ fn each_thing_is_asked_for_in_its_way() {
 #[test]
 fn only_what_can_be_done_twice_goes_out_twice() {
     type Ask = fn(&mut Session) -> Result<(), Error>;
-    let cases: [(Ask, bool); 15] = [
+    let cases: [(Ask, bool); 16] = [
         (|session| session.me().map(drop), true),
         (|session| session.members(7).map(drop), true),
         (|session| session.invites().map(drop), true),
@@ -170,6 +171,13 @@ fn only_what_can_be_done_twice_goes_out_twice() {
         (|session| session.remove_invite(5), false),
         (|session| session.take_role(4, 9), false),
         (|session| session.remove_role(4), false),
+        (
+            |session| {
+                let [password, code] = ["one", "123456"].map(|it| Secret::new(it.to_owned()));
+                session.remove_authenticator(&password, &code)
+            },
+            false,
+        ),
         (|session| session.create_channel("a").map(drop), false),
         (|session| session.create_invite(1, 1, &[]).map(drop), false),
         (

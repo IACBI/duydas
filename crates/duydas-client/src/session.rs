@@ -257,21 +257,25 @@ impl fmt::Debug for Session {
 }
 
 impl Session {
-    /// Signs in with a password. `device` is what the user will know the session by.
+    /// Signs in with a password, and with a code if the server asked for one. `device` is what the
+    /// user will know the session by.
     ///
     /// # Errors
     ///
-    /// [`Error::Refused`] with `UNAUTHORIZED` if the name or the password is wrong.
+    /// [`Error::Refused`] with `UNAUTHORIZED` if the name or the password is wrong. If they are
+    /// right, it can be with `BANNED`, or about the code: `CODE_NEEDED`, `CODE_WRONG` or
+    /// `CODES_PAUSED`.
     pub fn sign_in(
         mut server: Server,
         vault: Box<dyn Vault>,
         name: &str,
         password: &Secret,
+        code: Option<&Secret>,
         device: &str,
     ) -> Result<Self, Error> {
         let asked = Instant::now();
         let key = Key::random().map_err(Error::Random)?;
-        let tokens = server.sign_in(name, password, device)?;
+        let tokens = server.sign_in(name, password, code, device)?;
         Ok(Self::begin(server, vault, name, key, tokens, asked))
     }
 
@@ -426,18 +430,20 @@ impl Session {
     ///
     /// # Errors
     ///
-    /// [`Error::Refused`] with `NOT_ALLOWED` if the old password is wrong. After
+    /// [`Error::Refused`] with `NOT_ALLOWED` if the old password is wrong, or about the code as in
+    /// [`Self::sign_in`]. After
     /// [`Error::NoAnswer`] it may have been changed. Then the session is over at the next request,
     /// and the user signs in with the new one.
     pub fn change_password(
         &mut self,
         old: &Secret,
         new: &Secret,
+        code: Option<&Secret>,
         device: &str,
     ) -> Result<(), Error> {
         let asked = Instant::now();
         let tokens =
-            self.with_token(|server, token| server.change_password(token, old, new, device))?;
+            self.with_token(|server, token| server.change_password(token, old, new, code, device))?;
         self.take(tokens, asked);
         Ok(())
     }

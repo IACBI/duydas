@@ -18,6 +18,7 @@ use duydas_proto::v1::{
     ChannelPosition, ClientFrameKind, ErrorCode, EventKind, Hello, SendMessage, ServerFrameKind,
 };
 use duydas_server::account::{self, AccountError, Attempt, Token};
+use duydas_server::authenticator::Given;
 use duydas_server::manage;
 use duydas_server::serve::GATEWAY;
 
@@ -177,6 +178,7 @@ fn sign_in(address: SocketAddr, name: &str, password: &str) -> Reply {
         name: name.to_owned(),
         password: password.to_owned(),
         device: "Masaüstü".to_owned(),
+        code: String::new(),
     };
     post(
         &mut Browser::new(address),
@@ -419,6 +421,25 @@ fn what_is_too_old_goes_once_the_server_runs() {
         assert!(start.elapsed() < PATIENCE, "it is still there");
         thread::sleep(Duration::from_millis(50));
     }
+}
+
+#[test]
+fn an_operator_lets_someone_in_who_lost_their_phone() {
+    let Some(config) = &empty_database!("duydas_p_codes") else {
+        return;
+    };
+    let server = Serving::new(&mut program(config));
+    done(config, &["user", "add", "ada"], &format!("{PASSWORD}\n"));
+    let drop = |name: &str| done(config, &["user", "drop-authenticator", name], "");
+    assert!(drop("ada").contains("needs no code"));
+    let on = "INSERT INTO authenticators (user_id, secret, is_on)
+         SELECT id, decode(repeat('ab', 20), 'hex'), true FROM users";
+    open(config).batch(on).expect("on");
+    assert_eq!(sign_in(server.address, "ada", PASSWORD).status, 403);
+    assert_eq!(drop("ada"), "done\n");
+    assert_eq!(sign_in(server.address, "ada", PASSWORD).status, 200);
+    let nobody = ["user", "drop-authenticator", "cem"];
+    assert!(refused(config, &nobody, "").contains("no user cem"));
 }
 
 #[test]
@@ -859,6 +880,7 @@ fn clients_do_not_take_all_the_files_that_the_system_allows() {
         name: "nobody".to_owned(),
         password: PASSWORD.to_owned(),
         device: "test".to_owned(),
+        code: String::new(),
     };
     let begun = Instant::now();
     loop {
@@ -970,7 +992,7 @@ fn a_backup_that_is_restored_has_other_logs() {
         let database = &mut open(config);
         let ada = account::password_of(database, "ada").expect("read");
         let (ada, stored) = ada.expect("there is one");
-        let begun = account::sign_in(database, ada, &stored, None, "test");
+        let begun = account::sign_in(database, ada, &stored, None, &Given::none(), "test");
         begun.expect("signed in").tokens
     };
 
@@ -1050,7 +1072,7 @@ fn a_backup_that_is_restored_has_other_logs() {
     open(config)
         .batch(
             "DROP TABLE logs, invites, invite_channels, roles, user_roles, deletions,
-                 moderation;
+                 moderation, recovery_codes, authenticators;
              ALTER TABLE users DROP COLUMN banned_at, DROP COLUMN banned_by;
              ALTER TABLE channels DROP COLUMN made_by;
              ALTER TABLE messages DROP COLUMN deleted_at, DROP COLUMN deleted_by,

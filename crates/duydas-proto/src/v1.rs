@@ -813,6 +813,15 @@ impl ErrorCode {
     pub const TOO_MANY: Self = Self(12);
     /// The user is banned from the server. Only in answers over HTTPS, to whoever has the password.
     pub const BANNED: Self = Self(13);
+    /// The password is right, and a code from the user's authenticator app is needed too. Only in
+    /// answers over HTTPS, like the next three.
+    pub const CODE_NEEDED: Self = Self(14);
+    /// The code is wrong, ran out, or was used before.
+    pub const CODE_WRONG: Self = Self(15);
+    /// There were too many wrong codes. For now only a recovery code is taken.
+    pub const CODES_PAUSED: Self = Self(16);
+    /// The user has an authenticator already.
+    pub const HAS_AUTHENTICATOR: Self = Self(17);
 }
 
 impl fmt::Debug for ErrorCode {
@@ -832,6 +841,10 @@ impl fmt::Debug for ErrorCode {
             Self::NO_SUCH_USER => f.write_str("NO_SUCH_USER"),
             Self::TOO_MANY => f.write_str("TOO_MANY"),
             Self::BANNED => f.write_str("BANNED"),
+            Self::CODE_NEEDED => f.write_str("CODE_NEEDED"),
+            Self::CODE_WRONG => f.write_str("CODE_WRONG"),
+            Self::CODES_PAUSED => f.write_str("CODES_PAUSED"),
+            Self::HAS_AUTHENTICATOR => f.write_str("HAS_AUTHENTICATOR"),
             Self(number) => write!(f, "ErrorCode({number})"),
         }
     }

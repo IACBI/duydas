@@ -26,6 +26,7 @@ use std::time::{Duration, Instant};
 use duydas_net::tls::ClientConfig;
 use duydas_postgres::{Config, Connection, Host, Password};
 use duydas_proto::v1::{ClientFrameKind, SendMessage, ServerFrameKind};
+use duydas_server::authenticator::Given;
 use duydas_server::password::Stored;
 use duydas_server::{account, store};
 use duydas_sys::files;
@@ -71,7 +72,7 @@ fn tell_connected(count: usize, start: Instant) {
 
 fn sign_in(connection: &mut Connection, user: i64) -> Result<String, Failure> {
     let nobody = Stored::new("none".to_owned());
-    let begun = account::sign_in(connection, user, &nobody, None, "example")?;
+    let begun = account::sign_in(connection, user, &nobody, None, &Given::none(), "example")?;
     Ok(format!("Bearer {}", begun.tokens.access.text()))
 }
 

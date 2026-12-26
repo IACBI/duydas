@@ -194,15 +194,18 @@ impl Server {
         &mut self,
         name: &str,
         password: &Secret,
+        code: Option<&Secret>,
         device: &str,
     ) -> Result<Tokens, Error> {
         let mut body = SignIn {
             name: name.to_owned(),
             password: password.text().to_owned(),
             device: device.to_owned(),
+            code: code.map_or(String::new(), |code| code.text().to_owned()),
         };
         let answer = self.post("/v1/sessions", None, &body, Again::Never);
         wipe_text(&mut body.password);
+        wipe_text(&mut body.code);
         tokens(&answer?)
     }
 
@@ -223,16 +226,19 @@ impl Server {
         token: &Secret,
         old: &Secret,
         new: &Secret,
+        code: Option<&Secret>,
         device: &str,
     ) -> Result<Tokens, Error> {
         let mut body = ChangePassword {
             old_password: old.text().to_owned(),
             new_password: new.text().to_owned(),
             device: device.to_owned(),
+            code: code.map_or(String::new(), |code| code.text().to_owned()),
         };
         let answer = self.post("/v1/password", Some(token), &body, Again::Never);
         wipe_text(&mut body.old_password);
         wipe_text(&mut body.new_password);
+        wipe_text(&mut body.code);
         tokens(&answer?)
     }
 
@@ -343,8 +349,10 @@ impl Server {
         body: &impl Message,
         again: Again,
     ) -> Result<(), Error> {
-        let body = body.encode();
-        done(&self.ask(method, path, Some(token), Some(&body), SHORT, again)?)
+        let mut body = body.encode();
+        let answer = self.ask(method, path, Some(token), Some(&body), SHORT, again);
+        wipe(&mut body);
+        done(&answer?)
     }
 
     /// Has something be so, which may be so already.
