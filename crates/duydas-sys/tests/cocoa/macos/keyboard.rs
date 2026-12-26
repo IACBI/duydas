@@ -179,6 +179,63 @@ pub(super) fn dead_keys() {
         press(view, E, 0, "e");
     });
     assert_eq!(other_layout, "^e");
+    // TEMPORARY: how often, and for how long, is the layout not the one that was chosen last?
+    let mut late = Vec::new();
+    for round in 0..60 {
+        typed(|view| {
+            press(view, CIRCUMFLEX, 0, "");
+            let _chosen = Chosen::new("com.apple.keylayout.US");
+            press(view, E, 0, "e");
+        });
+        let at_once = is_current("com.apple.keylayout.French");
+        let first = typed(|view| {
+            press(view, CIRCUMFLEX, 0, "");
+            press(view, E, 0, "ê");
+        });
+        let since = std::time::Instant::now();
+        let mut plays = 0;
+        while !is_current("com.apple.keylayout.French") && plays < 40 {
+            typed(|_| {});
+            plays += 1;
+        }
+        if !at_once || first != "ê" || plays > 0 {
+            late.push(format!(
+                "{round}: at once {at_once}, {first:?}, {plays} plays, {:?}",
+                since.elapsed()
+            ));
+        }
+    }
+    let mut steady = 0;
+    for _ in 0..60 {
+        steady += u32::from(
+            typed(|view| {
+                press(view, CIRCUMFLEX, 0, "");
+                press(view, E, 0, "ê");
+            }) != "ê",
+        );
+    }
+    panic!(
+        "PROBE late {} of 60: {late:#?}; without a change of layout {steady} of 60",
+        late.len()
+    );
+}
+
+fn is_current(name: &str) -> bool {
+    // SAFETY: no preconditions on the main thread.
+    let now = unsafe { TISCopyCurrentKeyboardInputSource() };
+    // SAFETY: the framework sets its constants before any code of ours runs.
+    let property = unsafe { kTISPropertyInputSourceID };
+    // SAFETY: a live source, and one of the names of its properties.
+    let id = unsafe { TISGetInputSourceProperty(now, property) };
+    // SAFETY: two live strings.
+    let same = unsafe { CFEqual(id, string(name).id().as_ptr().cast_const()) } != 0;
+    // SAFETY: the copy is this function's.
+    unsafe { CFRelease(now) };
+    same
+}
+
+#[allow(dead_code)]
+fn rest() {
     let by_a_program = typed(|view| {
         press(view, 0, 0, "gizli");
         press(view, CIRCUMFLEX, 0, "");
