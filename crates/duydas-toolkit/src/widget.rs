@@ -181,12 +181,25 @@ pub struct LayoutCx<'a> {
     pub(crate) relayout: bool,
     /// The widget that asked for keyboard focus.
     pub(crate) focus: Option<Id>,
+    /// The last one of [`request_focus_once`](Self::request_focus_once).
+    pub(crate) focus_taken: &'a mut Option<(Id, u64)>,
 }
 
 impl LayoutCx<'_> {
     /// Gives this widget keyboard focus after the layout, if it takes it.
     pub fn request_focus(&mut self) {
         self.focus = Some(self.id);
+    }
+
+    /// The same, but not if this widget was the last to ask, with this `revision`. A widget in a
+    /// list forgets that it did once it is scrolled out of view, and would take focus from where
+    /// the user has gone since.
+    pub(crate) fn request_focus_once(&mut self, revision: u64) {
+        let taken = Some((self.id, revision));
+        if *self.focus_taken != taken {
+            *self.focus_taken = taken;
+            self.request_focus();
+        }
     }
 
     /// The id of the widget laying out.

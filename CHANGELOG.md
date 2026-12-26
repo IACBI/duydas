@@ -151,6 +151,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - `duydas-client`: the outbox (ADR 0076). A message is written once and in its order, also when the connection breaks while it is on its way.
 - `duydas-client`: the cache on the device (ADR 0077). The channels, their last messages and what was not sent yet are there after a start, also without the network. The file is encrypted, and its key goes when the session ends.
 - `duydas-toolkit`: fields for secrets, such as passwords (ADR 0078). They show dots, copy nothing, keep no undo history, keep input methods out, and tell screen readers what they are.
+- The app has pages for making channels, for seeing, adding and removing the people in one, and for invites. Everyone sees who is in a channel with them; the rest is for those whose role allows it (ADR 0089).
 - `duydas-toolkit`: check boxes. Screen readers on Windows, macOS and Linux see whether they are on, and can turn them.
 - The app signs in to a server, makes accounts, goes on with the last session at the next start, and signs out (ADR 0079). It runs once for each user.
 - A message says what its author is called (ADR 0080), in the live connection, in the history and in the cache on the device.
@@ -158,7 +159,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - Each message shows when it was written, and there is a date above the first of each day, by the clock and the time zone of the user's system (ADR 0082).
 - Invites (ADR 0085). `duydas-server invite add` makes a code with which people create their accounts themselves in the app, also on a server that is not open to everyone, and are in the channels it names at once. It is good for so many accounts and days as the operator says.
 - Roles (ADR 0086). They say who may write in the channels they are in, and `duydas-server role` makes, changes, gives and takes them. As before, everyone may write until the operator decides otherwise.
-- The server lets those with a role for it make channels and invites, take users into and out of channels, and give roles (ADRs 0087 and 0088). The app does not show this yet.
+- The server lets those with a role for it make channels and invites, take users into and out of channels, and give roles (ADRs 0087 and 0088).
 
 ### Changed
 

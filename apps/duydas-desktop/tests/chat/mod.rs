@@ -8,7 +8,10 @@ use std::time::{Duration, Instant};
 
 use duydas_net::{http, websocket};
 use duydas_proto::Message;
-use duydas_proto::requests::{Channel, Channels, HistoryMessage, Messages, Tokens};
+use duydas_proto::requests::{
+    Channel, ChannelId, Channels, HistoryMessage, Invite, Invites, MadeInvite, Me, Member, Members,
+    Messages, NewChannel, NewInvite, NewMember, Tokens,
+};
 use duydas_proto::v1::{
     self, ChannelGone, ClientFrame, ClientFrameKind, ErrorCode, Event, EventKind, Hello,
     MessageCreated, MessageSent, Ready, Resync, SendMessage, ServerFrame, ServerFrameKind,
@@ -16,6 +19,8 @@ use duydas_proto::v1::{
 
 /// Who signs in.
 const USER: u64 = 1;
+/// Who else has an account.
+const OTHERS: [(u64, &str); 3] = [(2, "bora"), (4, "cem"), (5, "deniz")];
 
 pub(crate) struct Chat {
     pub(crate) address: String,
@@ -26,6 +31,13 @@ pub(crate) struct Chat {
 struct Data {
     /// What the user calls themselves.
     name: String,
+    /// What they may do.
+    permissions: u64,
+    /// It is one of before there were roles.
+    is_old: bool,
+    invites: Vec<Invite>,
+    /// The next change gets no answer, although it is made.
+    is_mute: bool,
     rooms: Vec<Room>,
     /// The live connections.
     lines: Vec<TcpStream>,
@@ -52,6 +64,8 @@ struct Room {
     id: u64,
     name: String,
     messages: Vec<HistoryMessage>,
+    /// Of [`OTHERS`].
+    members: Vec<u64>,
 }
 
 impl Chat {
@@ -82,15 +96,37 @@ impl Chat {
     /// Lets the user into one more channel.
     pub(crate) fn open(&self, id: u64, name: &str) {
         let mut data = lock(&self.data);
-        data.rooms.push(Room {
-            id,
-            name: name.to_owned(),
-            messages: Vec::new(),
-        });
-        data.tell(ServerFrameKind::Resync(Resync {
-            channel_id: id,
-            sequence: 0,
-        }));
+        data.open(id, name, vec![2]);
+    }
+
+    /// The user has these permissions from now on. Nothing tells them.
+    #[allow(dead_code)]
+    pub(crate) fn permit(&self, permissions: u64) {
+        lock(&self.data).permissions = permissions;
+    }
+
+    /// It answers as one of before there were roles.
+    #[allow(dead_code)]
+    pub(crate) fn forget_roles(&self) {
+        lock(&self.data).is_old = true;
+    }
+
+    /// The next change is made, but its answer does not come.
+    #[allow(dead_code)]
+    pub(crate) fn mute(&self) {
+        lock(&self.data).is_mute = true;
+    }
+
+    /// Who else is in a channel.
+    #[allow(dead_code)]
+    pub(crate) fn members(&self, channel_id: u64) -> Vec<u64> {
+        let mut data = lock(&self.data);
+        data.room(channel_id).expect("it is there").members.clone()
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn invites(&self) -> Vec<Invite> {
+        lock(&self.data).invites.clone()
     }
 
     /// Someone else writes.
@@ -208,6 +244,19 @@ impl Data {
         self.rooms.iter_mut().find(|room| room.id == id)
     }
 
+    fn open(&mut self, id: u64, name: &str, members: Vec<u64>) {
+        self.rooms.push(Room {
+            id,
+            name: name.to_owned(),
+            messages: Vec::new(),
+            members,
+        });
+        self.tell(ServerFrameKind::Resync(Resync {
+            channel_id: id,
+            sequence: 0,
+        }));
+    }
+
     fn write(&mut self, channel_id: u64, mut message: HistoryMessage) -> u64 {
         let room = self.room(channel_id).expect("it is there");
         message.sequence = room.messages.len() as u64 + 1;
@@ -281,7 +330,31 @@ fn serve(mut stream: TcpStream, data: &Mutex<Data>) {
             };
             (data.rooms.iter().map(channel).collect(), data.slowness)
         };
-        let answer = match asked.split_once(' ').expect("a target") {
+        let (method, target) = asked.split_once(' ').expect("a target");
+        let managed = {
+            let mut data = lock(data);
+            let is_over = data.is_over;
+            let managed = (!is_over).then(|| manage(&mut data, method, target, &body));
+            let managed = managed.flatten();
+            if managed.is_some() && method != "GET" && std::mem::take(&mut data.is_mute) {
+                return;
+            }
+            managed
+        };
+        if let Some(managed) = managed {
+            let answer = managed.unwrap_or_else(|code| {
+                let error = v1::Error {
+                    code,
+                    ..v1::Error::default()
+                };
+                answer(403, &error)
+            });
+            if stream.write_all(&answer).is_err() {
+                return;
+            }
+            continue;
+        }
+        let answer = match (method, target) {
             ("POST", "/v1/sessions" | "/v1/accounts") => {
                 // Both have the name first.
                 let wanted = duydas_proto::requests::SignIn::decode(&body);
@@ -338,6 +411,107 @@ fn tokens() -> Tokens {
         refresh_token: "duydas_r_1".to_owned(),
         access_for_ms: 900_000,
     }
+}
+
+/// Running the server, as the real one lets users do it (ADR 0087). `None` if it is not about that.
+fn manage(
+    data: &mut Data,
+    method: &str,
+    target: &str,
+    body: &[u8],
+) -> Option<Result<Vec<u8>, ErrorCode>> {
+    const MANAGE_CHANNELS: u64 = 1 << 5;
+    const CREATE_INVITES: u64 = 1 << 9;
+    let path: Vec<&str> = target.trim_start_matches('/').split('/').collect();
+    let number = |text: &str| text.parse::<u64>().expect("a number");
+    let needs = |data: &Data, permission| {
+        let may = data.permissions & permission != 0;
+        may.then_some(()).ok_or(ErrorCode::NOT_ALLOWED)
+    };
+    let empty = || answer(204, &Channels::default());
+    let done = match (method, &path[..]) {
+        (_, ["v1", "me"]) if data.is_old => Err(ErrorCode::NOT_ALLOWED),
+        ("GET", ["v1", "me"]) => Ok(answer(
+            200,
+            &Me {
+                user_id: USER,
+                name: data.name.clone(),
+                permissions: data.permissions,
+            },
+        )),
+        ("POST", ["v1", "channels"]) => needs(data, MANAGE_CHANNELS).map(|()| {
+            let name = NewChannel::decode(body).expect("a channel").name;
+            let id = data.rooms.iter().map(|room| room.id).max().unwrap_or(0) + 1;
+            data.open(id, &name, Vec::new());
+            answer(200, &Channel { id, name })
+        }),
+        (_, ["v1", "channels", channel, "members", member @ ..]) => {
+            let channel_id = number(channel);
+            let may = needs(data, MANAGE_CHANNELS);
+            let is_own = matches!(member, [user] if number(user) == USER);
+            let name = data.name.clone();
+            let Some(room) = data.room(channel_id) else {
+                return Some(Err(ErrorCode::NOT_ALLOWED));
+            };
+            match (method, member) {
+                ("GET", []) => {
+                    let others = OTHERS.iter().filter(|(id, _)| room.members.contains(id));
+                    let others = others.map(|(id, name)| (*id, (*name).to_owned()));
+                    let mut members: Vec<_> = others.chain([(USER, name)]).collect();
+                    members.sort_by(|a, b| a.1.cmp(&b.1));
+                    let member = |(user_id, name)| Member { user_id, name };
+                    let members = members.into_iter().map(member).collect();
+                    Ok(answer(200, &Members { members }))
+                }
+                ("POST", []) => may.and_then(|()| {
+                    let name = NewMember::decode(body).expect("a name").name;
+                    let of = OTHERS.iter().find(|(_, other)| *other == name);
+                    let (id, _) = of.ok_or(ErrorCode::NO_SUCH_USER)?;
+                    if !room.members.contains(id) {
+                        room.members.push(*id);
+                    }
+                    Ok(empty())
+                }),
+                ("DELETE", _) if is_own => {
+                    data.rooms.retain(|room| room.id != channel_id);
+                    data.tell(ServerFrameKind::ChannelGone(ChannelGone { channel_id }));
+                    Ok(empty())
+                }
+                ("DELETE", [user]) => may.map(|()| {
+                    let user = number(user);
+                    room.members.retain(|id| *id != user);
+                    empty()
+                }),
+                _ => return None,
+            }
+        }
+        ("GET", ["v1", "invites"]) => {
+            let invites = data.invites.clone();
+            Ok(answer(200, &Invites { invites }))
+        }
+        ("POST", ["v1", "invites"]) => needs(data, CREATE_INVITES).map(|()| {
+            let new = NewInvite::decode(body).expect("an invite");
+            let id = data.invites.last().map_or(1, |invite| invite.id + 1);
+            let channels = new.channels.iter().map(|c| ChannelId { id: c.id });
+            data.invites.push(Invite {
+                id,
+                accounts_left: new.accounts,
+                until_ms: 1_798_000_000_000 + u64::from(new.days) * 86_400_000,
+                channels: channels.collect(),
+                made_by: data.name.clone(),
+                holds: true,
+            });
+            let code = format!("duydas_i_{id}");
+            answer(200, &MadeInvite { id, code })
+        }),
+        ("DELETE", ["v1", "invites", id]) => {
+            let id = number(id);
+            data.invites.retain(|invite| invite.id != id);
+            Ok(empty())
+        }
+        _ => return None,
+    };
+    Some(done)
 }
 
 /// `/v1/channels/3/messages?limit=50&before=7`

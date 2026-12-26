@@ -1,5 +1,7 @@
 //! Buttons.
 
+use std::borrow::Cow;
+
 use duydas_sys::access::{Action, Node as AccessNode, Role};
 use duydas_sys::window::Cursor;
 
@@ -33,6 +35,8 @@ pub struct Button<'a, M> {
     width: Length,
     height: Length,
     style: ButtonStyle,
+    label: Option<Cow<'a, str>>,
+    focus: Option<u64>,
 }
 
 /// A button around `content`.
@@ -44,7 +48,16 @@ pub fn button<'a, M>(content: impl Into<Element<'a, M>>) -> Button<'a, M> {
         width: Length::Shrink,
         height: Length::Shrink,
         style: ButtonStyle::Primary,
+        label: None,
+        focus: None,
     }
+}
+
+#[derive(Debug, Default)]
+struct State {
+    pressed: Pressed,
+    /// The last [`focus`](Button::focus) that it took.
+    focused: Option<u64>,
 }
 
 /// Whether a click that started on the button is still over it.
@@ -57,7 +70,7 @@ struct Pressed {
 
 const RADIUS: f32 = 6.0;
 
-impl<M> Button<'_, M> {
+impl<'a, M> Button<'a, M> {
     /// The message a press publishes; without one the button is disabled.
     #[must_use]
     pub fn on_press(mut self, message: M) -> Self {
@@ -99,6 +112,22 @@ impl<M> Button<'_, M> {
         self.style = style;
         self
     }
+
+    /// What assistive technology calls it, in place of the text in it. It is for a button that says
+    /// what it does, but not to what, and has to have that text in it: speech input goes by that.
+    #[must_use]
+    pub fn label(mut self, label: impl Into<Cow<'a, str>>) -> Self {
+        self.label = Some(label.into());
+        self
+    }
+
+    /// Takes keyboard focus when the button is first shown, and once for each new `revision`, as
+    /// [`TextEditor::focus`](super::TextEditor::focus). A disabled one takes none.
+    #[must_use]
+    pub fn focus(mut self, revision: u64) -> Self {
+        self.focus = Some(revision);
+        self
+    }
 }
 
 impl<M: Clone> Widget<M> for Button<'_, M> {
@@ -124,6 +153,13 @@ impl<M: Clone> Widget<M> for Button<'_, M> {
             ((size.height - child.size().height) / 2.0).max(0.0).floor(),
         );
         let enabled = self.on_press.is_some();
+        if enabled && let Some(revision) = self.focus {
+            let state = cx.state::<State>();
+            if state.focused != self.focus {
+                state.focused = self.focus;
+                cx.request_focus_once(revision);
+            }
+        }
         Node::with_children(size, vec![child]).interest(Interest {
             hover: enabled,
             focusable: enabled,
@@ -137,7 +173,8 @@ impl<M: Clone> Widget<M> for Button<'_, M> {
         let theme = *cx.theme();
         let bounds = node.bounds();
         let enabled = self.on_press.is_some();
-        let pressed = cx.is_captured(node) && cx.state::<Pressed>(node).is_some_and(|p| p.over);
+        let pressed =
+            cx.is_captured(node) && cx.state::<State>(node).is_some_and(|s| s.pressed.over);
         let hovered = cx.is_hovered(node);
         let (fill, text) = match self.style {
             ButtonStyle::Primary => (Some(theme.primary), theme.on_primary),
@@ -203,7 +240,7 @@ impl<M: Clone> Widget<M> for Button<'_, M> {
                 button: PointerButton::Left,
                 ..
             } => {
-                *cx.state::<Pressed>(node) = Pressed {
+                cx.state::<State>(node).pressed = Pressed {
                     down: true,
                     over: true,
                 };
@@ -212,7 +249,7 @@ impl<M: Clone> Widget<M> for Button<'_, M> {
             }
             Event::PointerMoved { .. } if cx.is_captured(node) => {
                 let over = cx.hit(node);
-                let state = cx.state::<Pressed>(node);
+                let state = &mut cx.state::<State>(node).pressed;
                 if state.over != over {
                     state.over = over;
                     cx.request_redraw();
@@ -224,7 +261,7 @@ impl<M: Clone> Widget<M> for Button<'_, M> {
                 ..
             } if cx.is_captured(node) => {
                 cx.release();
-                let state = std::mem::take(cx.state::<Pressed>(node));
+                let state = std::mem::take(&mut cx.state::<State>(node).pressed);
                 // Only a press on this button clicks it: a widget that took over its slot
                 // mid-press inherits nothing.
                 if state.down && cx.hit(node) {
@@ -233,7 +270,7 @@ impl<M: Clone> Widget<M> for Button<'_, M> {
                 Status::Captured
             }
             Event::PointerCancelled => {
-                *cx.state::<Pressed>(node) = Pressed::default();
+                cx.state::<State>(node).pressed = Pressed::default();
                 cx.request_redraw();
                 Status::Captured
             }
@@ -261,9 +298,13 @@ impl<M: Clone> Widget<M> for Button<'_, M> {
     }
 
     fn access(&self, cx: &mut AccessCx<'_>, node: &Node) {
+        let name = match &self.label {
+            Some(label) => label.clone().into_owned(),
+            None => label(node),
+        };
         let button = AccessNode {
             disabled: self.on_press.is_none(),
-            ..AccessNode::new(Role::Button).name(label(node))
+            ..AccessNode::new(Role::Button).name(name)
         };
         cx.add_with(node, button, |cx| {
             cx.naming(|cx| cx.forward(std::slice::from_ref(&self.content), node));

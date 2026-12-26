@@ -9,7 +9,7 @@ use duydas_sys::window::{self, Cursor, ImeEvent, Key, Modifiers};
 use duydas_text::shaping::Language;
 
 use crate::access::{AccessCx, node_id, to_window};
-use crate::app::{App, AppCx, Sender};
+use crate::app::{App, AppCx, Copied, Sender};
 use crate::event::Event;
 use crate::fonts::Fonts;
 use crate::geometry::{Point, Size, snap, snap_rect};
@@ -94,6 +94,8 @@ struct Core<M> {
     hits: Vec<Hit>,
     orders: HashMap<Id, u32>,
     reveal: Option<Id>,
+    /// The button that last took focus because it was asked to, and which time that was.
+    focus_taken: Option<(Id, u64)>,
     /// The button whose press started the capture.
     capture_button: Option<window::PointerButton>,
     /// The type of the widget that captured: a widget of another type in its slot does not
@@ -109,6 +111,8 @@ struct Core<M> {
     views: u64,
     /// Text a widget copied, for the window's clipboard, and the widget that cut it.
     clipboard: Option<(String, Option<Requester>)>,
+    /// Text the app copied.
+    copied: Option<Copied<M>>,
     /// The widget that asked for the clipboard's text.
     paste: Option<Requester>,
     /// The scan codes of the keys whose presses the input method consumed, until their release.
@@ -154,6 +158,7 @@ impl<A: App> UserInterface<A> {
                 hits: Vec::new(),
                 orders: HashMap::new(),
                 reveal: None,
+                focus_taken: None,
                 capture_button: None,
                 capture_kind: None,
                 ime_kind: None,
@@ -164,6 +169,7 @@ impl<A: App> UserInterface<A> {
                 title: None,
                 views: 0,
                 clipboard: None,
+                copied: None,
                 paste: None,
                 ime_keys: Vec::new(),
                 named_keys: Vec::new(),
@@ -243,10 +249,13 @@ impl<A: App> UserInterface<A> {
         Some(hit.interest)
     }
 
-    /// If a widget copied or cut text, puts it on the clipboard with `write`, which says
-    /// whether it could. A widget that cut the text gets [`Event::Cut`] once the text is there,
+    /// If a widget copied or cut text, or the app copied some, puts it on the clipboard with
+    /// `write`, which says whether it could. The app gets the message it asked for. A widget that cut the text gets [`Event::Cut`] once the text is there,
     /// if it still has focus.
-    pub fn write_clipboard_with(&mut self, write: impl FnOnce(&str) -> bool) {
+    pub fn write_clipboard_with(&mut self, mut write: impl FnMut(&str) -> bool) {
+        if let Some((text, done)) = self.core.copied.take() {
+            self.update(done(write(&text)));
+        }
         let Some((text, cut)) = self.core.clipboard.take() else {
             return;
         };
@@ -355,14 +364,19 @@ impl<A: App> UserInterface<A> {
     fn with_app(&mut self, run: impl FnOnce(&mut A, &mut AppCx<'_, A::Message>)) {
         let core = &mut self.core;
         let mut language = None;
+        let mut copied = None;
         let mut cx = AppCx {
             sender: &core.sender,
             exit: &mut core.exit,
             title: &mut core.title,
             announcements: &mut core.announcements,
             language: &mut language,
+            copied: &mut copied,
         };
         run(&mut self.app, &mut cx);
+        if copied.is_some() {
+            self.core.copied = copied;
+        }
         if let Some(tag) = language {
             self.set_language(&tag);
         }
@@ -974,6 +988,7 @@ impl<M> Core<M> {
             resizing,
             relayout: false,
             focus: None,
+            focus_taken: &mut self.focus_taken,
         };
         let mut node = cx.layout_child(Id::ROOT, root, &Limits::new(Size::ZERO, size));
         let wants_focus = cx.focus;
@@ -1104,6 +1119,7 @@ impl<M> Core<M> {
             resizing,
             relayout: false,
             focus: None,
+            focus_taken: &mut self.focus_taken,
         };
         let mut popup = cx.layout_child(owner.keyed(POPUP_KEY), &element, &limits);
         if cx.relayout {

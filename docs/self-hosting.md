@@ -1,6 +1,6 @@
 # Self-hosting
 
-`duydas-server` is one program that needs a PostgreSQL database. **There is no release yet, and the app cannot connect to a server yet either.** This guide is for trying the server out, and for what comes.
+`duydas-server` is one program that needs a PostgreSQL database. **There is no release yet,** so you build both the server and the [app](../README.md#english) from source.
 
 ## What you need
 
@@ -257,7 +257,7 @@ These are the permissions so far:
 | `manage-roles` | Give roles to users who may still do less than oneself with them, and take roles from such users |
 | `administrator` | All of these, also those that later versions bring, seeing everyone's invites, and making, changing and removing roles, except for those with `administrator` |
 
-The app has no pages yet for making channels and invites, so for now only `send-messages` makes a difference there. Give `administrator` to few; everyone cannot have it, and only these commands can give and take it. It does not let anyone read channels that they are not in. `role take` takes a role from a user, and `role remove` removes it altogether.
+The app has pages for channels and invites, but none for roles yet, so give those with these commands. Give `administrator` to few; everyone cannot have it, and only these commands can give and take it. It does not let anyone read channels that they are not in. `role take` takes a role from a user, and `role remove` removes it altogether.
 
 If you take a role from someone whom you no longer trust, the invites that they made no longer hold, but **the roles that they gave to others stay**. The same goes for roles that an administrator made. So look at `role list` and at `role members` for each role, and take back what should not be there.
 

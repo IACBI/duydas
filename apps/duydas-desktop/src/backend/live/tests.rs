@@ -80,6 +80,28 @@ impl Hands {
         self.told.take()
     }
 
+    /// Hands on what comes until the interface knows of these channels, and no others.
+    fn until_in(&mut self, names: &[&str]) {
+        let is_told = |event: &Event| match event {
+            Event::Channels(told) => told
+                .iter()
+                .map(|channel| &*channel.name)
+                .eq(names.iter().copied()),
+            _ => false,
+        };
+        loop {
+            let news = self.next();
+            if self.hear(news).iter().any(is_told) {
+                return;
+            }
+        }
+    }
+
+    /// Nothing is asked for any more, but perhaps what the user may do.
+    fn has_no_question(&self) -> bool {
+        self.live.asked.iter().all(|asked| asked.ask == Ask::Me)
+    }
+
     /// Online, with the channel shown and its messages there.
     fn until_shown(&mut self, channel_id: u64) {
         self.until(|news| matches!(news, News::Channels(Ok(_))));
@@ -174,7 +196,7 @@ fn what_failed_is_asked_for_again_and_less_often_each_time() {
     let events = hands.until(|news| matches!(news, News::Older { .. }));
     assert!(matches!(&*events, [Event::Older { messages, .. }] if messages.len() == 2));
     assert_eq!(hands.live.pause, AGAIN);
-    assert!(hands.live.asked.is_empty());
+    assert!(hands.has_no_question());
 }
 
 #[test]
@@ -209,7 +231,7 @@ fn a_channel_that_is_gone_is_not_shown_any_more() {
     assert!(matches!(&*events, [Event::Channels(channels)] if channels.len() == 1));
     hands.live.older();
     assert_eq!(hands.live.shown, None);
-    assert!(hands.live.asked.is_empty());
+    assert!(hands.has_no_question());
 }
 
 #[test]
@@ -306,7 +328,7 @@ fn what_changed_while_the_channels_were_asked_for_is_not_missed() {
     assert_eq!(channels(&events), ["genel", "yeni"]);
     let events = hands.until(|news| matches!(news, News::Channels(_)));
     assert_eq!(channels(&events), ["genel", "yeni", "daha yeni"]);
-    assert!(hands.live.asked.is_empty());
+    assert!(hands.has_no_question());
     assert_eq!(asked(), before + 2);
 }
 
@@ -392,6 +414,7 @@ fn nothing_is_asked_for_after_signing_out() {
             before,
         });
     }
+    hands.live.manage(Manage::CreateChannel("yeni".to_owned()));
     assert_eq!(hands.live.sign_out(), None);
     let is_told = |line: &String| line.starts_with("DELETE");
     let until = Instant::now() + PATIENCE;
@@ -402,6 +425,10 @@ fn nothing_is_asked_for_after_signing_out() {
     let asked = chat.asked();
     let pages = asked.iter().filter(|line| line.contains("/9/messages"));
     assert_eq!(pages.count(), 0, "{asked:?}");
+    let made = asked
+        .iter()
+        .any(|line| line.starts_with("POST") && line.contains("/v1/channels"));
+    assert!(!made, "{asked:?}");
 }
 
 #[test]
@@ -415,4 +442,242 @@ fn nothing_that_was_written_is_in_the_debug_output() {
     };
     let all = format!("{:?} {pending:?}", Event::NotTaken(draft, Refusal::Other));
     assert!(!all.contains("gizli"), "{all}");
+}
+
+const MANAGE_CHANNELS: u64 = 1 << 5;
+const CREATE_INVITES: u64 = 1 << 9;
+
+impl Hands {
+    /// Asks for that, and hands on what comes until its answer is there.
+    fn manage(&mut self, what: &Manage) -> Result<Managed, Unmanaged> {
+        self.live.manage(what.clone());
+        let events = self.until(|news| matches!(news, News::Managed(..)));
+        match events.into_iter().last() {
+            Some(Event::Managed(asked, answer)) => {
+                assert_eq!(asked, *what);
+                answer
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// What the user may do, once the server said so.
+    fn permissions(&mut self) -> u64 {
+        let events = self.until(|news| matches!(news, News::Me(Ok(_))));
+        match events.last() {
+            Some(Event::Me(me)) => me.permissions,
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+fn add(channel_id: u64, name: &str) -> Manage {
+    let name = name.to_owned();
+    Manage::AddMember { channel_id, name }
+}
+
+#[test]
+fn the_server_does_what_the_user_asks_for() {
+    let chat = Chat::new(&[(3, "genel", 2)]);
+    chat.permit(MANAGE_CHANNELS | CREATE_INVITES);
+    let mut hands = Hands::sign_in(&chat);
+    assert_eq!(hands.permissions(), MANAGE_CHANNELS | CREATE_INVITES);
+
+    let made = hands.manage(&Manage::CreateChannel("yeni".to_owned()));
+    assert_eq!(made, Ok(Managed::Channel(4)));
+    hands.until_in(&["genel", "yeni"]);
+    assert_eq!(hands.manage(&add(4, "cem")), Ok(Managed::Done));
+    assert_eq!(chat.members(4), [4]);
+    assert_eq!(hands.manage(&add(4, "zeki")), Err(Unmanaged::NoSuchUser));
+    let Ok(Managed::Members(members)) = hands.manage(&Manage::Members(4)) else {
+        panic!("no list");
+    };
+    let names: Vec<_> = members.iter().map(|member| &*member.name).collect();
+    assert_eq!(names, ["ada", "cem"]);
+    let remove = Manage::RemoveMember {
+        channel_id: 4,
+        user_id: 4,
+        name: "cem".to_owned(),
+    };
+    assert_eq!(hands.manage(&remove), Ok(Managed::Done));
+    assert_eq!(chat.members(4), []);
+
+    let invite = Manage::CreateInvite {
+        accounts: 5,
+        days: 30,
+        channels: vec![3, 4],
+    };
+    let code = Secret::new("duydas_i_1".to_owned());
+    assert_eq!(hands.manage(&invite), Ok(Managed::Invite(code)));
+    let Ok(Managed::Invites(invites)) = hands.manage(&Manage::Invites) else {
+        panic!("no list");
+    };
+    assert_eq!(invites, chat.invites());
+    assert_eq!(
+        (invites[0].accounts_left, invites[0].channels.len()),
+        (5, 2)
+    );
+    assert_eq!(hands.manage(&Manage::RemoveInvite(1)), Ok(Managed::Done));
+    assert_eq!(chat.invites(), []);
+
+    let leave = Manage::Leave {
+        channel_id: 4,
+        user_id: 1,
+    };
+    assert_eq!(hands.manage(&leave), Ok(Managed::Done));
+    hands.until_in(&["genel"]);
+}
+
+/// The app offers what the user may do as far as it knows, so it has to look again.
+#[test]
+fn whoever_may_not_do_it_any_more_is_told_what_they_may() {
+    let chat = Chat::new(&[(3, "genel", 2)]);
+    chat.permit(MANAGE_CHANNELS);
+    let mut hands = Hands::sign_in(&chat);
+    assert_eq!(hands.permissions(), MANAGE_CHANNELS);
+    chat.permit(0);
+    assert_eq!(hands.manage(&add(3, "cem")), Err(Unmanaged::NotAllowed));
+    assert_eq!(hands.permissions(), 0);
+    // A new connection tells it too.
+    chat.permit(CREATE_INVITES);
+    chat.cut();
+    assert_eq!(hands.permissions(), CREATE_INVITES);
+}
+
+/// It may have been done, and would be there twice if it were asked for again.
+#[test]
+fn what_got_no_answer_is_not_asked_for_again() {
+    let chat = Chat::new(&[(3, "genel", 2)]);
+    chat.permit(MANAGE_CHANNELS | CREATE_INVITES);
+    let mut hands = Hands::sign_in(&chat);
+    hands.permissions();
+    chat.mute();
+    let create = Manage::CreateChannel("yeni".to_owned());
+    assert_eq!(hands.manage(&create), Err(Unmanaged::MayBeDone));
+    // The channels are asked for, which shows what became of it.
+    hands.until_in(&["genel", "yeni"]);
+    chat.mute();
+    let invite = Manage::CreateInvite {
+        accounts: 1,
+        days: 1,
+        channels: Vec::new(),
+    };
+    assert_eq!(hands.manage(&invite), Err(Unmanaged::MayBeDone));
+    assert_eq!(chat.invites().len(), 1);
+    let is_create = |line: &&String| *line == "POST /v1/channels";
+    assert_eq!(chat.asked().iter().filter(is_create).count(), 1);
+}
+
+/// Servers of before there were roles do not know the request, and will not learn it.
+#[test]
+fn an_older_server_is_not_asked_again_who_the_user_is() {
+    let chat = Chat::new(&[(3, "genel", 2)]);
+    chat.forget_roles();
+    let mut hands = Hands::sign_in(&chat);
+    let events = hands.until(|news| matches!(news, News::Me(_)));
+    assert!(!events.iter().any(|event| matches!(event, Event::Me(_))));
+    assert_eq!(hands.live.again_at(), None);
+    assert!(!hands.live.asked.iter().any(|asked| asked.ask == Ask::Me));
+    // One that only failed is asked again.
+    hands.live.ask(Ask::Me);
+    hands.hear(News::Me(Err(Error::NoAnswer)));
+    assert!(hands.live.again_at().is_some());
+}
+
+/// Whoever opens a page again and again must not hold up everything else.
+#[test]
+fn a_list_is_asked_for_once_at_a_time() {
+    let chat = Chat::new(&[(3, "genel", 2)]);
+    let mut hands = Hands::sign_in(&chat);
+    hands.permissions();
+    let is_list = |line: &&String| line.ends_with("/members") || line.ends_with("/invites");
+    for round in 1..=2 {
+        for _ in 0..5 {
+            hands.live.manage(Manage::Members(3));
+            hands.live.manage(Manage::Invites);
+        }
+        // It is asked last, so all before it are over then.
+        let last = Manage::RemoveInvite(77);
+        hands.live.manage(last.clone());
+        hands.until(|news| matches!(news, News::Managed(what, _) if *what == last));
+        assert_eq!(chat.asked().iter().filter(is_list).count(), 2 * round);
+    }
+}
+
+#[test]
+fn nothing_is_said_not_to_be_done_that_may_have_been() {
+    let refused = |code| Error::Refused {
+        code,
+        retry_after: None,
+    };
+    for (error, why) in [
+        (refused(ErrorCode::NOT_ALLOWED), Unmanaged::NotAllowed),
+        (refused(ErrorCode::NO_SUCH_USER), Unmanaged::NoSuchUser),
+        (refused(ErrorCode::TOO_MANY), Unmanaged::TooMany),
+        (refused(ErrorCode::RATE_LIMITED), Unmanaged::TooFast),
+        (refused(ErrorCode::INVALID), Unmanaged::Failed),
+        (refused(ErrorCode::INTERNAL), Unmanaged::MayBeDone),
+        (Error::NoAnswer, Unmanaged::MayBeDone),
+        // An answer that cannot be read, from the server or something before it.
+        (Error::NotDuydas(0), Unmanaged::MayBeDone),
+        (Error::NotDuydas(200), Unmanaged::MayBeDone),
+        (Error::NotDuydas(502), Unmanaged::MayBeDone),
+        (Error::NotDuydas(302), Unmanaged::Failed),
+        (Error::NotDuydas(404), Unmanaged::Failed),
+    ] {
+        assert_eq!(Unmanaged::from(&error), why, "{error:?}");
+    }
+}
+
+#[test]
+fn any_answer_can_say_that_the_session_is_over() {
+    let chat = Chat::new(&[(3, "genel", 2)]);
+    let mut hands = Hands::sign_in(&chat);
+    for news in [
+        News::Ended(End::SignedOut),
+        News::Channels(Err(Error::SignedOut)),
+        News::Me(Err(Error::SignedOut)),
+        News::Managed(Manage::Invites, Err(Error::SignedOut)),
+        News::Older {
+            channel_id: 3,
+            before: 1,
+            page: Err(Error::SignedOut),
+        },
+    ] {
+        let what = format!("{news:?}");
+        let end = hands.live.hear(news, &|event| panic!("{event:?}"));
+        assert_eq!(end, Some(Problem::SessionOver), "{what}");
+    }
+}
+
+/// The live connection may be gone, and would not tell of it.
+#[test]
+fn after_a_change_the_channels_are_asked_for() {
+    let chat = Chat::new(&[(3, "genel", 2)]);
+    let mut hands = Hands::sign_in(&chat);
+    hands.until_shown(3);
+    let create = || Manage::CreateChannel("yeni".to_owned());
+    let not_allowed = Error::Refused {
+        code: ErrorCode::NOT_ALLOWED,
+        retry_after: None,
+    };
+    for (what, answer, asks) in [
+        (create(), Ok(Managed::Channel(12)), true),
+        (create(), Err(Error::NoAnswer), true),
+        (create(), Err(not_allowed), true),
+        (create(), Err(Error::NotDuydas(404)), false),
+        (Manage::Invites, Ok(Managed::Invites(Vec::new())), false),
+    ] {
+        let case = format!("{what:?} {answer:?}");
+        hands.live.asked.clear();
+        hands.hear(News::Managed(what, answer));
+        let mut asked = hands.live.asked.iter();
+        assert_eq!(asked.any(|a| a.ask == Ask::Channels), asks, "{case}");
+    }
+    // What failed before does not wait, as the server is there.
+    hands.live.ask(Ask::Channels);
+    hands.hear(News::Channels(Err(Error::NoAnswer)));
+    assert!(hands.live.again_at().is_some());
+    hands.hear(News::Managed(create(), Ok(Managed::Channel(12))));
+    assert_eq!(hands.live.again_at(), None);
 }

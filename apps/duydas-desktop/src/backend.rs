@@ -17,7 +17,7 @@ use duydas_client::server::{Error, Server};
 use duydas_client::session::{Memory, Session, Vault, VaultError};
 use duydas_client::{ConnectError, Interrupt};
 use duydas_net::tls::{ClientConfig, Failure};
-use duydas_proto::requests::{Channel, HistoryMessage};
+use duydas_proto::requests::{Channel, HistoryMessage, Invite, Me, Member};
 use duydas_proto::v1::ErrorCode;
 
 use live::{Live, News};
@@ -49,6 +49,86 @@ pub(crate) enum Command {
     Retry(SendId),
     /// Does not send it any more.
     Discard(SendId),
+    Manage(Manage),
+}
+
+/// What is asked of the server once, and not again by itself: some of it would be done twice.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Manage {
+    /// Makes a channel with this name.
+    CreateChannel(String),
+    /// Who is in this channel.
+    Members(u64),
+    AddMember {
+        channel_id: u64,
+        name: String,
+    },
+    RemoveMember {
+        channel_id: u64,
+        user_id: u64,
+        /// To say what became of it.
+        name: String,
+    },
+    /// Takes the user themselves out of a channel.
+    Leave {
+        channel_id: u64,
+        user_id: u64,
+    },
+    Invites,
+    CreateInvite {
+        accounts: u32,
+        days: u32,
+        channels: Vec<u64>,
+    },
+    RemoveInvite(u64),
+}
+
+/// What the server answered to [`Manage`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Managed {
+    Done,
+    /// The channel with this number is there now.
+    Channel(u64),
+    Members(Vec<Member>),
+    Invites(Vec<Invite>),
+    /// The code of the new invite.
+    Invite(Secret),
+}
+
+/// Why that did not work.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Unmanaged {
+    NotAllowed,
+    NoSuchUser,
+    /// The user has made as many as one may.
+    TooMany,
+    /// Too many requests in a short time.
+    TooFast,
+    /// There is no connection, so nothing was done.
+    Unreachable,
+    /// Nobody knows whether it was done.
+    MayBeDone,
+    Failed,
+}
+
+impl From<&Error> for Unmanaged {
+    fn from(error: &Error) -> Self {
+        match error {
+            Error::Connect(_) => Self::Unreachable,
+            Error::NoAnswer => Self::MayBeDone,
+            Error::Refused { code, .. } => match *code {
+                ErrorCode::NOT_ALLOWED => Self::NotAllowed,
+                ErrorCode::NO_SUCH_USER => Self::NoSuchUser,
+                ErrorCode::TOO_MANY => Self::TooMany,
+                ErrorCode::RATE_LIMITED => Self::TooFast,
+                ErrorCode::INTERNAL => Self::MayBeDone,
+                _ => Self::Failed,
+            },
+            // The server took the request, but what came back makes no sense.
+            Error::NotDuydas(status) if !(300..500).contains(status) => Self::MayBeDone,
+            _ => Self::Failed,
+        }
+    }
 }
 
 /// What the thread with the session does next.
@@ -126,6 +206,10 @@ pub(crate) enum Event {
     Pending(Vec<Pending>),
     /// The message could not even be kept to be sent, and why.
     NotTaken(Draft, Refusal),
+    /// Who the user is, and what they may do.
+    Me(Me),
+    /// The answer to that.
+    Managed(Manage, Result<Managed, Unmanaged>),
 }
 
 /// What the user wrote, and where.
@@ -390,6 +474,7 @@ impl<T: Fn(Event)> Worker<'_, T> {
             Command::Send(draft) => self.with(|live| live.send(draft, tell)),
             Command::Retry(send_id) => self.with(|live| live.retry(&send_id, tell)),
             Command::Discard(send_id) => self.with(|live| live.discard(&send_id, tell)),
+            Command::Manage(manage) => self.with(|live| live.manage(manage)),
         }
     }
 

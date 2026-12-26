@@ -46,6 +46,12 @@ impl<S> App for Harness<S> {
         if message == Msg::Toggle("announce") {
             cx.announce("hello");
         }
+        if message == Msg::Toggle("copy") {
+            cx.copy("first", |_| Msg::Exit);
+            cx.copy("last", |is_there| {
+                Msg::Press(if is_there { 10 } else { 11 })
+            });
+        }
         (self.update)(&mut self.state, &message);
         self.log.push(message);
     }
@@ -318,6 +324,74 @@ fn two_buttons(_: &()) -> Element<'_, Msg> {
     ])
     .spacing(10.0)
     .into()
+}
+
+#[test]
+fn the_app_puts_text_on_the_clipboard() {
+    let mut ui = ui((), two_buttons);
+    let written = |ui: &mut UserInterface<Harness<()>>, ok| {
+        let mut written = None;
+        ui.write_clipboard_with(|text| {
+            written = Some(text.to_owned());
+            ok
+        });
+        written
+    };
+    ui.update(Msg::Press(1));
+    assert_eq!(written(&mut ui, true), None);
+    ui.update(Msg::Toggle("copy"));
+    ui.update(Msg::Press(1));
+    assert_eq!(written(&mut ui, true).as_deref(), Some("last"));
+    assert_eq!(log(&ui).last(), Some(&Msg::Press(10)));
+    assert_eq!(written(&mut ui, true), None, "once");
+    // Another program may keep the clipboard, and then the app is told.
+    ui.update(Msg::Toggle("copy"));
+    assert_eq!(written(&mut ui, false).as_deref(), Some("last"));
+    assert_eq!(log(&ui).last(), Some(&Msg::Press(11)));
+}
+
+#[test]
+fn a_button_takes_the_keys_once_for_each_time_it_is_asked_to() {
+    // The revision for the second button, and whether it can be pressed.
+    let mut ui = ui_with(
+        (None, true),
+        |&(revision, is_enabled)| {
+            let mut second =
+                button(label("two")).on_press_maybe(is_enabled.then_some(Msg::Press(2)));
+            if let Some(revision) = revision {
+                second = second.focus(revision);
+            }
+            let first = button(label("one")).on_press(Msg::Press(1));
+            row([first.into(), second.into()]).into()
+        },
+        |state, message| match message {
+            Msg::Toggle("on") => state.1 = !state.1,
+            Msg::Add => state.0 = Some(state.0.map_or(0, |revision| revision + 1)),
+            _ => {}
+        },
+        (400, 300),
+        1.0,
+    );
+    let pressed = |ui: &mut UserInterface<Harness<(Option<u64>, bool)>>| {
+        ui.layout_tree();
+        let before = log(ui).len();
+        key(ui, Key::Enter, false);
+        log(ui)[before..].to_vec()
+    };
+    assert_eq!(pressed(&mut ui), []);
+    ui.update(Msg::Add);
+    assert_eq!(pressed(&mut ui), [Msg::Press(2)]);
+    // It does not hold on to them.
+    key(&mut ui, Key::Tab, true);
+    assert_eq!(pressed(&mut ui), [Msg::Press(1)]);
+    ui.update(Msg::Add);
+    assert_eq!(pressed(&mut ui), [Msg::Press(2)]);
+    // One that cannot be pressed leaves them alone, and takes them as soon as it can.
+    ui.update(Msg::Toggle("on"));
+    ui.update(Msg::Add);
+    assert_eq!(pressed(&mut ui), []);
+    ui.update(Msg::Toggle("on"));
+    assert_eq!(pressed(&mut ui), [Msg::Press(2)]);
 }
 
 #[test]

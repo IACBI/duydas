@@ -47,10 +47,14 @@ fn start() -> Running {
     app
 }
 
-/// The server that the scripts expect: two channels, the first with 60 messages.
+/// The server that the scripts expect: two channels, the first with 60 messages, and a user who may
+/// run it.
 #[cfg(any(windows, target_os = "linux"))]
 fn server() -> chat::Chat {
-    chat::Chat::new(&[(3, "genel", 60), (9, "oyun", 1)])
+    let chat = chat::Chat::new(&[(3, "genel", 60), (9, "oyun", 1)]);
+    // To make channels, and to make invites.
+    chat.permit(1 << 5 | 1 << 9);
+    chat
 }
 
 /// What reached the server is what was written.
@@ -58,6 +62,14 @@ fn server() -> chat::Chat {
 fn check(server: &chat::Chat) {
     assert_eq!(server.contents(3)[60..], ["Merhaba dünya, 日本語"]);
     assert_eq!(server.contents(9), ["oyun 1"]);
+    // The channel that was made, with the one who was added to it, and the invite into two.
+    assert_eq!(server.members(10), [4]);
+    let into = |invite: &duydas_proto::requests::Invite| {
+        let channels = invite.channels.iter().map(|channel| channel.id);
+        channels.collect::<Vec<_>>()
+    };
+    let invites: Vec<_> = server.invites().iter().map(into).collect();
+    assert_eq!(invites, [[10, 3]]);
 }
 
 #[test]

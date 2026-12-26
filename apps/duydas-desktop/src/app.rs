@@ -18,6 +18,7 @@ use conversation::Conversation;
 use sign_in::Form;
 
 pub(crate) mod conversation;
+mod manage;
 mod sign_in;
 
 const SIDEBAR_WIDTH: f32 = 280.0;
@@ -164,12 +165,18 @@ impl App {
         let Screen::Conversation(conversation) = &mut self.screen else {
             return;
         };
-        let was_shown = conversation.shown;
+        let was_shown = (conversation.shown, conversation.page(&self.l10n));
         let command = conversation.update(message);
-        if conversation.shown != was_shown
-            && let Some(title) = conversation.title()
+        let page = conversation.page(&self.l10n);
+        if (conversation.shown, &page) != (was_shown.0, &was_shown.1)
+            && let Some(title) = page.or_else(|| conversation.title())
         {
             cx.announce(title);
+        }
+        if let Some(copy) = conversation.take_copy() {
+            cx.copy(copy, |is_there| {
+                manage::manage(manage::Message::Copied(is_there))
+            });
         }
         for alert in conversation.take_alerts(&self.l10n) {
             cx.announce(alert);
@@ -245,21 +252,25 @@ impl App {
             .style(ButtonStyle::Secondary)
             .on_press(Message::SignOut)
             .padding(space::SM);
+        let manage = conversation.buttons(l).map(|buttons| buttons.key("manage"));
         let not_kept = (!account.is_kept).then(|| self.caption(Key::SessionNotKept).into());
-        let rows = [
+        let channels = [
             text(l.tr(Key::ChannelsHeading))
                 .size(type_scale::TITLE)
                 .heading(2)
                 .weight(Weight::Semibold)
                 .into(),
             conversation.list().key("channels"),
+        ];
+        let rows = [
             horizontal_rule().into(),
             text(self.signed_in_as(account)).into(),
             sign_out.into(),
             self.caption(Key::SettingsLanguage).into(),
             self.languages().into(),
         ];
-        let rows = column(rows.into_iter().chain(not_kept))
+        let rows = channels.into_iter().chain(manage).chain(rows);
+        let rows = column(rows.chain(not_kept))
             .spacing(space::SM)
             .padding(space::XL)
             .width(Length::Fill);
