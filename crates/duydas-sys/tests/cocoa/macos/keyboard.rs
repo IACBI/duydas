@@ -11,6 +11,7 @@ unsafe extern "C" {
     fn CFEqual(one: CfRef, other: CfRef) -> u8;
     fn CFRelease(object: CfRef);
     fn CFRetain(object: CfRef) -> CfRef;
+    fn CFShow(object: CfRef);
 }
 
 #[link(name = "Carbon", kind = "framework")]
@@ -71,10 +72,28 @@ impl Chosen {
 impl Drop for Chosen {
     fn drop(&mut self) {
         // SAFETY: a live source.
-        unsafe { TISSelectInputSource(self.0) };
+        let error = unsafe { TISSelectInputSource(self.0) };
         // SAFETY: the copy is this value's.
         unsafe { CFRelease(self.0) };
+        if !std::thread::panicking() {
+            assert_eq!(error, 0, "the layout did not come back");
+        }
     }
+}
+
+/// Compares, and writes the layout of now to the error output if it is not the same. In CI another
+/// one was in use once, and nobody could tell why.
+#[track_caller]
+fn same(typed: &str, wanted: &str, what: &str) {
+    if typed != wanted {
+        // SAFETY: no preconditions on the main thread.
+        let now = unsafe { TISCopyCurrentKeyboardInputSource() };
+        // SAFETY: a live source.
+        unsafe { CFShow(now) };
+        // SAFETY: the copy is this function's.
+        unsafe { CFRelease(now) };
+    }
+    assert_eq!(typed, wanted, "{what}");
 }
 
 const E: u16 = 0x0E;
@@ -123,7 +142,7 @@ pub(super) fn dead_keys() {
         press(view, CIRCUMFLEX, 0, "");
         press(view, E, CAPS_LOCK, "E");
     });
-    assert_eq!(composed, "êeËÊ");
+    same(&composed, "êeËÊ", "composed");
     let held = typed(|view| {
         press(view, CIRCUMFLEX, 0, "");
         for _ in 0..3 {
@@ -131,7 +150,7 @@ pub(super) fn dead_keys() {
         }
         press(view, E, 0, "e");
     });
-    assert_eq!(held, "ê", "held down");
+    same(&held, "ê", "held down");
     let alone = typed(|view| {
         press(view, CIRCUMFLEX, 0, "");
         press(view, 0x31, 0, " ");
@@ -141,7 +160,7 @@ pub(super) fn dead_keys() {
         press(view, CIRCUMFLEX, 0, "");
         press(view, 0x31, 0, " ");
     });
-    assert_eq!(alone, "^^x^^", "on no letter");
+    same(&alone, "^^x^^", "on no letter");
     let taken_back = typed(|view| {
         press(view, E, 0, "e");
         press(view, CIRCUMFLEX, 0, "");
@@ -149,7 +168,7 @@ pub(super) fn dead_keys() {
         press(view, E, 0, "e");
         press(view, 0x33, 0, "\u{7F}");
     });
-    assert_eq!(taken_back, "e_e<");
+    same(&taken_back, "e_e<", "taken back");
     // Nobody sees that it waits, so whatever ends the wait has to type it.
     let ended = typed(|view| {
         for (code, flags, text) in [
@@ -172,13 +191,13 @@ pub(super) fn dead_keys() {
         let delegate = window.delegate().expect("the window has one");
         delegate.resigned_key(None);
     });
-    assert_eq!(ended, "^\n^\n^\t^\t^←^⌘^.^!");
+    same(&ended, "^\n^\n^\t^\t^←^⌘^.^!", "ended");
     let other_layout = typed(|view| {
         press(view, CIRCUMFLEX, 0, "");
         let _chosen = Chosen::new("com.apple.keylayout.US");
         press(view, E, 0, "e");
     });
-    assert_eq!(other_layout, "^e");
+    same(&other_layout, "^e", "other layout");
     let by_a_program = typed(|view| {
         press(view, 0, 0, "gizli");
         press(view, CIRCUMFLEX, 0, "");
@@ -187,7 +206,7 @@ pub(super) fn dead_keys() {
         press(view, E, 0, "ê");
         press(view, E, 0, "e");
     });
-    assert_eq!(by_a_program, "gizli^ßêe");
+    same(&by_a_program, "gizli^ßêe", "by a program");
 }
 
 /// Whether any program keeps the keys for itself.
