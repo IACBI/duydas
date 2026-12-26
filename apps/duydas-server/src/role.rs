@@ -10,6 +10,7 @@ use duydas_postgres::{Connection, Error, Isolation, Transaction};
 /// gave them would think that they do something.
 pub const IN_USE: Permissions = Permissions::from_bits_retain(
     Permissions::SEND_MESSAGES.bits()
+        | Permissions::MANAGE_MESSAGES.bits()
         | Permissions::MANAGE_CHANNELS.bits()
         | Permissions::MANAGE_ROLES.bits()
         | Permissions::CREATE_INVITES.bits()

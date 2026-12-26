@@ -252,6 +252,7 @@ These are the permissions so far:
 | | |
 |---|---|
 | `send-messages` | Write in the channels that one is in |
+| `manage-messages` | Delete the messages of those who may do less than oneself, in the channels that one is in. Everyone can delete their own |
 | `manage-channels` | Make channels, take users into those that one is in, and take those who may do less than oneself out of them |
 | `create-invites` | Make invites into the channels that one is in |
 | `manage-roles` | Give roles to users who may still do less than oneself with them, and take roles from such users |
@@ -291,7 +292,7 @@ After any restored backup ([ADR 0083](adr/0083-restored-backups.md)):
 
 - Messages from after the backup are gone, on the apps' side too.
 - Whoever used the app for a while since the backup has to sign in again, and loses messages that were not sent yet.
-- Passwords, members of channels, roles, sessions and invites are as they were then. If you changed a password because someone else knew it, took someone out of a channel, or took a role or an invite back, do it again before you start the server for everyone. Look at `role list` too. After a backup from before there were roles, everyone may write.
+- Passwords, members of channels, roles, sessions and invites are as they were then. If you changed a password because someone else knew it, took someone out of a channel, or took a role or an invite back, do it again before you start the server for everyone. Messages that were deleted since the backup are there again too, with their text and for everyone, and have to be deleted again. Look at `role list` too. After a backup from before there were roles, everyone may write.
 
 ## Not there yet
 

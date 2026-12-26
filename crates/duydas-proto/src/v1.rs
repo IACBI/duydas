@@ -444,6 +444,7 @@ impl Message for Event {
         }
         len += match &self.kind {
             Some(EventKind::MessageCreated(value)) => wire::message_len(3, value),
+            Some(EventKind::MessageDeleted(value)) => wire::message_len(4, value),
             None => 0,
         };
         len
@@ -458,6 +459,7 @@ impl Message for Event {
         }
         match &self.kind {
             Some(EventKind::MessageCreated(value)) => wire::put_message(out, 3, value),
+            Some(EventKind::MessageDeleted(value)) => wire::put_message(out, 4, value),
             None => {}
         }
     }
@@ -470,6 +472,10 @@ impl Message for Event {
                 Some(EventKind::MessageCreated(message)) => message.merge(value)?,
                 _ => self.kind = Some(EventKind::MessageCreated(MessageCreated::decode(value)?)),
             },
+            (4, Value::Bytes(value)) => match &mut self.kind {
+                Some(EventKind::MessageDeleted(message)) => message.merge(value)?,
+                _ => self.kind = Some(EventKind::MessageDeleted(MessageDeleted::decode(value)?)),
+            },
             _ => {}
         }
         Ok(())
@@ -480,6 +486,40 @@ impl Message for Event {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EventKind {
     MessageCreated(MessageCreated),
+    MessageDeleted(MessageDeleted),
+}
+
+/// A message was deleted. The client drops it, also from a history that it asked for before this
+/// came. An event that made a message which is gone by now comes as one of these too, and names
+/// itself: then there is nothing to drop.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MessageDeleted {
+    /// The sequence of its MessageCreated event.
+    pub sequence: u64,
+}
+
+impl Message for MessageDeleted {
+    fn encoded_len(&self) -> usize {
+        let mut len = 0;
+        if self.sequence != 0 {
+            len += wire::number_len(1, self.sequence);
+        }
+        len
+    }
+
+    fn encode_to(&self, out: &mut Vec<u8>) {
+        if self.sequence != 0 {
+            wire::put_number(out, 1, self.sequence);
+        }
+    }
+
+    fn merge_field(&mut self, number: u32, value: Value<'_>) -> Result<(), DecodeError> {
+        match (number, value) {
+            (1, Value::Varint(value)) => self.sequence = value,
+            _ => {}
+        }
+        Ok(())
+    }
 }
 
 /// A new message. The channel and the sequence of this event are the message's name from then on.

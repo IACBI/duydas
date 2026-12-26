@@ -819,7 +819,7 @@ fn read_on(server: &Serving, log_id: &[u8], channel_id: u64, sequence: u64) -> (
         ServerFrameKind::Resync(resync) => format!("all to {}", resync.sequence),
         other => match event(other) {
             Some(EventKind::MessageCreated(message)) => message.content,
-            None => panic!("neither"),
+            _ => panic!("neither"),
         },
     };
     (ready.log_id, first)
@@ -946,8 +946,10 @@ fn a_backup_that_is_restored_has_other_logs() {
     // One from before an upgrade: no server may serve it with its old name.
     open(config)
         .batch(
-            "DROP TABLE logs, invites, invite_channels, roles, user_roles;
+            "DROP TABLE logs, invites, invite_channels, roles, user_roles, deletions;
              ALTER TABLE channels DROP COLUMN made_by;
+             ALTER TABLE messages DROP COLUMN deleted_at, DROP COLUMN deleted_by,
+                 ALTER COLUMN content SET NOT NULL;
              DELETE FROM public.duydas_migrations WHERE version >= 4",
         )
         .expect("older");

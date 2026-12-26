@@ -310,6 +310,16 @@ fn a_server_is_run_from_the_client() {
         let late = bob.remove_invite(invite);
         late.expect("it can still be taken back");
 
+        let bob_id = holders[0].user_id.cast_signed();
+        write(&site, database, bob_id, channel.id.cast_signed(), "metin");
+        for _ in 0..2 {
+            ada.delete_message(channel.id, 1).expect("deleted");
+        }
+        let left = bob.history(channel.id, None, 50).expect("read");
+        assert_eq!((left.messages, left.more), (Vec::new(), false));
+        let none = bob.delete_message(channel.id, 9).expect_err("none");
+        assert_eq!(refused(&none), Some(ErrorCode::NOT_ALLOWED));
+
         let more = doors | Permissions::MANAGE_CHANNELS;
         ada.change_role(role.id, "Kapı", more).expect("changed");
         let roles = ada.roles().expect("read");

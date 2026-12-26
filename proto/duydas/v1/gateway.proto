@@ -98,7 +98,16 @@ message Event {
   uint64 sequence = 2;
   oneof kind {
     MessageCreated message_created = 3;
+    MessageDeleted message_deleted = 4;
   }
+}
+
+// A message was deleted. The client drops it, also from a history that it asked for before this
+// came. An event that made a message which is gone by now comes as one of these too, and names
+// itself: then there is nothing to drop.
+message MessageDeleted {
+  // The sequence of its MessageCreated event.
+  uint64 sequence = 1;
 }
 
 // A new message. The channel and the sequence of this event are the message's name from then on.

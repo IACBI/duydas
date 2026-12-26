@@ -21,7 +21,7 @@ ADR 0005 wants each message and its entry in the event log in one transaction, n
 | `events` | The log: channel, number and kind |
 | `messages` | Under the number of the event that made it: the author, the `send_id`, the time and the content |
 
-**The log does not repeat the content.** It says that there is a message, and the reader joins the two. When messages can be deleted, the text is gone from one place and not still in another. An event whose message is gone goes out without a kind, as one that the client does not know, so that it does not keep the client from the events after it.
+**The log does not repeat the content.** It says that there is a message, and the reader joins the two. When a message is deleted, the text is gone from one place and not still in another (ADR 0091).
 
 ### Writing a message
 
@@ -53,7 +53,7 @@ An event of a kind that this version of the server does not know, because a newe
 
 - **One channel takes one message at a time**, each with a commit to the disk. How many that makes depends on the disk; the example `store` measures it. More would need several messages in one commit.
 - **A busy channel can hold up the others.** Whoever waits for it has a connection of the pool, of which there are 16. If all of them wait, everyone does, until the wait ends with an error after 10 s. The gateway lets only a few messages into the pool at a time (ADR 0070).
-- **A `send_id` is kept as long as its message.** If a message is deleted one day, something has to remember the `send_id`, or a client that sends it again brings it back.
+- **A `send_id` is kept for good.** The row of a deleted message stays without its text, so that a client that sends it again does not bring it back (ADR 0091).
 - **A client that is ahead of the log gets no events**, like one that has them all. The gateway tells them apart with `channels`, which gives the last number of each.
 - **An empty page of events means that these numbers are empty**, which is the end of the log only while it has no gaps. If old events are cut off one day, a client from before the cut has to get a `Resync`.
 - **Who may add or remove a member is not decided here.** Only the operator does it so far.

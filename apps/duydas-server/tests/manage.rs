@@ -7,6 +7,7 @@ use std::thread;
 use common::{NO_COMMIT, in_database, open, waiting};
 use duydas_core::permissions::Permissions;
 use duydas_postgres::{Connection, Isolation};
+use duydas_proto::v1::EventKind;
 use duydas_server::account::{self, AccountError};
 use duydas_server::invite::{self, InviteError};
 use duydas_server::manage::roles::{self, MOST_ROLES};
@@ -335,6 +336,10 @@ fn an_invite_is_worth_what_its_maker_may() {
 const LOCKED: &str = "SELECT count(*) FROM pg_stat_activity
      WHERE datname = current_database() AND wait_event_type = 'Lock'";
 
+/// Whether two do.
+const TWO_LOCKED: &str = "SELECT count(*) - 1 FROM pg_stat_activity
+     WHERE datname = current_database() AND wait_event_type = 'Lock'";
+
 /// While someone is being taken out of a channel, what they do there waits, and then is not done.
 #[test]
 fn whoever_is_being_taken_out_changes_nothing_more() {
@@ -462,6 +467,240 @@ fn taking_someone_out_locks_no_more_than_it_may() {
         });
         let left = manage::members(connection, ada, channel);
         assert_eq!(names(left), ["ada", "bob", "derya"]);
+    });
+}
+
+fn write(connection: &mut Connection, author: i64, channel: i64, id: u8) -> i64 {
+    let sent = store::send_message(connection, author, channel, [id; 16], "metin", 8000);
+    sent.expect("sent").sequence
+}
+
+/// The numbers of the messages that are read, and what each event says: the message that it
+/// deletes, if it is one of those.
+fn read(connection: &mut Connection, user: i64, channel: i64) -> (Vec<i64>, Vec<Option<u64>>) {
+    let events = store::events_after(connection, user, channel, 0, 100).expect("events");
+    let events = events.into_iter().map(|event| match event.kind {
+        Some(EventKind::MessageCreated(_)) => None,
+        Some(EventKind::MessageDeleted(deleted)) => Some(deleted.sequence),
+        None => panic!("neither"),
+    });
+    let messages = store::messages_before(connection, user, channel, i64::MAX, 100);
+    let numbers = messages.expect("messages").iter().map(|m| m.0).collect();
+    (numbers, events.collect())
+}
+
+#[test]
+fn a_message_is_deleted_by_its_author_or_from_above() {
+    in_database!("duydas_m_delete", |config| {
+        let connection = &mut open(config);
+        let messages = Permissions::MANAGE_MESSAGES;
+        let [ada, bob, cem, root, dee, eda] = users(
+            connection,
+            [
+                ("ada", messages),
+                ("bob", Permissions::empty()),
+                ("cem", messages),
+                ("root", Permissions::ADMINISTRATOR),
+                ("dee", MANAGE | INVITE),
+                ("eda", MANAGE | INVITE),
+            ],
+        );
+        let channel = store::create_channel(connection, ada, "genel").expect("a channel");
+        for member in [bob, cem, root, eda] {
+            store::add_member(connection, channel, member).expect("in");
+        }
+        let written = [(bob, 1), (bob, 2), (ada, 3), (cem, 4)]
+            .map(|(author, id)| write(connection, author, channel, id));
+        assert_eq!(written, [1, 2, 3, 4]);
+        let mut delete = |user, message| manage::delete_message(connection, user, channel, message);
+        // To be above someone is not enough either.
+        for (user, message) in [(bob, 3), (ada, 4), (cem, 3), (eda, 1)] {
+            let no = delete(user, message);
+            assert!(matches!(no, Err(ManageError::NoRole)), "{no:?}");
+        }
+        // Neither who is not in the channel learns anything, nor is there a message 5.
+        for (user, message) in [(dee, 1), (dee, 9), (ada, 5), (ada, 0), (ada, i64::MAX)] {
+            let no = delete(user, message);
+            assert!(matches!(no, Err(ManageError::NotThere)), "{no:?}");
+        }
+        assert_eq!(delete(bob, 1).expect("their own"), Some(5));
+        assert_eq!(delete(ada, 2).expect("from above"), Some(6));
+        assert_eq!(delete(root, 4).expect("from above"), Some(7));
+        for (user, message) in [(bob, 1), (bob, 2), (ada, 1)] {
+            assert_eq!(delete(user, message).expect("gone"), None);
+        }
+        let no = delete(ada, 5);
+        assert!(matches!(no, Err(ManageError::NotThere)), "{no:?}");
+        let other = store::create_channel(connection, ada, "öteki").expect("a channel");
+        let no = manage::delete_message(connection, ada, other, 3);
+        assert!(matches!(no, Err(ManageError::NotThere)), "{no:?}");
+        let (numbers, events) = read(connection, bob, channel);
+        assert_eq!(numbers, [3]);
+        let [one, two, four] = [1, 2, 4].map(Some);
+        assert_eq!(events, [one, two, None, four, one, two, four]);
+        // The text is gone, and it is known who did it.
+        let sql =
+            "SELECT sequence, content IS NULL, deleted_by, deleted_at >= created_at FROM messages
+             WHERE deleted_at IS NOT NULL ORDER BY sequence";
+        let rows = connection.query(sql, &[]).expect("rows");
+        let rows: Vec<(i64, bool, i64, bool)> = rows
+            .iter()
+            .map(|row| {
+                let get = |at| row.get(at).expect("a number");
+                (
+                    get(0),
+                    row.get(1).expect("whether"),
+                    get(2),
+                    row.get(3).expect("a time"),
+                )
+            })
+            .collect();
+        let gone = |sequence, by| (sequence, true, by, true);
+        assert_eq!(rows, [gone(1, bob), gone(2, ada), gone(4, root)]);
+        // The database itself keeps apart what is deleted and what is not.
+        for half in [
+            "UPDATE messages SET content = NULL WHERE sequence = 3",
+            "UPDATE messages SET deleted_at = now(), deleted_by = author_id WHERE sequence = 3",
+            "UPDATE messages SET content = NULL, deleted_at = now() WHERE sequence = 3",
+            "UPDATE messages SET content = NULL, deleted_by = author_id WHERE sequence = 3",
+        ] {
+            let error = connection.batch(half).expect_err(half);
+            assert!(error.to_string().contains("23514"), "{half}: {error}");
+        }
+        // An app that did not hear that it was sent sends it once more.
+        let again = store::send_message(connection, bob, channel, [1; 16], "metin", 8000);
+        let again = again.expect("sent before");
+        assert_eq!((again.sequence, again.new), (1, false));
+        assert_eq!(read(connection, bob, channel).0, [3]);
+        assert_eq!(write(connection, bob, channel, 5), 8, "the log goes on");
+    });
+}
+
+/// Also those who may not write any more, and nobody after they were taken out.
+#[test]
+fn whoever_is_in_a_channel_can_take_back_what_they_said() {
+    in_database!("duydas_m_own", |config| {
+        let connection = &mut open(config);
+        let [ada, bob] = users(connection, [("ada", MANAGE), ("bob", Permissions::empty())]);
+        let channel = store::create_channel(connection, ada, "genel").expect("a channel");
+        store::add_member(connection, channel, bob).expect("in");
+        let [first, second] = [1, 2].map(|id| write(connection, bob, channel, id));
+        role::set(connection, "everyone", Permissions::empty()).expect("quiet");
+        let mut delete = |message| manage::delete_message(connection, bob, channel, message);
+        assert_eq!(delete(first).expect("deleted"), Some(3));
+        assert!(store::remove_member(connection, channel, bob).expect("out"));
+        let no = manage::delete_message(connection, bob, channel, second);
+        assert!(matches!(no, Err(ManageError::NotThere)), "{no:?}");
+        assert_eq!(read(connection, ada, channel).0, [second]);
+    });
+}
+
+/// Someone who is being taken out deletes nothing more.
+#[test]
+fn whoever_leaves_meanwhile_deletes_nothing() {
+    in_database!("duydas_m_leaves", |config| {
+        let connection = &mut open(config);
+        let [ada, bob] = users(connection, [("ada", MANAGE), ("bob", Permissions::empty())]);
+        let channel = store::create_channel(connection, ada, "genel").expect("a channel");
+        store::add_member(connection, channel, bob).expect("in");
+        write(connection, bob, channel, 1);
+        let mut other = connection.begin(Isolation::ReadCommitted).expect("begun");
+        let out = "DELETE FROM channel_members WHERE user_id = $1";
+        other.execute(out, &[bob.into()]).expect("out");
+        thread::scope(|scope| {
+            let delete = scope.spawn(|| manage::delete_message(&mut open(config), bob, channel, 1));
+            waiting(config, LOCKED);
+            other.commit().expect("out");
+            let no = delete.join().expect("no panic");
+            assert!(matches!(no, Err(ManageError::NotThere)), "{no:?}");
+        });
+        assert_eq!(read(connection, ada, channel).0, [1]);
+    });
+}
+
+/// The app sends a message once more while it is being written, and someone deletes it at once. Both
+/// lock the channel before the message, or each would wait for the other.
+#[test]
+fn deleting_and_sending_once_more_do_not_wait_for_each_other() {
+    in_database!("duydas_m_twice", |config| {
+        let connection = &mut open(config);
+        let messages = Permissions::MANAGE_MESSAGES;
+        let [ada, bob] = users(
+            connection,
+            [("ada", messages), ("bob", Permissions::empty())],
+        );
+        let channel = store::create_channel(connection, ada, "genel").expect("a channel");
+        store::add_member(connection, channel, bob).expect("in");
+        let mut first = connection.begin(Isolation::ReadCommitted).expect("begun");
+        for sql in [
+            "SELECT 1 FROM channel_members WHERE channel_id = $1 AND user_id = $2 FOR NO KEY UPDATE",
+            "UPDATE channels SET last_sequence = 1 WHERE id = $1 AND $2::bigint > 0",
+            "INSERT INTO events SELECT $1::bigint, 1, 1 WHERE $2::bigint > 0",
+            "INSERT INTO messages (channel_id, sequence, author_id, send_id, created_at, content)
+             VALUES ($1, 1, $2, repeat('07', 16)::uuid, now(), 'metin')",
+        ] {
+            first.query(sql, &[channel.into(), bob.into()]).expect(sql);
+        }
+        let (busy, third) = (&mut open(config), &mut open(config));
+        thread::scope(|scope| {
+            // It finds nothing sent before, and then waits for the first.
+            let again = scope.spawn(|| {
+                store::send_message(&mut open(config), bob, channel, [7; 16], "metin", 8000)
+            });
+            waiting(config, LOCKED);
+            // Someone else writes to the channel meanwhile, so that both wait for it.
+            let writes = scope.spawn(|| {
+                let mut other = busy.begin(Isolation::ReadCommitted).expect("begun");
+                let lock = "SELECT 1 FROM channels WHERE id = $1 FOR UPDATE";
+                other.query(lock, &[channel.into()]).expect("locked");
+                waiting(config, TWO_LOCKED);
+                other.commit().expect("done");
+            });
+            waiting(config, TWO_LOCKED);
+            first.commit().expect("written");
+            let deleted = manage::delete_message(third, ada, channel, 1);
+            writes.join().expect("no panic");
+            let again = again.join().expect("no panic").expect("sent");
+            assert_eq!((again.sequence, again.new), (1, false));
+            assert_eq!(deleted.expect("deleted"), Some(2));
+        });
+    });
+}
+
+#[test]
+fn a_message_that_many_delete_is_deleted_once() {
+    in_database!("duydas_m_once", |config| {
+        let connection = &mut open(config);
+        let [ada] = users(connection, [("ada", MANAGE)]);
+        let channel = store::create_channel(connection, ada, "genel").expect("a channel");
+        for id in 1..=20 {
+            write(connection, ada, channel, id);
+        }
+        let events: Vec<i64> = thread::scope(|scope| {
+            let delete = || {
+                let connection = &mut open(config);
+                let delete = |message| {
+                    let event = manage::delete_message(connection, ada, channel, message);
+                    event.expect("deleted")
+                };
+                (1..=20).filter_map(delete).collect::<Vec<_>>()
+            };
+            // Someone writes meanwhile, who locks the same channel.
+            let write = scope.spawn(|| {
+                let connection = &mut open(config);
+                for id in 21..=40 {
+                    write(connection, ada, channel, id);
+                }
+            });
+            let all = [(); 4].map(|()| scope.spawn(delete));
+            write.join().expect("written");
+            all.into_iter()
+                .flat_map(|one| one.join().expect("deleted"))
+                .collect()
+        });
+        assert_eq!(events.len(), 20);
+        let (numbers, log) = read(connection, ada, channel);
+        assert_eq!((numbers.len(), log.len()), (20, 60));
     });
 }
 

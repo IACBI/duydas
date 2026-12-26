@@ -690,6 +690,110 @@ fn after_a_change_the_channels_are_asked_for() {
     assert_eq!(hands.live.again_at(), None);
 }
 
+/// The server read the page before the deletion, and it comes here after it.
+#[test]
+fn a_late_page_does_not_bring_a_deleted_message_back() {
+    let chat = Chat::new(&[(3, "genel", 60)]);
+    let mut hands = Hands::sign_in(&chat);
+    hands.until(|news| matches!(news, News::Channels(Ok(_))));
+    hands.act(|live, tell| live.show(Some(3), &tell));
+    let mut others = Vec::new();
+    let page = loop {
+        match hands.next() {
+            page @ News::Older { page: Ok(_), .. } => break page,
+            other => others.push(other),
+        }
+    };
+    for news in others {
+        hands.hear(news);
+    }
+    chat.delete(3, 58);
+    hands.until(|news| matches!(news, News::Update(Update::Deleted { message: 58, .. })));
+    let events = hands.hear(page);
+    let [Event::Older { messages, .. }] = &*events else {
+        panic!("{events:?}");
+    };
+    let told = messages.iter().map(|m| m.sequence);
+    assert!(told.eq((11..=60).filter(|sequence| *sequence != 58)));
+    // It is one less than a window may need.
+    let older = Ask::Older {
+        channel_id: 3,
+        before: 11,
+    };
+    assert!(hands.live.asked.iter().any(|asked| asked.ask == older));
+}
+
+/// Otherwise nothing would ask for older ones when all that is on the screen is deleted.
+#[test]
+fn older_messages_take_the_place_of_deleted_ones() {
+    let chat = Chat::new(&[(3, "genel", 60)]);
+    let mut hands = Hands::sign_in(&chat);
+    hands.until_shown(3);
+    let older = Ask::Older {
+        channel_id: 3,
+        before: 11,
+    };
+    let is_asked = |hands: &Hands| hands.live.asked.iter().any(|asked| asked.ask == older);
+    assert!(!is_asked(&hands));
+    chat.delete(3, 60);
+    hands.until(|news| matches!(news, News::Update(Update::Deleted { .. })));
+    assert!(is_asked(&hands));
+}
+
+/// Someone else was faster than its event.
+#[test]
+fn an_own_message_that_comes_as_a_deleted_one_waits_no_more() {
+    let chat = Chat::new(&[(3, "genel", 2)]);
+    chat.answer_first();
+    let mut hands = Hands::sign_in(&chat);
+    hands.until_shown(3);
+    hands.act(|live, tell| live.send(draft(3, "selam"), &tell));
+    let events = hands.until(|news| matches!(news, News::Update(Update::Sent { .. })));
+    let written = vec![("selam".to_owned(), State::Written(3))];
+    assert_eq!(pending(&events), Some(written));
+    let events = hands.hear(News::Update(Update::Deleted {
+        channel_id: 3,
+        sequence: 3,
+        message: 3,
+    }));
+    assert_eq!(pending(&events), Some(Vec::new()));
+}
+
+/// Also one that was deleted while the app was away.
+#[test]
+fn a_deleted_message_leaves_the_screen() {
+    let chat = Chat::new(&[(3, "genel", 3), (9, "oyun", 2)]);
+    let mut hands = Hands::sign_in(&chat);
+    hands.until_shown(3);
+    let deleted = |events: &[Event]| -> Vec<(u64, u64)> {
+        let of = events.iter().filter_map(|event| match event {
+            Event::Deleted {
+                channel_id,
+                sequence,
+            } => Some((*channel_id, *sequence)),
+            _ => None,
+        });
+        of.collect()
+    };
+    let mut until = |chat_channel: u64, message: u64| {
+        let is_it = |news: &News| {
+            matches!(news, News::Update(Update::Deleted { channel_id, message: m, .. })
+                if (*channel_id, *m) == (chat_channel, message))
+        };
+        deleted(&hands.until(is_it))
+    };
+    chat.delete(3, 2);
+    assert_eq!(until(3, 2), [(3, 2)]);
+    // Nobody looks at that one.
+    chat.delete(9, 1);
+    assert_eq!(until(9, 1), []);
+    chat.cut();
+    chat.delete(3, 1);
+    assert_eq!(until(3, 1), [(3, 1)]);
+    let left = hands.live.cache.timeline(3).expect("it is known");
+    assert!(left.messages().map(|m| m.sequence).eq([3]));
+}
+
 #[test]
 fn roles_are_made_and_given_and_taken() {
     let chat = Chat::new(&[(3, "genel", 2)]);

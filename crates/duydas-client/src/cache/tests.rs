@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
@@ -77,6 +78,14 @@ fn event(channel_id: u64, sequence: u64) -> Update {
             send_id: message.send_id,
             author_name: message.author_name,
         },
+    }
+}
+
+fn deleted(channel_id: u64, sequence: u64, message: u64) -> Update {
+    Update::Deleted {
+        channel_id,
+        sequence,
+        message,
     }
 }
 
@@ -183,6 +192,97 @@ fn it_is_there_after_the_app_ended() {
     assert!(cache.positions().eq([(4, 2)]));
 }
 
+fn numbers(cache: &Cache, channel_id: u64) -> Vec<u64> {
+    let timeline = cache.timeline(channel_id).expect("it is known");
+    timeline
+        .messages()
+        .map(|message| message.sequence)
+        .collect()
+}
+
+/// Neither the disk nor an answer that was asked for before brings it back.
+#[test]
+fn a_deleted_message_does_not_come_back() {
+    let folder = Folder::new();
+    let mut cache = folder.open(&key(1));
+    cache.apply(&resync(3, 10));
+    for sequence in 11..=13 {
+        cache.apply(&event(3, sequence));
+    }
+    cache.apply(&deleted(3, 14, 12));
+    // One that is not here yet, and one that was gone before it came.
+    cache.apply(&deleted(3, 15, 9));
+    cache.apply(&deleted(3, 16, 16));
+    assert_eq!(numbers(&cache, 3), [11, 13]);
+    assert!(cache.add_older(3, 11, &page(11, 3)));
+    assert_eq!(numbers(&cache, 3), [8, 10, 11, 13]);
+    drop(cache);
+    let mut cache = folder.open(&key(1));
+    assert_eq!(numbers(&cache, 3), [8, 10, 11, 13]);
+    assert!(cache.positions().eq([(3, 16)]));
+    // From the disk alone, and as the last of all.
+    for (sequence, message) in [(17, 8), (18, 13), (19, 10), (20, 11)] {
+        cache.apply(&deleted(3, sequence, message));
+    }
+    drop(cache);
+    let cache = folder.open(&key(1));
+    assert_eq!(numbers(&cache, 3), Vec::<u64>::new());
+    let timeline = cache.timeline(3).expect("it is known");
+    assert_eq!((timeline.position, timeline.older()), (20, Some(8)));
+}
+
+/// An app of before there were deletions reads past them, and writes down that it did. It takes a
+/// file from which something was left out by another version for none.
+#[test]
+fn a_version_that_knows_no_deletions_loads_the_channel_anew() {
+    let mut cache = Cache::in_memory();
+    cache.apply(&resync(3, 10));
+    cache.apply(&event(3, 11));
+    assert_eq!(cache.timelines[&3].left_out_by, "");
+    cache.apply(&deleted(3, 12, 11));
+    assert_eq!(cache.timelines[&3].left_out_by, VERSION);
+}
+
+#[test]
+fn deletions_do_not_fill_the_memory() {
+    let mut cache = Cache::in_memory();
+    cache.apply(&resync(3, 10));
+    for sequence in 11..=20_000 {
+        // Messages that are deleted at once, some that are here, and events of nothing.
+        cache.apply(&match sequence % 100 {
+            0 => deleted(3, sequence, sequence - 1),
+            1..=9 => deleted(3, sequence, sequence),
+            _ => event(3, sequence),
+        });
+    }
+    assert!(cache.deleted.is_empty());
+    let left = numbers(&cache, 3).len();
+    assert!((1..=OF_ONE).contains(&left), "{left}");
+
+    // Those that a page may still have are known until it is there.
+    let mut cache = Cache::in_memory();
+    cache.apply(&resync(3, 10));
+    cache.apply(&resync(4, 10));
+    for channel in [3, 4] {
+        cache.apply(&deleted(channel, 11, 9));
+    }
+    assert!(cache.add_older(3, 11, &page(11, 3)));
+    assert_eq!(numbers(&cache, 3), [8, 10]);
+    assert!(cache.deleted.iter().eq(&[(4, 9)]));
+}
+
+/// The numbers of the old logs say nothing about the new ones.
+#[test]
+fn new_logs_have_all_their_messages() {
+    let mut cache = Cache::in_memory();
+    cache.apply(&resync(3, 10));
+    cache.apply(&deleted(3, 11, 5));
+    cache.apply(&Update::NewLog { log_id: [2; 16] });
+    cache.apply(&resync(3, 10));
+    assert!(cache.add_older(3, 11, &page(11, 10)));
+    assert_eq!(numbers(&cache, 3).len(), 10);
+}
+
 /// The same steps in the same random order, with the app ending between them.
 #[test]
 fn whatever_happens_the_file_has_what_the_memory_has() {
@@ -210,6 +310,13 @@ fn random_steps(rewrites_fail: bool) -> u64 {
     let key = key(1);
     let (mut cache, mut written, mut starts) = (folder.open(&key), 0, 0);
     let mut outbox: Vec<Unsent> = Vec::new();
+    // What the server's logs have no message for, and where they are.
+    let mut gone: BTreeSet<(u64, u64)> = BTreeSet::new();
+    // Pages that are on their way, with what the server read them before, and without what was gone
+    // then.
+    let mut asked: BTreeMap<u64, (u64, BTreeSet<(u64, u64)>)> = BTreeMap::new();
+    let mut brought_back = 0;
+    let mut ends: BTreeMap<u64, u64> = BTreeMap::new();
     // A folder in its place keeps the new file from being made.
     let new = folder.file(&key).with_extension("new");
     for step in 0..6000 {
@@ -224,20 +331,52 @@ fn random_steps(rewrites_fail: bool) -> u64 {
             0..70 => {
                 if let Some(position) = position {
                     // Many at once, or nothing would ever be too long.
-                    for next in 1..=random(12) {
-                        cache.apply(&event(channel_id, position + next));
+                    for sequence in position + 1..=position + random(12) {
+                        if random(8) == 0 {
+                            // Often one that the next page would have.
+                            let floor = cache.timeline(channel_id).map_or(0, |t| t.floor);
+                            let below = [sequence, floor.max(1)][random(2) as usize];
+                            let message = below - random(below.min(100));
+                            cache.apply(&deleted(channel_id, sequence, message));
+                            gone.extend([(channel_id, sequence), (channel_id, message)]);
+                        } else {
+                            cache.apply(&event(channel_id, sequence));
+                        }
                     }
                 }
             }
             70..76 => {
-                if let Some(before) = cache.timeline(channel_id).and_then(Timeline::older) {
-                    assert!(cache.add_older(channel_id, before, &page(before, 1 + random(100))));
+                let older = cache.timeline(channel_id).and_then(Timeline::older);
+                if let Some(before) = older.filter(|_| !asked.contains_key(&channel_id)) {
+                    asked.insert(channel_id, (before, gone.clone()));
+                    if random(2) == 0 {
+                        continue;
+                    }
+                }
+                if let Some((before, gone_then)) = asked.remove(&channel_id) {
+                    let mut page = page(before, 1 + random(100));
+                    page.messages
+                        .retain(|m| !gone_then.contains(&(channel_id, m.sequence)));
+                    // The server gives none only if there are no more.
+                    if !page.messages.is_empty() || !page.more {
+                        let fits = cache.add_older(channel_id, before, &page);
+                        assert_eq!(fits, older == Some(before), "{step}");
+                        let mut there = page.messages.iter();
+                        let is_late = there.any(|m| gone.contains(&(channel_id, m.sequence)));
+                        brought_back += u32::from(fits && is_late);
+                    }
                 }
             }
-            76 if random(8) == 0 => cache.apply(&Update::NewLog {
-                log_id: [random(200) as u8; 16],
-            }),
-            76 => cache.apply(&resync(channel_id, position.unwrap_or(0) + random(50))),
+            76 if random(8) == 0 => {
+                cache.apply(&Update::NewLog {
+                    log_id: [random(200) as u8; 16],
+                });
+                (gone, asked, ends) = Default::default();
+            }
+            76 => {
+                let end = ends.get(&channel_id).copied().unwrap_or(0);
+                cache.apply(&resync(channel_id, end + random(50)));
+            }
             77 if random(4) == 0 => cache.apply(&Update::Gone { channel_id }),
             77..80 => cache.show([None, Some(channel_id)][random(2) as usize]),
             80..98 => {
@@ -266,6 +405,7 @@ fn random_steps(rewrites_fail: bool) -> u64 {
                 drop(cache);
                 cache = folder.open(&key);
                 starts += 1;
+                asked.clear();
                 for (channel_id, timeline) in &before.1 {
                     let now = cache.timeline(*channel_id).expect("it is known");
                     let skipped = timeline.messages.len() - now.messages.len();
@@ -282,16 +422,16 @@ fn random_steps(rewrites_fail: bool) -> u64 {
                 assert_eq!(cache.log_id(), before.3, "{step}");
             }
         }
-        for timeline in cache.timelines.values() {
-            let mut next = timeline.floor + 1;
-            for message in timeline.messages() {
-                assert_eq!(message.sequence, next, "{step}");
-                next += 1;
-            }
-            assert_eq!(timeline.position + 1, next, "{step}");
+        for (channel_id, timeline) in &cache.timelines {
+            let all = timeline.floor + 1..=timeline.position;
+            let there = all.filter(|sequence| !gone.contains(&(*channel_id, *sequence)));
+            let here = timeline.messages().map(|message| message.sequence);
+            assert!(here.eq(there), "{step}");
+            ends.insert(*channel_id, timeline.position);
         }
     }
     assert!(starts > 50, "{starts}");
+    assert!(brought_back > 3, "{brought_back}");
     written
 }
 

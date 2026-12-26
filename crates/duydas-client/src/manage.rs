@@ -82,6 +82,16 @@ impl Session {
         self.remove(&format!("/v1/channels/{channel}/members/{user}"))
     }
 
+    /// Deletes a message, by its number in the channel. It is no error if it was deleted before. The
+    /// [`Gateway`](crate::gateway::Gateway) tells it to everyone in the channel, also to this user.
+    ///
+    /// # Errors
+    ///
+    /// See [`Error`].
+    pub fn delete_message(&mut self, channel: u64, message: u64) -> Result<(), Error> {
+        self.remove(&format!("/v1/channels/{channel}/messages/{message}"))
+    }
+
     /// The invites that did not run out and are not used up, the oldest first: those of the user,
     /// and for an administrator those of all.
     ///

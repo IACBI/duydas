@@ -5,7 +5,7 @@
 //! [`Done`] comes back later. Jobs may end in any order.
 //!
 //! What is done for a connection comes out either when something is told about that very connection,
-//! or with [`Gateway::done`], [`Gateway::ended`] and [`Gateway::changed`].
+//! or with [`Gateway::done`], [`Gateway::ended`], [`Gateway::changed`] and [`Gateway::logged`].
 //!
 //! What holds it together: for each channel that a client reads, the gateway knows the last event
 //! it was sent. The next event goes out only if it is the one after that. A client that is further
@@ -1200,6 +1200,15 @@ impl<C: Copy + Eq + Hash> Gateway<C> {
         self.error(connection, code, Some(send_id), Some(RETRY));
         if failure == Failure::Unknown {
             self.doubt(channel);
+        }
+    }
+
+    /// Something else than a client's message was written to a channel's log, or nobody knows whether
+    /// it was.
+    pub(crate) fn logged(&mut self, channel: i64, event: Option<Event>) {
+        match event {
+            Some(event) => self.told(channel, event.sequence.cast_signed(), Some(event)),
+            None => self.doubt(channel),
         }
     }
 

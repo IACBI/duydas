@@ -194,6 +194,8 @@ pub struct Timeline {
     /// loads the channel anew.
     pub left_out_by: String,
     pub messages: Vec<KeptMessage>,
+    /// The sequence of a message that was deleted, or 0. It is taken out last.
+    pub deleted: u64,
 }
 
 impl Message for Timeline {
@@ -217,6 +219,9 @@ impl Message for Timeline {
         for value in &self.messages {
             len += wire::message_len(6, value);
         }
+        if self.deleted != 0 {
+            len += wire::number_len(7, self.deleted);
+        }
         len
     }
 
@@ -239,6 +244,9 @@ impl Message for Timeline {
         for value in &self.messages {
             wire::put_message(out, 6, value);
         }
+        if self.deleted != 0 {
+            wire::put_number(out, 7, self.deleted);
+        }
     }
 
     fn merge_field(&mut self, number: u32, value: Value<'_>) -> Result<(), DecodeError> {
@@ -249,6 +257,7 @@ impl Message for Timeline {
             (4, Value::Varint(value)) => self.floor = value,
             (5, Value::Bytes(value)) => self.left_out_by = wire::text(value)?,
             (6, Value::Bytes(value)) => self.messages.push(KeptMessage::decode(value)?),
+            (7, Value::Varint(value)) => self.deleted = value,
             _ => {}
         }
         Ok(())

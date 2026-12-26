@@ -14,7 +14,8 @@ use duydas_proto::requests::{
 };
 use duydas_proto::v1::{
     self, ChannelGone, ClientFrame, ClientFrameKind, ErrorCode, Event, EventKind, Hello,
-    MessageCreated, MessageSent, Ready, Resync, SendMessage, ServerFrame, ServerFrameKind,
+    MessageCreated, MessageDeleted, MessageSent, Ready, Resync, SendMessage, ServerFrame,
+    ServerFrameKind,
 };
 
 /// Who signs in.
@@ -66,6 +67,8 @@ struct Room {
     id: u64,
     name: String,
     messages: Vec<HistoryMessage>,
+    /// All that happened, as whoever was away hears it.
+    log: Vec<ServerFrameKind>,
     /// Of [`OTHERS`].
     members: Vec<u64>,
 }
@@ -166,6 +169,12 @@ impl Chat {
         lock(&self.data).write(channel_id, message);
     }
 
+    /// Someone deletes a message.
+    #[allow(dead_code)]
+    pub(crate) fn delete(&self, channel_id: u64, sequence: u64) {
+        lock(&self.data).delete(channel_id, sequence);
+    }
+
     /// The user is not in the channel any more.
     #[allow(dead_code)]
     pub(crate) fn close(&self, channel_id: u64) {
@@ -200,7 +209,9 @@ impl Chat {
         data.cut();
         let mut rooms = data.rooms.iter_mut();
         let room = rooms.find(|room| room.id == channel_id);
-        room.expect("there is one").messages.clear();
+        let room = room.expect("there is one");
+        room.messages.clear();
+        room.log.clear();
         for content in contents {
             let message = HistoryMessage {
                 author_id: 2,
@@ -274,6 +285,7 @@ impl Data {
             id,
             name: name.to_owned(),
             messages: Vec::new(),
+            log: Vec::new(),
             members,
         });
         self.tell(ServerFrameKind::Resync(Resync {
@@ -284,12 +296,32 @@ impl Data {
 
     fn write(&mut self, channel_id: u64, mut message: HistoryMessage) -> u64 {
         let room = self.room(channel_id).expect("it is there");
-        message.sequence = room.messages.len() as u64 + 1;
+        message.sequence = room.log.len() as u64 + 1;
         message.created_at_ms = 1_798_000_000_000 + message.sequence;
         room.messages.push(message.clone());
         let sequence = message.sequence;
-        self.tell(event(channel_id, message));
+        let written = event(channel_id, message);
+        room.log.push(written.clone());
+        self.tell(written);
         sequence
+    }
+
+    fn delete(&mut self, channel_id: u64, message: u64) {
+        let room = self.room(channel_id).expect("it is there");
+        room.messages.retain(|other| other.sequence != message);
+        let at = |sequence| {
+            ServerFrameKind::Event(Event {
+                channel_id,
+                sequence,
+                kind: Some(EventKind::MessageDeleted(MessageDeleted {
+                    sequence: message,
+                })),
+            })
+        };
+        room.log[message as usize - 1] = at(message);
+        let deleted = at(room.log.len() as u64 + 1);
+        room.log.push(deleted.clone());
+        self.tell(deleted);
     }
 
     fn tell(&mut self, kind: ServerFrameKind) {
@@ -687,11 +719,9 @@ fn page(data: &mut Data, target: &str) -> Option<Messages> {
     let limit = usize::try_from(number("limit=").expect("a limit")).expect("a small one");
     let room = data.room(id.expect("a channel"))?;
     let older = room.messages.iter().rev().filter(|m| m.sequence < before);
-    let messages: Vec<_> = older.take(limit).cloned().collect();
-    Some(Messages {
-        more: messages.last().is_some_and(|message| message.sequence > 1),
-        messages,
-    })
+    let more = older.clone().count() > limit;
+    let messages = older.take(limit).cloned().collect();
+    Some(Messages { messages, more })
 }
 
 fn answer(status: u16, body: &impl Message) -> Vec<u8> {
@@ -817,14 +847,13 @@ fn welcome(data: &mut Data, hello: &Hello) -> Vec<u8> {
         let known = known.find(|at| at.channel_id == room.id && hello.log_id == [data.log; 16]);
         match known {
             Some(at) => {
-                let missed = room.messages.iter().filter(|m| m.sequence > at.sequence);
-                for message in missed {
-                    out.extend(frame(event(room.id, message.clone())));
+                for missed in room.log.iter().skip(at.sequence as usize) {
+                    out.extend(frame(missed.clone()));
                 }
             }
             None => out.extend(frame(ServerFrameKind::Resync(Resync {
                 channel_id: room.id,
-                sequence: room.messages.len() as u64,
+                sequence: room.log.len() as u64,
             }))),
         }
     }

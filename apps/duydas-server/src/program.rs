@@ -52,7 +52,8 @@ Usage: duydas-server [--settings FILE] COMMAND
   invite remove NUMBER      take an invite back. Whoever used it before stays
   role add NAME PERMISSION ...
                             make a role with these permissions, or none: send-messages;
-                            manage-channels, to make channels, to take users into those that
+                            manage-messages, to delete the messages of those who may do less than
+                            oneself; manage-channels, to make channels, to take users into those that
                             one is in, and those who may do less than oneself out of them;
                             create-invites, to invite into those; manage-roles, to give roles to
                             users who may still do less than oneself with them, and to take roles
