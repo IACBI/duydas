@@ -20,6 +20,15 @@ impl Default for Keychain {
     }
 }
 
+impl Keychain {
+    /// An entry of its own for a session beside the usual one.
+    #[must_use]
+    pub fn of_profile(name: &str) -> Self {
+        let account = format!("{ACCOUNT} {name}");
+        Self(keychain::Keychain::new(SERVICE, &account))
+    }
+}
+
 impl From<Error> for VaultError {
     fn from(error: Error) -> Self {
         match error {

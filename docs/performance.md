@@ -5,8 +5,8 @@ Budgets are **provisional** until every Phase 0 baseline is in. After that they 
 ## Measurement markers
 
 - `launch`: `cargo xtask perf` starts its clock just before spawning the app, and stops it when it reads the first-frame marker on the app's stdout.
-- `first_present`: when `DUYDAS_PERF` is set (the runner sets it to `1`), the app prints `duydas-perf first_present_ms=…` once its window shows the first frame.
-- `interactive`: cached channel visible and composer focusable (Phase 1, once there is real content).
+- `first_present`: when `DUYDAS_PERF` is set (the runner sets it to `1`), the app prints `duydas-perf first_present_ms=…` once its window has the first frame. On Wayland the system may still be about to show it.
+- `interactive`: the app has a session and a channel from the last time, the channel's messages are on the screen, and one can write. The app then prints `duydas-perf interactive_ms=…`. The network is not needed for it. The test `interactive` of `duydas-desktop` makes such a session and measures; how to run it is written there.
 - Memory: the runner reports Windows private bytes and working set, Linux PSS, and macOS RSS. Measure macOS `phys_footprint` separately with `footprint`.
 
 ## Budgets
@@ -47,6 +47,17 @@ Iced's time is to the start of its first frame, the in-house one until the windo
 The same window and machine, with the client, its TLS and the form for signing in ([ADR 0079](adr/0079-signing-in.md)): **6.8 MB** private bytes, 17 MB working set, an executable of **1.7 MB**. The first frame did not come later in a way that could be told from chance. The computer was busy with other programs, so only the comparison counts: 77 ms (57–106) from spawn, against 72 ms (56–162) for the last build without it, 11 starts each, in turns.
 
 With channels, their history and the live connection ([ADR 0081](adr/0081-channels-in-the-app.md)), before anyone signs in: **7.0 MB** private bytes, 19 MB working set, an executable of **1.9 MB**. The first frame came after 50 ms (28–101) in 11 starts on a busy computer, which cannot be compared with the numbers above.
+
+### With a channel from the last time (2026-12-26)
+
+A session in the system's store for secrets and a channel of 200 messages, of which the encrypted cache has the newest 50. The server does not answer, so all that is there comes from the device. Release build on the same machine, which was busy with other programs, 11 starts one after another:
+
+| | p50 (range) | Budget, p50 |
+|---|---|---|
+| Spawn → first frame | 129 ms (78–551) | 300 ms |
+| Spawn → `interactive` | **150 ms** (92–566) | 500 ms |
+
+So the store, the cache and the messages take about 20 ms more than the empty window. The app then has 7.5 MB private bytes and 18 MB working set. On Linux only the debug build was tried, and macOS was not measured.
 
 ## Iced baseline: Phase 0 shell (2026-11-21)
 
