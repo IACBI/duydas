@@ -71,7 +71,7 @@ The example `gateway` connects 1,000 clients that read one channel, and sends 10
 
 These times begin when the message is sent, and the budget of 50 ms only with the commit, so they are longer than what the budget counts. **All four results on Linux are within it, and three of the four on Windows.** Each p99 is from 100 messages, so two slow ones decide it. In the run with 55 ms, one message took 162 ms until its author had the answer, which is before most of the others get it.
 
-**On a busy computer it takes longer.** With a browser at about 15% of the processor and other work now and then, the p99 was 39–78 ms on Windows and 18–51 ms on Linux in seven runs. With 55 to 70% in use, the first version had 58–96 ms and 31–50 ms. A machine of the size in the budget, 2 processors and 4 GB, was not measured.
+**On a busy computer it takes longer.** With a browser at about 15% of the processor and other work now and then, the p99 was 39–78 ms on Windows and 18–51 ms on Linux in seven runs. With 55 to 70% in use, the first version had 58–96 ms and 31–50 ms. A machine of the size in the budget, 2 processors and 4 GB with 10,000 silent clients, was imitated later: `docs/performance.md` has the results.
 
 ## How it was tested
 
