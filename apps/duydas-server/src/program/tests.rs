@@ -12,6 +12,31 @@ fn change(words: &str) -> Change {
 }
 
 #[test]
+fn invites_are_understood() {
+    let add = |uses, days, channels: &[i64]| Change::AddInvite {
+        uses,
+        days,
+        channels: channels.to_vec(),
+    };
+    assert_eq!(change("invite add 1 7"), add(1, 7, &[]));
+    assert_eq!(change("invite add 20 30 4 5"), add(20, 30, &[4, 5]));
+    assert_eq!(change("invite list"), Change::Invites);
+    assert_eq!(change("invite remove 3"), Change::RemoveInvite(3));
+    for wrong in [
+        "invite",
+        "invite add",
+        "invite add 1",
+        "invite add x 7",
+        "invite add 1 99999999999",
+        "invite add 1 7 genel",
+        "invite remove x",
+        "invite list 1",
+    ] {
+        assert!(parsed(wrong).is_err(), "{wrong}");
+    }
+}
+
+#[test]
 fn commands_are_understood() {
     let ada = || "ada".to_owned();
     assert_eq!(parsed("help"), Ok(Command::Help));

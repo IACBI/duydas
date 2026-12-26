@@ -23,6 +23,7 @@ use duydas_sys::stop;
 use duydas_sys::terminal::Hidden;
 
 use crate::account;
+use crate::invite;
 use crate::keeper::{self, BeginError, Begun, Keeper};
 use crate::password::{Chosen, Passwords, Stored, Typed};
 use crate::serve::{News, Notice, server};
@@ -41,6 +42,12 @@ Usage: duydas-server [--settings FILE] COMMAND
   channel members NUMBER    who is in a channel
   channel join NUMBER USER  take a user into a channel
   channel leave NUMBER USER take a user out of a channel
+  invite add USES DAYS [NUMBER ...]
+                            make an invite for so many accounts, which holds for so many days, and
+                            print its code. New users are in the channels with these numbers
+  invite list               the invites' numbers, for how many more accounts each is good, until
+                            when, and the channels
+  invite remove NUMBER      take an invite back. Whoever used it before stays
   restored                  after the database's files were put back from a copy: have all
                             clients load their channels anew. The server must not be running
   help                      this
@@ -109,6 +116,13 @@ enum Change {
     Members(i64),
     Join(i64, String),
     Leave(i64, String),
+    AddInvite {
+        uses: i32,
+        days: i32,
+        channels: Vec<i64>,
+    },
+    Invites,
+    RemoveInvite(i64),
     Restored,
 }
 
@@ -131,6 +145,10 @@ impl Command {
             text.parse()
                 .map_err(|_| format!("\"{text}\" is not a channel's number"))
         };
+        let count = |text: &str| {
+            text.parse()
+                .map_err(|_| format!("\"{text}\" is not a number that fits here"))
+        };
         let words: Vec<&str> = words.iter().map(String::as_str).collect();
         let change = match words[..] {
             ["help" | "--help" | "-h"] => return Ok(Self::Help),
@@ -144,6 +162,21 @@ impl Command {
             ["channel", "members", channel] => Change::Members(number(channel)?),
             ["channel", "join", channel, user] => Change::Join(number(channel)?, user.to_owned()),
             ["channel", "leave", channel, user] => Change::Leave(number(channel)?, user.to_owned()),
+            ["invite", "add", uses, days, ref channels @ ..] => Change::AddInvite {
+                uses: count(uses)?,
+                days: count(days)?,
+                channels: channels
+                    .iter()
+                    .map(|&n| number(n))
+                    .collect::<Result<_, _>>()?,
+            },
+            ["invite", "list"] => Change::Invites,
+            ["invite", "remove", id] => {
+                let id = id
+                    .parse()
+                    .map_err(|_| format!("\"{id}\" is not an invite's number"))?;
+                Change::RemoveInvite(id)
+            }
             ["restored"] => Change::Restored,
             [] => return Err("a command is missing".to_owned()),
             _ => return Err("there is no such command".to_owned()),
@@ -252,6 +285,35 @@ impl Change {
                 } else {
                     "the user was not in the channel\n"
                 })
+            }
+            Self::AddInvite {
+                uses,
+                days,
+                channels,
+            } => {
+                let code = invite::create(connection, uses, days, &channels)?;
+                print(&format!("{}\n", code.text()))
+            }
+            Self::Invites => {
+                let mut text = String::new();
+                for invite in invite::list(connection)? {
+                    let channels: Vec<_> = invite.channels.iter().map(i64::to_string).collect();
+                    text += &format!(
+                        "{}\t{}\t{} UTC\t{}\n",
+                        invite.id,
+                        invite.uses_left,
+                        invite.until,
+                        channels.join(" ")
+                    );
+                }
+                print(&text)
+            }
+            Self::RemoveInvite(id) => {
+                if invite::remove(connection, id)? {
+                    print("done\n")
+                } else {
+                    Err(format!("there is no invite {id}").into())
+                }
             }
             Self::Restored => match keeper::rename_logs(&settings.database) {
                 Ok(()) => print("done, start the server now\n"),
@@ -479,7 +541,7 @@ fn look_after(
         if !trouble.is_there() && cleared.is_none_or(|at| at.elapsed() >= CLEAR_EVERY) {
             cleared = Some(Instant::now());
             if let Err(error) = keeper.clear() {
-                say(&format!("cannot clear old sessions: {error}"));
+                say(&format!("cannot clear old sessions and invites: {error}"));
             }
         }
         if let Some(identity) = &mut identity

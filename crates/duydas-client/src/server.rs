@@ -173,15 +173,18 @@ impl Server {
         &mut self,
         name: &str,
         password: &Secret,
+        invite: Option<&Secret>,
         device: &str,
     ) -> Result<Tokens, Error> {
         let mut body = SignUp {
             name: name.to_owned(),
             password: password.text().to_owned(),
             device: device.to_owned(),
+            invite: invite.map_or(String::new(), |code| code.text().to_owned()),
         };
         let answer = self.post("/v1/accounts", None, &body, Again::Never);
         wipe_text(&mut body.password);
+        wipe_text(&mut body.invite);
         tokens(&answer?)
     }
 

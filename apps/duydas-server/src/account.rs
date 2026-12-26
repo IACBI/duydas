@@ -14,6 +14,7 @@ use duydas_core::{DeviceNameError, NameError, check_device_name, check_user_name
 use duydas_postgres::{Connection, Error, Isolation, Row, Transaction};
 use duydas_sys::crypto::{self, HmacSha256};
 
+use crate::invite::{self, Code, InviteError};
 use crate::password::Stored;
 use crate::store::note_change;
 
@@ -70,6 +71,8 @@ pub enum AccountError {
     Name(NameError),
     /// Someone has the name.
     NameTaken,
+    /// The invite does not hold, or not any more.
+    Invite,
     /// The device's name cannot be one.
     Device(DeviceNameError),
     /// The token is for something else, or does not hold any more.
@@ -92,6 +95,7 @@ impl fmt::Display for AccountError {
         match self {
             Self::Name(error) => error.fmt(f),
             Self::NameTaken => f.write_str("the name is taken"),
+            Self::Invite => f.write_str("the invite does not hold"),
             Self::Device(error) => error.fmt(f),
             Self::Refused => f.write_str("the token does not hold"),
             Self::Changed => f.write_str("the password was changed meanwhile"),
@@ -109,7 +113,19 @@ impl std::error::Error for AccountError {
             Self::Crypto(error) => Some(error),
             Self::Database(error) => Some(error),
             Self::Device(error) => Some(error),
-            Self::NameTaken | Self::Refused | Self::Changed | Self::Reused(_) => None,
+            Self::NameTaken | Self::Invite | Self::Refused | Self::Changed | Self::Reused(_) => {
+                None
+            }
+        }
+    }
+}
+
+impl From<InviteError> for AccountError {
+    fn from(error: InviteError) -> Self {
+        match error {
+            InviteError::Uses | InviteError::Days | InviteError::NoChannel(_) => Self::Invite,
+            InviteError::Crypto(error) => Self::Crypto(error),
+            InviteError::Database(error) => Self::Database(error),
         }
     }
 }
@@ -276,25 +292,36 @@ pub fn create(
         .ok_or(AccountError::NameTaken)
 }
 
-/// Adds a user and begins their first session, or does neither.
+/// Adds a user and begins their first session, or does neither. With an invite, the user is in its
+/// channels, and it is good for one account less. Whether it takes one is not looked at here.
 ///
 /// # Errors
 ///
-/// As [`create`], and [`AccountError::Device`] if the device's name cannot be one.
+/// As [`create`], [`AccountError::Device`] if the device's name cannot be one, and
+/// [`AccountError::Invite`] if the invite does not hold. With one, a name that is taken is
+/// only told if it does.
 pub fn sign_up(
     connection: &mut Connection,
     name: &str,
     password: &Stored,
     device: &str,
+    invite: Option<&Code>,
 ) -> Result<Begun, AccountError> {
     check_user_name(name).map_err(AccountError::Name)?;
     check_device_name(device).map_err(AccountError::Device)?;
     let mut transaction = connection.begin(Isolation::ReadCommitted)?;
+    let invite = match invite {
+        Some(code) => Some(invite::take(&mut transaction, code)?.ok_or(AccountError::Invite)?),
+        None => None,
+    };
     let sql = "INSERT INTO users (name, password) VALUES ($1, $2)
          ON CONFLICT (name) DO NOTHING RETURNING id";
     let values = [name.into(), password.as_str().into()];
     let user = transaction.query_optional(sql, &values, |row| row.get(0))?;
     let user = user.ok_or(AccountError::NameTaken)?;
+    if let Some(invite) = invite {
+        invite::join(&mut transaction, invite, user)?;
+    }
     let begun = begin(&mut transaction, user, device, 0)?;
     transaction.commit()?;
     Ok(begun)

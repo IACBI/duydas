@@ -23,6 +23,10 @@ password-hide = Hide
 # Variables:
 #   $count (Number) - the fewest characters
 password-hint = At least { $count } characters. Several words are easy to remember.
+# Label of the field for the code of an invite, when someone makes an account.
+invite-code = Invite code
+# Below that field.
+invite-hint = Some servers need one for a new account.
 # Button that signs in, and the heading above the fields.
 sign-in = Sign in
 # Button that makes an account and signs in, and the heading above the fields.
@@ -63,7 +67,8 @@ password-too-short = The password needs at least { $count } characters.
 password-too-long = This password is too long.
 error-unauthorized = The user name or the password is wrong.
 error-name-taken = Someone already has this user name.
-error-sign-up-closed = This server doesn't let people create accounts themselves. Ask whoever runs it.
+error-sign-up-closed = You need an invite to create an account on this server. Ask whoever runs it.
+error-invite-not-valid = This invite doesn't work. It may have expired or been used up. Ask for a new one.
 error-too-many = Too many attempts. Wait a while and try again.
 # Variables:
 #   $count (Number) - seconds to wait

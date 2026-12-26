@@ -18,6 +18,7 @@ use duydas_proto::{Message, requests};
 use duydas_sys::crypto;
 
 use crate::account::{self, ACCESS_FOR, AccountError, Attempt, Kind, SessionId, Token, Tokens};
+use crate::invite::{self, Code};
 use crate::limit::Limit;
 use crate::password::{Checked, Chosen, Stored, Typed};
 use crate::serve::Notice;
@@ -197,6 +198,7 @@ pub(crate) enum Store {
     Create {
         name: String,
         device: String,
+        invite: Option<Code>,
     },
     Change {
         user: i64,
@@ -207,6 +209,11 @@ pub(crate) enum Store {
 
 /// What the database is to do.
 pub(crate) enum Query {
+    /// Whether the invite of a new user holds.
+    Invited {
+        password: Chosen,
+        then: Store,
+    },
     PasswordOf {
         name: String,
         password: Typed,
@@ -222,6 +229,7 @@ pub(crate) enum Query {
         name: String,
         password: Stored,
         device: String,
+        invite: Option<Code>,
     },
     Refresh {
         token: Token,
@@ -343,6 +351,10 @@ impl Answer {
             wrong_token: true,
             ..Self::unauthorized()
         }
+    }
+
+    fn wrong_invite() -> Self {
+        Self::error(Status::FORBIDDEN, ErrorCode::INVITE_NOT_VALID, None)
     }
 
     /// The server could not do it, or does not know whether it did.
@@ -556,13 +568,6 @@ impl<C> Web<C> {
         }
         let mut token = None;
         match route {
-            Route::SignUp if !self.rules.sign_up => {
-                return Err(Answer::error(
-                    Status::FORBIDDEN,
-                    ErrorCode::NOT_ALLOWED,
-                    None,
-                ));
-            }
             Route::SignUp | Route::SignIn => {}
             Route::Refresh => {
                 if let Some(wait) = self.wait(place, now) {
@@ -623,8 +628,18 @@ impl<C> Web<C> {
                     name,
                     password,
                     device,
+                    invite,
                 } = read(&asked.body)?;
                 let password = Chosen::new(password);
+                let invite = Secret(invite.into_bytes());
+                let invite = match std::str::from_utf8(&invite.0).unwrap_or_default().trim() {
+                    "" if self.rules.sign_up => None,
+                    "" => {
+                        let status = Status::FORBIDDEN;
+                        return Err(Answer::error(status, ErrorCode::NOT_ALLOWED, None));
+                    }
+                    text => Some(Code::parse(text).ok_or_else(Answer::wrong_invite)?),
+                };
                 if check_user_name(&name).is_err() || check_device_name(&device).is_err() {
                     return Err(Answer::invalid());
                 }
@@ -633,9 +648,21 @@ impl<C> Web<C> {
                     return Err(Answer::wait(wait));
                 }
                 ticket.new_user = true;
-                Step::Hash {
-                    password,
-                    then: Store::Create { name, device },
+                let then = |invite| Store::Create {
+                    name,
+                    device,
+                    invite,
+                };
+                match invite {
+                    // Hashing costs far more than a look at the invite.
+                    Some(code) => Step::Database(Query::Invited {
+                        password,
+                        then: then(Some(code)),
+                    }),
+                    None => Step::Hash {
+                        password,
+                        then: then(None),
+                    },
                 }
             }
             (Route::SignIn, _) => {
@@ -886,8 +913,13 @@ pub(crate) fn hashed(then: Store, result: Result<Stored, crypto::Error>) -> Step
         return Step::Answer(Answer::failed());
     };
     Step::Database(match then {
-        Store::Create { name, device } => Query::Create {
+        Store::Create {
             name,
+            device,
+            invite,
+        } => Query::Create {
+            name,
+            invite,
             password: new,
             device,
         },
@@ -920,6 +952,16 @@ fn user_of(database: &mut Connection, token: &Token) -> Result<i64, Answer> {
 
 fn step(query: Query, database: &mut Connection) -> Result<Step, Answer> {
     let answer = match query {
+        Query::Invited { password, then } => {
+            if let Store::Create {
+                invite: Some(code), ..
+            } = &then
+                && !invite::holds(database, code).map_err(|_| Answer::failed())?
+            {
+                return Err(Answer::wrong_invite());
+            }
+            return Ok(Step::Hash { password, then });
+        }
         Query::PasswordOf {
             name,
             password,
@@ -960,11 +1002,14 @@ fn step(query: Query, database: &mut Connection) -> Result<Step, Answer> {
             name,
             password,
             device,
-        } => match account::sign_up(database, &name, &password, &device) {
+            invite,
+        } => match account::sign_up(database, &name, &password, &device, invite.as_ref()) {
             Ok(begun) => Answer::tokens(&begun.tokens),
             Err(AccountError::NameTaken) => {
                 Answer::error(Status::CONFLICT, ErrorCode::NAME_TAKEN, None)
             }
+            // Someone else used it up meanwhile.
+            Err(AccountError::Invite) => Answer::wrong_invite(),
             Err(_) => Answer::failed(),
         },
         Query::Change {
@@ -1322,6 +1367,7 @@ mod tests {
             name: format!("user{n}"),
             password: password.to_owned(),
             device: "x".to_owned(),
+            invite: String::new(),
         };
         // What cannot be a password costs nothing.
         assert_eq!(body(&mut web, Route::SignUp, &up(0, "kısa"), now), 400);

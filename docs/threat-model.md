@@ -38,9 +38,10 @@ On the device, the last messages of each channel and those that were not sent ye
 - The refresh token is only in the system's store for secrets, or in memory if there is none (ADR 0074). Other programs that the same user runs can get it there on Windows and Linux.
 - Passwords hashed with Argon2id; concurrent verifications are capped to bound the memory password checks can use.
 - Wrong passwords are limited for each name and each address, and wrong tokens, new users and requests for each address or session (ADR 0071). Someone who keeps trying a name can keep its user from signing in anew, but not end their sessions.
+- An account needs an invite unless the operator opens the server to everyone (ADR 0085). An invite is a code that anyone who sees it can use, for as many accounts and as long as the operator said. The database has only its hash.
 - The server does not start without TLS on an address that others can reach, unless the operator says that a proxy is in front of it (ADR 0072). Whoever can reach it past that proxy can make up their address, and has no limits for it.
 - Whoever has the database's password can do all that the operator's commands do (ADR 0072), and read all that is stored.
-- A restored backup brings back old passwords, members and sessions (ADR 0083). The operator has to take back again what was taken back since.
+- A restored backup brings back old passwords, members, sessions and invites (ADR 0083). The operator has to take back again what was taken back since.
 - No arbitrary URL fetching on the server until SSRF controls (egress allowlist, redirect limits, decode budgets) exist.
 - Updates are accepted only with signed metadata binding version, channel, platform, architecture, digest and size, with expiry and downgrade protection (see ADR 0010).
 - No telemetry. Crash reports are opt-in and shown to the user before sending.

@@ -18,8 +18,9 @@ syntax = "proto3";
 package duydas.v1;
 
 // POST /v1/accounts: makes a user and begins a session. The answer is Tokens, NAME_TAKEN, or
-// NOT_ALLOWED if the server does not let people sign up by themselves. If it is not known whether
-// it was done, the client tries to sign in before it asks again: the name may be taken by itself.
+// NOT_ALLOWED if the server does not let people sign up without an invite, or INVITE_NOT_VALID. If
+// it is not known whether it was done, the client tries to sign in before it asks again: the name
+// may be taken by itself.
 message SignUp {
   // 2 to 32 characters from a to z, 0 to 9, '.', '_' and '-', with a letter or digit at both ends.
   string name = 1;
@@ -27,6 +28,8 @@ message SignUp {
   string password = 2 [debug_redact = true];
   // What the user knows the session by, such as the name of the computer: 1 to 64 characters.
   string device = 3;
+  // The code of an invite, or empty. With one the user is in its channels at once.
+  string invite = 4 [debug_redact = true];
 }
 
 // POST /v1/sessions: begins a session. The answer is Tokens, or UNAUTHORIZED if the name or the

@@ -34,6 +34,8 @@ pub(crate) enum Field {
     Address,
     Name,
     Password,
+    /// Only for a new account.
+    Invite,
 }
 
 /// What has to be put right before it works.
@@ -48,8 +50,11 @@ pub(super) enum Wrong {
 
 impl Wrong {
     /// Where the user corrects it. What is said about it is there too, or below all of them.
-    fn field(self) -> Field {
+    fn field(self, is_new: bool) -> Field {
         match self {
+            Self::Problem(Problem::SignUpClosed | Problem::InviteNotValid) if is_new => {
+                Field::Invite
+            }
             Self::Address(_)
             | Self::Problem(Problem::NotDuydas | Problem::Unreachable | Problem::NotTrusted) => {
                 Field::Address
@@ -79,6 +84,7 @@ impl Wrong {
                 Problem::Unauthorized => Key::ErrorUnauthorized,
                 Problem::NameTaken => Key::ErrorNameTaken,
                 Problem::SignUpClosed => Key::ErrorSignUpClosed,
+                Problem::InviteNotValid => Key::ErrorInviteNotValid,
                 Problem::TooMany(None) => Key::ErrorTooMany,
                 Problem::TooMany(Some(seconds)) => {
                     let seconds = i64::try_from(seconds).unwrap_or(i64::MAX);
@@ -113,14 +119,15 @@ pub(super) struct Form {
     address: Content,
     name: Content,
     password: Content,
+    invite: Content,
     is_revealed: bool,
     is_new: bool,
     wrong: Option<Wrong>,
     /// What the system's store did not do. Unlike what is wrong in the form, it stays until it was
     /// tried again: the session is still there otherwise, and nobody would know.
     store: Option<Problem>,
-    /// Where the keyboard is to go, and how often it was sent somewhere.
-    focus: (Field, u64),
+    /// Where the keyboard is to go, if anywhere, and how often it was sent somewhere.
+    focus: (Option<Field>, u64),
     /// The field that the user was in last.
     last: Field,
     waiting: Option<Waiting>,
@@ -134,11 +141,12 @@ impl Form {
             address: Content::new(),
             name: Content::new(),
             password: Content::secret(),
+            invite: Content::new(),
             is_revealed: false,
             is_new: false,
             wrong: None,
             store: None,
-            focus: (Field::Address, 0),
+            focus: (Some(Field::Address), 0),
             last: Field::Address,
             waiting: None,
             is_signed_in: false,
@@ -158,6 +166,12 @@ impl Form {
             Message::New(is_new) if self.waiting.is_none() => {
                 self.is_new = is_new;
                 self.wrong = None;
+                // The keyboard stays with the button. A field that is new in the form would take
+                // it otherwise if it was sent there before.
+                self.focus.0 = None;
+                if !is_new && self.last == Field::Invite {
+                    self.last = Field::Password;
+                }
             }
             Message::Submit if self.waiting.is_none() => match self.wanted() {
                 Ok(wanted) => {
@@ -221,8 +235,8 @@ impl Form {
         self.wrong = wrong;
         // The fields took no keys during the wait. Where nothing is to be corrected, the last
         // one has them again.
-        let field = wrong.map_or(self.last, Wrong::field);
-        self.focus = (field, self.focus.1 + 1);
+        let field = wrong.map_or(self.last, |wrong| wrong.field(self.is_new));
+        self.focus = (Some(field), self.focus.1 + 1);
     }
 
     /// What is wrong, for a screen reader to say.
@@ -232,8 +246,13 @@ impl Form {
     }
 
     #[cfg(test)]
-    pub(super) fn focused(&self) -> Field {
+    pub(super) fn focused(&self) -> Option<Field> {
         self.focus.0
+    }
+
+    #[cfg(test)]
+    pub(super) fn is_new(&self) -> bool {
+        self.is_new
     }
 
     fn content(&mut self, field: Field) -> &mut Content {
@@ -241,6 +260,7 @@ impl Form {
             Field::Address => &mut self.address,
             Field::Name => &mut self.name,
             Field::Password => &mut self.password,
+            Field::Invite => &mut self.invite,
         }
     }
 
@@ -258,11 +278,13 @@ impl Form {
             Err(PasswordError::TooShort) if !self.is_new => {}
             checked => checked.map_err(Wrong::Password)?,
         }
+        let invite = Some(self.invite.text().trim()).filter(|code| self.is_new && !code.is_empty());
         Ok(SignIn {
             address,
             name,
             password: Secret::new(password.to_owned()),
             is_new: self.is_new,
+            invite: invite.map(|code| Secret::new(code.to_owned())),
             interrupt: Interrupt::new(),
         })
     }
@@ -297,7 +319,7 @@ impl Form {
                 .label(l.tr(label))
                 .size(type_scale::BODY)
                 .padding(space::MD);
-            let input = if self.focus.0 == field {
+            let input = if self.focus.0 == Some(field) {
                 input.focus(self.focus.1)
             } else {
                 input
@@ -312,7 +334,7 @@ impl Form {
         // A field with what it is for, and what is wrong with it: in a small window too, whoever
         // is sent there sees why.
         let group = |field, name: &'static str, mut parts: Vec<Element<'a, AppMessage>>| {
-            let wrong = self.wrong.filter(|wrong| wrong.field() == field);
+            let wrong = self.wrong.filter(|wrong| wrong.field(self.is_new) == field);
             parts.extend(wrong.map(|wrong| trouble(wrong).key("trouble")));
             let parts = column(parts).spacing(space::XS).width(Length::Fill);
             Element::from(container(parts).width(Length::Fill).whole(true)).key(name)
@@ -354,6 +376,15 @@ impl Form {
             let hint = l.tr_args(Key::PasswordHint, &args!(count = shortest));
             last.push(quiet(hint).key("hint"));
         }
+        let invite = self.is_new.then(|| {
+            let field = input(Field::Invite, &self.invite, Key::InviteCode);
+            let parts = vec![
+                quiet(l.tr(Key::InviteCode)),
+                Element::from(field).key("field"),
+                quiet(l.tr(Key::InviteHint)).key("hint"),
+            ];
+            group(Field::Invite, "invite", parts)
+        });
         let asking = match &self.waiting {
             Some(Waiting::Server(interrupt)) => Some(!interrupt.is_stopped()),
             _ => None,
@@ -376,7 +407,7 @@ impl Form {
             .style(ButtonStyle::Text)
             .on_press_maybe(press.filter(|_| !is_blocked).map(AppMessage::SignIn))
             .padding(space::MD);
-        let form = column([
+        let mut form = vec![
             text(l.tr(action))
                 .size(type_scale::TITLE)
                 .heading(2)
@@ -389,14 +420,14 @@ impl Form {
                 vec![quiet(l.tr(Key::UserName)), Element::from(name).key("field")],
             ),
             group(Field::Password, "password", last),
-            row([submit.into(), other.into()])
-                .spacing(space::SM)
-                .align_items(Alignment::Center)
-                .into(),
-        ])
-        .spacing(space::LG)
-        .width(Length::Fill);
-        container(form)
+        ];
+        form.extend(invite);
+        let buttons = row([submit.into(), other.into()])
+            .spacing(space::SM)
+            .align_items(Alignment::Center);
+        // With a name they stay the same ones, and keep the focus, when a field comes above them.
+        form.push(Element::from(buttons).key("buttons"));
+        container(column(form).spacing(space::LG).width(Length::Fill))
             .padding(space::XL)
             .width(Length::Fill)
             .max_width(WIDTH)
