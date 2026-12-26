@@ -15,7 +15,9 @@ impl Secret {
         Self(text)
     }
 
-    pub(crate) fn text(&self) -> &str {
+    /// The text, to be sent or shown to whom it is for. A copy of it is not wiped.
+    #[must_use]
+    pub fn text(&self) -> &str {
         &self.0
     }
 }
