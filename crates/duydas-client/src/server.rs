@@ -103,7 +103,7 @@ impl From<ConnectError> for Error {
 /// Whether a request may go out a second time by itself, if the first went to a connection that
 /// the server had just closed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Again {
+pub(crate) enum Again {
     /// Doing it twice is like doing it once.
     Harmless,
     /// It gets a new connection each time, so that this cannot happen.
@@ -236,11 +236,7 @@ impl Server {
 
     pub(crate) fn sign_out(&mut self, token: &Secret) -> Result<(), Error> {
         let path = "/v1/sessions/current";
-        let answer = self.ask("DELETE", path, Some(token), None, SHORT, Again::Harmless)?;
-        match answer.status {
-            Status::NO_CONTENT => Ok(()),
-            status => Err(Error::NotDuydas(status.0)),
-        }
+        done(&self.ask("DELETE", path, Some(token), None, SHORT, Again::Harmless)?)
     }
 
     pub(crate) fn channels(&mut self, token: &Secret) -> Result<Channels, Error> {
@@ -290,6 +286,39 @@ impl Server {
         } else {
             Err(Error::NotDuydas(answer.status.0))
         }
+    }
+
+    /// Reads something that is a list, or as short as a list may be.
+    pub(crate) fn get<M: Message>(&mut self, token: &Secret, path: &str) -> Result<M, Error> {
+        read(&self.ask("GET", path, Some(token), None, LIST, Again::Harmless)?)
+    }
+
+    /// Makes something, and gives what the server says of it. It goes out only once, or there could
+    /// be two.
+    pub(crate) fn make<M: Message>(
+        &mut self,
+        token: &Secret,
+        path: &str,
+        new: &impl Message,
+    ) -> Result<M, Error> {
+        read(&self.post(path, Some(token), new, Again::Never)?)
+    }
+
+    /// Has something done to which there is nothing to say.
+    pub(crate) fn do_with(
+        &mut self,
+        method: &str,
+        token: &Secret,
+        path: &str,
+        body: &impl Message,
+        again: Again,
+    ) -> Result<(), Error> {
+        let body = body.encode();
+        done(&self.ask(method, path, Some(token), Some(&body), SHORT, again)?)
+    }
+
+    pub(crate) fn remove(&mut self, token: &Secret, path: &str) -> Result<(), Error> {
+        done(&self.ask("DELETE", path, Some(token), None, SHORT, Again::Never)?)
     }
 
     fn post(
@@ -558,6 +587,13 @@ fn refusal(answer: &Answer) -> Error {
     Error::Refused {
         code,
         retry_after: answer.retry_after,
+    }
+}
+
+fn done(answer: &Answer) -> Result<(), Error> {
+    match answer.status {
+        Status::NO_CONTENT => Ok(()),
+        status => Err(Error::NotDuydas(status.0)),
     }
 }
 

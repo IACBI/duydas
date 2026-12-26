@@ -18,11 +18,12 @@ use duydas_client::outbox::Outbox;
 use duydas_client::secret::Secret;
 use duydas_client::server::{Error, Server};
 use duydas_client::session::{Session, Vault, VaultError};
+use duydas_core::permissions::Permissions;
 use duydas_net::tls::{ClientConfig, ServerConfig};
 use duydas_postgres::{Config, Connection, Isolation};
 use duydas_proto::v1::ErrorCode;
 use duydas_server::serve::{News, Rules};
-use duydas_server::{account, invite, store};
+use duydas_server::{account, invite, role, store};
 use duydas_sys::crypto::issue::{Request, issue};
 
 const RULES: Rules = Rules {
@@ -263,6 +264,70 @@ fn someone_signs_up_with_an_invite() {
         assert_eq!(session.channels().expect("an answer").channels.len(), 1);
         let late = sign_up("cem").expect_err("it is used up");
         assert_eq!(refused(&late), Some(ErrorCode::INVITE_NOT_VALID));
+    });
+}
+
+#[test]
+fn a_server_is_run_from_the_client() {
+    in_database!("duydas_client_manage", |config| {
+        let site = Site::new(config);
+        let mut ada = site.sign_up(&Shared::default()).expect("a user");
+        let bob = site.sign_up_with(&Shared::default(), "bob", None);
+        let mut bob = bob.expect("a user");
+        let me = ada.me().expect("me");
+        assert_eq!(me.name, "ada");
+        let no = ada.create_channel("Genel").expect_err("no role");
+        assert_eq!(refused(&no), Some(ErrorCode::NOT_ALLOWED));
+
+        let database = &mut open(config);
+        role::create(database, "yönetici", Permissions::ADMINISTRATOR).expect("a role");
+        role::give(database, "yönetici", me.user_id.cast_signed()).expect("given");
+        let all = ada.me().expect("me").permissions;
+        assert_eq!(all, Permissions::all().bits());
+        let channel = ada.create_channel("Genel").expect("made");
+        assert_eq!(channel.name, "Genel");
+        let nobody = ada.add_member(channel.id, "cem").expect_err("nobody");
+        assert_eq!(refused(&nobody), Some(ErrorCode::NO_SUCH_USER));
+        for _ in 0..2 {
+            ada.add_member(channel.id, "bob").expect("added");
+        }
+        let members = bob.members(channel.id).expect("read");
+        let names: Vec<_> = members.iter().map(|member| &*member.name).collect();
+        assert_eq!(names, ["ada", "bob"]);
+
+        let doors = Permissions::CREATE_INVITES;
+        let role = ada.create_role("Kapıcı", doors).expect("made");
+        ada.give_role(role.id, "bob").expect("given");
+        let holders = ada.role_members(role.id).expect("read");
+        assert_eq!(holders[0].name, "bob");
+        let (invite, code) = bob.create_invite(1, 7, &[channel.id]).expect("made");
+        let code = code.text().to_owned();
+        let cem = site.sign_up_with(&Shared::default(), "cem", Some(code));
+        let mut cem = cem.expect("a user");
+        let theirs = cem.channels().expect("read").channels;
+        assert_eq!(theirs, std::slice::from_ref(&channel));
+        assert_eq!(bob.invites().expect("read"), [], "it is used up");
+        let late = bob.remove_invite(invite);
+        late.expect("it can still be taken back");
+
+        let more = doors | Permissions::MANAGE_CHANNELS;
+        ada.change_role(role.id, "Kapı", more).expect("changed");
+        let roles = ada.roles().expect("read");
+        let changed = roles.iter().find(|other| other.id == role.id);
+        let changed = changed.expect("it is there");
+        assert_eq!(
+            (&*changed.name, changed.permissions, changed.users),
+            ("Kapı", more.bits(), 1)
+        );
+        let cem_id = cem.me().expect("me").user_id;
+        bob.remove_member(channel.id, cem_id).expect("removed");
+        assert_eq!(cem.channels().expect("read").channels, []);
+        let bob_id = holders[0].user_id;
+        ada.take_role(role.id, bob_id).expect("taken");
+        let no = bob.create_invite(1, 7, &[]).expect_err("no role");
+        assert_eq!(refused(&no), Some(ErrorCode::NOT_ALLOWED));
+        ada.remove_role(role.id).expect("removed");
+        assert_eq!(ada.roles().expect("read").len(), 2);
     });
 }
 
