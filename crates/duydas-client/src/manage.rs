@@ -4,7 +4,8 @@
 //! offers only what will work, but it may have changed since.
 //!
 //! After [`Error::NoAnswer`], or [`Error::Refused`] with `INTERNAL`, nobody knows whether something
-//! was done. To take someone in or out, or to give or take a role, can be asked for again. Before a
+//! was done. What goes out again after a broken connection may even be refused, for example because
+//! there were too many requests, although it was done the first time. To take someone in or out, or to give or take a role, can be asked for again. Before a
 //! channel, an invite or a role is made again, the list says whether it is there.
 
 use duydas_core::permissions::Permissions;
@@ -42,7 +43,13 @@ impl Session {
         let new = NewChannel {
             name: name.to_owned(),
         };
-        self.with_token(|server, token| server.make(token, "/v1/channels", &new))
+        let made: Channel =
+            self.with_token(|server, token| server.make(token, "/v1/channels", &new))?;
+        // What the message says if the number is missing.
+        if made.id == 0 {
+            return Err(Error::NotDuydas(200));
+        }
+        Ok(made)
     }
 
     /// Who is in a channel that the user is in, by name.

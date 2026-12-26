@@ -154,7 +154,12 @@ fn each_thing_is_asked_for_in_its_way() {
 #[test]
 fn only_what_can_be_done_twice_goes_out_twice() {
     type Ask = fn(&mut Session) -> Result<(), Error>;
-    let cases: [(Ask, bool); 6] = [
+    let cases: [(Ask, bool); 15] = [
+        (|session| session.me().map(drop), true),
+        (|session| session.members(7).map(drop), true),
+        (|session| session.invites().map(drop), true),
+        (|session| session.roles().map(drop), true),
+        (|session| session.role_members(4).map(drop), true),
         (|session| session.add_member(7, "bob"), true),
         (|session| session.give_role(4, "bob"), true),
         (
@@ -163,7 +168,17 @@ fn only_what_can_be_done_twice_goes_out_twice() {
         ),
         (|session| session.remove_member(7, 9), false),
         (|session| session.remove_invite(5), false),
+        (|session| session.take_role(4, 9), false),
+        (|session| session.remove_role(4), false),
         (|session| session.create_channel("a").map(drop), false),
+        (|session| session.create_invite(1, 1, &[]).map(drop), false),
+        (
+            |session| {
+                let made = session.create_role("a", Permissions::empty());
+                made.map(drop)
+            },
+            false,
+        ),
     ];
     for (n, (ask, twice)) in cases.into_iter().enumerate() {
         let stand_in = StandIn::new(|before, _| match before {
@@ -199,6 +214,12 @@ fn what_no_server_says_is_not_taken() {
         let made = session(&stand_in).create_invite(1, 1, &[]);
         assert!(matches!(made, Err(Error::NotDuydas(200))), "{code}");
     }
+    let stand_in = StandIn::new(|before, _| match before {
+        0 => tokens(),
+        _ => answer(200, &Channel::default()),
+    });
+    let made = session(&stand_in).create_channel("a");
+    assert!(matches!(made, Err(Error::NotDuydas(200))), "{made:?}");
     let stand_in = StandIn::new(|before, _| match before {
         0 => tokens(),
         1 => answer(200, &Channels::default()),

@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 
 use duydas_client::outbox::SendId;
+use duydas_core::permissions::Permissions;
 use duydas_i18n::{Key, LocalTime, Localizer, args, local_time};
 use duydas_proto::requests::{Channel, HistoryMessage};
 use duydas_toolkit::editor::{Action, Content};
@@ -14,6 +15,7 @@ use duydas_toolkit::{Alignment, Element, Length, Theme, Weight};
 use duydas_ui::tokens::{radius, space, text as type_scale};
 
 use super::Message as AppMessage;
+use super::manage::{self, Page, Pages, Place};
 use crate::backend::{Account, Command, Draft, Event, Offline, Pending, Refusal, State};
 
 /// Upper bound for the composer before it scrolls internally, so a large paste cannot squeeze
@@ -29,6 +31,9 @@ pub(crate) enum Message {
     Older,
     Retry(SendId),
     Discard(SendId),
+    Manage(manage::Message),
+    /// Back to the messages.
+    Close,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -93,6 +98,8 @@ impl Row {
 enum Alert {
     NotTaken(Refusal),
     Left(String),
+    /// The channel that the user made is shown.
+    Opened(String),
 }
 
 pub(crate) struct Conversation {
@@ -132,11 +139,14 @@ pub(crate) struct Conversation {
     to_end: u64,
     /// Counts the channels that were shown. The keys go to the composer each time.
     visits: u64,
+    /// What can be there in place of the messages.
+    pages: Pages,
 }
 
 impl Conversation {
     pub(crate) fn new(account: Account) -> Self {
         Self {
+            pages: Pages::new(account.server.clone()),
             account,
             status: Status::Connecting,
             longest: None,
@@ -174,7 +184,21 @@ impl Conversation {
 
     pub(crate) fn update(&mut self, message: Message) -> Option<Command> {
         match message {
-            Message::Show(channel_id) => self.show(Some(channel_id)),
+            Message::Show(channel_id) => {
+                self.close();
+                self.show(Some(channel_id))
+            }
+            Message::Close => {
+                self.close();
+                None
+            }
+            Message::Manage(message) => {
+                let place = Place {
+                    shown: self.shown,
+                    channels: &self.channels,
+                };
+                self.pages.update(message, place)
+            }
             Message::Edit(action) => {
                 self.not_taken = None;
                 if let Some(channel_id) = self.shown {
@@ -200,6 +224,27 @@ impl Conversation {
                 Some(Command::Discard(send_id))
             }
         }
+    }
+
+    /// Brings the messages back, and the keys to the composer.
+    fn close(&mut self) {
+        if self.pages.page != Page::Messages {
+            self.visits += 1;
+        }
+        self.pages.close();
+        if self.shown.is_none() {
+            let first = self.channels.first().map(|channel| channel.id);
+            self.pages.send_keys_to_channels(first);
+        }
+    }
+
+    /// Goes to the channel that the user has just made, once it is there.
+    fn go_to_made(&mut self) -> Option<Command> {
+        let made = self.pages.take_made(&self.channels)?;
+        self.close();
+        let command = self.show(Some(made));
+        self.alerts.extend(self.title().map(Alert::Opened));
+        command
     }
 
     fn send(&mut self) -> Option<Command> {
@@ -247,11 +292,16 @@ impl Conversation {
                 self.is_known |= !channels.is_empty() || self.status == Status::Online;
                 let title = self.title();
                 self.channels = channels;
+                if let Some(command) = self.go_to_made() {
+                    return Some(command);
+                }
                 match self.shown {
                     Some(shown) if self.is_in(shown) => {}
                     // Another one in its place would get what the user is just typing.
                     Some(shown) => {
                         self.drafts.remove(&shown);
+                        let first = self.channels.first().map(|channel| channel.id);
+                        self.pages.channel_left(shown, first);
                         let command = self.show(None);
                         self.left = title.clone().map(|title| (shown, title));
                         self.alerts.extend(title.map(Alert::Left));
@@ -316,6 +366,15 @@ impl Conversation {
                     content.push_str(draft.text());
                 }
                 *draft = Content::with_text(&content);
+            }
+            Event::Me(me) => self.pages.know(me),
+            Event::Managed(what, answer) => {
+                let place = Place {
+                    shown: self.shown,
+                    channels: &self.channels,
+                };
+                let command = self.pages.hear(what, answer, place);
+                return command.or_else(|| self.go_to_made());
             }
             _ => {}
         }
@@ -396,6 +455,7 @@ impl Conversation {
         let say = |alert| match alert {
             Alert::NotTaken(why) => l.tr(not_taken(why)),
             Alert::Left(title) => has_left(l, &title),
+            Alert::Opened(title) => title,
         };
         let alerts = std::mem::take(&mut self.alerts).into_iter().map(say);
         let mut said: Vec<String> = alerts.collect();
@@ -410,6 +470,7 @@ impl Conversation {
             self.told.push(send_id);
             said.push(what);
         }
+        said.extend(self.pages.take_alerts(l));
         said
     }
 
@@ -437,11 +498,27 @@ impl Conversation {
         Some(format!("#{}", channel.name))
     }
 
+    /// The page in place of the messages, as its heading says it.
+    pub(crate) fn page(&self, l: &Localizer) -> Option<String> {
+        let title = self.title().unwrap_or_default();
+        self.pages.title(l, title.trim_start_matches('#'))
+    }
+
+    /// What the user wants to have on the clipboard.
+    pub(crate) fn take_copy(&mut self) -> Option<String> {
+        self.pages.take_copy()
+    }
+
+    /// The buttons for what the user may do on the server.
+    pub(crate) fn buttons(&self, l: &Localizer) -> Option<Element<'_, AppMessage>> {
+        self.pages.buttons(l)
+    }
+
     /// The channels, one below the other.
     pub(crate) fn list(&self) -> Element<'_, AppMessage> {
         let channels = self.channels.iter().map(|channel| {
             let is_shown = self.shown == Some(channel.id);
-            let name = button(text(format!("#{}", channel.name)).width(Length::Fill))
+            let mut name = button(text(format!("#{}", channel.name)).width(Length::Fill))
                 .style(if is_shown {
                     ButtonStyle::Primary
                 } else {
@@ -450,6 +527,9 @@ impl Conversation {
                 .on_press(AppMessage::Conversation(Message::Show(channel.id)))
                 .width(Length::Fill)
                 .padding(space::SM);
+            if let Some(revision) = self.pages.channel_focus(channel.id) {
+                name = name.focus(revision);
+            }
             Element::from(name).key(channel.id)
         });
         column(channels)
@@ -460,14 +540,32 @@ impl Conversation {
 
     pub(crate) fn view<'a>(&'a self, l: &'a Localizer, theme: &Theme) -> Element<'a, AppMessage> {
         let theme = *theme;
+        if self.pages.page != Page::Messages {
+            let place = Place {
+                shown: self.shown,
+                channels: &self.channels,
+            };
+            let title = self.title().unwrap_or_default();
+            let channel = title.trim_start_matches('#');
+            return self.pages.view(l, theme, place, channel).key("page");
+        }
         let quiet = move |said: String| text(said).color(theme.text_muted);
         let mut parts: Vec<Element<'a, AppMessage>> = Vec::new();
         if let Some(title) = self.title() {
             let title = text(title)
                 .size(type_scale::TITLE)
                 .heading(1)
-                .weight(Weight::Semibold);
-            parts.push(Element::from(title).key("title"));
+                .weight(Weight::Semibold)
+                .width(Length::Fill);
+            let open = manage::Message::Open(Page::People);
+            let people = button(text(l.tr(Key::PeopleOpen)))
+                .style(ButtonStyle::Secondary)
+                .on_press(AppMessage::Conversation(Message::Manage(open)))
+                .padding(space::SM);
+            let line = row([title.into(), people.into()])
+                .spacing(space::SM)
+                .align_items(Alignment::Center);
+            parts.push(Element::from(line).key("title"));
         }
         if let Some(trouble) = self.trouble(l) {
             let is_waiting = self.status == Status::Connecting;
@@ -479,7 +577,9 @@ impl Conversation {
             parts.push(Element::from(text(trouble).color(color)).key("status"));
         }
         if self.shown.is_none() {
-            let said = if self.is_known {
+            let said = if self.is_known && self.pages.may(Permissions::MANAGE_CHANNELS) {
+                Key::NoChannelsYet
+            } else if self.is_known {
                 Key::NoChannels
             } else {
                 Key::ChannelLoading
@@ -519,6 +619,8 @@ impl Conversation {
             let hint = quiet(l.tr(Key::ComposerHint)).size(type_scale::CAPTION);
             parts.push(Element::from(hint).key("hint"));
         }
+        // An answer that came after the user had left its page.
+        parts.extend(self.pages.outcome(l, theme));
         column(parts)
             .spacing(space::MD)
             .padding(space::XL)

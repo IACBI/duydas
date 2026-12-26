@@ -56,14 +56,51 @@ function Ends($with) { $last = @(Messages)[-1]; $null -ne $last -and $last.EndsW
 Await 'the first channel, at its end' { Ends 'genel 60' }
 Check 'the author with the message' (@(Messages)[-1].StartsWith('bora'))
 
-$buttons = All $window $C::Button
-Check 'four buttons: two channels, to sign out and to send' ($buttons.Count -eq 4)
-$genel, $oyun, $signOut, $send = $buttons
+function Press($button) { (Pattern $button ([System.Windows.Automation.InvokePattern])).Invoke() }
+Await 'seven buttons: two channels, a new one, invites, to sign out, people, and to send' {
+  (All $window $C::Button).Count -eq 7
+}
+$genel, $oyun, $newChannel, $invites, $signOut, $people, $send = All $window $C::Button
 Check 'the channels by name' ($genel.Current.Name -ceq '#genel' -and $oyun.Current.Name -ceq '#oyun')
 (Pattern $oyun ([System.Windows.Automation.InvokePattern])).Invoke()
 Await 'the other channel' { Ends 'oyun 1' }
 (Pattern $genel ([System.Windows.Automation.InvokePattern])).Invoke()
 Await 'the first channel again' { Ends 'genel 60' }
+
+# A new channel, someone in it, and an invite into it and one more. A page's own buttons come after
+# those for the channels, the pages and signing out: first the one that brings the messages back.
+function Write-Field($text) {
+  $field = One $C::Edit
+  (Pattern $field ([System.Windows.Automation.ValuePattern])).SetValue($text)
+  Await "$text written" { (Pattern $field ([System.Windows.Automation.ValuePattern])).Current.Value -ceq $text }
+}
+Press $newChannel
+Await 'the page for a new channel' { (All $window $C::Button).Count -eq 7 -and (All $window $C::List).Count -eq 0 }
+Write-Field 'yeni'
+Press (All $window $C::Button)[6]
+Await 'the new channel' { (All $window $C::Button).Count -eq 8 -and (All $window $C::Button)[2].Current.Name -ceq '#yeni' }
+Await 'its messages' { (One $C::Edit).Current.Name.Contains('#yeni') }
+Press (All $window $C::Button)[6]
+Await 'the people in it' { @(Messages).Count -eq 1 -and @(Messages)[0].StartsWith('ada') }
+Write-Field 'cem'
+Press (All $window $C::Button)[7]
+Await 'someone more in it' { @(Messages).Count -eq 2 -and @(Messages)[1].StartsWith('cem') }
+$out = (All $window $C::Button)[-1].Current.Name
+Check 'a button that says whom it takes out' ($out.Contains('cem'))
+Press $invites
+Await 'the page of invites' { (All $window $C::CheckBox).Count -eq 3 }
+$boxes = All $window $C::CheckBox
+function IsOn($box) { (Pattern $box ([System.Windows.Automation.TogglePattern])).Current.ToggleState -eq 'On' }
+Check 'the channel that was shown chosen' ((IsOn $boxes[2]) -and -not (IsOn $boxes[0]) -and -not (IsOn $boxes[1]))
+(Pattern $boxes[0] ([System.Windows.Automation.TogglePattern])).Toggle()
+Await 'another channel chosen' { IsOn $boxes[0] }
+Press (All $window $C::Button)[7]
+Await 'the code' { @(All $window $C::Text | Where-Object { $_.Current.Name -ceq 'duydas_i_1' }).Count -eq 1 }
+Press (All $window $C::Button)[6]
+Await 'the messages again' { (All $window $C::CheckBox).Count -eq 0 -and (All $window $C::Button).Count -eq 8 }
+Press $genel
+Await 'the first channel once more' { Ends 'genel 60' }
+$send = (All $window $C::Button)[-1]
 
 $edit = One $C::Edit
 $combo = One $C::ComboBox

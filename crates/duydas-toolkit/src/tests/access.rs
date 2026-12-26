@@ -428,6 +428,21 @@ fn an_option_keeps_its_id_when_others_come() {
     assert_eq!(log(&ui).last(), Some(&Msg::Pick("three")));
 }
 
+#[test]
+fn a_button_can_say_more_than_it_shows() {
+    let view = |_: &()| {
+        let remove = button(label("Remove")).label("Remove ada");
+        row([remove.on_press(Msg::Press(1)).into()]).into()
+    };
+    let mut ui = super::ui((), view);
+    ui.event(window::Event::Access(AccessEvent::Activated));
+    let tree = tree(&mut ui);
+    let button = find(&tree, Role::Button, "Remove ada");
+    assert_eq!(tree.children(button), [], "what it shows is not said too");
+    ask(&mut ui, button, AccessAction::Press);
+    assert_eq!(log(&ui), [Msg::Press(1)]);
+}
+
 /// A list of buttons, which a screen reader can press where they are.
 fn buttons(rows: &[u32; 2]) -> Element<'_, Msg> {
     virtual_list(

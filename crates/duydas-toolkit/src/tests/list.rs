@@ -38,6 +38,35 @@ fn chat(count: u32, height: f32, follow: bool) -> Chat {
     }
 }
 
+/// A button above a list of others, the third of which is to take focus.
+fn one_takes_focus(rows: &[u32]) -> Element<'_, Msg> {
+    let list = virtual_list(
+        rows,
+        |&id| id,
+        |&id| {
+            let name = button(text("row").size(16.0)).on_press(Msg::Press(id));
+            if id == 2 { name.focus(1) } else { name }.into()
+        },
+    );
+    let other = button(text("other").size(16.0)).on_press(Msg::Press(1000));
+    column([other.into(), list.estimate(40.0).height(200.0).into()]).into()
+}
+
+#[test]
+fn a_row_takes_focus_once_also_if_it_was_out_of_view_since() {
+    let mut ui = super::ui((0..100).collect::<Vec<u32>>(), |rows| one_takes_focus(rows));
+    ui.layout_tree();
+    key(&mut ui, Key::Enter, false);
+    assert_eq!(log(&ui), [Msg::Press(2)]);
+    click(&mut ui, 10, 10);
+    for notches in [-50.0, 50.0] {
+        wheel(&mut ui, 10, 150, notches);
+        ui.layout_tree();
+    }
+    key(&mut ui, Key::Enter, false);
+    assert_eq!(log(&ui)[1..], [Msg::Press(1000), Msg::Press(1000)]);
+}
+
 fn apply(chat: &mut Chat, message: &Msg) {
     let Msg::Toggle(what) = message else {
         return;

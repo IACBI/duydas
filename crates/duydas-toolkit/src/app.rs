@@ -45,6 +45,9 @@ pub trait App {
     fn frame_shown(&self) {}
 }
 
+/// Text for the clipboard, and the message for whether it is there.
+pub(crate) type Copied<M> = (String, fn(bool) -> M);
+
 /// What an update can ask of the toolkit.
 #[derive(Debug)]
 pub struct AppCx<'a, M> {
@@ -53,6 +56,7 @@ pub struct AppCx<'a, M> {
     pub(crate) title: &'a mut Option<String>,
     pub(crate) announcements: &'a mut Vec<String>,
     pub(crate) language: &'a mut Option<String>,
+    pub(crate) copied: &'a mut Option<Copied<M>>,
 }
 
 impl<M> AppCx<'_, M> {
@@ -81,6 +85,13 @@ impl<M> AppCx<'_, M> {
     /// interface language changes, so fonts' language-specific forms follow.
     pub fn set_language(&mut self, tag: impl Into<String>) {
         *self.language = Some(tag.into());
+    }
+
+    /// Puts text on the clipboard, in place of what is there: do it only when the user asked.
+    /// Then `done` makes the message for whether it worked, as another program can keep the
+    /// clipboard locked.
+    pub fn copy(&mut self, text: impl Into<String>, done: fn(bool) -> M) {
+        *self.copied = Some((text.into(), done));
     }
 }
 

@@ -1,0 +1,1106 @@
+//! The pages for running the server.
+
+use duydas_core::permissions::Permissions;
+use duydas_proto::requests::{ChannelId, Invite, Me, Member};
+use duydas_sys::access::{Action as Asked, Role, Tree};
+use duydas_sys::window::Event as WindowEvent;
+
+use super::super::manage::{Copied, Message as Do, Page};
+use super::*;
+use crate::backend::{Manage, Managed, Unmanaged};
+
+const ALL: Permissions = Permissions::ADMINISTRATOR;
+
+fn permit(ui: &mut Ui, permissions: Permissions) {
+    let me = Me {
+        user_id: 1,
+        name: "ada".to_owned(),
+        permissions: permissions.bits(),
+    };
+    hear(ui, Event::Me(me));
+}
+
+fn open_page(ui: &mut Ui, page: Page) {
+    say_to(ui, conversation::Message::Manage(Do::Open(page)));
+}
+
+/// Someone who may do everything, with that page open.
+fn at(page: Page) -> (Ui, Receiver<Command>) {
+    let (mut ui, commands) = start(UiLocale::SHIPPED[0], SIZES[0], 1.0);
+    permit(&mut ui, ALL);
+    open_page(&mut ui, page);
+    ui.take_announcements();
+    (ui, commands)
+}
+
+fn tree(ui: &mut Ui) -> Tree {
+    ui.event(WindowEvent::Access(access::Event::Activated));
+    ui.draw(&mut Scene::new());
+    ui.take_access_tree().expect("a tree")
+}
+
+/// What has the keys, as a screen reader says it.
+fn focused(ui: &mut Ui) -> String {
+    let tree = tree(ui);
+    let node = tree.focus().and_then(|id| tree.get(id));
+    node.map(|node| node.name.clone()).unwrap_or_default()
+}
+
+/// All buttons and check boxes with this name.
+fn buttons(tree: &Tree, name: &str) -> Vec<(NodeId, bool)> {
+    let mut found = Vec::new();
+    let mut ids = vec![NodeId::WINDOW];
+    while let Some(id) = ids.pop() {
+        let node = tree.get(id).expect("a node");
+        if matches!(node.role, Role::Button | Role::CheckBox) && node.name == name {
+            found.push((id, !node.disabled));
+        }
+        ids.extend(tree.children(id));
+    }
+    found
+}
+
+fn has_button(ui: &mut Ui, name: &str) -> bool {
+    !buttons(&tree(ui), name).is_empty()
+}
+
+/// Whether a person is in the list, or a question about them: a row is one item, which says all that
+/// is in it.
+fn has_row(ui: &mut Ui, start: &str) -> bool {
+    walk(ui, |node| {
+        node.role == Role::ListItem && node.name.starts_with(start)
+    })
+    .is_some()
+}
+
+fn choose(ui: &mut Ui, channel: &str) {
+    let tree = tree(ui);
+    let found = buttons(&tree, channel).into_iter().map(|(id, _)| id);
+    let is_box = |id: &NodeId| {
+        tree.get(*id)
+            .is_some_and(|node| node.role == Role::CheckBox)
+    };
+    let id = found.into_iter().find(is_box).expect("a check box");
+    ui.event(WindowEvent::Access(access::Event::Action(id, Asked::Press)));
+    draw(ui);
+}
+
+/// Presses the only button with this name, wherever it is.
+fn push(ui: &mut Ui, name: &str) {
+    let found = buttons(&tree(ui), name);
+    let [(id, true)] = found[..] else {
+        panic!("{name}: {found:?} in {:?}", names(ui));
+    };
+    ui.event(WindowEvent::Access(access::Event::Action(id, Asked::Press)));
+    draw(ui);
+}
+
+/// What the server was asked for.
+fn asked(commands: &Receiver<Command>) -> Vec<Manage> {
+    let asked = commands.try_iter().filter_map(|command| match command {
+        Command::Manage(what) => Some(what),
+        _ => None,
+    });
+    asked.collect()
+}
+
+fn answer(ui: &mut Ui, what: Manage, answer: Result<Managed, Unmanaged>) {
+    hear(ui, Event::Managed(what, answer));
+}
+
+fn words(key: Key) -> String {
+    say(key).expect("words")
+}
+
+fn named(key: Key, name: &str) -> String {
+    Localizer::new(UiLocale::SHIPPED[0]).tr_args(key, &duydas_i18n::args!(name = name))
+}
+
+fn people(names: &[(u64, &str)]) -> Managed {
+    let member = |&(user_id, name): &(u64, &str)| Member {
+        user_id,
+        name: name.to_owned(),
+    };
+    Managed::Members(names.iter().map(member).collect())
+}
+
+fn invite(id: u64, made_by: &str, channels: &[u64]) -> Invite {
+    Invite {
+        id,
+        accounts_left: 1,
+        // Noon, so that it is the same day in most time zones.
+        until_ms: 1_798_804_800_000,
+        channels: channels.iter().map(|&id| ChannelId { id }).collect(),
+        made_by: made_by.to_owned(),
+        holds: true,
+    }
+}
+
+fn add(name: &str) -> Manage {
+    let name = name.to_owned();
+    Manage::AddMember {
+        channel_id: 3,
+        name,
+    }
+}
+
+fn create_invite(accounts: u32, days: u32, channels: &[u64]) -> Manage {
+    Manage::CreateInvite {
+        accounts,
+        days,
+        channels: channels.to_vec(),
+    }
+}
+
+fn remove(user_id: u64, name: &str) -> Manage {
+    Manage::RemoveMember {
+        channel_id: 3,
+        user_id,
+        name: name.to_owned(),
+    }
+}
+
+/// The words about someone and the channel "genel".
+fn in_genel(key: Key, name: &str) -> String {
+    let who = duydas_i18n::args!(name = name, channel = "genel");
+    Localizer::new(UiLocale::SHIPPED[0]).tr_args(key, &who)
+}
+
+/// Turns the wheel over the page, and draws it.
+fn turn(ui: &mut Ui, notches: f32) {
+    let (x, y) = (700, 500);
+    ui.event(WindowEvent::Wheel {
+        dx: 0.0,
+        dy: notches,
+        x,
+        y,
+    });
+    draw(ui);
+}
+
+#[test]
+fn only_what_the_user_may_do_is_offered() {
+    let (mut ui, _commands) = start(UiLocale::SHIPPED[0], SIZES[0], 1.0);
+    let offered = |ui: &mut Ui| {
+        [Key::ChannelNew, Key::InvitesHeading, Key::PeopleOpen]
+            .map(|key| has_button(ui, &words(key)))
+    };
+    // An older server never says what the user may do.
+    assert_eq!(offered(&mut ui), [false, false, true]);
+    for (permissions, may) in [
+        (Permissions::empty(), [false, false, true]),
+        (Permissions::MANAGE_CHANNELS, [true, false, true]),
+        (Permissions::CREATE_INVITES, [false, true, true]),
+        (Permissions::MANAGE_ROLES, [false, false, true]),
+        (ALL, [true, true, true]),
+    ] {
+        permit(&mut ui, permissions);
+        assert_eq!(offered(&mut ui), may, "{permissions:?}");
+    }
+    // Nobody is in a channel: whoever can make one is told so.
+    let (mut ui, _commands) = open(UiLocale::SHIPPED[0], SIZES[0], 1.0);
+    hear(&mut ui, Event::SignedIn(account()));
+    hear(&mut ui, Event::Online { longest: 100 });
+    hear(&mut ui, Event::Channels(Vec::new()));
+    assert!(is_in_tree(&mut ui, &words(Key::NoChannels)));
+    permit(&mut ui, ALL);
+    assert!(is_in_tree(&mut ui, &words(Key::NoChannelsYet)));
+}
+
+/// By the keyboard, and by the buttons as a screen reader presses them, which has to work also
+/// where they are not on the screen.
+#[test]
+fn the_server_is_run_in_every_language_and_size() {
+    for locale in UiLocale::selectable() {
+        for (size, scale) in [(SIZES[0], 1.0), (SIZES[1], 1.0), ((1280, 960), 2.0)] {
+            let l = Localizer::new(locale);
+            let (mut ui, commands) = start(locale, size, scale);
+            permit(&mut ui, ALL);
+            ui.take_announcements();
+
+            push(&mut ui, &l.tr(Key::ChannelNew));
+            assert_eq!(ui.take_announcements(), [l.tr(Key::ChannelNew)]);
+            type_text(&mut ui, " yeni ");
+            press(&mut ui, KeyName::Enter, false);
+            let create = Manage::CreateChannel("yeni".to_owned());
+            assert_eq!(asked(&commands), [create], "{locale:?} {size:?}");
+            answer(
+                &mut ui,
+                Manage::CreateChannel("yeni".to_owned()),
+                Err(Unmanaged::Failed),
+            );
+
+            push(&mut ui, &l.tr(Key::PageClose));
+            push(&mut ui, &l.tr(Key::PeopleOpen));
+            let title = l.tr_args(Key::PeopleHeading, &duydas_i18n::args!(channel = "genel"));
+            assert_eq!(ui.take_announcements().last(), Some(&title));
+            answer(
+                &mut ui,
+                Manage::Members(3),
+                Ok(people(&[(1, "ada"), (2, "bora")])),
+            );
+            type_text(&mut ui, "Cem");
+            push(&mut ui, &l.tr(Key::PersonAdd));
+            assert_eq!(asked(&commands), [Manage::Members(3), add("cem")]);
+            answer(&mut ui, add("cem"), Ok(Managed::Done));
+            let button = l.tr_args(Key::PersonRemoveLabel, &duydas_i18n::args!(name = "bora"));
+            push(&mut ui, &button);
+            push(&mut ui, &l.tr(Key::PersonRemove));
+            assert_eq!(asked(&commands), [Manage::Members(3), remove(2, "bora")]);
+            answer(&mut ui, remove(2, "bora"), Ok(Managed::Done));
+
+            push(&mut ui, &l.tr(Key::InvitesHeading));
+            answer(
+                &mut ui,
+                Manage::Invites,
+                Ok(Managed::Invites(vec![invite(1, "ada", &[9])])),
+            );
+            choose(&mut ui, "#oyun");
+            push(&mut ui, &l.tr(Key::InviteCreate));
+            asked(&commands);
+            let code = Secret::new("duydas_i_geheim".to_owned());
+            answer(
+                &mut ui,
+                create_invite(1, 7, &[3, 9]),
+                Ok(Managed::Invite(code)),
+            );
+            assert!(is_in_tree(&mut ui, "duydas_i_geheim"));
+            push(&mut ui, &l.tr(Key::CopyAddress));
+            push(&mut ui, &l.tr(Key::CopyCode));
+            push(&mut ui, &l.tr(Key::InviteDone));
+            let label = duydas_i18n::args!(invite = "#oyun");
+            let label = l.tr_args(Key::InviteRemoveLabel, &label);
+            push(&mut ui, &label);
+            push(&mut ui, &l.tr(Key::InviteRemove));
+            assert_eq!(asked(&commands), [Manage::Invites, Manage::RemoveInvite(1)]);
+        }
+    }
+}
+
+/// Speech input presses a button by the words on it, and goes by what assistive technology calls it.
+#[test]
+fn what_a_button_is_called_begins_with_what_it_shows() {
+    for locale in UiLocale::SHIPPED {
+        let l = Localizer::new(locale);
+        let person = duydas_i18n::args!(name = "bora");
+        let invite = duydas_i18n::args!(invite = "#oyun");
+        for (shown, called) in [
+            (Key::Copy, l.tr(Key::CopyAddress)),
+            (Key::Copy, l.tr(Key::CopyCode)),
+            (
+                Key::PersonRemove,
+                l.tr_args(Key::PersonRemoveLabel, &person),
+            ),
+            (
+                Key::InviteRemove,
+                l.tr_args(Key::InviteRemoveLabel, &invite),
+            ),
+        ] {
+            let shown = l.tr(shown);
+            assert!(called.starts_with(&shown), "{called:?}, {shown:?}");
+        }
+    }
+}
+
+#[test]
+fn a_channel_that_was_made_opens_once_it_is_there() {
+    let (mut ui, commands) = at(Page::NewChannel);
+    for wrong in ["", "   "] {
+        type_text(&mut ui, wrong);
+        press(&mut ui, KeyName::Enter, false);
+        assert_eq!(ui.take_announcements(), [words(Key::ChannelNameWrong)]);
+        assert!(is_in_tree(&mut ui, &words(Key::ChannelNameWrong)));
+    }
+    type_text(&mut ui, "yeni");
+    push(&mut ui, &words(Key::ChannelCreate));
+    // If it did not work, the user goes on with the name.
+    let create = Manage::CreateChannel("yeni".to_owned());
+    assert_eq!(asked(&commands), std::slice::from_ref(&create));
+    answer(&mut ui, create.clone(), Err(Unmanaged::Unreachable));
+    assert_eq!(focused(&mut ui), words(Key::ChannelName));
+    assert_eq!(ui.take_announcements(), [words(Key::ManageUnreachable)]);
+    push(&mut ui, &words(Key::ChannelCreate));
+    // It can be pressed again only once the channel is there.
+    press(&mut ui, KeyName::Enter, false);
+    assert_eq!(asked(&commands), std::slice::from_ref(&create));
+    answer(&mut ui, create.clone(), Ok(Managed::Channel(12)));
+    assert!(commands.try_recv().is_err());
+    let made = duydas_i18n::args!(channel = "yeni");
+    let made = Localizer::new(UiLocale::SHIPPED[0]).tr_args(Key::ChannelMade, &made);
+    assert_eq!(ui.take_announcements(), std::slice::from_ref(&made));
+    assert!(is_in_tree(&mut ui, &made));
+    assert!(matches!(
+        buttons(&tree(&mut ui), &words(Key::ChannelCreate))[..],
+        [(_, false)]
+    ));
+    // Nor is another one made, or the empty name complained about, until it opens.
+    for more in ["", "ikinci"] {
+        type_text(&mut ui, more);
+        press(&mut ui, KeyName::Enter, false);
+        assert!(asked(&commands).is_empty() && ui.take_announcements().is_empty());
+    }
+    let with_new = || {
+        let channels = [(3, "genel"), (9, "oyun"), (12, "yeni")];
+        Event::Channels(channels.map(|(id, name)| channel_of(id, name)).to_vec())
+    };
+    hear(&mut ui, with_new());
+    assert!(matches!(commands.try_recv(), Ok(Command::Show(Some(12)))));
+    assert_eq!(ui.take_announcements(), ["#yeni"]);
+    type_text(&mut ui, "burada");
+    press(&mut ui, KeyName::Enter, false);
+    assert_eq!(sent(&commands), [(12, "burada".to_owned())]);
+
+    // The server takes no tabs, and nobody would see why.
+    let (mut ui, commands) = at(Page::NewChannel);
+    ui.set_keymap(duydas_toolkit::Keymap::Pc);
+    press(&mut ui, KeyName::Insert, true);
+    ui.paste_with(|| Some("\tyeni\tkanal\n".to_owned()));
+    draw(&mut ui);
+    press(&mut ui, KeyName::Enter, false);
+    let pasted = Manage::CreateChannel("yeni kanal".to_owned());
+    assert_eq!(asked(&commands), [pasted]);
+
+    // What was typed while the answer was on its way is not lost.
+    let (mut ui, commands) = at(Page::NewChannel);
+    type_text(&mut ui, "yeni");
+    press(&mut ui, KeyName::Enter, false);
+    type_text(&mut ui, "ler");
+    answer(&mut ui, create.clone(), Ok(Managed::Channel(12)));
+    open_page(&mut ui, Page::NewChannel);
+    asked(&commands);
+    press(&mut ui, KeyName::Enter, false);
+    let other = Manage::CreateChannel("yeniler".to_owned());
+    assert_eq!(asked(&commands), [other]);
+
+    // The next one starts with an empty name.
+    let (mut ui, commands) = at(Page::NewChannel);
+    type_text(&mut ui, "yeni");
+    press(&mut ui, KeyName::Enter, false);
+    answer(&mut ui, create.clone(), Ok(Managed::Channel(12)));
+    open_page(&mut ui, Page::NewChannel);
+    asked(&commands);
+    type_text(&mut ui, "ikinci");
+    press(&mut ui, KeyName::Enter, false);
+    let second = Manage::CreateChannel("ikinci".to_owned());
+    assert_eq!(asked(&commands), [second]);
+
+    // The live connection may tell of it first.
+    let (mut ui, commands) = at(Page::NewChannel);
+    hear(&mut ui, with_new());
+    answer(&mut ui, create.clone(), Ok(Managed::Channel(12)));
+    assert!(matches!(commands.try_recv(), Ok(Command::Show(Some(12)))));
+
+    // Whoever went on to something else stays there.
+    for leaves_first in [true, false] {
+        let (mut ui, commands) = at(Page::NewChannel);
+        if !leaves_first {
+            answer(&mut ui, create.clone(), Ok(Managed::Channel(12)));
+        }
+        push(&mut ui, &words(Key::PageClose));
+        if leaves_first {
+            answer(&mut ui, create.clone(), Ok(Managed::Channel(12)));
+        }
+        hear(&mut ui, with_new());
+        assert!(commands.try_recv().is_err());
+        assert_eq!(conversation(&ui).title().as_deref(), Some("#genel"));
+    }
+}
+
+#[test]
+fn what_is_typed_while_the_server_works_stays() {
+    let (mut ui, commands) = at(Page::People);
+    answer(&mut ui, Manage::Members(3), Ok(people(&[(1, "ada")])));
+    type_text(&mut ui, "bora");
+    press(&mut ui, KeyName::Enter, false);
+    type_text(&mut ui, "2");
+    answer(&mut ui, add("bora"), Ok(Managed::Done));
+    assert_eq!(
+        ui.take_announcements(),
+        [in_genel(Key::PersonAdded, "bora")]
+    );
+    // The keys are in the field still.
+    press(&mut ui, KeyName::Enter, false);
+    assert_eq!(
+        asked(&commands),
+        [
+            Manage::Members(3),
+            add("bora"),
+            Manage::Members(3),
+            add("bora2")
+        ]
+    );
+    // And what was added is not there twice.
+    answer(&mut ui, add("bora2"), Ok(Managed::Done));
+    press(&mut ui, KeyName::Enter, false);
+    assert_eq!(asked(&commands), [Manage::Members(3)]);
+}
+
+#[test]
+fn nobody_is_asked_for_a_name_that_nobody_can_have() {
+    let (mut ui, commands) = at(Page::People);
+    asked(&commands);
+    let long = "ç".repeat(100);
+    type_text(&mut ui, &long);
+    press(&mut ui, KeyName::Enter, false);
+    assert_eq!(asked(&commands), []);
+    let unknown = named(Key::PersonUnknown, &long[..80]);
+    assert_eq!(ui.take_announcements(), [unknown]);
+}
+
+#[test]
+fn someone_is_taken_out_only_after_a_question() {
+    let (mut ui, commands) = at(Page::People);
+    let here = || Ok(people(&[(1, "ada"), (2, "bora"), (4, "cem")]));
+    answer(&mut ui, Manage::Members(3), here());
+    asked(&commands);
+    let button = named(Key::PersonRemoveLabel, "bora");
+    push(&mut ui, &button);
+    assert!(has_row(&mut ui, &named(Key::PersonRemoveAsk, "bora")));
+    // Enter, pressed by mistake, keeps them.
+    assert_eq!(focused(&mut ui), words(Key::Cancel));
+    press(&mut ui, KeyName::Enter, false);
+    assert_eq!(focused(&mut ui), button);
+    assert_eq!(asked(&commands), []);
+
+    push(&mut ui, &button);
+    push(&mut ui, &words(Key::PersonRemove));
+    assert_eq!(asked(&commands), [remove(2, "bora")]);
+    // Nothing else is asked for meanwhile.
+    let cem = named(Key::PersonRemoveLabel, "cem");
+    assert!(matches!(buttons(&tree(&mut ui), &cem)[..], [(_, false)]));
+    say_to(&mut ui, conversation::Message::Manage(Do::RemovePerson(4)));
+    assert_eq!(asked(&commands), []);
+    answer(&mut ui, remove(2, "bora"), Ok(Managed::Done));
+    assert_eq!(
+        ui.take_announcements(),
+        [in_genel(Key::PersonRemoved, "bora")]
+    );
+    assert!(!has_row(&mut ui, "bora") && has_row(&mut ui, "cem"));
+    assert_eq!(focused(&mut ui), words(Key::PersonName));
+
+    // The question goes away also if it did not work, and the button has the keys again.
+    push(&mut ui, &cem);
+    push(&mut ui, &words(Key::PersonRemove));
+    answer(&mut ui, remove(4, "cem"), Err(Unmanaged::NotAllowed));
+    assert_eq!(
+        ui.take_announcements(),
+        [named(Key::PersonNotAllowed, "cem")]
+    );
+    assert_eq!(focused(&mut ui), cem);
+}
+
+#[test]
+fn someone_without_permissions_sees_who_is_there_and_can_leave() {
+    let (mut ui, commands) = start(UiLocale::SHIPPED[0], SIZES[0], 1.0);
+    permit(&mut ui, Permissions::empty());
+    push(&mut ui, &words(Key::PeopleOpen));
+    assert!(is_in_tree(&mut ui, &words(Key::ListLoading)));
+    assert_eq!(focused(&mut ui), words(Key::PageClose));
+    answer(
+        &mut ui,
+        Manage::Members(3),
+        Ok(people(&[(1, "ada"), (2, "bora")])),
+    );
+    assert!(has_row(&mut ui, "bora"));
+    for name in [named(Key::PersonRemoveLabel, "bora"), words(Key::PersonAdd)] {
+        assert!(!has_button(&mut ui, &name), "{name}");
+    }
+    assert!(!is_in_tree(&mut ui, &words(Key::PersonName)));
+    push(&mut ui, &words(Key::ChannelLeave));
+    assert!(has_row(&mut ui, &words(Key::ChannelLeaveAsk)));
+    push(&mut ui, &words(Key::ChannelLeave));
+    let leave = Manage::Leave {
+        channel_id: 3,
+        user_id: 1,
+    };
+    assert_eq!(asked(&commands), [Manage::Members(3), leave.clone()]);
+    // The page goes with the channel, and one cannot leave twice meanwhile.
+    answer(&mut ui, leave, Ok(Managed::Done));
+    assert!(!has_button(&mut ui, &words(Key::ChannelLeave)));
+    assert_eq!(focused(&mut ui), words(Key::PageClose));
+    hear(&mut ui, Event::Channels(vec![channel_of(9, "oyun")]));
+    assert!(!is_in_tree(&mut ui, &words(Key::PageClose)));
+    assert!(!has_button(&mut ui, &words(Key::PeopleOpen)));
+    // There is no composer, so the keys are where the user goes on.
+    assert_eq!(focused(&mut ui), "#oyun");
+}
+
+#[test]
+fn a_list_that_does_not_come_can_be_asked_for_again() {
+    let bora = named(Key::PersonRemoveLabel, "bora");
+    let nobody = words(Key::InvitesNone);
+    for (page, list, here, sign) in [
+        (
+            Page::People,
+            Manage::Members(3),
+            people(&[(2, "bora")]),
+            &bora,
+        ),
+        (
+            Page::Invites,
+            Manage::Invites,
+            Managed::Invites(Vec::new()),
+            &nobody,
+        ),
+    ] {
+        let (mut ui, commands) = at(page);
+        answer(&mut ui, list.clone(), Err(Unmanaged::Unreachable));
+        assert_eq!(ui.take_announcements(), [words(Key::ListFailed)]);
+        assert!(is_in_tree(&mut ui, &words(Key::ListFailed)));
+        hear(&mut ui, Event::Online { longest: 100 });
+        assert!(ui.take_announcements().is_empty(), "once");
+        push(&mut ui, &words(Key::TryAgain));
+        assert!(is_in_tree(&mut ui, &words(Key::ListLoading)));
+        assert_eq!(focused(&mut ui), words(Key::PageClose));
+        assert_eq!(asked(&commands), [list.clone(), list.clone()]);
+        answer(&mut ui, list, Ok(here));
+        assert!(is_in_tree(&mut ui, sign));
+        assert!(!is_in_tree(&mut ui, &words(Key::ListFailed)));
+    }
+}
+
+#[test]
+fn each_channel_has_its_people() {
+    let (mut ui, commands) = at(Page::People);
+    answer(&mut ui, Manage::Members(3), Ok(people(&[(2, "bora")])));
+    // A channel in the list brings its messages.
+    say_to(&mut ui, conversation::Message::Show(9));
+    assert!(!is_in_tree(&mut ui, &words(Key::PageClose)));
+    push(&mut ui, &words(Key::PeopleOpen));
+    assert_eq!(asked(&commands), [Manage::Members(3), Manage::Members(9)]);
+    assert!(!has_row(&mut ui, "bora"));
+    // A late answer is not taken for one about this channel.
+    answer(&mut ui, Manage::Members(3), Ok(people(&[(2, "bora")])));
+    assert!(!has_row(&mut ui, "bora"));
+    answer(&mut ui, Manage::Members(9), Ok(people(&[(4, "cem")])));
+    assert!(has_row(&mut ui, "cem"));
+    // The same channel brings the messages too, and the keys to the composer.
+    say_to(&mut ui, conversation::Message::Show(9));
+    type_text(&mut ui, "burada");
+    assert_eq!(conversation(&ui).draft().text(), "burada");
+}
+
+/// What the app wants on the clipboard.
+fn clipboard(ui: &mut Ui) -> Option<String> {
+    let mut written = None;
+    ui.write_clipboard_with(|text| {
+        written = Some(text.to_owned());
+        true
+    });
+    written
+}
+
+#[test]
+fn the_code_of_an_invite_is_there_once() {
+    let (mut ui, commands) = at(Page::Invites);
+    answer(&mut ui, Manage::Invites, Ok(Managed::Invites(Vec::new())));
+    // The channel that was shown is chosen.
+    for (message, wanted) in [
+        (None, create_invite(1, 7, &[3])),
+        (Some(Do::Accounts(25)), create_invite(25, 7, &[3])),
+        (Some(Do::Days(90)), create_invite(25, 90, &[3])),
+        (Some(Do::Into(9)), create_invite(25, 90, &[3, 9])),
+        (Some(Do::Into(3)), create_invite(25, 90, &[9])),
+        (Some(Do::Into(9)), create_invite(25, 90, &[])),
+    ] {
+        if let Some(message) = message {
+            say_to(&mut ui, conversation::Message::Manage(message));
+        }
+        asked(&commands);
+        push(&mut ui, &words(Key::InviteCreate));
+        assert_eq!(asked(&commands), std::slice::from_ref(&wanted));
+        answer(&mut ui, wanted, Err(Unmanaged::Failed));
+        assert_eq!(focused(&mut ui), words(Key::InviteCreate));
+    }
+    assert!(is_in_tree(&mut ui, &words(Key::InviteNoChannel)));
+    push(&mut ui, &words(Key::InviteCreate));
+    ui.take_announcements();
+    let made = || Ok(Managed::Invite(Secret::new("duydas_i_geheim".to_owned())));
+    answer(&mut ui, create_invite(25, 90, &[]), made());
+    assert_eq!(ui.take_announcements(), [words(Key::InviteMade)]);
+    assert_eq!(focused(&mut ui), words(Key::InviteDone));
+    // The new one is in the list, once it came.
+    assert_eq!(asked(&commands).last(), Some(&Manage::Invites));
+    assert_eq!(clipboard(&mut ui), None);
+    // Another program may keep the clipboard, and the code is only here.
+    push(&mut ui, &words(Key::CopyCode));
+    ui.write_clipboard_with(|_| false);
+    assert_eq!(ui.take_announcements(), [words(Key::NotCopied)]);
+    assert!(is_in_tree(&mut ui, &words(Key::NotCopied)));
+    push(&mut ui, &words(Key::CopyAddress));
+    assert!(ui.take_announcements().is_empty(), "not before it is there");
+    assert_eq!(
+        clipboard(&mut ui).as_deref(),
+        Some("https://chat.example.org")
+    );
+    push(&mut ui, &words(Key::CopyCode));
+    assert_eq!(clipboard(&mut ui).as_deref(), Some("duydas_i_geheim"));
+    assert_eq!(
+        ui.take_announcements(),
+        [words(Key::Copied), words(Key::Copied)]
+    );
+    // It is still there after a look at the messages, but gone for good after that button.
+    push(&mut ui, &words(Key::PageClose));
+    assert!(!is_in_tree(&mut ui, "duydas_i_geheim"));
+    open_page(&mut ui, Page::Invites);
+    assert!(is_in_tree(&mut ui, "duydas_i_geheim"));
+    push(&mut ui, &words(Key::InviteDone));
+    assert!(!is_in_tree(&mut ui, "duydas_i_geheim"));
+    assert_eq!(focused(&mut ui), words(Key::InviteCreate));
+    say_to(
+        &mut ui,
+        conversation::Message::Manage(Do::Copy(Copied::Code)),
+    );
+    assert_eq!(clipboard(&mut ui), None);
+
+    // Whoever does not wait for it finds it there.
+    push(&mut ui, &words(Key::InviteCreate));
+    push(&mut ui, &words(Key::PageClose));
+    ui.take_announcements();
+    answer(&mut ui, create_invite(25, 90, &[]), made());
+    assert_eq!(ui.take_announcements(), [words(Key::InviteReady)]);
+    assert!(is_in_tree(&mut ui, &words(Key::InviteReady)));
+    open_page(&mut ui, Page::Invites);
+    assert!(is_in_tree(&mut ui, "duydas_i_geheim"));
+    let event = Event::Managed(create_invite(1, 7, &[]), made());
+    assert!(!format!("{event:?}").contains("geheim"));
+}
+
+#[test]
+fn an_invite_is_only_into_channels_that_the_user_is_in() {
+    let (mut ui, commands) = at(Page::Invites);
+    say_to(&mut ui, conversation::Message::Manage(Do::Into(9)));
+    asked(&commands);
+    hear(&mut ui, Event::Channels(vec![channel_of(3, "genel")]));
+    push(&mut ui, &words(Key::InviteCreate));
+    assert_eq!(asked(&commands), [create_invite(1, 7, &[3])]);
+}
+
+#[test]
+fn invites_say_what_they_are_good_for_and_can_be_taken_back() {
+    let (mut ui, commands) = at(Page::Invites);
+    let mut lost = invite(4, "cem", &[3, 77, 78]);
+    lost.accounts_left = 5;
+    lost.holds = false;
+    let mine = invite(1, "ada", &[3, 9]);
+    let good = Managed::Invites(vec![mine.clone()]);
+    answer(&mut ui, Manage::Invites, Ok(good));
+    assert!(!is_in_tree(&mut ui, &words(Key::InviteHoldsNot)));
+    let all = vec![mine, invite(2, "", &[]), lost];
+    answer(&mut ui, Manage::Invites, Ok(Managed::Invites(all)));
+    for said in [
+        "#genel, #oyun".to_owned(),
+        "For one more person, until January 1, 2027".to_owned(),
+        words(Key::InviteIntoNone),
+        words(Key::InviteByOperator),
+        "#genel, 2 more channels".to_owned(),
+        "For 5 more people, until January 1, 2027".to_owned(),
+        named(Key::InviteBy, "cem"),
+        words(Key::InviteHoldsNot),
+    ] {
+        assert!(is_in_tree(&mut ui, &said), "{said} in {:?}", names(&mut ui));
+    }
+    assert!(
+        !is_in_tree(&mut ui, &named(Key::InviteBy, "ada")),
+        "of oneself"
+    );
+    asked(&commands);
+    let take_back = |into: &str| {
+        let label = duydas_i18n::args!(invite = into);
+        Localizer::new(UiLocale::SHIPPED[0]).tr_args(Key::InviteRemoveLabel, &label)
+    };
+    let first = take_back("#genel, #oyun");
+    push(&mut ui, &first);
+    assert_eq!(focused(&mut ui), words(Key::Cancel));
+    push(&mut ui, &words(Key::Cancel));
+    assert_eq!(focused(&mut ui), first);
+    assert_eq!(asked(&commands), []);
+    push(&mut ui, &first);
+    push(&mut ui, &words(Key::InviteRemove));
+    assert_eq!(asked(&commands), [Manage::RemoveInvite(1)]);
+    ui.take_announcements();
+    answer(&mut ui, Manage::RemoveInvite(1), Ok(Managed::Done));
+    assert_eq!(ui.take_announcements(), [words(Key::InviteRemoved)]);
+    assert!(!has_button(&mut ui, &first));
+    assert_eq!(focused(&mut ui), words(Key::InviteCreate));
+}
+
+#[test]
+fn whatever_did_not_work_has_words() {
+    let whys = [
+        Unmanaged::NotAllowed,
+        Unmanaged::NoSuchUser,
+        Unmanaged::TooMany,
+        Unmanaged::TooFast,
+        Unmanaged::Unreachable,
+        Unmanaged::MayBeDone,
+        Unmanaged::Failed,
+    ];
+    for (page, what) in [
+        (Page::NewChannel, Manage::CreateChannel("yeni".to_owned())),
+        (Page::People, add("bora")),
+        (Page::People, remove(2, "bora")),
+        (Page::Invites, create_invite(1, 7, &[3])),
+        (Page::Invites, Manage::RemoveInvite(1)),
+    ] {
+        let (mut ui, _commands) = at(page);
+        let mut said = Vec::new();
+        for why in whys {
+            answer(&mut ui, what.clone(), Err(why));
+            let [told] = &ui.take_announcements()[..] else {
+                panic!("{what:?} {why:?}");
+            };
+            assert!(is_in_tree(&mut ui, told), "{what:?} {why:?}");
+            said.push(told.clone());
+        }
+        said.sort();
+        said.dedup();
+        // Only someone who is added can be unknown.
+        let own = whys.len() - usize::from(!matches!(what, Manage::AddMember { .. }));
+        assert_eq!(said.len(), own, "{what:?}");
+    }
+}
+
+/// The list shows whether it was done, or who is not there any more.
+#[test]
+fn a_list_that_may_be_out_of_date_is_asked_for_again() {
+    for (why, again) in [
+        (Unmanaged::MayBeDone, true),
+        (Unmanaged::NotAllowed, true),
+        (Unmanaged::Unreachable, false),
+        (Unmanaged::NoSuchUser, false),
+    ] {
+        for (page, what, list) in [
+            (Page::People, add("bora"), Manage::Members(3)),
+            (Page::Invites, create_invite(1, 7, &[3]), Manage::Invites),
+        ] {
+            let (mut ui, commands) = at(page);
+            asked(&commands);
+            answer(&mut ui, what, Err(why));
+            let wanted = if again { vec![list] } else { Vec::new() };
+            assert_eq!(asked(&commands), wanted, "{why:?}");
+        }
+    }
+}
+
+/// The same answer of the server has another reason for each request.
+#[test]
+fn the_words_fit_what_was_tried() {
+    let bora = named(Key::PersonNotAllowed, "bora");
+    for (what, why, said) in [
+        (
+            add("bora"),
+            Unmanaged::NotAllowed,
+            words(Key::ManageNotAllowed),
+        ),
+        (remove(2, "bora"), Unmanaged::NotAllowed, bora),
+        (
+            create_invite(1, 7, &[3]),
+            Unmanaged::NotAllowed,
+            words(Key::InviteNotAllowed),
+        ),
+        (
+            Manage::RemoveInvite(1),
+            Unmanaged::NotAllowed,
+            words(Key::InviteGone),
+        ),
+        (
+            create_invite(1, 7, &[3]),
+            Unmanaged::TooMany,
+            words(Key::InvitesTooMany),
+        ),
+        (add("bora"), Unmanaged::TooMany, words(Key::ChannelsTooMany)),
+    ] {
+        let (mut ui, _commands) = at(Page::Invites);
+        answer(&mut ui, what, Err(why));
+        assert_eq!(ui.take_announcements(), [said]);
+    }
+}
+
+/// Whoever left the page does not see the list, and need not hear of it.
+#[test]
+fn a_list_that_does_not_come_is_told_only_on_its_page() {
+    for (page, list) in [
+        (Page::People, Manage::Members(3)),
+        (Page::Invites, Manage::Invites),
+    ] {
+        let (mut ui, _commands) = at(page);
+        push(&mut ui, &words(Key::PageClose));
+        ui.take_announcements();
+        answer(&mut ui, list, Err(Unmanaged::Unreachable));
+        assert_eq!(ui.take_announcements(), Vec::<String>::new());
+    }
+}
+
+#[test]
+fn an_answer_after_the_page_was_left_is_told_if_it_matters() {
+    let (mut ui, commands) = at(Page::People);
+    answer(&mut ui, Manage::Members(3), Ok(people(&[(1, "ada")])));
+    type_text(&mut ui, "bora");
+    press(&mut ui, KeyName::Enter, false);
+    push(&mut ui, &words(Key::PageClose));
+    asked(&commands);
+    type_text(&mut ui, "mesaj");
+    ui.take_announcements();
+    let failed = named(Key::PersonUnknown, "bora");
+    answer(&mut ui, add("bora"), Err(Unmanaged::NoSuchUser));
+    assert_eq!(ui.take_announcements(), std::slice::from_ref(&failed));
+    assert!(is_in_tree(&mut ui, &failed));
+    // The keys stay where the user types, and nothing is asked for.
+    type_text(&mut ui, "!");
+    assert_eq!(conversation(&ui).draft().text(), "mesaj!");
+    assert_eq!(asked(&commands), []);
+    say_to(&mut ui, conversation::Message::Show(3));
+    assert!(!is_in_tree(&mut ui, &failed));
+    // What worked is only told.
+    let added = in_genel(Key::PersonAdded, "bora");
+    answer(&mut ui, add("bora"), Ok(Managed::Done));
+    assert_eq!(ui.take_announcements(), std::slice::from_ref(&added));
+    assert!(!is_in_tree(&mut ui, &added));
+    type_text(&mut ui, "?");
+    assert_eq!(conversation(&ui).draft().text(), "mesaj!?");
+}
+
+#[test]
+fn whoever_signs_out_leaves_no_page_and_no_code() {
+    let (mut ui, _commands) = at(Page::Invites);
+    let code = Secret::new("duydas_i_geheim".to_owned());
+    answer(
+        &mut ui,
+        create_invite(1, 7, &[3]),
+        Ok(Managed::Invite(code)),
+    );
+    ui.update(Message::SignOut);
+    hear(&mut ui, Event::SignedOut(None));
+    hear(&mut ui, Event::SignedIn(account()));
+    hear(&mut ui, Event::Channels(vec![channel_of(3, "genel")]));
+    assert!(!is_in_tree(&mut ui, "duydas_i_geheim"));
+    assert!(!has_button(&mut ui, &words(Key::InvitesHeading)));
+    permit(&mut ui, ALL);
+    open_page(&mut ui, Page::Invites);
+    assert!(!is_in_tree(&mut ui, "duydas_i_geheim"));
+}
+
+/// Whoever is typing must not open a question, or a channel, with the next Enter.
+#[test]
+fn a_button_that_comes_into_view_again_leaves_the_keys_alone() {
+    let (mut ui, commands) = at(Page::People);
+    let names: Vec<(u64, String)> = (2..200).map(|id| (id, format!("u{id:03}"))).collect();
+    let names: Vec<(u64, &str)> = names.iter().map(|(id, name)| (*id, &**name)).collect();
+    answer(&mut ui, Manage::Members(3), Ok(people(&names)));
+    let button = named(Key::PersonRemoveLabel, "u003");
+    let field = middle(&mut ui, &words(Key::PersonName));
+    for clicks in [false, true] {
+        push(&mut ui, &button);
+        push(&mut ui, &words(Key::Cancel));
+        assert_eq!(focused(&mut ui), button);
+        if clicks {
+            click(&mut ui, field);
+            type_text(&mut ui, "ce");
+        }
+        for notches in [-50.0, 50.0] {
+            turn(&mut ui, notches);
+        }
+        assert!(has_button(&mut ui, &button), "in view again");
+        assert_ne!(focused(&mut ui), button);
+    }
+    type_text(&mut ui, "m");
+    press(&mut ui, KeyName::Enter, false);
+    assert_eq!(asked(&commands), [Manage::Members(3), add("cem")]);
+
+    // Nor does one that was not in view when it was to get them.
+    answer(&mut ui, add("cem"), Err(Unmanaged::Failed));
+    push(&mut ui, &button);
+    push(&mut ui, &words(Key::PersonRemove));
+    turn(&mut ui, -50.0);
+    answer(&mut ui, remove(3, "u003"), Err(Unmanaged::Failed));
+    click(&mut ui, field);
+    type_text(&mut ui, "x");
+    turn(&mut ui, 50.0);
+    assert_eq!(focused(&mut ui), words(Key::PersonName));
+}
+
+#[test]
+fn an_invite_leads_into_the_channel_that_is_shown_unless_others_are_chosen() {
+    let (mut ui, commands) = at(Page::Invites);
+    let made = || Ok(Managed::Invite(Secret::new("duydas_i_geheim".to_owned())));
+    let wanted = |ui: &mut Ui| {
+        asked(&commands);
+        push(ui, &words(Key::InviteCreate));
+        match asked(&commands).pop() {
+            Some(Manage::CreateInvite { channels, .. }) => channels,
+            other => panic!("{other:?}"),
+        }
+    };
+    let go = |ui: &mut Ui, channel| {
+        say_to(ui, conversation::Message::Show(channel));
+        open_page(ui, Page::Invites);
+    };
+    assert_eq!(wanted(&mut ui), [3]);
+    answer(&mut ui, create_invite(1, 7, &[3]), made());
+    push(&mut ui, &words(Key::InviteDone));
+    go(&mut ui, 9);
+    assert_eq!(wanted(&mut ui), [9]);
+    answer(&mut ui, create_invite(1, 7, &[9]), Err(Unmanaged::Failed));
+    // What was chosen stays until the invite is made, also if that is nothing.
+    choose(&mut ui, "#oyun");
+    go(&mut ui, 3);
+    assert_eq!(wanted(&mut ui), Vec::<u64>::new());
+    answer(&mut ui, create_invite(1, 7, &[]), made());
+    push(&mut ui, &words(Key::InviteDone));
+    assert_eq!(wanted(&mut ui), [3]);
+}
+
+#[test]
+fn the_keys_are_somewhere_also_when_their_place_is_gone() {
+    // The user may not add anyone any more.
+    let (mut ui, _commands) = at(Page::People);
+    answer(
+        &mut ui,
+        Manage::Members(3),
+        Ok(people(&[(1, "ada"), (2, "bora")])),
+    );
+    type_text(&mut ui, "cem");
+    press(&mut ui, KeyName::Enter, false);
+    answer(&mut ui, add("cem"), Err(Unmanaged::NotAllowed));
+    assert_eq!(focused(&mut ui), words(Key::PersonName));
+    // Nothing moves if they still may, or never could.
+    permit(&mut ui, ALL);
+    assert_eq!(focused(&mut ui), words(Key::PersonName));
+    push(&mut ui, &named(Key::PersonRemoveLabel, "bora"));
+    permit(&mut ui, Permissions::empty());
+    assert_eq!(focused(&mut ui), words(Key::PageClose));
+    assert!(!has_row(&mut ui, &named(Key::PersonRemoveAsk, "bora")));
+
+    // There is no channel, and so no composer.
+    let (mut ui, _commands) = open(UiLocale::SHIPPED[0], SIZES[0], 1.0);
+    hear(&mut ui, Event::SignedIn(account()));
+    hear(&mut ui, Event::Online { longest: 100 });
+    hear(&mut ui, Event::Channels(Vec::new()));
+    permit(&mut ui, ALL);
+    push(&mut ui, &words(Key::InvitesHeading));
+    push(&mut ui, &words(Key::PageClose));
+    assert_eq!(focused(&mut ui), words(Key::ChannelNew));
+}
+
+/// The keys went to the first channel once, and are not to follow whichever is first later.
+#[test]
+fn a_channel_that_comes_first_does_not_take_the_keys_from_the_composer() {
+    let (mut ui, commands) = at(Page::People);
+    answer(
+        &mut ui,
+        Manage::Members(3),
+        Ok(people(&[(1, "ada"), (2, "bora")])),
+    );
+    let leave = Manage::Leave {
+        channel_id: 3,
+        user_id: 1,
+    };
+    answer(&mut ui, leave, Ok(Managed::Done));
+    hear(&mut ui, Event::Channels(vec![channel_of(9, "oyun")]));
+    assert_eq!(focused(&mut ui), "#oyun");
+    hear(
+        &mut ui,
+        Event::Channels(vec![channel_of(5, "bir"), channel_of(9, "oyun")]),
+    );
+    assert_eq!(focused(&mut ui), "#oyun");
+    push(&mut ui, "#oyun");
+    type_text(&mut ui, "mer");
+    hear(
+        &mut ui,
+        Event::Channels(vec![
+            channel_of(4, "ada"),
+            channel_of(5, "bir"),
+            channel_of(9, "oyun"),
+        ]),
+    );
+    type_text(&mut ui, "haba");
+    press(&mut ui, KeyName::Enter, false);
+    assert_eq!(sent(&commands), [(9, "merhaba".to_owned())]);
+}
+
+/// Whoever is taken out by others may be typing a name, and Enter would open another channel.
+#[test]
+fn someone_who_is_taken_out_does_not_get_to_another_channel() {
+    let (mut ui, commands) = at(Page::People);
+    type_text(&mut ui, "ce");
+    hear(&mut ui, Event::Channels(vec![channel_of(9, "oyun")]));
+    commands.try_iter().count();
+    press(&mut ui, KeyName::Enter, false);
+    assert!(commands.try_recv().is_err());
+    assert_eq!(conversation(&ui).shown, None);
+}
+
+#[test]
+fn what_was_done_in_another_channel_says_which() {
+    for (what, key) in [
+        (add("bora"), Key::PersonAdded),
+        (remove(2, "bora"), Key::PersonRemoved),
+    ] {
+        let (mut ui, _commands) = at(Page::People);
+        say_to(&mut ui, conversation::Message::Show(9));
+        open_page(&mut ui, Page::People);
+        answer(&mut ui, Manage::Members(9), Ok(people(&[(2, "bora")])));
+        ui.take_announcements();
+        answer(&mut ui, what, Ok(Managed::Done));
+        assert_eq!(ui.take_announcements(), [in_genel(key, "bora")]);
+        assert!(has_row(&mut ui, "bora"), "still in this one");
+    }
+}
+
+/// The pointer leaves the keys on the button, which cannot be pressed until the answer is there.
+#[test]
+fn after_a_click_that_did_not_work_the_field_has_the_keys_again() {
+    let name = || "yeni".to_owned();
+    for (page, field, button, what) in [
+        (
+            Page::NewChannel,
+            Key::ChannelName,
+            Key::ChannelCreate,
+            Manage::CreateChannel(name()),
+        ),
+        (Page::People, Key::PersonName, Key::PersonAdd, add(&name())),
+    ] {
+        let (mut ui, commands) = at(page);
+        type_text(&mut ui, &name());
+        asked(&commands);
+        let button = middle(&mut ui, &words(button));
+        click(&mut ui, button);
+        assert_eq!(asked(&commands), std::slice::from_ref(&what));
+        assert_ne!(focused(&mut ui), words(field));
+        answer(&mut ui, what, Err(Unmanaged::Failed));
+        assert_eq!(focused(&mut ui), words(field));
+    }
+}
+
+/// The question was about what was on the page then.
+#[test]
+fn a_question_goes_with_its_page() {
+    let (mut ui, _commands) = at(Page::People);
+    answer(
+        &mut ui,
+        Manage::Members(3),
+        Ok(people(&[(1, "ada"), (2, "bora")])),
+    );
+    let ask = named(Key::PersonRemoveAsk, "bora");
+    push(&mut ui, &named(Key::PersonRemoveLabel, "bora"));
+    assert!(has_row(&mut ui, &ask));
+    push(&mut ui, &words(Key::PageClose));
+    open_page(&mut ui, Page::People);
+    assert!(has_row(&mut ui, "bora") && !has_row(&mut ui, &ask));
+}
+
+/// Then only the operator can bring anyone back into it.
+#[test]
+fn the_last_one_in_a_channel_is_told_so() {
+    let (mut ui, _commands) = at(Page::People);
+    for (members, ask) in [
+        (&[(1, "ada")][..], Key::ChannelLeaveLastAsk),
+        (&[(1, "ada"), (2, "bora")][..], Key::ChannelLeaveAsk),
+    ] {
+        answer(&mut ui, Manage::Members(3), Ok(people(members)));
+        push(&mut ui, &words(Key::ChannelLeave));
+        assert!(has_row(&mut ui, &words(ask)));
+        push(&mut ui, &words(Key::Cancel));
+    }
+}

@@ -17,10 +17,10 @@ use duydas_client::gateway::{End, Gateway, Reason, Update};
 use duydas_client::outbox::{self, Outbox, SendId};
 use duydas_client::server::Error;
 use duydas_client::session::Session;
-use duydas_proto::requests::{Channels, HistoryMessage, Messages};
+use duydas_proto::requests::{Channels, HistoryMessage, Me, Messages};
 use duydas_proto::v1::ErrorCode;
 
-use super::{Draft, Event, Problem, Work};
+use super::{Draft, Event, Manage, Managed, Problem, Unmanaged, Work};
 
 /// How many messages are asked for at once.
 const PAGE: u32 = 50;
@@ -89,12 +89,22 @@ pub(super) enum News {
         before: u64,
         page: Result<Messages, Error>,
     },
+    Me(Result<Me, Error>),
+    Managed(Manage, Result<Managed, Error>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Ask {
     Channels,
+    Me,
     Older { channel_id: u64, before: u64 },
+}
+
+/// What the thread for requests is to do.
+#[derive(Debug)]
+enum Request {
+    Ask(Ask),
+    Manage(Manage),
 }
 
 /// What was asked for and is not there yet.
@@ -112,8 +122,10 @@ pub(super) struct Live {
     /// Ends what the session waits for.
     session_stop: Interrupt,
     gateway_stop: Interrupt,
-    asks: Sender<Ask>,
+    requests: Sender<Request>,
     asked: Vec<Asked>,
+    /// The lists for the pages that were asked for and are not there yet.
+    lists: Vec<Manage>,
     /// What changed while the channels were asked for. The answer may not know of it yet.
     new: Vec<u64>,
     gone: Vec<u64>,
@@ -174,8 +186,9 @@ impl Live {
             session,
             session_stop,
             gateway_stop,
-            asks,
+            requests: asks,
             asked: Vec::new(),
+            lists: Vec::new(),
             new: Vec::new(),
             gone: Vec::new(),
             again: None,
@@ -235,12 +248,25 @@ impl Live {
         self.tell_pending(None, tell);
     }
 
+    pub(super) fn manage(&mut self, what: Manage) {
+        if matches!(what, Manage::Members(_) | Manage::Invites) {
+            // Whoever opens a page again and again does not hold up all that comes after.
+            if self.lists.contains(&what) {
+                return;
+            }
+            self.lists.push(what.clone());
+        }
+        let _ = self.requests.send(Request::Manage(what));
+    }
+
     /// `Some` if it is over with the session, and why.
     pub(super) fn hear(&mut self, news: News, tell: &impl Fn(Event)) -> Option<Problem> {
         match news {
             News::Update(update) => self.update(update, tell),
             News::Ended(End::SignedOut)
             | News::Channels(Err(Error::SignedOut))
+            | News::Me(Err(Error::SignedOut))
+            | News::Managed(_, Err(Error::SignedOut))
             | News::Older {
                 page: Err(Error::SignedOut),
                 ..
@@ -296,6 +322,38 @@ impl Live {
                     });
                 }
             }
+            News::Me(answer) => {
+                // This is what the server says to a request that it does not know. One of before
+                // there were roles will not learn it.
+                let is_unknown = matches!(
+                    answer,
+                    Err(Error::Refused {
+                        code: ErrorCode::NOT_ALLOWED,
+                        ..
+                    } | Error::NotDuydas(_))
+                );
+                self.answered(Ask::Me, answer.is_ok() || is_unknown);
+                if let Ok(me) = answer {
+                    tell(Event::Me(me));
+                }
+            }
+            News::Managed(what, answer) => {
+                self.lists.retain(|list| *list != what);
+                let answer = answer.map_err(|error| Unmanaged::from(&error));
+                let is_about_channels =
+                    matches!(what, Manage::CreateChannel(_) | Manage::Leave { .. });
+                // The live connection tells of it too, if there is one.
+                if is_about_channels && matches!(answer, Ok(_) | Err(Unmanaged::MayBeDone)) {
+                    self.ask(Ask::Channels);
+                    // The server is there, so what failed before need not wait.
+                    self.ask_again();
+                }
+                if answer == Err(Unmanaged::NotAllowed) {
+                    self.ask(Ask::Me);
+                    self.ask(Ask::Channels);
+                }
+                tell(Event::Managed(what, answer));
+            }
         }
         None
     }
@@ -310,7 +368,7 @@ impl Live {
         for asked in &mut self.asked {
             if asked.has_failed {
                 asked.has_failed = false;
-                let _ = self.asks.send(asked.ask);
+                let _ = self.requests.send(Request::Ask(asked.ask));
             }
         }
     }
@@ -346,6 +404,8 @@ impl Live {
                 tell(Event::Online { longest });
                 // Channels may have got another name meanwhile.
                 self.ask(Ask::Channels);
+                // And the user may have got roles, or lost them.
+                self.ask(Ask::Me);
                 self.pause = AGAIN;
                 self.ask_again();
             }
@@ -451,14 +511,14 @@ impl Live {
                 ask,
                 has_failed: false,
             });
-            let _ = self.asks.send(ask);
+            let _ = self.requests.send(Request::Ask(ask));
         }
     }
 
     fn answered(&mut self, ask: Ask, is_done: bool) {
         let shown = self.shown;
         let is_wanted = match ask {
-            Ask::Channels => true,
+            Ask::Channels | Ask::Me => true,
             Ask::Older { channel_id, .. } => shown == Some(channel_id),
         };
         if is_done || !is_wanted {
@@ -567,25 +627,60 @@ fn lock(session: &Mutex<Session>) -> MutexGuard<'_, Session> {
 fn requests(
     session: &Mutex<Session>,
     stop: &Interrupt,
-    asks: &Receiver<Ask>,
+    requests: &Receiver<Request>,
     tell: &impl Fn(News),
 ) {
-    for ask in asks {
+    for request in requests {
         let mut session = lock(session);
         // Whoever signs out has stopped this before they took the lock.
         if stop.is_stopped() {
             return;
         }
-        let news = match ask {
-            Ask::Channels => News::Channels(session.channels()),
-            Ask::Older { channel_id, before } => News::Older {
+        let news = match request {
+            Request::Ask(Ask::Channels) => News::Channels(session.channels()),
+            Request::Ask(Ask::Me) => News::Me(session.me()),
+            Request::Ask(Ask::Older { channel_id, before }) => News::Older {
                 channel_id,
                 before,
                 page: session.history(channel_id, Some(before), PAGE),
             },
+            Request::Manage(what) => {
+                let answer = manage(&mut session, &what);
+                News::Managed(what, answer)
+            }
         };
         drop(session);
         tell(news);
+    }
+}
+
+fn manage(session: &mut Session, what: &Manage) -> Result<Managed, Error> {
+    match what {
+        Manage::CreateChannel(name) => session.create_channel(name).map(|c| Managed::Channel(c.id)),
+        Manage::Members(channel_id) => session.members(*channel_id).map(Managed::Members),
+        Manage::AddMember { channel_id, name } => session
+            .add_member(*channel_id, name)
+            .map(|()| Managed::Done),
+        Manage::RemoveMember {
+            channel_id,
+            user_id,
+            ..
+        }
+        | Manage::Leave {
+            channel_id,
+            user_id,
+        } => session
+            .remove_member(*channel_id, *user_id)
+            .map(|()| Managed::Done),
+        Manage::Invites => session.invites().map(Managed::Invites),
+        Manage::CreateInvite {
+            accounts,
+            days,
+            channels,
+        } => session
+            .create_invite(*accounts, *days, channels)
+            .map(|(_, code)| Managed::Invite(code)),
+        Manage::RemoveInvite(id) => session.remove_invite(*id).map(|()| Managed::Done),
     }
 }
 

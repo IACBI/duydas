@@ -38,7 +38,7 @@ The client can hear what is written (ADR 0075), send without losing or repeating
 - Only one of the refused messages is offered at a time: the oldest of the channel on the screen, or else the oldest of another, with that channel's name.
 - While a request is under way, signing out waits until it is stopped. That is a moment, or seconds while the system checks the server's certificate (ADR 0079). Closing the window meanwhile leaves the user signed in.
 - If the file of the cache could not be opened, signing out cannot delete it. Nobody has the key any more then, and the next session deletes it.
-- Editing and deleting messages, making channels, and seeing who is in them. An administrator makes channels and lets users in (ADR 0072).
+- Editing and deleting messages. Making channels and seeing who is in them came later (ADR 0089).
 
 ## Testing
 

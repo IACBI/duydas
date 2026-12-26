@@ -1,0 +1,1185 @@
+//! The pages that take the place of the messages to run the server: a new channel, who is in a
+//! channel, and invites. What they offer is what the user may do, as far as the app knows. The
+//! server looks at each request itself.
+
+use duydas_client::secret::Secret;
+use duydas_core::permissions::Permissions;
+use duydas_core::{check_channel_name, check_user_name};
+use duydas_i18n::{Key, Localizer, args, local_time};
+use duydas_proto::requests::{Channel, Invite, Me, Member};
+use duydas_toolkit::editor::{Action, Content};
+use duydas_toolkit::widgets::{
+    Button, ButtonStyle, ContainerStyle, button, checkbox, column, container, horizontal_rule,
+    pick_list, row, scrollable, text, text_input, virtual_list,
+};
+use duydas_toolkit::{Alignment, Element, Length, Theme, Weight};
+use duydas_ui::tokens::{radius, space, text as type_scale};
+
+use super::Message as AppMessage;
+use super::conversation;
+use crate::backend::{Command, Manage, Managed, Unmanaged};
+
+/// For how many people an invite can be, and for how many days.
+const ACCOUNTS: [u32; 5] = [1, 5, 10, 25, 100];
+const DAYS: [u32; 5] = [1, 7, 30, 90, 365];
+
+const FORM_WIDTH: f32 = 480.0;
+
+#[derive(Debug, Clone)]
+pub(crate) enum Message {
+    Open(Page),
+    Name(Action),
+    CreateChannel,
+    Person(Action),
+    AddPerson,
+    /// The user wants to take this person or invite away, and is asked first.
+    Ask(u64),
+    Keep,
+    RemovePerson(u64),
+    Accounts(u32),
+    Days(u32),
+    /// Chooses a channel for the invite, or not any more.
+    Into(u64),
+    CreateInvite,
+    Copy(Copied),
+    /// Whether that is on the clipboard now.
+    Copied(bool),
+    /// The user has the code.
+    Hide,
+    RemoveInvite(u64),
+    /// Asks for the list of the page once more.
+    Reload,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Page {
+    Messages,
+    NewChannel,
+    /// Those in the channel that is shown.
+    People,
+    Invites,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Copied {
+    Address,
+    Code,
+}
+
+/// Something that comes from the server when its page is opened.
+#[derive(Debug)]
+enum List<T> {
+    Loading,
+    Here(Vec<T>),
+    Failed,
+}
+
+/// What came of the last thing that the user did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Outcome {
+    /// The channel with this name is made, and will open.
+    Made(String),
+    /// Who, and the channel.
+    Added(String, String),
+    Removed(String, String),
+    /// The code is on the page.
+    Invited,
+    TakenBack,
+    Copied,
+    /// Another program keeps the clipboard.
+    NotCopied,
+    ChannelName,
+    Not(Manage, Unmanaged),
+}
+
+/// Where the keys go.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Keys {
+    /// Where they are.
+    Stay,
+    /// The channel in the list with this id.
+    Channel(u64),
+    /// The first button below the list.
+    Buttons,
+    /// The button that brings the messages back.
+    Close,
+    Field,
+    /// The button that keeps what was asked about.
+    Keep,
+    /// The button that asked about it.
+    Ask(u64),
+    /// The button that hides the code, or else the one that makes an invite.
+    Invite,
+}
+
+/// What the pages have to know of the conversation.
+#[derive(Clone, Copy)]
+pub(super) struct Place<'a> {
+    pub(super) shown: Option<u64>,
+    pub(super) channels: &'a [Channel],
+}
+
+impl Place<'_> {
+    fn name_of(&self, channel_id: u64) -> Option<String> {
+        let channel = self.channels.iter().find(|c| c.id == channel_id);
+        channel.map(|channel| channel.name.clone())
+    }
+}
+
+pub(super) struct Pages {
+    /// The address of the server, for those who are invited.
+    server: String,
+    me: Option<Me>,
+    pub(super) page: Page,
+    /// A change is on its way. Nothing else is changed until the answer is there.
+    is_waiting: bool,
+    outcome: Option<Outcome>,
+    /// What a screen reader is still to be told of these.
+    is_untold: bool,
+    /// Nor of a list that did not come.
+    is_failure_untold: bool,
+    asked: Option<u64>,
+    keys: (Keys, u64),
+    /// Text for the clipboard.
+    copy: Option<String>,
+
+    name: Content,
+    /// The channel that was made, until it is among those of the user.
+    made: Option<u64>,
+    /// The channel that the user left, until it is not among theirs any more.
+    left: Option<u64>,
+
+    person: Content,
+    /// Those in this channel.
+    people: (Option<u64>, List<Member>),
+    /// Counts the changes to them.
+    revision: u64,
+
+    accounts: u32,
+    days: u32,
+    into: Vec<u64>,
+    /// The user changed that. Otherwise it is the channel that is shown.
+    is_into_chosen: bool,
+    code: Option<Secret>,
+    invites: List<Invite>,
+}
+
+impl Pages {
+    pub(super) fn new(server: String) -> Self {
+        Self {
+            server,
+            me: None,
+            page: Page::Messages,
+            is_waiting: false,
+            outcome: None,
+            is_untold: false,
+            is_failure_untold: false,
+            asked: None,
+            keys: (Keys::Field, 0),
+            copy: None,
+            name: Content::new(),
+            made: None,
+            left: None,
+            person: Content::new(),
+            people: (None, List::Loading),
+            revision: 0,
+            accounts: ACCOUNTS[0],
+            days: DAYS[1],
+            into: Vec::new(),
+            is_into_chosen: false,
+            code: None,
+            invites: List::Loading,
+        }
+    }
+
+    pub(super) fn may(&self, permission: Permissions) -> bool {
+        self.me.as_ref().is_some_and(|me| {
+            let own = Permissions::from_bits_truncate(me.permissions);
+            Permissions::effective([&own]).allows(permission)
+        })
+    }
+
+    /// Back to the messages, with nothing left of what was done last.
+    pub(super) fn close(&mut self) {
+        self.page = Page::Messages;
+        self.outcome = None;
+        self.asked = None;
+        self.made = None;
+    }
+
+    /// The channel that was shown is not any more.
+    pub(super) fn channel_left(&mut self, channel_id: u64, first: Option<u64>) {
+        let is_wanted = self.left.take() == Some(channel_id);
+        if self.page == Page::People {
+            self.close();
+            // Not if others took them out: they may be typing, and Enter would open a channel.
+            if is_wanted {
+                self.send_keys_to_channels(first);
+            }
+        }
+    }
+
+    /// There is no composer to take the keys: they go to the first channel, if there is one. It is
+    /// that one also when another comes before it later, as the user may be typing by then.
+    pub(super) fn send_keys_to_channels(&mut self, first: Option<u64>) {
+        self.send_keys(first.map_or(Keys::Buttons, Keys::Channel));
+    }
+
+    /// For the button of this channel in the list.
+    pub(super) fn channel_focus(&self, channel_id: u64) -> Option<u64> {
+        self.focus(Keys::Channel(channel_id))
+    }
+
+    fn focus(&self, on: Keys) -> Option<u64> {
+        let (keys, revision) = self.keys;
+        (keys == on).then_some(revision)
+    }
+
+    /// The channel that the user made and waits for, once it is among these.
+    pub(super) fn take_made(&mut self, channels: &[Channel]) -> Option<u64> {
+        self.made
+            .take_if(|made| channels.iter().any(|c| c.id == *made))
+    }
+
+    pub(super) fn take_copy(&mut self) -> Option<String> {
+        self.copy.take()
+    }
+
+    fn send_keys(&mut self, to: Keys) {
+        self.keys = (to, self.keys.1 + 1);
+    }
+
+    /// Where the keys go after an answer: the button that was pressed did nothing meanwhile, and
+    /// lost them. Not if the user has gone on to something else.
+    fn send_keys_on(&mut self, page: Page, to: Keys) {
+        if self.page == page {
+            self.send_keys(to);
+        }
+    }
+
+    fn tell(&mut self, outcome: Outcome) {
+        self.outcome = Some(outcome);
+        self.is_untold = true;
+    }
+
+    /// Asks for a change, unless another one is on its way.
+    fn change(&mut self, what: Manage) -> Option<Command> {
+        if self.is_waiting {
+            return None;
+        }
+        self.is_waiting = true;
+        self.outcome = None;
+        Some(Command::Manage(what))
+    }
+
+    pub(super) fn update(&mut self, message: Message, place: Place<'_>) -> Option<Command> {
+        match message {
+            Message::Open(page) => return self.open(page, place),
+            Message::Name(action) => {
+                self.name.perform(action);
+                self.keys.0 = Keys::Stay;
+            }
+            Message::CreateChannel => {
+                // The one before is still to open.
+                if self.made.is_some() {
+                    return None;
+                }
+                let name = channel_name(&self.name);
+                if check_channel_name(&name).is_err() {
+                    self.tell(Outcome::ChannelName);
+                    self.send_keys(Keys::Field);
+                    return None;
+                }
+                return self.change(Manage::CreateChannel(name));
+            }
+            Message::Person(action) => {
+                self.person.perform(action);
+                self.keys.0 = Keys::Stay;
+            }
+            Message::AddPerson => {
+                let channel_id = place.shown?;
+                let typed = self.person.text().trim();
+                if typed.is_empty() {
+                    self.send_keys(Keys::Field);
+                    return None;
+                }
+                // As when signing in.
+                let name = typed.to_ascii_lowercase();
+                if check_user_name(&name).is_err() {
+                    // Nobody can have it, so nobody has to be asked. It may be very long.
+                    let name = typed.chars().take(40).collect();
+                    let add = Manage::AddMember { channel_id, name };
+                    self.tell(Outcome::Not(add, Unmanaged::NoSuchUser));
+                    return None;
+                }
+                return self.change(Manage::AddMember { channel_id, name });
+            }
+            Message::Ask(id) => {
+                self.asked = Some(id);
+                self.outcome = None;
+                self.send_keys(Keys::Keep);
+                self.revision += 1;
+            }
+            Message::Keep => {
+                if let Some(id) = self.asked.take() {
+                    self.send_keys(Keys::Ask(id));
+                }
+                self.revision += 1;
+            }
+            Message::RemovePerson(user_id) => {
+                let channel_id = place.shown?;
+                let who = if self.is_me(user_id) {
+                    Manage::Leave {
+                        channel_id,
+                        user_id,
+                    }
+                } else {
+                    Manage::RemoveMember {
+                        channel_id,
+                        user_id,
+                        name: self.name_of(user_id)?,
+                    }
+                };
+                return self.change(who);
+            }
+            Message::Accounts(accounts) => self.accounts = accounts,
+            Message::Days(days) => self.days = days,
+            Message::Into(channel_id) => {
+                self.is_into_chosen = true;
+                if self.into.contains(&channel_id) {
+                    self.into.retain(|id| *id != channel_id);
+                } else {
+                    self.into.push(channel_id);
+                }
+            }
+            Message::CreateInvite => {
+                self.keep_known(place);
+                return self.change(Manage::CreateInvite {
+                    accounts: self.accounts,
+                    days: self.days,
+                    channels: self.into.clone(),
+                });
+            }
+            Message::Copy(what) => {
+                self.copy = match what {
+                    Copied::Address => Some(self.server.clone()),
+                    Copied::Code => self.code.as_ref().map(|code| code.text().to_owned()),
+                };
+            }
+            Message::Copied(is_there) => self.tell(if is_there {
+                Outcome::Copied
+            } else {
+                Outcome::NotCopied
+            }),
+            Message::Hide => {
+                self.code = None;
+                self.outcome = None;
+                self.send_keys(Keys::Invite);
+            }
+            Message::RemoveInvite(id) => return self.change(Manage::RemoveInvite(id)),
+            Message::Reload => {
+                // The button goes away.
+                self.send_keys(Keys::Close);
+                return self.load(place.shown);
+            }
+        }
+        None
+    }
+
+    fn open(&mut self, page: Page, place: Place<'_>) -> Option<Command> {
+        self.close();
+        self.page = page;
+        self.is_untold = false;
+        // The button that opened the page may be gone, and the keys would be nowhere.
+        let has_field = match page {
+            Page::NewChannel => true,
+            Page::People => self.may(Permissions::MANAGE_CHANNELS),
+            Page::Messages | Page::Invites => false,
+        };
+        self.send_keys(if has_field { Keys::Field } else { Keys::Close });
+        if page == Page::Invites {
+            self.keep_known(place);
+            self.choose_shown(place);
+        }
+        self.load(place.shown)
+    }
+
+    /// They were most likely looking at the channel that they invite to.
+    fn choose_shown(&mut self, place: Place<'_>) {
+        if !self.is_into_chosen {
+            self.into = place.shown.into_iter().collect();
+        }
+    }
+
+    /// Channels that the user is not in any more are not on the page, and cannot be chosen.
+    fn keep_known(&mut self, place: Place<'_>) {
+        self.into
+            .retain(|id| place.channels.iter().any(|channel| channel.id == *id));
+    }
+
+    /// Has the list of the page come. The one that is there stays until then.
+    fn load(&mut self, shown: Option<u64>) -> Option<Command> {
+        match self.page {
+            Page::Messages | Page::NewChannel => None,
+            Page::People => {
+                let channel_id = shown?;
+                let is_here = self.people.0 == shown && matches!(self.people.1, List::Here(_));
+                if !is_here {
+                    self.people = (shown, List::Loading);
+                }
+                Some(Command::Manage(Manage::Members(channel_id)))
+            }
+            Page::Invites => {
+                if !matches!(self.invites, List::Here(_)) {
+                    self.invites = List::Loading;
+                }
+                Some(Command::Manage(Manage::Invites))
+            }
+        }
+    }
+
+    pub(super) fn know(&mut self, me: Me) {
+        let could = self.may(Permissions::MANAGE_CHANNELS);
+        self.me = Some(me);
+        self.revision += 1;
+        // The field and the buttons are gone, one of which had the keys.
+        if could && !self.may(Permissions::MANAGE_CHANNELS) {
+            self.asked = None;
+            self.send_keys_on(Page::People, Keys::Close);
+        }
+    }
+
+    /// What someone on the page is called.
+    fn name_of(&self, user_id: u64) -> Option<String> {
+        let List::Here(members) = &self.people.1 else {
+            return None;
+        };
+        let member = members.iter().find(|member| member.user_id == user_id);
+        member.map(|member| member.name.clone())
+    }
+
+    fn is_me(&self, user_id: u64) -> bool {
+        self.me.as_ref().is_some_and(|me| me.user_id == user_id)
+    }
+
+    pub(super) fn hear(
+        &mut self,
+        what: Manage,
+        answer: Result<Managed, Unmanaged>,
+        place: Place<'_>,
+    ) -> Option<Command> {
+        match (&what, answer) {
+            (Manage::Members(channel_id), answer) => {
+                // Not if another channel is on the page by now.
+                if self.people.0 == Some(*channel_id) {
+                    self.people.1 = match answer {
+                        Ok(Managed::Members(members)) => List::Here(members),
+                        _ => List::Failed,
+                    };
+                    self.revision += 1;
+                    self.is_failure_untold =
+                        self.page == Page::People && matches!(self.people.1, List::Failed);
+                }
+                None
+            }
+            (Manage::Invites, answer) => {
+                self.invites = match answer {
+                    Ok(Managed::Invites(invites)) => List::Here(invites),
+                    _ => List::Failed,
+                };
+                self.is_failure_untold =
+                    self.page == Page::Invites && matches!(self.invites, List::Failed);
+                None
+            }
+            (_, Ok(done)) => self.done(what, done, place),
+            (_, Err(why)) => {
+                self.is_waiting = false;
+                match &what {
+                    Manage::CreateChannel(_) => self.send_keys_on(Page::NewChannel, Keys::Field),
+                    Manage::AddMember { .. } => self.send_keys_on(Page::People, Keys::Field),
+                    Manage::CreateInvite { .. } => self.send_keys_on(Page::Invites, Keys::Invite),
+                    _ => self.close_question(),
+                }
+                self.tell(Outcome::Not(what, why));
+                // It may show what became of it, or who is not there any more.
+                match why {
+                    Unmanaged::MayBeDone | Unmanaged::NotAllowed => self.load(place.shown),
+                    _ => None,
+                }
+            }
+        }
+    }
+
+    /// A question that was answered goes away, and the button with the keys goes with it.
+    fn close_question(&mut self) {
+        if let Some(id) = self.asked.take() {
+            self.send_keys(Keys::Ask(id));
+            self.revision += 1;
+        }
+    }
+
+    fn done(&mut self, what: Manage, done: Managed, place: Place<'_>) -> Option<Command> {
+        self.is_waiting = false;
+        match what {
+            Manage::CreateChannel(name) => {
+                // Not what was typed since.
+                if channel_name(&self.name) == name {
+                    self.name = Content::new();
+                }
+                // Whoever has gone on to something else is not brought there.
+                if let (Page::NewChannel, Managed::Channel(id)) = (self.page, done) {
+                    self.made = Some(id);
+                }
+                self.tell(Outcome::Made(name));
+                return None;
+            }
+            Manage::AddMember { channel_id, name } => {
+                if self.person.text().trim().to_ascii_lowercase() == name {
+                    self.person = Content::new();
+                }
+                self.send_keys_on(Page::People, Keys::Field);
+                if let Some(channel) = place.name_of(channel_id) {
+                    self.tell(Outcome::Added(name, channel));
+                }
+            }
+            Manage::RemoveMember {
+                channel_id,
+                user_id,
+                name,
+            } => {
+                self.asked = None;
+                self.send_keys_on(Page::People, Keys::Field);
+                self.take_out(channel_id, user_id);
+                if let Some(channel) = place.name_of(channel_id) {
+                    self.tell(Outcome::Removed(name, channel));
+                }
+            }
+            // The page goes with the channel.
+            Manage::Leave {
+                channel_id,
+                user_id,
+            } => {
+                self.asked = None;
+                self.left = Some(channel_id);
+                self.take_out(channel_id, user_id);
+                self.send_keys_on(Page::People, Keys::Close);
+                return None;
+            }
+            Manage::CreateInvite { .. } => {
+                if let Managed::Invite(code) = done {
+                    self.code = Some(code);
+                }
+                // The next one is for others.
+                self.is_into_chosen = false;
+                self.choose_shown(place);
+                self.send_keys_on(Page::Invites, Keys::Invite);
+                self.tell(Outcome::Invited);
+            }
+            Manage::RemoveInvite(id) => {
+                self.asked = None;
+                self.send_keys_on(Page::Invites, Keys::Invite);
+                if let List::Here(invites) = &mut self.invites {
+                    invites.retain(|invite| invite.id != id);
+                }
+                self.tell(Outcome::TakenBack);
+            }
+            Manage::Members(_) | Manage::Invites => {}
+        }
+        self.load(place.shown)
+    }
+
+    fn take_out(&mut self, channel_id: u64, user_id: u64) {
+        if let (of, List::Here(members)) = &mut self.people
+            && *of == Some(channel_id)
+        {
+            members.retain(|member| member.user_id != user_id);
+            self.revision += 1;
+        }
+    }
+
+    /// What a screen reader is to be told, once.
+    pub(super) fn take_alerts(&mut self, l: &Localizer) -> Vec<String> {
+        let is_untold = std::mem::take(&mut self.is_untold);
+        let outcome = self.outcome.as_ref().filter(|_| is_untold);
+        let outcome = outcome.map(|outcome| self.said(l, outcome));
+        let is_failure_untold = std::mem::take(&mut self.is_failure_untold);
+        let failure = is_failure_untold.then(|| l.tr(Key::ListFailed));
+        outcome.into_iter().chain(failure).collect()
+    }
+
+    /// What the page is called, if it is not the messages.
+    pub(super) fn title(&self, l: &Localizer, channel: &str) -> Option<String> {
+        match self.page {
+            Page::Messages => None,
+            Page::NewChannel => Some(l.tr(Key::ChannelNew)),
+            Page::People => Some(l.tr_args(Key::PeopleHeading, &args!(channel = channel))),
+            Page::Invites => Some(l.tr(Key::InvitesHeading)),
+        }
+    }
+
+    /// The buttons that open the pages about the whole server.
+    pub(super) fn buttons(&self, l: &Localizer) -> Option<Element<'_, AppMessage>> {
+        let mut focus = self.focus(Keys::Buttons);
+        let mut open = |permission, key, page| {
+            self.may(permission).then(|| {
+                let mut open = act(l.tr(key), ButtonStyle::Secondary, Some(Message::Open(page)));
+                if let Some(revision) = focus.take() {
+                    open = open.focus(revision);
+                }
+                Element::from(open).key(key.id())
+            })
+        };
+        let buttons = [
+            open(
+                Permissions::MANAGE_CHANNELS,
+                Key::ChannelNew,
+                Page::NewChannel,
+            ),
+            open(
+                Permissions::CREATE_INVITES,
+                Key::InvitesHeading,
+                Page::Invites,
+            ),
+        ];
+        let mut buttons = buttons.into_iter().flatten().peekable();
+        buttons.peek()?;
+        Some(column(buttons).spacing(space::SM).into())
+    }
+
+    pub(super) fn view<'a>(
+        &'a self,
+        l: &'a Localizer,
+        theme: Theme,
+        place: Place<'a>,
+        channel: &str,
+    ) -> Element<'a, AppMessage> {
+        let title = text(self.title(l, channel).unwrap_or_default())
+            .size(type_scale::TITLE)
+            .heading(1)
+            .weight(Weight::Semibold)
+            .width(Length::Fill);
+        let close = button(text(l.tr(Key::PageClose)))
+            .style(ButtonStyle::Secondary)
+            .on_press(AppMessage::Conversation(conversation::Message::Close))
+            .padding(space::SM);
+        let mut parts = vec![
+            Element::from(title).key("title"),
+            self.with_keys(close, Keys::Close).key("close"),
+        ];
+        let page = match self.page {
+            Page::Messages | Page::NewChannel => self.channel_page(l, theme),
+            Page::People => {
+                parts.extend(self.people_page(l, theme));
+                return column(parts)
+                    .spacing(space::MD)
+                    .padding(space::XL)
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .into();
+            }
+            Page::Invites => self.invites_page(l, theme, place),
+        };
+        parts.extend(page);
+        let parts = column(parts)
+            .spacing(space::MD)
+            .padding(space::XL)
+            .width(Length::Fill);
+        let page = scrollable(parts).width(Length::Fill).height(Length::Fill);
+        Element::from(page).key(match self.page {
+            Page::Invites => "invites",
+            _ => "new",
+        })
+    }
+
+    /// What came of the last thing that the user did.
+    pub(super) fn outcome<'a>(
+        &self,
+        l: &Localizer,
+        theme: Theme,
+    ) -> Option<Element<'a, AppMessage>> {
+        let outcome = self.outcome.as_ref()?;
+        let is_wrong = matches!(
+            outcome,
+            Outcome::ChannelName | Outcome::NotCopied | Outcome::Not(..)
+        );
+        let is_shown = match outcome {
+            // The page itself says that there is a new invite.
+            Outcome::Invited => self.page != Page::Invites,
+            // Beside the messages there is only what the user has to know.
+            _ => is_wrong || self.page != Page::Messages,
+        };
+        if !is_shown {
+            return None;
+        }
+        let color = if is_wrong { theme.danger } else { theme.text };
+        Some(Element::from(text(self.said(l, outcome)).color(color)).key("outcome"))
+    }
+
+    fn input<'a>(
+        &self,
+        l: &Localizer,
+        label: Key,
+        content: &'a Content,
+        edit: fn(Action) -> Message,
+        submit: Message,
+    ) -> Element<'a, AppMessage> {
+        let input = text_input(content)
+            .label(l.tr(label))
+            .size(type_scale::BODY)
+            .padding(space::MD)
+            .on_action(move |action| manage(edit(action)))
+            .on_submit(manage(submit));
+        let input = match self.keys {
+            (Keys::Field, revision) => input.focus(revision),
+            _ => input,
+        };
+        Element::from(input).key("field")
+    }
+
+    fn channel_page<'a>(&'a self, l: &Localizer, theme: Theme) -> Vec<Element<'a, AppMessage>> {
+        let is_free = !self.is_waiting && self.made.is_none();
+        let create = act(
+            l.tr(Key::ChannelCreate),
+            ButtonStyle::Primary,
+            is_free.then_some(Message::CreateChannel),
+        );
+        let parts = [
+            Some(quiet(l.tr(Key::ChannelName), theme)),
+            Some(self.input(
+                l,
+                Key::ChannelName,
+                &self.name,
+                Message::Name,
+                Message::CreateChannel,
+            )),
+            self.outcome(l, theme),
+            Some(quiet(l.tr(Key::ChannelNewHint), theme).key("hint")),
+            Some(Element::from(create).key("create")),
+        ];
+        let form = column(parts.into_iter().flatten())
+            .spacing(space::SM)
+            .width(Length::Fill);
+        vec![Element::from(container(form).max_width(FORM_WIDTH)).key("form")]
+    }
+
+    fn people_page<'a>(&'a self, l: &'a Localizer, theme: Theme) -> Vec<Element<'a, AppMessage>> {
+        let can_change = self.may(Permissions::MANAGE_CHANNELS);
+        let mut parts = Vec::new();
+        if can_change {
+            let field = self.input(
+                l,
+                Key::PersonName,
+                &self.person,
+                Message::Person,
+                Message::AddPerson,
+            );
+            let add = (!self.is_waiting).then_some(Message::AddPerson);
+            let add = act(l.tr(Key::PersonAdd), ButtonStyle::Primary, add);
+            let line = row([field, Element::from(add).key("add")])
+                .spacing(space::SM)
+                .align_items(Alignment::Center);
+            parts.push(quiet(l.tr(Key::PersonName), theme).key("label"));
+            parts.push(Element::from(line).key("add"));
+        }
+        parts.extend(self.outcome(l, theme));
+        let members = match &self.people.1 {
+            List::Here(members) => members,
+            List::Loading => {
+                parts.push(quiet(l.tr(Key::ListLoading), theme).key("loading"));
+                return parts;
+            }
+            List::Failed => {
+                parts.push(failed(l, theme));
+                return parts;
+            }
+        };
+        let list = virtual_list(
+            members,
+            |member| member.user_id,
+            move |member| self.person_row(l, theme, member, can_change),
+        )
+        .spacing(space::XS)
+        .estimate(type_scale::BODY * 1.5 + 4.0 * space::SM)
+        .revision(self.revision)
+        .browsable(true)
+        .label(l.tr(Key::PeopleList));
+        parts.push(Element::from(list).key(("people", self.people.0)));
+        parts
+    }
+
+    fn person_row<'a>(
+        &self,
+        l: &Localizer,
+        theme: Theme,
+        member: &'a Member,
+        can_change: bool,
+    ) -> Element<'a, AppMessage> {
+        let id = member.user_id;
+        let name = member.name.as_str();
+        let is_me = self.is_me(id);
+        let content = if self.asked == Some(id) {
+            let (question, verb) = if is_me {
+                let is_last = matches!(&self.people.1, List::Here(members) if members.len() == 1);
+                let ask = if is_last {
+                    Key::ChannelLeaveLastAsk
+                } else {
+                    Key::ChannelLeaveAsk
+                };
+                (l.tr(ask), Key::ChannelLeave)
+            } else {
+                let question = l.tr_args(Key::PersonRemoveAsk, &args!(name = name));
+                (question, Key::PersonRemove)
+            };
+            self.question(l, question, verb, Message::RemovePerson(id))
+        } else {
+            let name_text = text(name).size(type_scale::BODY).width(Length::Fill);
+            let remove = (is_me || can_change).then(|| {
+                let ask = (!self.is_waiting).then_some(Message::Ask(id));
+                let (text, label) = if is_me {
+                    (Key::ChannelLeave, l.tr(Key::ChannelLeave))
+                } else {
+                    let label = l.tr_args(Key::PersonRemoveLabel, &args!(name = name));
+                    (Key::PersonRemove, label)
+                };
+                let remove = act(l.tr(text), ButtonStyle::Text, ask).label(label);
+                self.with_keys(remove, Keys::Ask(id))
+            });
+            row([name_text.into()].into_iter().chain(remove))
+                .spacing(space::SM)
+                .align_items(Alignment::Center)
+                .into()
+        };
+        container(content)
+            .padding(space::SM)
+            .width(Length::Fill)
+            .style(card(theme))
+            .into()
+    }
+
+    fn with_keys<'a>(
+        &self,
+        button: Button<'a, AppMessage>,
+        whose: Keys,
+    ) -> Element<'a, AppMessage> {
+        let button = match self.keys {
+            (keys, revision) if keys == whose => button.focus(revision),
+            _ => button,
+        };
+        Element::from(button)
+    }
+
+    /// Asks before something is taken away.
+    fn question<'a>(
+        &self,
+        l: &Localizer,
+        question: String,
+        verb: Key,
+        message: Message,
+    ) -> Element<'a, AppMessage> {
+        let free = |message| (!self.is_waiting).then_some(message);
+        let go = act(l.tr(verb), ButtonStyle::Primary, free(message));
+        let keep = act(
+            l.tr(Key::Cancel),
+            ButtonStyle::Secondary,
+            free(Message::Keep),
+        );
+        let buttons = row([
+            Element::from(go).key("go"),
+            self.with_keys(keep, Keys::Keep).key("keep"),
+        ])
+        .spacing(space::SM);
+        Element::from(
+            column([text(question).into(), buttons.into()])
+                .spacing(space::SM)
+                .width(Length::Fill),
+        )
+        .key("question")
+    }
+
+    fn invites_page<'a>(
+        &'a self,
+        l: &'a Localizer,
+        theme: Theme,
+        place: Place<'a>,
+    ) -> Vec<Element<'a, AppMessage>> {
+        let mut parts = vec![quiet(l.tr(Key::InvitesHint), theme).key("about")];
+        parts.extend(self.outcome(l, theme));
+        parts.push(match &self.code {
+            Some(code) => self.made_invite(l, theme, code).key("made"),
+            None => self.new_invite(l, theme, place).key("form"),
+        });
+        parts.push(horizontal_rule().into());
+        let open = text(l.tr(Key::InvitesOpen))
+            .size(type_scale::BODY)
+            .heading(2)
+            .weight(Weight::Semibold);
+        parts.push(open.into());
+        match &self.invites {
+            List::Loading => parts.push(quiet(l.tr(Key::ListLoading), theme).key("loading")),
+            List::Failed => parts.push(failed(l, theme)),
+            List::Here(invites) if invites.is_empty() => {
+                parts.push(quiet(l.tr(Key::InvitesNone), theme).key("none"));
+            }
+            List::Here(invites) => {
+                let invites = invites.iter().map(|invite| {
+                    let row = self.invite_row(l, theme, place, invite);
+                    row.key(invite.id)
+                });
+                let invites = column(invites).spacing(space::XS).width(Length::Fill);
+                parts.push(Element::from(invites).key("list"));
+            }
+        }
+        parts
+    }
+
+    fn new_invite<'a>(
+        &'a self,
+        l: &'a Localizer,
+        theme: Theme,
+        place: Place<'a>,
+    ) -> Element<'a, AppMessage> {
+        let choice = |key, of: &'static [u32], now, message: fn(u32) -> Message| {
+            let list = pick_list(of, Some(now), move |number| manage(message(number)))
+                .label(l.tr(key))
+                .padding(space::SM);
+            [quiet(l.tr(key), theme), list.into()]
+        };
+        let mut form = Vec::new();
+        form.extend(choice(
+            Key::InviteAccounts,
+            &ACCOUNTS,
+            self.accounts,
+            Message::Accounts,
+        ));
+        form.extend(choice(Key::InviteDays, &DAYS, self.days, Message::Days));
+        if !place.channels.is_empty() {
+            form.push(quiet(l.tr(Key::InviteChannels), theme));
+        }
+        for channel in place.channels {
+            let is_chosen = self.into.contains(&channel.id);
+            let choose = checkbox(format!("#{}", channel.name), is_chosen)
+                .on_toggle_maybe(Some(manage(Message::Into(channel.id))));
+            form.push(Element::from(choose).key(channel.id));
+        }
+        let is_any = place.channels.iter().any(|c| self.into.contains(&c.id));
+        if !is_any {
+            form.push(quiet(l.tr(Key::InviteNoChannel), theme).key("no-channel"));
+        }
+        let create = act(
+            l.tr(Key::InviteCreate),
+            ButtonStyle::Primary,
+            (!self.is_waiting).then_some(Message::CreateInvite),
+        );
+        form.push(self.with_keys(create, Keys::Invite).key("create"));
+        let form = column(form).spacing(space::SM).width(Length::Fill);
+        container(form).max_width(FORM_WIDTH).into()
+    }
+
+    /// The invite that was just made.
+    fn made_invite<'a>(
+        &'a self,
+        l: &Localizer,
+        theme: Theme,
+        code: &'a Secret,
+    ) -> Element<'a, AppMessage> {
+        let part = |name, value: &'a str, what, label| {
+            let copy = act(
+                l.tr(Key::Copy),
+                ButtonStyle::Secondary,
+                Some(Message::Copy(what)),
+            );
+            let line = row([
+                text(value).width(Length::Fill).into(),
+                copy.label(l.tr(label)).into(),
+            ])
+            .spacing(space::SM)
+            .align_items(Alignment::Center);
+            [quiet(l.tr(name), theme), line.into()]
+        };
+        let hide = act(
+            l.tr(Key::InviteDone),
+            ButtonStyle::Primary,
+            Some(Message::Hide),
+        );
+        let mut parts = vec![text(l.tr(Key::InviteMade)).into()];
+        parts.extend(part(
+            Key::ServerAddress,
+            &self.server,
+            Copied::Address,
+            Key::CopyAddress,
+        ));
+        parts.extend(part(
+            Key::InviteCode,
+            code.text(),
+            Copied::Code,
+            Key::CopyCode,
+        ));
+        parts.push(self.with_keys(hide, Keys::Invite).key("hide"));
+        container(column(parts).spacing(space::SM).width(Length::Fill))
+            .padding(space::MD)
+            .width(Length::Fill)
+            .style(card(theme))
+            .whole(true)
+            .into()
+    }
+
+    fn invite_row<'a>(
+        &'a self,
+        l: &Localizer,
+        theme: Theme,
+        place: Place<'_>,
+        invite: &'a Invite,
+    ) -> Element<'a, AppMessage> {
+        let into = channels_of(l, place, invite);
+        let mut lines = vec![text(into.clone()).size(type_scale::BODY).into()];
+        if let Some(time) = local_time(invite.until_ms)
+            && let Some(date) = l.format_date(time.year, time.month, time.day)
+        {
+            let count = i64::from(invite.accounts_left);
+            let shown = l.format_integer(count);
+            let left = args!(count = count, countText = shown, date = date.as_str());
+            lines.push(quiet(l.tr_args(Key::InviteLeft, &left), theme));
+        }
+        let own = self.me.as_ref().map(|me| me.name.as_str());
+        if invite.made_by.is_empty() {
+            lines.push(quiet(l.tr(Key::InviteByOperator), theme));
+        } else if own != Some(invite.made_by.as_str()) {
+            let by = args!(name = invite.made_by.as_str());
+            lines.push(quiet(l.tr_args(Key::InviteBy, &by), theme));
+        }
+        if !invite.holds {
+            let not = text(l.tr(Key::InviteHoldsNot))
+                .size(type_scale::CAPTION)
+                .color(theme.danger);
+            lines.push(not.into());
+        }
+        if self.asked == Some(invite.id) {
+            lines.push(self.question(
+                l,
+                l.tr(Key::InviteRemoveAsk),
+                Key::InviteRemove,
+                Message::RemoveInvite(invite.id),
+            ));
+        } else {
+            let ask = (!self.is_waiting).then_some(Message::Ask(invite.id));
+            let label = l.tr_args(Key::InviteRemoveLabel, &args!(invite = into.as_str()));
+            let remove = act(l.tr(Key::InviteRemove), ButtonStyle::Text, ask).label(label);
+            lines.push(
+                self.with_keys(remove, Keys::Ask(invite.id))
+                    .key("take-back"),
+            );
+        }
+        container(column(lines).spacing(space::XS).width(Length::Fill))
+            .padding(space::SM)
+            .width(Length::Fill)
+            .style(card(theme))
+            .into()
+    }
+}
+
+/// The channels that an invite leads into, by the names that the user knows.
+fn channels_of(l: &Localizer, place: Place<'_>, invite: &Invite) -> String {
+    let known = place
+        .channels
+        .iter()
+        .filter(|channel| invite.channels.iter().any(|into| into.id == channel.id));
+    let mut names: Vec<String> = known.map(|channel| format!("#{}", channel.name)).collect();
+    let others = invite.channels.len().saturating_sub(names.len());
+    if others > 0 {
+        let count = i64::try_from(others).unwrap_or(i64::MAX);
+        let shown = l.format_integer(count);
+        let others = args!(count = count, countText = shown);
+        names.push(l.tr_args(Key::InviteMoreChannels, &others));
+    }
+    if names.is_empty() {
+        return l.tr(Key::InviteIntoNone);
+    }
+    names.join(", ")
+}
+
+/// As the server takes it: one line, without spaces around it.
+fn channel_name(typed: &Content) -> String {
+    let line = |c: char| if c.is_control() { ' ' } else { c };
+    let name: String = typed.text().chars().map(line).collect();
+    name.trim().to_owned()
+}
+
+pub(super) fn manage(message: Message) -> AppMessage {
+    AppMessage::Conversation(conversation::Message::Manage(message))
+}
+
+/// A button, or one that does nothing now.
+fn act<'a>(said: String, style: ButtonStyle, message: Option<Message>) -> Button<'a, AppMessage> {
+    button(text(said))
+        .style(style)
+        .on_press_maybe(message.map(manage))
+        .padding(space::SM)
+}
+
+fn quiet<'a>(said: String, theme: Theme) -> Element<'a, AppMessage> {
+    text(said)
+        .size(type_scale::CAPTION)
+        .color(theme.text_muted)
+        .into()
+}
+
+fn card(theme: Theme) -> ContainerStyle {
+    ContainerStyle {
+        background: Some(theme.surface),
+        radius: radius::SM,
+        ..ContainerStyle::default()
+    }
+}
+
+/// In place of a list that did not come.
+fn failed<'a>(l: &Localizer, theme: Theme) -> Element<'a, AppMessage> {
+    let again = act(
+        l.tr(Key::TryAgain),
+        ButtonStyle::Secondary,
+        Some(Message::Reload),
+    );
+    let parts = column([
+        text(l.tr(Key::ListFailed)).color(theme.danger).into(),
+        again.into(),
+    ])
+    .spacing(space::SM);
+    Element::from(parts).key("failed")
+}
+
+impl Pages {
+    fn said(&self, l: &Localizer, outcome: &Outcome) -> String {
+        let named = |key, name: &str| l.tr_args(key, &args!(name = name));
+        let both =
+            |key, name: &str, channel: &str| l.tr_args(key, &args!(name = name, channel = channel));
+        l.tr(match outcome {
+            Outcome::Made(channel) => {
+                return l.tr_args(Key::ChannelMade, &args!(channel = channel.as_str()));
+            }
+            Outcome::Added(name, channel) => return both(Key::PersonAdded, name, channel),
+            Outcome::Removed(name, channel) => return both(Key::PersonRemoved, name, channel),
+            Outcome::Invited if self.page == Page::Invites => Key::InviteMade,
+            Outcome::Invited => Key::InviteReady,
+            Outcome::TakenBack => Key::InviteRemoved,
+            Outcome::Copied => Key::Copied,
+            Outcome::NotCopied => Key::NotCopied,
+            Outcome::ChannelName => Key::ChannelNameWrong,
+            Outcome::Not(what, why) => match (why, what) {
+                (Unmanaged::NoSuchUser, Manage::AddMember { name, .. }) => {
+                    return named(Key::PersonUnknown, name);
+                }
+                (Unmanaged::NotAllowed, Manage::RemoveMember { name, .. }) => {
+                    return named(Key::PersonNotAllowed, name);
+                }
+                (Unmanaged::NotAllowed, Manage::CreateInvite { .. }) => Key::InviteNotAllowed,
+                (Unmanaged::NotAllowed, Manage::RemoveInvite(_)) => Key::InviteGone,
+                (Unmanaged::NotAllowed, _) => Key::ManageNotAllowed,
+                (Unmanaged::TooMany, Manage::CreateInvite { .. }) => Key::InvitesTooMany,
+                (Unmanaged::TooMany, _) => Key::ChannelsTooMany,
+                (Unmanaged::TooFast, _) => Key::ManageTooFast,
+                (Unmanaged::Unreachable, _) => Key::ManageUnreachable,
+                (Unmanaged::MayBeDone, _) => Key::ManageMayBeDone,
+                (Unmanaged::NoSuchUser | Unmanaged::Failed, _) => Key::ManageFailed,
+            },
+        })
+    }
+}
