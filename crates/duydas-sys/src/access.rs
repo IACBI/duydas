@@ -34,6 +34,8 @@ pub enum Role {
     Heading(u8),
     /// A button.
     Button,
+    /// Something that is on or off.
+    CheckBox,
     /// Text the user edits.
     TextInput,
     /// A field showing one of several options, which opens a list of them.
@@ -67,6 +69,8 @@ pub struct Node {
     pub expanded: Option<bool>,
     /// Whether it is the option selected, if it is one.
     pub selected: Option<bool>,
+    /// Whether a [`Role::CheckBox`] is on.
+    pub checked: Option<bool>,
     /// Its place among its siblings, from 1, and how many there are, with those the tree leaves
     /// out.
     pub position: Option<(u32, u32)>,
@@ -91,6 +95,7 @@ impl Node {
             disabled: false,
             expanded: None,
             selected: None,
+            checked: None,
             position: None,
             above: false,
             protected: false,
@@ -392,6 +397,8 @@ pub(crate) enum Change {
     Expanded(NodeId),
     /// The node became the option selected.
     Selected(NodeId),
+    /// The node was turned on or off.
+    Checked(NodeId),
     /// The node's text changed.
     Text(NodeId),
     /// The caret moved in the node's text, or what is selected changed.
@@ -442,6 +449,9 @@ pub(crate) fn changes(old: &Tree, new: &Tree) -> Vec<Change> {
         }
         if now.selected == Some(true) && before.selected != Some(true) {
             rest.push(Change::Selected(id));
+        }
+        if now.checked != before.checked {
+            rest.push(Change::Checked(id));
         }
         if let (Some(now), Some(before)) = (&now.text, &before.text) {
             let edited = now.layout.text() != before.layout.text();
@@ -931,6 +941,7 @@ pub(crate) mod tests {
         let first = new.get_mut(FIRST).expect("an item");
         (first.selected, first.expanded) = (Some(true), Some(false));
         first.value = Some("x".into());
+        first.checked = Some(true);
         assert_eq!(
             changes(&old, &new),
             [
@@ -938,6 +949,7 @@ pub(crate) mod tests {
                 Change::Value(FIRST),
                 Change::Expanded(FIRST),
                 Change::Selected(FIRST),
+                Change::Checked(FIRST),
                 Change::Name(BUTTON),
                 Change::Enabled(BUTTON),
                 Change::Focus(NodeId(5)),
@@ -950,6 +962,11 @@ pub(crate) mod tests {
             first.selected = Some(false);
         }
         assert_eq!(changes(&new, &later), []);
+        // But of one that was turned off.
+        if let Some(first) = later.get_mut(FIRST) {
+            first.checked = Some(false);
+        }
+        assert_eq!(changes(&new, &later), [Change::Checked(FIRST)]);
     }
 
     #[test]

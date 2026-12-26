@@ -34,9 +34,11 @@ const WORD_START: u32 = 1;
 
 const FOCUSED: u32 = 12;
 const FOCUSABLE: u32 = 11;
+const CHECKED: u32 = 4;
 const COLLAPSED: u32 = 5;
 const EXPANDABLE: u32 = 9;
 const ENABLED: u32 = 8;
+const CHECKABLE: u32 = 41;
 const HAS_POPUP: u32 = 42;
 
 /// The desktop on a private bus: its accessibility status, its accessibility bus, which is the
@@ -543,7 +545,8 @@ fn rect(x: i32, y: i32, width: u32, height: u32) -> Rect {
     }
 }
 
-/// A heading, a button, a field with the focus, a button that is off, and a combo box.
+/// A heading, a button, a field with the focus, a button that is off, a combo box, and a
+/// check box that is off.
 fn tree() -> Tree {
     let mut tree = Tree::new();
     let mut heading = Node::new(Role::Heading(1)).name("Duydaş");
@@ -557,12 +560,15 @@ fn tree() -> Tree {
     language.focusable = true;
     language.value = Some("Türkçe".into());
     language.expanded = Some(false);
+    let mut choice = Node::new(Role::CheckBox).name("Yazabilir");
+    choice.checked = Some(false);
     for (id, node) in [
         (1, heading),
         (2, send),
         (3, field("ağaç ev")),
         (4, delete),
         (5, language),
+        (10, choice),
     ] {
         assert!(tree.push(NodeId::WINDOW, NodeId(id), node));
     }
@@ -616,9 +622,9 @@ fn screen_readers_read_the_tree() {
     );
     let children = client.ok(&node(0), ACCESSIBLE, "GetChildren", &empty);
     let paths: Vec<String> = references(&children).into_iter().map(|(_, p)| p).collect();
-    assert_eq!(paths, [node(1), node(2), node(3), node(4), node(5)]);
+    assert_eq!(paths, [1, 2, 3, 4, 5, 10].map(node));
     let count = client.property(&node(0), ACCESSIBLE, "ChildCount");
-    assert_eq!(value(&count), "5");
+    assert_eq!(value(&count), "6");
     let parent = client.ok(&node(3), ACCESSIBLE, "GetIndexInParent", &empty);
     assert_eq!(number(&parent), 2);
 
@@ -633,6 +639,11 @@ fn screen_readers_read_the_tree() {
         !has(delete, ENABLED) && !has(delete, FOCUSABLE),
         "{delete:b}"
     );
+
+    let role = client.ok(&node(10), ACCESSIBLE, "GetRole", &empty);
+    assert_eq!(read(&role, "u", Reader::u32), 7, "a check box");
+    let choice = states(&client.ok(&node(10), ACCESSIBLE, "GetState", &empty));
+    assert!(has(choice, CHECKABLE) && !has(choice, CHECKED));
 
     // Focus is the field's only while the window has it.
     let field = states(&client.ok(&node(3), ACCESSIBLE, "GetState", &empty));
@@ -817,6 +828,8 @@ fn screen_readers_ask_the_window_to_act() {
         Body::with("i", |w| w.i32(0)),
         Action::Expand,
     );
+    let first_of = Body::with("i", |w| w.i32(0));
+    expect(node(10), ACTION, "DoAction", first_of, Action::Press);
     expect(
         node(2),
         COMPONENT,
@@ -968,6 +981,7 @@ fn screen_readers_hear_what_changes() {
     next.get_mut(NodeId(2)).expect("a button").name = "Yolla".into();
     *next.get_mut(NodeId(3)).expect("a field") = field("ağaç evi");
     next.get_mut(NodeId(5)).expect("a combo box").expanded = Some(true);
+    next.get_mut(NodeId(10)).expect("a check box").checked = Some(true);
     let mut new = Node::new(Role::Text).name("Yeni");
     new.bounds = rect(0, 0, 1, 1);
     assert!(next.push(NodeId::WINDOW, NodeId(6), new));
@@ -975,12 +989,13 @@ fn screen_readers_hear_what_changes() {
     window.bridge.set_tree(next);
     let events = client.events();
     for expected in [
-        "ChildrenChanged 0 add 5 0 6",
+        "ChildrenChanged 0 add 6 0 6",
         "PropertyChange 2 accessible-name 0 0 Yolla",
         "TextChanged 3 insert 7 1 i",
         "TextCaretMoved 3  8 0 8",
         "StateChanged 5 expanded 1 0 0",
         "StateChanged 5 collapsed 0 0 0",
+        "StateChanged 10 checked 1 0 0",
     ] {
         assert!(
             events.contains(&expected.to_owned()),
@@ -995,7 +1010,7 @@ fn screen_readers_hear_what_changes() {
     assert!(left.is_some() && left < came, "{events:#?}");
     assert_eq!(
         events.first().map(String::as_str),
-        Some("ChildrenChanged 0 add 5 0 6")
+        Some("ChildrenChanged 0 add 6 0 6")
     );
 
     window.bridge.announce("Gönderildi");
@@ -1033,7 +1048,7 @@ fn screen_readers_hear_nodes_move_and_go() {
     let first = tree();
     let mut next = Tree::new();
     let node_of = |id| first.get(NodeId(id)).expect("a node").clone();
-    for id in [2, 3, 5] {
+    for id in [2, 3, 5, 10] {
         assert!(next.push(NodeId::WINDOW, NodeId(id), node_of(id)));
     }
     assert!(next.push(NodeId(5), NodeId(1), node_of(1)));
@@ -1069,7 +1084,7 @@ fn screen_readers_hear_nodes_move_and_go() {
     assert_eq!(
         client.events(),
         [
-            "ChildrenChanged 0 remove 3 0 6",
+            "ChildrenChanged 0 remove 4 0 6",
             "ChildrenChanged 5 add 1 0 6",
             "PropertyChange 6 accessible-role 0 0 33 interfaces=Accessible,Component,Selection",
             "PropertyChange 6 accessible-parent 0 0 5",

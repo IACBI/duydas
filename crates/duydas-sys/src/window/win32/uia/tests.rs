@@ -21,6 +21,7 @@ const SECOND: NodeId = NodeId(3);
 const FIELD: NodeId = NodeId(4);
 const OFF: NodeId = NodeId(5);
 const FACE: NodeId = NodeId(6);
+const CHOICE: NodeId = NodeId(7);
 
 fn rect(x: i32, y: i32, width: u32, height: u32) -> Rect {
     Rect {
@@ -45,8 +46,8 @@ fn field(text: &'static str) -> Node {
     }
 }
 
-/// A field at the top, two lines of which one shows; a list under it; a disabled button; and
-/// a field an input method composes in.
+/// A field at the top, two lines of which one shows; a list under it; a disabled button; a
+/// check box that is on; and a field an input method composes in.
 fn tree(text: &'static str) -> Tree {
     let mut tree = Tree::new();
     let list = Node {
@@ -62,6 +63,10 @@ fn tree(text: &'static str) -> Tree {
     let off = Node {
         disabled: true,
         ..Node::new(Role::Button).name("Kapalı")
+    };
+    let choice = Node {
+        checked: Some(true),
+        ..Node::new(Role::CheckBox).name("Yazabilir")
     };
     let face = Node {
         bounds: rect(0, 100, 200, 20),
@@ -79,6 +84,7 @@ fn tree(text: &'static str) -> Tree {
     assert!(tree.push(LIST, FIRST, item("Merhaba", 0)));
     assert!(tree.push(LIST, SECOND, item("日本語", 1)));
     assert!(tree.push(NodeId::WINDOW, OFF, off));
+    assert!(tree.push(NodeId::WINDOW, CHOICE, choice));
     assert!(tree.push(NodeId::WINDOW, FACE, face));
     tree.set_focus(Some(FIELD));
     tree
@@ -219,7 +225,7 @@ impl Handler for Probe {
             Event::CloseRequested => cx.exit(),
             Event::Access(event) => {
                 self.asked.push(event);
-                if self.asked.len() == 3 {
+                if self.asked.len() == 4 {
                     cx.exit();
                 }
             }
@@ -354,6 +360,13 @@ fn check(bridge: &Arc<Bridge>, (x, y): (i32, i32)) {
     assert!(pattern(&bridge.element(FIRST), ffi::SCROLL_ITEM_PATTERN));
     assert!(!pattern(&list, ffi::SELECTION_PATTERN), "nothing to select");
 
+    let choice = bridge.element(CHOICE);
+    assert!(pattern(&choice, ffi::TOGGLE_PATTERN));
+    assert!(!pattern(&choice, ffi::INVOKE_PATTERN));
+    assert!(!pattern(&bridge.element(OFF), ffi::TOGGLE_PATTERN));
+    let kind = property(&choice, ffi::CONTROL_TYPE);
+    assert_eq!((kind.kind, kind.value), (ffi::VT_I4, ffi::CHECK_BOX as u64));
+
     check_text(bridge, &field);
     check_refusals(bridge);
 
@@ -367,6 +380,11 @@ fn check(bridge: &Arc<Bridge>, (x, y): (i32, i32)) {
     // SAFETY: a live value pattern and a NUL-terminated string.
     assert_eq!(unsafe { (VALUE_METHODS.set)(value, text.as_ptr()) }, S_OK);
     release(value);
+    let toggle = query(lend(&choice), &ffi::IID_TOGGLE).expect("toggle");
+    assert_eq!(get(toggle, TOGGLE_METHODS.state), (S_OK, 1));
+    // SAFETY: a live toggle pattern.
+    assert_eq!(unsafe { (TOGGLE_METHODS.toggle)(toggle) }, S_OK);
+    release(toggle);
 }
 
 /// What the window would not do is refused, since the caller hears nothing later.
@@ -501,6 +519,7 @@ fn ui_automation_reads_the_tree_and_asks_the_window() {
             access::Event::Activated,
             access::Event::Action(FIRST, Action::Focus),
             access::Event::Action(FIELD, Action::SetText("yeni".into())),
+            access::Event::Action(CHOICE, Action::Press),
         ]
     );
     let bridge = probe.bridge.expect("a bridge");

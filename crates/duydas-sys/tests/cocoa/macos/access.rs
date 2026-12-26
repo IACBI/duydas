@@ -24,6 +24,7 @@ const OFF: NodeId = NodeId(6);
 const TITLE: NodeId = NodeId(7);
 const LANGUAGE: NodeId = NodeId(8);
 const SECRET: NodeId = NodeId(9);
+const CHOICE: NodeId = NodeId(10);
 
 /// Ten pixels a byte and twenty a line, which only line breaks end; characters are code points.
 #[derive(Debug)]
@@ -171,6 +172,11 @@ fn tree(text: &'static str, short: bool) -> Tree {
         ..at(Role::TextInput, "Parola", (0, 180, 200, 20))
     };
     assert!(tree.push(NodeId::WINDOW, SECRET, secret));
+    let choice = Node {
+        checked: Some(!short),
+        ..at(Role::CheckBox, "Yazabilir", (0, 200, 200, 20))
+    };
+    assert!(tree.push(NodeId::WINDOW, CHOICE, choice));
     tree.set_focus(Some(FIELD));
     tree
 }
@@ -218,6 +224,13 @@ fn object_for_range(object: RawId, sel: RawSel, range: NSRange) -> RawId {
 fn for_index<R: FromObjc>(object: RawId, sel: RawSel, index: isize) -> R {
     // SAFETY: a live element, whose method takes an index.
     unsafe { send(object, sel, (index,)) }
+}
+
+/// Whether a check box says that it is on, as the number that macOS has for it.
+fn on(checkbox: RawId) -> isize {
+    let value = get(checkbox, sel!(c"accessibilityValue"));
+    // SAFETY: the value of a check box is a number, whose method takes nothing and returns one.
+    unsafe { send(value, sel!(c"integerValue"), ()) }
 }
 
 /// The text of a string, or none for null.
@@ -309,7 +322,7 @@ pub(super) fn screen_readers() {
         Event::Access(AccessEvent::Action(..)) => {
             actions.set(actions.get() + 1);
             // Anything asked by mistake is queued before the wake comes.
-            if actions.get() == 6 {
+            if actions.get() == 7 {
                 assert!(cx.proxy().wake());
             }
         }
@@ -338,10 +351,11 @@ pub(super) fn screen_readers() {
             (SECOND, Action::Focus),
             (LANGUAGE, Action::Press),
             (LANGUAGE, Action::Expand),
+            (CHOICE, Action::Press),
         ]
     );
     // The first answer already had the tree: the handler gave it before the view answered.
-    assert_eq!(ANSWERED.get(), Some(7));
+    assert_eq!(ANSWERED.get(), Some(8));
     // The window is gone: its objects stand for nothing, and say so.
     for element in kept.borrow().iter() {
         assert!(!yes(element.as_ptr(), sel!(c"isAccessibilityElement")));
@@ -365,10 +379,11 @@ fn check(scale: f32, kept: &RefCell<Vec<Id>>) {
         "AXHeading",
         "AXPopUpButton",
         "AXTextField",
+        "AXCheckBox",
     ];
     assert_eq!(roles, expected);
-    let [field, list, button, off, title, language, secret] = top[..] else {
-        unreachable!("seven roles");
+    let [field, list, button, off, title, language, secret, choice] = top[..] else {
+        unreachable!("eight roles");
     };
     let subrole = |element| read(get(element, sel!(c"accessibilitySubrole")));
     assert_eq!(subrole(secret).as_deref(), Some("AXSecureTextField"));
@@ -385,6 +400,7 @@ fn check(scale: f32, kept: &RefCell<Vec<Id>>) {
     assert_eq!(label(title).as_deref(), Some("Başlık"));
     assert_eq!(value(language).as_deref(), Some("Türkçe"));
     assert_eq!(value(field).as_deref(), Some("a😀b\nüç"));
+    assert_eq!(on(choice), 1);
     let items = objects(get(list, children));
     assert_eq!(items.len(), 2);
     assert_eq!(label(items[1]).as_deref(), Some("日本語"));
@@ -489,6 +505,7 @@ fn check(scale: f32, kept: &RefCell<Vec<Id>>) {
     unsafe { send::<()>(items[1], sel!(c"setAccessibilityFocused:"), (true,)) };
     assert!(yes(language, press));
     assert!(yes(language, sel!(c"accessibilityPerformShowMenu")));
+    assert!(allowed(choice, press) && yes(choice, press));
 
     // What a client cannot mean asks nothing: no string, no range, a range past the end.
     for value in [ptr::null_mut(), view] {
@@ -514,6 +531,7 @@ fn check_changed(kept: &RefCell<Vec<Id>>) {
     let view = view().id().as_ptr();
     let top = objects(get(view, sel!(c"accessibilityChildren")));
     assert_eq!(top[0], field);
+    assert_eq!(on(top[7]), 0);
     assert_eq!(
         objects(get(top[1], sel!(c"accessibilityChildren"))).len(),
         1
