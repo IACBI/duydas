@@ -170,4 +170,7 @@ enum ErrorCode {
   ERROR_CODE_UNAUTHORIZED = 8;
   // Someone has the name already. Only in answers over HTTPS.
   ERROR_CODE_NAME_TAKEN = 9;
+  // The invite is not one of this server's, ran out, was used up or was taken back: the server does
+  // not say which. Only in answers over HTTPS.
+  ERROR_CODE_INVITE_NOT_VALID = 10;
 }

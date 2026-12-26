@@ -275,22 +275,24 @@ impl Session {
         Ok(Self::begin(server, vault, name, key, tokens, asked))
     }
 
-    /// Makes a user and signs in.
+    /// Makes a user and signs in. With the code of an invite, the user is in its channels.
     ///
     /// # Errors
     ///
-    /// [`Error::Refused`] with `NAME_TAKEN`, or `NOT_ALLOWED` if the server does not let people
-    /// sign up by themselves. After [`Error::NoAnswer`] the user may be there: signing in tells.
+    /// [`Error::Refused`] with `NAME_TAKEN`, with `NOT_ALLOWED` if the server does not let people
+    /// sign up without an invite, or with `INVITE_NOT_VALID`. After [`Error::NoAnswer`] the user
+    /// may be there: signing in tells.
     pub fn sign_up(
         mut server: Server,
         vault: Box<dyn Vault>,
         name: &str,
         password: &Secret,
+        invite: Option<&Secret>,
         device: &str,
     ) -> Result<Self, Error> {
         let asked = Instant::now();
         let key = Key::random().map_err(Error::Random)?;
-        let tokens = server.sign_up(name, password, device)?;
+        let tokens = server.sign_up(name, password, invite, device)?;
         Ok(Self::begin(server, vault, name, key, tokens, asked))
     }
 

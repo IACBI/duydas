@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use duydas_postgres::{Config, Connection, Error, MigrationError, migrate};
 
 use crate::account::{self, AccountError};
+use crate::invite;
 use crate::store::{self, LogId, MIGRATIONS, StoreError};
 
 /// The lock that the one server has: "duydas s" in ASCII. Making the tables has another.
@@ -234,8 +235,10 @@ impl Keeper {
         Ok(())
     }
 
-    /// Takes away the sessions that ran out.
-    pub(crate) fn clear(&mut self) -> Result<u64, AccountError> {
-        account::clear_sessions(self.connect()?)
+    /// Takes away the sessions and invites that ran out.
+    pub(crate) fn clear(&mut self) -> Result<(), AccountError> {
+        account::clear_sessions(self.connect()?)?;
+        invite::clear(self.connect()?)?;
+        Ok(())
     }
 }

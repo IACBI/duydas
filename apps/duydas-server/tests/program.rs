@@ -7,7 +7,7 @@ use std::net::{SocketAddr, TcpListener};
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::mpsc::{Receiver, channel};
 use std::thread;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use common::wire::{Browser, Reply, Wire};
 use common::{PATIENCE, open};
@@ -331,6 +331,62 @@ fn an_operator_starts_a_server_and_lets_people_in() {
 }
 
 #[test]
+fn an_operator_invites_people() {
+    let Some(config) = &empty_database!("duydas_p_invite") else {
+        return;
+    };
+    let server = Serving::new(&mut program(config));
+    done(config, &["user", "add", "ada"], &format!("{PASSWORD}\n"));
+    let channel = done(config, &["channel", "add", "Genel", "ada"], "");
+    let channel = channel.trim();
+    let code = done(config, &["invite", "add", "2", "7", channel], "");
+    let list = done(config, &["invite", "list"], "");
+    let row: Vec<&str> = list.trim_end().split('\t').collect();
+    let [number, "2", until, channels] = row[..] else {
+        panic!("{list}");
+    };
+    assert!(until.ends_with(" UTC") && channels == channel, "{list}");
+    assert!(refused(config, &["invite", "add", "0", "7"], "").contains("1 to 1000 accounts"));
+    assert!(refused(config, &["invite", "add", "1", "366"], "").contains("1 to 365 days"));
+    assert!(refused(config, &["invite", "add", "1", "1", "99"], "").contains("no channel 99"));
+
+    let sign_up = |name: &str| {
+        let body = SignUp {
+            name: name.to_owned(),
+            password: PASSWORD.to_owned(),
+            device: "Dizüstü".to_owned(),
+            invite: code.clone(),
+        };
+        let browser = &mut Browser::new(server.address);
+        post(browser, "/v1/accounts", &[], &body.encode()).status
+    };
+    assert_eq!(sign_up("bob"), 200);
+    assert_eq!(
+        done(config, &["channel", "members", channel], ""),
+        "ada\nbob\n"
+    );
+    assert_eq!(done(config, &["invite", "remove", number], ""), "done\n");
+    assert!(refused(config, &["invite", "remove", number], "").contains("no invite"));
+    assert_eq!(sign_up("cem"), 403);
+    assert_eq!(done(config, &["invite", "list"], ""), "");
+
+    // The server takes away what ran out, first when it starts.
+    drop(server);
+    done(config, &["invite", "add", "1", "1"], "");
+    let database = &mut open(config);
+    let late = "UPDATE invites SET until = clock_timestamp()";
+    assert_eq!(database.execute(late, &[]).expect("late"), 1);
+    let _server = Serving::new(&mut program(config));
+    let begun = Instant::now();
+    let left = "SELECT count(*) FROM invites";
+    let mut count = || database.query_optional(left, &[], |row| row.get::<i64>(0));
+    while count().expect("read") != Some(0) {
+        assert!(begun.elapsed() < PATIENCE, "it is still there");
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
 fn a_second_server_does_not_start() {
     let Some(config) = &empty_database!("duydas_p_second") else {
         return;
@@ -481,6 +537,7 @@ fn the_settings_decide_who_comes_in() {
         name: "ada".to_owned(),
         password: PASSWORD.to_owned(),
         device: "Masaüstü".to_owned(),
+        invite: String::new(),
     };
     let ask = |server: &Serving, fields: &[(&str, &str)]| {
         let browser = &mut Browser::new(server.address);
@@ -812,7 +869,10 @@ fn a_backup_that_is_restored_has_other_logs() {
 
     // One from before an upgrade: no server may serve it with its old name.
     open(config)
-        .batch("DROP TABLE logs; DELETE FROM public.duydas_migrations WHERE version = 4")
+        .batch(
+            "DROP TABLE logs, invites, invite_channels;
+             DELETE FROM public.duydas_migrations WHERE version >= 4",
+        )
         .expect("older");
     done(config, &["restored"], "");
 }

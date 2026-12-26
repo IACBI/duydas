@@ -17,6 +17,8 @@ use duydas_proto::requests::{ChangePassword, Channels, Messages, Refresh, SignIn
 use duydas_proto::v1::{ClientFrameKind, Error, ErrorCode, Hello, ServerFrameKind};
 use duydas_proto::{Message, close};
 use duydas_server::account;
+use duydas_server::invite;
+use duydas_server::password::Stored;
 use duydas_server::serve::{GATEWAY, Rules};
 use duydas_server::store;
 use duydas_sys::crypto::issue::{Request, issue};
@@ -45,10 +47,15 @@ fn ask(browser: &mut Browser, method: &str, path: &str, token: &str) -> Reply {
 }
 
 fn sign_up(browser: &mut Browser, name: &str) -> Reply {
+    sign_up_with(browser, name, "")
+}
+
+fn sign_up_with(browser: &mut Browser, name: &str, invite: &str) -> Reply {
     let body = SignUp {
         name: name.to_owned(),
         password: FIRST.to_owned(),
         device: "Masaüstü".to_owned(),
+        invite: invite.to_owned(),
     };
     post(browser, "/v1/accounts", None, &body)
 }
@@ -266,6 +273,105 @@ fn tokens_and_passwords_are_changed() {
         let old = sign_in(browser, "ada", FIRST);
         refused(&old, 401, ErrorCode::UNAUTHORIZED);
         tokens(&sign_in(browser, "ada", SECOND));
+    });
+}
+
+/// Whether everyone may sign up or not, an invite has to hold and brings its channels.
+#[test]
+fn an_invite_lets_someone_sign_up() {
+    in_database!("duydas_w_invite", |config| {
+        let connection = &mut open(config);
+        let password = Stored::new("nobody signs in with it".to_owned());
+        let ada = account::create(connection, "ada", &password).expect("a user");
+        let channel = store::create_channel(connection, ada, "Genel sohbet").expect("a channel");
+        for (sign_up, name) in [(false, "bob"), (true, "cem")] {
+            let rules = Rules {
+                sign_up,
+                ..Rules::default()
+            };
+            let server = Running::with(config, None, rules);
+            let browser = &mut Browser::new(server.address);
+            let code = invite::create(connection, 1, 1, &[channel]).expect("an invite");
+            let text = code.text();
+            if !sign_up {
+                let without = sign_up_with(browser, name, " ");
+                refused(&without, 403, ErrorCode::NOT_ALLOWED);
+            }
+            for wrong in [
+                "duydas_i_0",
+                &text.replace("_i_", "_r_"),
+                &format!("{text}0"),
+            ] {
+                let reply = sign_up_with(browser, name, wrong);
+                refused(&reply, 403, ErrorCode::INVITE_NOT_VALID);
+            }
+            let other = format!("duydas_i_{}", "0".repeat(32));
+            let reply = sign_up_with(browser, name, &other);
+            refused(&reply, 403, ErrorCode::INVITE_NOT_VALID);
+            let taken = sign_up_with(browser, "ada", &text);
+            refused(&taken, 409, ErrorCode::NAME_TAKEN);
+
+            let tokens = tokens(&sign_up_with(browser, name, &format!(" {text}\n")));
+            let bearer = format!("Bearer {}", tokens.access_token);
+            browser.say("GET", "/v1/channels", &[("Authorization", &bearer)], b"");
+            let reply = browser.hear().expect("an answer");
+            let channels = Channels::decode(&reply.body).expect("channels");
+            let names: Vec<_> = channels.channels.iter().map(|c| c.name.as_str()).collect();
+            assert_eq!(names, ["Genel sohbet"]);
+            let again = sign_up_with(browser, "derya", &text);
+            refused(&again, 403, ErrorCode::INVITE_NOT_VALID);
+        }
+        assert_eq!(
+            account::user_names(connection).expect("read"),
+            ["ada", "bob", "cem"]
+        );
+    });
+}
+
+/// All of them find that it holds, and then their passwords are hashed one after another.
+#[test]
+fn the_last_use_of_an_invite_is_for_one() {
+    in_database!("duydas_w_last", |config| {
+        let server = Running::with(config, None, Rules::default());
+        let code = invite::create(&mut open(config), 1, 1, &[]).expect("an invite");
+        let text = &code.text();
+        let replies: Vec<Reply> = thread::scope(|scope| {
+            let threads: Vec<_> = (0..4)
+                .map(|n| {
+                    let address = server.address;
+                    scope.spawn(move || {
+                        sign_up_with(&mut Browser::new(address), &format!("user{n}"), text)
+                    })
+                })
+                .collect();
+            let replies = threads.into_iter().map(|t| t.join().expect("a thread"));
+            replies.collect()
+        });
+        let (made, late): (Vec<_>, Vec<_>) = replies.iter().partition(|r| r.status == 200);
+        assert_eq!(made.len(), 1);
+        for reply in late {
+            refused(reply, 403, ErrorCode::INVITE_NOT_VALID);
+        }
+    });
+}
+
+/// Codes cannot be tried without end, and no password is hashed for them: the server here has no
+/// room for ten.
+#[test]
+fn wrong_codes_are_limited_and_cheap() {
+    in_database!("duydas_w_codes", |config| {
+        let server = Running::with(config, None, Rules::default());
+        let wrong = |n: usize| {
+            let code = format!("duydas_i_{n:032x}");
+            sign_up_with(&mut Browser::new(server.address), "ada", &code)
+        };
+        thread::scope(|scope| {
+            for n in 0..10 {
+                let wrong = &wrong;
+                scope.spawn(move || refused(&wrong(n), 403, ErrorCode::INVITE_NOT_VALID));
+            }
+        });
+        refused(&wrong(10), 429, ErrorCode::RATE_LIMITED);
     });
 }
 

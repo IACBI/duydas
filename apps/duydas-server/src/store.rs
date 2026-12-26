@@ -32,6 +32,10 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "the name of the logs",
         sql: include_str!("store/004_logs.sql"),
     },
+    Migration {
+        name: "invites",
+        sql: include_str!("store/005_invites.sql"),
+    },
 ];
 
 /// The name of the server's event logs. Positions in them mean something only together with it.
