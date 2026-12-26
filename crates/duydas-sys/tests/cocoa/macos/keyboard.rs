@@ -154,6 +154,7 @@ pub(super) fn dead_keys() {
     let ended = typed(|view| {
         for (code, flags, text) in [
             (0x24, 0, "\r"),
+            (0x24, 0, "^\r"),
             (0x30, 0, "\t"),
             (0x30, SHIFT, "\u{19}"),
             (0x7B, 0, "\u{F702}"),
@@ -171,7 +172,7 @@ pub(super) fn dead_keys() {
         let delegate = window.delegate().expect("the window has one");
         delegate.resigned_key(None);
     });
-    assert_eq!(ended, "^\n^\t^\t^←^⌘^.^!");
+    assert_eq!(ended, "^\n^\n^\t^\t^←^⌘^.^!");
     let other_layout = typed(|view| {
         press(view, CIRCUMFLEX, 0, "");
         let _chosen = Chosen::new("com.apple.keylayout.US");

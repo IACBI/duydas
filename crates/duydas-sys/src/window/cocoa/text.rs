@@ -159,10 +159,13 @@ impl Inner {
         let shortcut = key.modifiers.control || key.modifiers.logo;
         let types = matches!(key.key, Key::Character(_) | Key::Space | Key::Other(_));
         if shortcut || !types {
-            self.type_accent();
+            let accent = self.text.dead.take().map(|dead| dead.accent);
+            let accent = accent.unwrap_or_default();
+            self.type_text(&accent);
             self.push(Event::Key(key));
             if !shortcut {
-                self.type_text(&text);
+                // It is not typed again if AppKit put it before what the key types.
+                self.type_text(text.strip_prefix(&*accent).unwrap_or(&text));
             }
             return;
         }
