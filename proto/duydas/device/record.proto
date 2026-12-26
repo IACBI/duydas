@@ -12,7 +12,13 @@ message Record {
     Timeline timeline = 2;
     ChannelDropped dropped = 3;
     UnsentChange unsent = 4;
+    NewLog new_log = 5;
   }
+}
+
+// The server's event logs are others from here on. All timelines from before are dropped.
+message NewLog {
+  bytes log_id = 1;
 }
 
 // The channels that the user reads, in place of those from before.

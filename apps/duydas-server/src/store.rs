@@ -28,7 +28,14 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "users whose access was changed",
         sql: include_str!("store/003_changed_users.sql"),
     },
+    Migration {
+        name: "the name of the logs",
+        sql: include_str!("store/004_logs.sql"),
+    },
 ];
+
+/// The name of the server's event logs. Positions in them mean something only together with it.
+pub type LogId = [u8; 16];
 
 /// The kinds of events in the log. The numbers are in the database and never change.
 const MESSAGE_CREATED: i16 = 1;
@@ -466,6 +473,61 @@ pub fn forget_change(
         &[user.into(), changes.into()],
     )?;
     Ok(())
+}
+
+/// The name of the logs, which is a new one if a backup was restored since this was last asked.
+/// It is asked before the server serves.
+///
+/// # Errors
+///
+/// If the database fails.
+pub fn log_id(connection: &mut Connection) -> Result<LogId, StoreError> {
+    let place = place(connection)?;
+    let sql = "SELECT id FROM logs WHERE place = $1";
+    match connection.query_optional(sql, &[place.as_str().into()], |row| row.get(0))? {
+        Some(id) => Ok(id),
+        None => new_log(connection),
+    }
+}
+
+/// Whether `id` is still the name of the logs, and the database is where it was then. Without any
+/// name, such as while a backup is being put back, nobody can tell, and it is `None`.
+///
+/// # Errors
+///
+/// If the database fails.
+pub fn is_log(connection: &mut Connection, id: LogId) -> Result<Option<bool>, StoreError> {
+    let place = place(connection)?;
+    let sql = "SELECT id = $1 AND place = $2 FROM logs";
+    let params = &[id.into(), place.as_str().into()];
+    Ok(connection.query_optional(sql, params, |row| row.get(0))?)
+}
+
+/// Where the database is: the cluster and its timeline, which is another one after a recovery to a
+/// point in time, the database, and the table, which a restored dump has made again.
+fn place(connection: &mut Connection) -> Result<String, Error> {
+    let sql = "SELECT concat_ws('/',
+             (SELECT system_identifier FROM pg_control_system()),
+             left(pg_walfile_name(pg_current_wal_lsn()), 8),
+             (SELECT oid FROM pg_database WHERE datname = current_database()),
+             'logs'::regclass::oid)";
+    let place = connection.query_optional(sql, &[], |row| row.get(0))?;
+    place.ok_or(Error::Count)
+}
+
+/// Gives the logs a new name. Clients load everything anew then. For a backup that nobody can tell
+/// from the database it was made of.
+///
+/// # Errors
+///
+/// If the database fails.
+pub fn new_log(connection: &mut Connection) -> Result<LogId, StoreError> {
+    let place = place(connection)?;
+    let sql = "INSERT INTO logs (id, place) VALUES (gen_random_uuid(), $1)
+         ON CONFLICT (single) DO UPDATE SET id = excluded.id, place = excluded.place
+         RETURNING id";
+    let id = connection.query_optional(sql, &[place.as_str().into()], |row| row.get(0))?;
+    Ok(id.ok_or(Error::Count)?)
 }
 
 /// Makes a channel with `user` in it, and gives its number.

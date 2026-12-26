@@ -37,6 +37,8 @@ struct Data {
     failures: usize,
     /// How long the answer about the channels is on its way.
     slowness: Duration,
+    /// The name of the logs is made of this.
+    log: u8,
     /// Nobody gets an answer to anything.
     is_shut: bool,
     /// Whoever writes hears that it is written before they get the message.
@@ -127,6 +129,26 @@ impl Chat {
     #[allow(dead_code)]
     pub(crate) fn cut(&self) {
         lock(&self.data).cut();
+    }
+
+    /// Has an older state again, of which the channel has these messages of someone else.
+    #[allow(dead_code)]
+    pub(crate) fn restore(&self, channel_id: u64, contents: &[&str]) {
+        let mut data = lock(&self.data);
+        data.log += 1;
+        data.cut();
+        let mut rooms = data.rooms.iter_mut();
+        let room = rooms.find(|room| room.id == channel_id);
+        room.expect("there is one").messages.clear();
+        for content in contents {
+            let message = HistoryMessage {
+                author_id: 2,
+                content: (*content).to_owned(),
+                send_id: vec![0; 16],
+                ..HistoryMessage::default()
+            };
+            data.write(channel_id, message);
+        }
     }
 
     /// So many requests for messages fail.
@@ -445,6 +467,7 @@ fn welcome(data: &mut Data, hello: &Hello) -> Vec<u8> {
         server_version: "test".to_owned(),
         user_id: USER,
         max_content_bytes: 4000,
+        log_id: vec![data.log; 16],
     }));
     for known in &hello.positions {
         if !data.rooms.iter().any(|room| room.id == known.channel_id) {
@@ -455,7 +478,8 @@ fn welcome(data: &mut Data, hello: &Hello) -> Vec<u8> {
         }
     }
     for room in &data.rooms {
-        let known = hello.positions.iter().find(|at| at.channel_id == room.id);
+        let mut known = hello.positions.iter();
+        let known = known.find(|at| at.channel_id == room.id && hello.log_id == [data.log; 16]);
         match known {
             Some(at) => {
                 let missed = room.messages.iter().filter(|m| m.sequence > at.sequence);

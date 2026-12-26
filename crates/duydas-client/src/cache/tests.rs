@@ -116,16 +116,22 @@ fn channel(id: u64) -> Channel {
     }
 }
 
-type State = (Vec<Channel>, BTreeMap<u64, Timeline>, Vec<Unsent>);
+type State = (
+    Vec<Channel>,
+    BTreeMap<u64, Timeline>,
+    Vec<Unsent>,
+    Option<LogId>,
+);
 
 fn state(cache: &Cache) -> State {
     let Cache {
+        log_id,
         channels,
         timelines,
         unsent,
         ..
     } = cache;
-    (channels.clone(), timelines.clone(), unsent.clone())
+    (channels.clone(), timelines.clone(), unsent.clone(), *log_id)
 }
 
 fn sequences(cache: &Cache, channel_id: u64) -> Vec<u64> {
@@ -228,6 +234,9 @@ fn random_steps(rewrites_fail: bool) -> u64 {
                     assert!(cache.add_older(channel_id, before, &page(before, 1 + random(100))));
                 }
             }
+            76 if random(8) == 0 => cache.apply(&Update::NewLog {
+                log_id: [random(200) as u8; 16],
+            }),
             76 => cache.apply(&resync(channel_id, position.unwrap_or(0) + random(50))),
             77 if random(4) == 0 => cache.apply(&Update::Gone { channel_id }),
             77..80 => cache.show([None, Some(channel_id)][random(2) as usize]),
@@ -270,6 +279,7 @@ fn random_steps(rewrites_fail: bool) -> u64 {
                 }
                 assert_eq!(cache.timelines.len(), before.1.len());
                 assert_eq!(cache.unsent, before.2, "{step}");
+                assert_eq!(cache.log_id(), before.3, "{step}");
             }
         }
         for timeline in cache.timelines.values() {
@@ -283,6 +293,35 @@ fn random_steps(rewrites_fail: bool) -> u64 {
     }
     assert!(starts > 50, "{starts}");
     written
+}
+
+/// What is still to be sent goes to the new ones, and the names are asked for anyway.
+#[test]
+fn nothing_stays_of_the_logs_from_before() {
+    let folder = Folder::new();
+    let mut cache = folder.open(&key(1));
+    assert_eq!(cache.log_id(), None);
+    cache.apply(&Update::NewLog { log_id: [1; 16] });
+    cache.set_channels(vec![channel(3), channel(4)]);
+    cache.set_unsent(&[unsent(1, "bekler")]);
+    for channel_id in [3, 4] {
+        cache.apply(&resync(channel_id, 10));
+        cache.apply(&event(channel_id, 11));
+    }
+    drop(cache);
+    let mut cache = folder.open(&key(1));
+    assert_eq!(cache.log_id(), Some([1; 16]));
+    assert_eq!(cache.positions().collect::<Vec<_>>(), [(3, 11), (4, 11)]);
+    cache.apply(&Update::NewLog { log_id: [2; 16] });
+    let check = |cache: &Cache| {
+        assert_eq!(cache.log_id(), Some([2; 16]));
+        assert_eq!(cache.positions().count(), 0);
+        assert_eq!(cache.channels().len(), 2);
+        assert_eq!(cache.unsent(), [unsent(1, "bekler")]);
+    };
+    check(&cache);
+    drop(cache);
+    check(&folder.open(&key(1)));
 }
 
 #[test]

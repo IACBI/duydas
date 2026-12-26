@@ -35,10 +35,21 @@ const MOST_CHANNELS: usize = if cfg!(test) { 1500 } else { 100_000 };
 /// pings, and take only a little of them now and then.
 const MOST_UNSENT: usize = 1 << 20;
 
+/// The name of a server's event logs. Positions in them mean something only together with it.
+pub type LogId = [u8; 16];
+
 /// What [`Gateway::run`] tells, in the order in which it happened.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Update {
+    /// The server's logs are not those that the app knows, such as after a backup was restored, or
+    /// the app does not know any yet. What it has of all channels is to be thrown away, but for
+    /// what is still to be sent. An [`Online`](Self::Online) follows, and then a
+    /// [`Resync`](Self::Resync) for each channel.
+    NewLog {
+        /// Their name, for the next [`Gateway::new`].
+        log_id: LogId,
+    },
     /// The connection is there. What was missed follows.
     Online {
         /// The user's number, by which the messages say who wrote them.
@@ -187,6 +198,8 @@ impl Pace {
 /// where the client is.
 #[derive(Debug, Default)]
 pub struct Gateway {
+    /// Which logs the positions are in.
+    log_id: Option<LogId>,
     /// The last event of each channel, without one missing before it.
     positions: BTreeMap<u64, u64>,
     /// How many connections in a row were no good.
@@ -268,10 +281,12 @@ fn lock(session: &Mutex<Session>) -> MutexGuard<'_, Session> {
 
 impl Gateway {
     /// Goes on from these: for each channel, the last event that the app has, without one missing
-    /// before it. Without any, each channel begins with an [`Update::Resync`].
+    /// before it. `log_id` comes from the last [`Update::NewLog`]. Without either, each channel
+    /// begins with an [`Update::Resync`].
     #[must_use]
-    pub fn new(positions: impl IntoIterator<Item = (u64, u64)>) -> Self {
+    pub fn new(log_id: Option<LogId>, positions: impl IntoIterator<Item = (u64, u64)>) -> Self {
         Self {
+            log_id,
             positions: positions.into_iter().collect(),
             failures: 0,
             replaced: None,
@@ -386,6 +401,7 @@ impl Gateway {
             newest_version: PROTOCOL_VERSION,
             oldest_version: PROTOCOL_VERSION,
             client_version: env!("CARGO_PKG_VERSION").to_owned(),
+            log_id: self.log_id.map(Vec::from).unwrap_or_default(),
             positions: self
                 .positions()
                 .take(POSITIONS)
@@ -455,6 +471,14 @@ impl Gateway {
                     || ready.max_content_bytes == 0
                 {
                     return broken();
+                }
+                let Ok(log_id) = LogId::try_from(ready.log_id) else {
+                    return broken();
+                };
+                if self.log_id != Some(log_id) {
+                    self.log_id = Some(log_id);
+                    self.positions.clear();
+                    tell(Update::NewLog { log_id });
                 }
                 *stage = Stage::Ready {
                     user_id: ready.user_id,

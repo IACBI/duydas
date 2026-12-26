@@ -156,9 +156,35 @@ sudo -u duydas /usr/local/bin/duydas-server --settings /etc/duydas/server.conf c
 
 ## Upgrades and backups
 
-There is no way to undo a change to the tables, and an older server does not start on a newer database. So stop the server and make a backup before each upgrade, for example with `pg_dump`. To go back, restore that backup and start the older version.
+There is no way to undo a change to the tables, and an older server does not start on a newer database. So stop the server and make a backup before each upgrade. To go back, restore that backup and start the older version.
 
-What clients do after a restored backup is not settled yet (ADR 0066).
+This makes a backup, with the date in its name. The server may be running. The commands here are for a database on the same machine, whose superuser is `postgres`:
+
+```sh
+umask 077     # only you may read it
+sudo -u postgres pg_dump --format=custom duydas > "duydas-$(date +%F-%H%M).dump"
+```
+
+To restore one, **stop the server first**, whichever way you restore. Then make an empty database in place of the old one, and put the backup into it. The second line deletes what is in the database now, so make a backup of that too if it can still be read:
+
+```sh
+sudo systemctl stop duydas-server
+sudo -u postgres dropdb duydas
+sudo -u postgres createdb --owner=duydas --encoding=UTF8 --template=template0 duydas
+sudo -u postgres pg_restore --exit-on-error --dbname=duydas < duydas-2026-12-31-0400.dump
+```
+
+Then start the server. It notices that the database is a restored one, and the apps load their channels anew. It also notices a recovery to a point in time. But if you put back the files of the whole database as they were, such as with a snapshot of the machine or a plain `pg_basebackup`, or only rows into tables that are there, it cannot notice that. Then run this before you start it:
+
+```sh
+sudo -u duydas /usr/local/bin/duydas-server --settings /etc/duydas/server.conf restored
+```
+
+After any restored backup ([ADR 0083](adr/0083-restored-backups.md)):
+
+- Messages from after the backup are gone, on the apps' side too.
+- Whoever used the app for a while since the backup has to sign in again, and loses messages that were not sent yet.
+- Passwords, members of channels and sessions are as they were then. If you changed a password because someone else knew it, or took someone out of a channel, do it again before you start the server for everyone.
 
 ## Not there yet
 

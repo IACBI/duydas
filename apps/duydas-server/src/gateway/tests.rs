@@ -70,10 +70,12 @@ struct World {
     replaced: usize,
 }
 
+const LOG: LogId = [6; 16];
+
 impl World {
     fn new(seed: u64) -> Self {
         Self {
-            gateway: Gateway::new(),
+            gateway: Gateway::new(LOG),
             now: Instant::now(),
             random: Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1),
             logs: (1..=3).map(|channel| (channel, Vec::new())).collect(),
@@ -437,6 +439,7 @@ impl World {
             oldest_version: 1,
             client_version: "test".to_owned(),
             positions: positions.collect(),
+            log_id: LOG.to_vec(),
         };
         self.clients.get_mut(&connection).expect("a client").has = has;
         self.say(connection, ClientFrameKind::Hello(hello));
@@ -641,6 +644,7 @@ impl World {
             oldest_version: 1,
             client_version: String::new(),
             positions: positions.collect(),
+            log_id: LOG.to_vec(),
         };
         self.say(connection, ClientFrameKind::Hello(hello));
     }
@@ -713,7 +717,7 @@ fn hello(oldest_version: u32, newest_version: u32) -> ClientFrameKind {
         newest_version,
         oldest_version,
         client_version: String::new(),
-        positions: Vec::new(),
+        ..Hello::default()
     })
 }
 
@@ -766,6 +770,35 @@ fn both_sides_have_to_speak_one_version() {
         world.say(world.next, hello(oldest, newest));
         assert_eq!(world.error.as_ref().map(|error| error.code), code);
         assert_eq!(world.clients.is_empty(), code.is_some());
+    }
+}
+
+/// The same numbers may be other messages there.
+#[test]
+fn positions_in_other_logs_mean_nothing() {
+    let (mut world, _) = World::with(&[(1, 2), (2, 2)], &[]);
+    for n in 0..3 {
+        world.append(1, 9, [n; 16], String::new());
+    }
+    world.sessions.insert(1, 2);
+    for (log_id, resyncs) in [(LOG.to_vec(), 1), (vec![7; 16], 2), (Vec::new(), 2)] {
+        world.connect(1);
+        world.settle();
+        world.resyncs = 0;
+        let at = ChannelPosition {
+            channel_id: 1,
+            sequence: 3,
+        };
+        let hello = Hello {
+            newest_version: 1,
+            oldest_version: 1,
+            positions: vec![at],
+            log_id,
+            ..Hello::default()
+        };
+        world.say(world.next, ClientFrameKind::Hello(hello));
+        world.settle();
+        assert_eq!(world.resyncs, resyncs);
     }
 }
 
@@ -1309,7 +1342,7 @@ fn a_new_token_makes_the_server_look_again() {
 fn only_so_many_jobs_at_once() {
     let (mut world, all) = World::with(&[], &(0..12).collect::<Vec<_>>()[..]);
     assert_eq!(all.len(), 12);
-    let mut gateway = Gateway::<u32>::new();
+    let mut gateway = Gateway::<u32>::new(LOG);
     for n in 0..20 {
         gateway.enter(n, token(1, 1));
     }

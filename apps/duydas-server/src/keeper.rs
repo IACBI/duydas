@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use duydas_postgres::{Config, Connection, Error, MigrationError, migrate};
 
 use crate::account::{self, AccountError};
-use crate::store::{self, MIGRATIONS, StoreError};
+use crate::store::{self, LogId, MIGRATIONS, StoreError};
 
 /// The lock that the one server has: "duydas s" in ASCII. Making the tables has another.
 const LOCK: i64 = 0x6475_7964_6173_2073;
@@ -37,6 +37,7 @@ pub(crate) enum BeginError {
     Stopped,
     Database(Error),
     Tables(MigrationError),
+    Store(StoreError),
 }
 
 impl std::fmt::Display for BeginError {
@@ -46,6 +47,7 @@ impl std::fmt::Display for BeginError {
             Self::Stopped => f.write_str("asked to stop"),
             Self::Database(error) => write!(f, "the database: {error}"),
             Self::Tables(error) => error.fmt(f),
+            Self::Store(error) => error.fmt(f),
         }
     }
 }
@@ -56,6 +58,45 @@ impl From<Error> for BeginError {
     fn from(error: Error) -> Self {
         Self::Database(error)
     }
+}
+
+/// Whether no server is running on the database, nor starts as long as this connection is open.
+fn is_free(connection: &mut Connection) -> Result<bool, Error> {
+    let sql = "SELECT pg_try_advisory_lock($1)";
+    let is_free = connection.query_optional(sql, &[LOCK.into()], |row| row.get(0))?;
+    Ok(is_free.unwrap_or(false))
+}
+
+/// Makes the changes to the tables that are missing, and says how many. Whoever calls it has the
+/// lock.
+fn bring_up_to_date(config: &Config) -> Result<(Connection, usize), BeginError> {
+    let mut patient = config.clone();
+    patient.statement_within = MIGRATE_WITHIN;
+    patient.lock_within = MIGRATE_WITHIN;
+    let mut patient = Connection::open(&patient)?;
+    let made = migrate(&mut patient, MIGRATIONS).map_err(BeginError::Tables)?;
+    Ok((patient, made))
+}
+
+/// Gives the logs another name, unless a server is running, which has told its clients the old one.
+/// A backup may be from before an upgrade, and no server may serve it with the old name.
+pub(crate) fn rename_logs(config: &Config) -> Result<(), BeginError> {
+    let connection = &mut Connection::open(config)?;
+    connection.batch(ALIVE)?;
+    if !is_free(connection)? {
+        return Err(BeginError::NotAlone);
+    }
+    let (mut patient, _) = bring_up_to_date(config)?;
+    store::new_log(&mut patient).map_err(BeginError::Store)?;
+    Ok(())
+}
+
+/// What there is once no other server is there and the tables are up to date.
+pub(crate) struct Begun {
+    pub(crate) keeper: Keeper,
+    /// How many changes the tables needed.
+    pub(crate) made: usize,
+    pub(crate) log: LogId,
 }
 
 /// A connection of its own, whose lock says that a server is there.
@@ -69,18 +110,23 @@ pub(crate) struct Keeper {
     /// Whether the database has just said so for longer than this server's own old connection can
     /// have it. If it does not answer, nobody knows.
     replaced: bool,
+    /// What this server told its clients.
+    log: LogId,
+    /// Whether these are not the logs any more that it told its clients of.
+    restored: bool,
     /// Whether the lock was away. The server that had it may have taken notes away.
     missed: bool,
 }
 
 impl Keeper {
-    /// Makes sure that no other server is there, and brings the tables up to date. Says how many
-    /// changes that took.
+    /// Makes sure that no other server is there, and brings the tables up to date.
     ///
     /// The lock comes first, so that the tables do not change under a server that is running.
     /// `asked` says that the server should stop. Once the tables are being changed, it is too late.
-    pub(crate) fn begin(config: &Config, asked: &AtomicBool) -> Result<(Self, usize), BeginError> {
+    pub(crate) fn begin(config: &Config, asked: &AtomicBool) -> Result<Begun, BeginError> {
         let mut keeper = Self {
+            log: [0; 16],
+            restored: false,
             config: config.clone(),
             connection: None,
             alone: false,
@@ -106,17 +152,15 @@ impl Keeper {
         if let Some(connection) = &mut keeper.connection {
             connection.batch("SET idle_session_timeout = 0")?;
         }
-        let mut patient = config.clone();
-        patient.statement_within = MIGRATE_WITHIN;
-        patient.lock_within = MIGRATE_WITHIN;
-        let made =
-            migrate(&mut Connection::open(&patient)?, MIGRATIONS).map_err(BeginError::Tables)?;
+        let (mut patient, made) = bring_up_to_date(config)?;
+        let log = store::log_id(&mut patient).map_err(BeginError::Store)?;
+        keeper.log = log;
         if let Some(connection) = &mut keeper.connection {
             connection.batch(QUIET)?;
         }
         // Nobody is connected to this server yet.
         keeper.missed = false;
-        Ok((keeper, made))
+        Ok(Begun { keeper, made, log })
     }
 
     /// Connects anew if the connection was lost, and takes the lock again, which was lost with it.
@@ -135,10 +179,7 @@ impl Keeper {
             return Err(Error::Closed);
         };
         if !self.alone {
-            let sql = "SELECT pg_try_advisory_lock($1)";
-            self.alone = connection
-                .query_optional(sql, &[LOCK.into()], |row| row.get(0))?
-                .unwrap_or(false);
+            self.alone = is_free(connection)?;
             if self.alone {
                 self.other_since = None;
                 self.missed = true;
@@ -161,6 +202,12 @@ impl Keeper {
         self.replaced
     }
 
+    /// Whether a backup was restored under this server. Its clients may go on from a position in
+    /// logs that are not there any more.
+    pub(crate) fn is_restored(&self) -> bool {
+        self.restored
+    }
+
     /// Whether another server may have heard of changes that this one did not, since this was asked
     /// last.
     pub(crate) fn has_missed(&mut self) -> bool {
@@ -174,6 +221,10 @@ impl Keeper {
         let Some(connection) = &mut self.connection else {
             return Ok(());
         };
+        if store::is_log(connection, self.log)? == Some(false) {
+            self.restored = true;
+            return Ok(());
+        }
         for (user, changes) in store::changed_users(connection)? {
             tell(user);
             if self.alone {

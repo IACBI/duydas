@@ -21,6 +21,7 @@ use crate::account::{SessionId, Token};
 use crate::gateway::{Act, Done, Failure, Frame, Gateway, Job};
 use crate::jobs;
 use crate::password::Passwords;
+use crate::store::LogId;
 pub use crate::web::Rules;
 use crate::web::{self, Answer, Asked, Place, Step, Ticket, Web, bearer};
 
@@ -118,6 +119,8 @@ type Tell = Box<dyn FnMut(Notice<'_>) + Send>;
 /// Without `tls`, tokens and messages go over the network as they are. That is for a proxy on the
 /// same machine that does TLS itself.
 ///
+/// `log` is what [`log_id`](crate::store::log_id) gives for the pool's database.
+///
 /// The gateway and the requests use up to 18 of the pool's connections at once. With fewer, they
 /// wait for each other.
 ///
@@ -129,6 +132,7 @@ type Tell = Box<dyn FnMut(Notice<'_>) + Send>;
 pub fn server(
     listeners: Vec<TcpListener>,
     pool: Pool,
+    log: LogId,
     passwords: Passwords,
     tls: Option<Arc<ServerConfig>>,
     rules: Rules,
@@ -136,7 +140,7 @@ pub fn server(
 ) -> io::Result<Server<Site>> {
     let handle = Arc::new(OnceLock::new());
     let site = Site {
-        gateway: Gateway::new(),
+        gateway: Gateway::new(log),
         web: Web::new(rules),
         pool,
         passwords,
