@@ -31,6 +31,12 @@ All parts of the server are there (ADR 0067 to 0071), but nothing starts them. T
 
 If that connection breaks, the lock is gone too. The server connects anew and takes it again. If it cannot, it says so and goes on, as its own old connection may still be there. After 30 seconds that cannot be the reason any more: another server took over, and this one stops. Only what the database has just answered counts, so one that cannot be reached does not stop the server. A server that gets the lock back looks again at what everyone who is connected may read, as another one may have taken notes away meanwhile.
 
+### Open files
+
+**The server raises its own limit on open files** to what it needs for 16,384 clients, as far as the system lets it without special rights. Each client is one open file, and systemd, for example, begins a program with room for 1,024 and lets it have up to 524,288. Without that, a server was full at about 1,000 clients, and nothing in the guide said so.
+
+**A part of them is not for clients:** as many as the pool has connections and the server has addresses, and 64 more. If clients could take all, a server whose connections to the database broke could not make new ones. If less than 16,384 is left, the server says at the start how many clients it takes. Any more wait until others leave.
+
 ### Commands
 
 `user add`, `user password`, `user list`, `channel add`, `channel list`, `channel members`, `channel join` and `channel leave` **work on the database directly**, with the server's settings. So whoever has the database's password may use them, and nobody else. There is no network port for operators, and no user with special rights yet.

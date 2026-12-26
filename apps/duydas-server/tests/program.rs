@@ -49,12 +49,15 @@ macro_rules! empty_database {
 
 /// The program, with what it needs to find the database.
 fn program(config: &Config) -> Command {
+    with_settings(Command::new(env!("CARGO_BIN_EXE_duydas-server")), config)
+}
+
+fn with_settings(mut command: Command, config: &Config) -> Command {
     let (host, port) = match &config.host {
         Host::Tcp(host, port) => (host, port),
         #[cfg(unix)]
         Host::Unix(_) => panic!("not over TCP"),
     };
-    let mut command = Command::new(env!("CARGO_BIN_EXE_duydas-server"));
     for (name, _) in std::env::vars_os() {
         if name.to_string_lossy().starts_with("DUYDAS_") {
             command.env_remove(name);
@@ -106,6 +109,8 @@ fn refused(config: &Config, words: &[&str], input: &str) -> String {
 struct Serving {
     child: Child,
     log: Receiver<String>,
+    /// What it said before it served.
+    before: Vec<String>,
     address: SocketAddr,
 }
 
@@ -122,9 +127,11 @@ impl Serving {
         let mut serving = Self {
             child,
             log,
+            before: Vec::new(),
             address: SocketAddr::from(([0; 4], 0)),
         };
-        let line = serving.says("serving on http://");
+        let (line, before) = serving.waits_for("serving on http://");
+        serving.before = before;
         let address = line.rsplit("//").next().expect("an address");
         serving.address = address.parse().expect("an address");
         serving
@@ -132,11 +139,16 @@ impl Serving {
 
     /// Waits for a line with this in the log.
     fn says(&self, part: &str) -> String {
+        self.waits_for(part).0
+    }
+
+    /// That line, and those before it.
+    fn waits_for(&self, part: &str) -> (String, Vec<String>) {
         let begun = Instant::now();
         let mut said = Vec::new();
         while let Some(left) = PATIENCE.checked_sub(begun.elapsed()) {
             match self.log.recv_timeout(left) {
-                Ok(line) if line.contains(part) => return line,
+                Ok(line) if line.contains(part) => return (line, said),
                 Ok(line) => said.push(line),
                 Err(_) => break,
             }
@@ -564,6 +576,62 @@ fn what_is_wrong_is_said_at_once() {
     assert_eq!(open.status.code(), Some(1));
     let said = String::from_utf8_lossy(&open.stderr);
     assert!(said.contains("reached from elsewhere") && !said.contains("geheim"));
+}
+
+/// Each client is an open file, and systems begin with room for few, such as 1024.
+#[cfg(unix)]
+#[test]
+fn clients_do_not_take_all_the_files_that_the_system_allows() {
+    use std::io::Read as _;
+    use std::net::TcpStream;
+    use std::time::Duration;
+
+    let Some(config) = empty_database!("duydas_p_files") else {
+        return;
+    };
+    let mut command = Command::new("sh");
+    let script = "ulimit -S -n 100 && ulimit -H -n 300 && exec \"$0\" \"$@\"";
+    command.args(["-c", script, env!("CARGO_BIN_EXE_duydas-server")]);
+    let server = Serving::new(&mut with_settings(command, &config));
+    // Of the 300, 64 are for itself, 18 for the database and one is where it listens.
+    let mut clients: Vec<_> = (0..217).map(|_| Browser::new(server.address)).collect();
+    for client in &mut clients {
+        client.say("GET", "/nothing", &[], b"");
+        assert_eq!(client.hear().expect("an answer").status, 404);
+    }
+    let is_told = |line: &String| line.contains("only 217 clients");
+    assert!(server.before.iter().any(is_told), "{:?}", server.before);
+    // One more waits until another one leaves, though there are files left.
+    let mut next = TcpStream::connect(server.address).expect("the system takes it");
+    next.write_all(b"GET /nothing HTTP/1.1\r\nHost: x\r\n\r\n")
+        .expect("asked");
+    let mut answer = [0; 12];
+    next.set_read_timeout(Some(Duration::from_secs(1)))
+        .expect("a limit");
+    let early = next.read(&mut answer).expect_err("it is not its turn");
+    assert_eq!(early.kind(), std::io::ErrorKind::WouldBlock);
+    clients.pop();
+    next.set_read_timeout(Some(PATIENCE)).expect("a limit");
+    next.read_exact(&mut answer).expect("an answer");
+    assert_eq!(&answer, b"HTTP/1.1 404");
+    // With as many as there can be, it gets to its database again.
+    let ends = "SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity \
+                WHERE datname = current_database() AND pid <> pg_backend_pid()";
+    open(&config).batch(ends).expect("ended");
+    // Only the database knows that there is no such user.
+    let body = SignIn {
+        name: "nobody".to_owned(),
+        password: PASSWORD.to_owned(),
+        device: "test".to_owned(),
+    };
+    let begun = Instant::now();
+    loop {
+        match post(&mut clients[0], "/v1/sessions", &[], &body.encode()).status {
+            401 => break,
+            status => assert!(begun.elapsed() < PATIENCE, "{status}"),
+        }
+        thread::sleep(Duration::from_millis(200));
+    }
 }
 
 /// The database's own programs, in the container that it runs in.

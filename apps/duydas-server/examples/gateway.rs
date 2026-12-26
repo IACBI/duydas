@@ -12,145 +12,25 @@
 
 #![allow(clippy::print_stdout)]
 
-use std::io::{Read, Write};
-use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+mod peer;
+
+use std::net::{Ipv4Addr, TcpListener};
 use std::sync::Arc;
 use std::thread;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
-use duydas_net::http::client::{self, Ask, Client};
-use duydas_net::tls::{ClientConfig, ServerConfig, Stream};
-use duydas_net::websocket::{self, Event, Limits, Offer};
+use duydas_net::tls::{ClientConfig, ServerConfig};
 use duydas_postgres::{Config, Connection, Host, Options, Password, Pool, migrate};
-use duydas_proto::Message;
-use duydas_proto::v1::{
-    ClientFrame, ClientFrameKind, Hello, SendMessage, ServerFrame, ServerFrameKind,
-};
+use duydas_proto::v1::{ClientFrameKind, SendMessage, ServerFrameKind};
 use duydas_server::password::{Passwords, Stored};
-use duydas_server::serve::{GATEWAY, Rules, server};
+use duydas_server::serve::{Rules, server};
 use duydas_server::{account, store};
 use duydas_sys::crypto::issue::{Request, issue};
+use peer::{Failure, Peer, TEXT, tell};
 
-const TEXT: &str = "Yarın akşam sekizde sesli kanalda buluşalım mı? Yeni sürümü birlikte deneriz.";
 const CLIENTS: usize = 1000;
 const MESSAGES: u128 = 100;
 const PAUSE: Duration = Duration::from_millis(200);
-const PATIENCE: Duration = Duration::from_secs(60);
-
-type Failure = Box<dyn std::error::Error + Send + Sync>;
-
-struct Peer {
-    socket: TcpStream,
-    stream: Stream,
-    websocket: websocket::Connection,
-}
-
-impl Peer {
-    fn receive(&mut self) -> Result<(), Failure> {
-        let (mut buffer, mut out) = ([0; 4096], Vec::new());
-        let read = self.socket.read(&mut buffer)?;
-        if read == 0 {
-            return Err("the server closed a connection".into());
-        }
-        self.stream.receive(&buffer[..read], &mut out);
-        self.socket.write_all(&out)?;
-        Ok(())
-    }
-
-    fn open(
-        address: SocketAddr,
-        tls: Option<&Arc<ClientConfig>>,
-        token: &str,
-    ) -> Result<Self, Failure> {
-        let now = Instant::now();
-        let mut out = Vec::new();
-        let stream = match tls {
-            None => Stream::plain(),
-            Some(tls) => {
-                Stream::client(tls, "localhost", SystemTime::now(), now, PATIENCE, &mut out)?
-            }
-        };
-        let socket = TcpStream::connect(address)?;
-        socket.set_nodelay(true)?;
-        socket.set_read_timeout(Some(PATIENCE))?;
-        let mut peer = Self {
-            socket,
-            stream,
-            websocket: websocket::Connection::client(Limits::default(), now),
-        };
-        peer.socket.write_all(&out)?;
-        while !peer.stream.is_open() {
-            peer.receive()?;
-        }
-        let mut http = Client::new(client::Limits::default());
-        let ask = Ask {
-            method: "GET",
-            host: "localhost",
-            target: GATEWAY,
-            fields: &[("Authorization", token)],
-        };
-        let (mut request, mut out) = (Vec::new(), Vec::new());
-        Offer::new()?.request(&mut http, &mut request, now, &ask)?;
-        peer.stream.send(&request, &mut out)?;
-        peer.socket.write_all(&out)?;
-        loop {
-            let (used, event) = http.receive(peer.stream.input(), now)?;
-            let switched = matches!(event, Some(client::Event::Switched(_)));
-            peer.stream.consume(used);
-            if switched {
-                break;
-            }
-            peer.receive()?;
-        }
-        peer.send(ClientFrameKind::Hello(Hello {
-            newest_version: 1,
-            oldest_version: 1,
-            ..Hello::default()
-        }))?;
-        while !matches!(peer.next()?, ServerFrameKind::Resync(_)) {}
-        Ok(peer)
-    }
-
-    fn send(&mut self, kind: ClientFrameKind) -> Result<(), Failure> {
-        let frame = ClientFrame { kind: Some(kind) }.encode();
-        let (mut message, mut out) = (Vec::new(), Vec::new());
-        self.websocket.send_binary(&mut message, &frame)?;
-        self.stream.send(&message, &mut out)?;
-        self.socket.write_all(&out)?;
-        Ok(())
-    }
-
-    fn next(&mut self) -> Result<ServerFrameKind, Failure> {
-        loop {
-            let (mut message, mut out) = (Vec::new(), Vec::new());
-            let input = self.stream.input();
-            let (used, event) = self
-                .websocket
-                .receive(input, Instant::now(), &mut message)?;
-            self.stream.consume(used);
-            self.stream.send(&message, &mut out)?;
-            self.socket.write_all(&out)?;
-            match event {
-                Some(Event::Binary(bytes)) => {
-                    return ServerFrame::decode(&bytes)?.kind.ok_or("no kind".into());
-                }
-                Some(event) => return Err(format!("{event:?}").into()),
-                None => self.receive()?,
-            }
-        }
-    }
-}
-
-fn tell(what: &str, mut times: Vec<Duration>) {
-    times.sort();
-    let at = |part: f64| times[((times.len() - 1) as f64 * part) as usize].as_secs_f64() * 1e3;
-    println!(
-        "  {what}: p50 {:.1} ms, p99 {:.1} ms, longest {:.1} ms",
-        at(0.5),
-        at(0.99),
-        at(1.0)
-    );
-}
 
 fn measure(config: &Config, channel: i64, tokens: &[String], secure: bool) -> Result<(), Failure> {
     let own = issue(&Request::default(), None)?;
