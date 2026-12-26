@@ -173,4 +173,8 @@ enum ErrorCode {
   // The invite is not one of this server's, ran out, was used up or was taken back: the server does
   // not say which. Only in answers over HTTPS.
   ERROR_CODE_INVITE_NOT_VALID = 10;
+  // Nobody has the name. Only in answers over HTTPS, to those who may take people into a channel.
+  ERROR_CODE_NO_SUCH_USER = 11;
+  // There are as many as there may be. Only in answers over HTTPS.
+  ERROR_CODE_TOO_MANY = 12;
 }

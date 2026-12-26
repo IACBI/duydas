@@ -11,15 +11,17 @@ use duydas_core::{check_device_name, check_user_name};
 use duydas_net::http::{Fields, Request, Status};
 use duydas_postgres::Connection;
 use duydas_proto::requests::{
-    ChangePassword, Channel, Channels, HistoryMessage, Messages, Refresh, SignIn, SignUp,
+    ChangePassword, Channel, ChannelId, Channels, HistoryMessage, Invite, Invites, MadeInvite, Me,
+    Member, Members, Messages, NewChannel, NewInvite, NewMember, Refresh, SignIn, SignUp,
 };
 use duydas_proto::v1::{Error, ErrorCode, MessageCreated};
 use duydas_proto::{Message, requests};
 use duydas_sys::crypto;
 
 use crate::account::{self, ACCESS_FOR, AccountError, Attempt, Kind, SessionId, Token, Tokens};
-use crate::invite::{self, Code};
+use crate::invite::{self, Code, InviteError};
 use crate::limit::Limit;
+use crate::manage::{self, ManageError};
 use crate::password::{Checked, Chosen, Stored, Typed};
 use crate::serve::Notice;
 use crate::store::{self, StoreError};
@@ -107,6 +109,23 @@ enum Route {
         before: i64,
         most: u32,
     },
+    Me,
+    NewChannel,
+    Members {
+        channel: i64,
+    },
+    NewMember {
+        channel: i64,
+    },
+    RemoveMember {
+        channel: i64,
+        member: i64,
+    },
+    Invites,
+    NewInvite,
+    RemoveInvite {
+        id: i64,
+    },
 }
 
 /// A request whose body is still to come.
@@ -121,8 +140,21 @@ impl Asked {
     /// The most its body may have.
     pub(crate) fn longest_body(&self) -> usize {
         match self.route {
-            Route::SignOut | Route::Channels | Route::Messages { .. } => 0,
-            _ => LONGEST_BODY,
+            Route::SignUp
+            | Route::SignIn
+            | Route::Refresh
+            | Route::ChangePassword
+            | Route::NewChannel
+            | Route::NewMember { .. }
+            | Route::NewInvite => LONGEST_BODY,
+            Route::SignOut
+            | Route::Channels
+            | Route::Messages { .. }
+            | Route::Me
+            | Route::Members { .. }
+            | Route::RemoveMember { .. }
+            | Route::Invites
+            | Route::RemoveInvite { .. } => 0,
         }
     }
 
@@ -255,6 +287,31 @@ pub(crate) enum Query {
         before: i64,
         most: u32,
     },
+    Manage(Token, Manage),
+}
+
+/// What a user does to run the server.
+pub(crate) enum Manage {
+    Me,
+    NewChannel(String),
+    Members {
+        channel: i64,
+    },
+    NewMember {
+        channel: i64,
+        name: String,
+    },
+    RemoveMember {
+        channel: i64,
+        member: i64,
+    },
+    Invites,
+    NewInvite {
+        accounts: i32,
+        days: i32,
+        channels: Vec<i64>,
+    },
+    RemoveInvite(i64),
 }
 
 impl Step {
@@ -553,11 +610,12 @@ impl<C> Web<C> {
         place: Place,
         now: Instant,
     ) -> Result<Asked, Answer> {
-        let (route, method) = route(request)?;
-        if request.method != method {
+        let (route, methods) = route(request)?;
+        let method = request.method;
+        if !methods.split(", ").any(|known| known == method) {
             let status = Status::METHOD_NOT_ALLOWED;
             return Err(Answer {
-                allow: Some(method),
+                allow: Some(methods),
                 ..Answer::error(status, ErrorCode::INVALID, None)
             });
         }
@@ -743,6 +801,41 @@ impl<C> Web<C> {
                 before,
                 most,
             }),
+            (Route::Me, Some(token)) => Step::Database(Query::Manage(token, Manage::Me)),
+            (Route::NewChannel, Some(token)) => {
+                let NewChannel { name } = read(&asked.body)?;
+                Step::Database(Query::Manage(token, Manage::NewChannel(name)))
+            }
+            (Route::Members { channel }, Some(token)) => {
+                Step::Database(Query::Manage(token, Manage::Members { channel }))
+            }
+            (Route::NewMember { channel }, Some(token)) => {
+                let NewMember { name } = read(&asked.body)?;
+                if check_user_name(&name).is_err() {
+                    return Err(Answer::invalid());
+                }
+                Step::Database(Query::Manage(token, Manage::NewMember { channel, name }))
+            }
+            (Route::RemoveMember { channel, member }, Some(token)) => {
+                let remove = Manage::RemoveMember { channel, member };
+                Step::Database(Query::Manage(token, remove))
+            }
+            (Route::Invites, Some(token)) => Step::Database(Query::Manage(token, Manage::Invites)),
+            (Route::NewInvite, Some(token)) => {
+                let new: NewInvite = read(&asked.body)?;
+                // What does not fit is too much in any case, and is refused there.
+                let fitting = |number: u32| i32::try_from(number).unwrap_or(i32::MAX);
+                let channels = new.channels.iter().map(|channel| channel.id.cast_signed());
+                let new = Manage::NewInvite {
+                    accounts: fitting(new.accounts),
+                    days: fitting(new.days),
+                    channels: channels.collect(),
+                };
+                Step::Database(Query::Manage(token, new))
+            }
+            (Route::RemoveInvite { id }, Some(token)) => {
+                Step::Database(Query::Manage(token, Manage::RemoveInvite(id)))
+            }
             // They were not let in without one.
             (_, None) => return Err(Answer::unauthorized()),
         };
@@ -807,41 +900,63 @@ impl<C> Web<C> {
     }
 }
 
-/// What a path is for, and the method that it takes.
+/// What a request is for, and the methods that its path takes.
 fn route(request: &Request<'_>) -> Result<(Route, &'static str), Answer> {
     let not_found = || Answer::error(Status::NOT_FOUND, ErrorCode::NOT_ALLOWED, None);
-    Ok(match request.path {
-        "/v1/accounts" => (Route::SignUp, "POST"),
-        "/v1/sessions" => (Route::SignIn, "POST"),
-        "/v1/sessions/refresh" => (Route::Refresh, "POST"),
-        "/v1/sessions/current" => (Route::SignOut, "DELETE"),
-        "/v1/password" => (Route::ChangePassword, "POST"),
-        "/v1/channels" => (Route::Channels, "GET"),
-        path => {
-            let channel = path.strip_prefix("/v1/channels/");
-            let channel = channel.and_then(|rest| rest.strip_suffix("/messages"));
-            let channel = channel.and_then(number).ok_or_else(not_found)?;
-            let (mut before, mut most) = (i64::MAX, PAGE);
-            for pair in request.query.unwrap_or("").split('&') {
-                // Others are for a newer server.
-                match pair.split_once('=') {
-                    Some(("before", value)) => {
-                        before = number(value).ok_or_else(Answer::invalid)?;
-                    }
-                    Some(("limit", value)) => {
-                        let value = number(value).ok_or_else(Answer::invalid)?;
-                        most = value.clamp(1, i64::from(LONGEST_PAGE)) as u32;
-                    }
-                    _ => {}
-                }
-            }
-            let route = Route::Messages {
-                channel,
-                before,
-                most,
+    let path = request.path.strip_prefix("/v1/").ok_or_else(not_found)?;
+    let parts: Vec<&str> = path.split('/').collect();
+    let id = |text| number(text).ok_or_else(not_found);
+    let posts = request.method == "POST";
+    Ok(match parts[..] {
+        ["accounts"] => (Route::SignUp, "POST"),
+        ["sessions"] => (Route::SignIn, "POST"),
+        ["sessions", "refresh"] => (Route::Refresh, "POST"),
+        ["sessions", "current"] => (Route::SignOut, "DELETE"),
+        ["password"] => (Route::ChangePassword, "POST"),
+        ["me"] => (Route::Me, "GET"),
+        ["channels"] if posts => (Route::NewChannel, "GET, POST"),
+        ["channels"] => (Route::Channels, "GET, POST"),
+        ["channels", channel, "messages"] => (page(id(channel)?, request.query)?, "GET"),
+        ["channels", channel, "members"] => {
+            let channel = id(channel)?;
+            let route = if posts {
+                Route::NewMember { channel }
+            } else {
+                Route::Members { channel }
             };
-            (route, "GET")
+            (route, "GET, POST")
         }
+        ["channels", channel, "members", member] => {
+            let (channel, member) = (id(channel)?, id(member)?);
+            (Route::RemoveMember { channel, member }, "DELETE")
+        }
+        ["invites"] if posts => (Route::NewInvite, "GET, POST"),
+        ["invites"] => (Route::Invites, "GET, POST"),
+        ["invites", invite] => (Route::RemoveInvite { id: id(invite)? }, "DELETE"),
+        _ => return Err(not_found()),
+    })
+}
+
+/// Which page of a channel's history is asked for.
+fn page(channel: i64, query: Option<&str>) -> Result<Route, Answer> {
+    let (mut before, mut most) = (i64::MAX, PAGE);
+    for pair in query.unwrap_or("").split('&') {
+        // Others are for a newer server.
+        match pair.split_once('=') {
+            Some(("before", value)) => {
+                before = number(value).ok_or_else(Answer::invalid)?;
+            }
+            Some(("limit", value)) => {
+                let value = number(value).ok_or_else(Answer::invalid)?;
+                most = value.clamp(1, i64::from(LONGEST_PAGE)) as u32;
+            }
+            _ => {}
+        }
+    }
+    Ok(Route::Messages {
+        channel,
+        before,
+        most,
     })
 }
 
@@ -1074,8 +1189,96 @@ fn step(query: Query, database: &mut Connection) -> Result<Step, Answer> {
                 Err(_) => Answer::failed(),
             }
         }
+        Query::Manage(token, what) => {
+            let user = user_of(database, &token)?;
+            run(database, user, what)
+        }
     };
     Ok(Step::Answer(answer))
+}
+
+/// Does something for a user who runs the server.
+fn run(database: &mut Connection, user: i64, what: Manage) -> Answer {
+    // The gateway is told at once, and does not have to wait until someone looks for the note.
+    let mut changed = None;
+    let answer = match what {
+        Manage::Me => manage::me(database, user).map(|me| {
+            let me = Me {
+                user_id: user.cast_unsigned(),
+                name: me.name,
+                permissions: me.permissions.bits(),
+            };
+            Answer::new(Status::OK, me.encode())
+        }),
+        Manage::NewChannel(name) => manage::create_channel(database, user, &name, &mut changed)
+            .map(|id| {
+                let id = id.cast_unsigned();
+                Answer::new(Status::OK, Channel { id, name }.encode())
+            }),
+        Manage::Members { channel } => manage::members(database, user, channel).map(|members| {
+            let members = members.into_iter().map(|(id, name)| Member {
+                user_id: id.cast_unsigned(),
+                name,
+            });
+            let members = members.collect();
+            Answer::new(Status::OK, Members { members }.encode())
+        }),
+        Manage::NewMember { channel, name } => {
+            manage::add_member(database, user, channel, &name, &mut changed)
+                .map(|_| Answer::new(Status::NO_CONTENT, Vec::new()))
+        }
+        Manage::RemoveMember { channel, member } => {
+            manage::remove_member(database, user, channel, member, &mut changed)
+                .map(|_| Answer::new(Status::NO_CONTENT, Vec::new()))
+        }
+        Manage::Invites => manage::invites(database, user).map(|invites| {
+            let invites = invites.into_iter().map(|invite| Invite {
+                id: invite.id.cast_unsigned(),
+                accounts_left: invite.uses_left.cast_unsigned(),
+                until_ms: invite.until_ms,
+                channels: (invite.channels.iter())
+                    .map(|id| ChannelId {
+                        id: id.cast_unsigned(),
+                    })
+                    .collect(),
+                made_by: invite.made_by.unwrap_or_default(),
+                holds: invite.holds,
+            });
+            let invites = invites.collect();
+            Answer::new(Status::OK, Invites { invites }.encode())
+        }),
+        Manage::NewInvite {
+            accounts,
+            days,
+            channels,
+        } => manage::create_invite(database, user, accounts, days, &channels).map(|(id, code)| {
+            let made = MadeInvite {
+                id: id.cast_unsigned(),
+                code: code.text(),
+            };
+            let body = made.encode();
+            drop(Secret(made.code.into_bytes()));
+            Answer::new(Status::OK, body)
+        }),
+        Manage::RemoveInvite(id) => manage::remove_invite(database, user, id)
+            .map(|()| Answer::new(Status::NO_CONTENT, Vec::new())),
+    };
+    let answer = answer.unwrap_or_else(|error| not_managed(&error));
+    Answer { changed, ..answer }
+}
+
+fn not_managed(error: &ManageError) -> Answer {
+    let (status, code) = match error {
+        ManageError::NoRole => (Status::FORBIDDEN, ErrorCode::NOT_ALLOWED),
+        ManageError::NotThere => (Status::NOT_FOUND, ErrorCode::NOT_ALLOWED),
+        ManageError::NoUser => (Status::NOT_FOUND, ErrorCode::NO_SUCH_USER),
+        ManageError::TooMany => (Status::CONFLICT, ErrorCode::TOO_MANY),
+        ManageError::Invite(InviteError::Crypto(_)) | ManageError::Database(_) => {
+            return Answer::failed();
+        }
+        ManageError::ChannelName(_) | ManageError::Invite(_) => return Answer::invalid(),
+    };
+    Answer::error(status, code, None)
 }
 
 fn begun_or_not(user: i64, begun: Result<account::Begun, AccountError>) -> Answer {
@@ -1184,6 +1387,28 @@ mod tests {
             })
         };
         assert_eq!(of("/v1/channels"), Ok(Route::Channels));
+        let (channel, member) = (7, 9);
+        assert_eq!(of("/v1/me"), Ok(Route::Me));
+        assert_eq!(of("/v1/channels/7/members"), Ok(Route::Members { channel }));
+        let member = Route::RemoveMember { channel, member };
+        assert_eq!(of("/v1/channels/7/members/9"), Ok(member));
+        assert_eq!(of("/v1/invites"), Ok(Route::Invites));
+        assert_eq!(of("/v1/invites/3"), Ok(Route::RemoveInvite { id: 3 }));
+        for (path, wants, methods) in [
+            ("/v1/channels", Route::NewChannel, "GET, POST"),
+            (
+                "/v1/channels/7/members",
+                Route::NewMember { channel },
+                "GET, POST",
+            ),
+            ("/v1/invites", Route::NewInvite, "GET, POST"),
+            ("/v1/me", Route::Me, "GET"),
+        ] {
+            let found = with(&format!("POST {path} HTTP/1.1"), |request| {
+                route(request).map_err(|answer| answer.status.0)
+            });
+            assert_eq!(found, Ok((wants, methods)));
+        }
         assert_eq!(of("/v1/channels/7/messages"), messages(7, i64::MAX, 50));
         assert_eq!(of("/v1/channels/7/messages?"), messages(7, i64::MAX, 50));
         let far = "/v1/channels/7/messages?limit=99999999&x&before=9";
@@ -1197,6 +1422,14 @@ mod tests {
             "/v1/channels/7/messages/",
             "/v1/channels/99999999999999999999/messages",
             "/V1/channels",
+            "/v1",
+            "/v1/me/",
+            "/v1/channels/7",
+            "/v1/channels/x/members",
+            "/v1/channels/7/members/",
+            "/v1/channels/7/members/-1",
+            "/v1/invites/x",
+            "/v1/invites/3/4",
         ] {
             assert_eq!(of(path), Err(404), "{path}");
         }
@@ -1305,7 +1538,13 @@ mod tests {
         let refresh =
             "POST /v1/sessions/refresh HTTP/1.1\nContent-Type: Application/X-Protobuf; x=y";
         let wrong = [
-            (channels.replace("GET", "POST"), (405, Some("GET"))),
+            (channels.replace("GET", "PUT"), (405, Some("GET, POST"))),
+            (channels.replace("GET", "GE"), (405, Some("GET, POST"))),
+            (
+                channels.replace("GET /v1/channels", "POST /v1/me"),
+                (405, Some("GET")),
+            ),
+            (channels.replace("GET", "POST"), (415, None)),
             (refresh.replace("POST", "PUT"), (405, Some("POST"))),
             // A page of another site can send these without asking.
             (

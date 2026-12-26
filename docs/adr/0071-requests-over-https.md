@@ -23,6 +23,8 @@ These are the only requests that strangers can make, and some of them are expens
 | `GET /v1/channels` | | `Channels` |
 | `GET /v1/channels/{id}/messages?before=…&limit=…` | | `Messages` |
 
+Since 2026-12-26 there are also the requests of [ADR 0087](0087-running-the-server-from-the-app.md).
+
 - **The bodies are Protobuf**, as on the WebSocket, with the type `application/x-protobuf`, also when they are empty, as a list without anything in it is. The schema is `proto/duydas/v1/requests.proto`. An error has the same `Error` as there, with a stable code that the client puts into the user's language.
 - **The last four need an access token** as `Authorization: Bearer`. 401 means that a token does not hold, or that the name or the password is wrong at sign-in. A wrong old password is 403, so that the client does not throw its good token away.
 - **A page of the history has at most 100 messages and 256 KiB of text**, and says whether there are older ones.
@@ -75,7 +77,7 @@ Each is a number at once, and then one more in each time. What the server fails 
 - **NIST SP 800-63B-4 asks for at most 100 wrong passwords in a row for an account.** Here it is a rate, about 1,450 a day. With at least 15 characters that finds only passwords that are known already. There is no list of those yet.
 - **Many clients behind one address share its limits.** Right passwords and good tokens do not count for the address, but 100 wrong tokens at once from one network make all its clients wait, also for the gateway. So do 100 requests under way. If more than 100 clients of one network connect in the same moment, some are told to come again after a second.
 - **Whoever has many addresses gets past the limits for addresses**, such as someone with a /48 of IPv6, who has 65,536 networks. What is left then are the limits for names, the 1,000 places in the queue, and the number of threads for passwords.
-- **The list of channels has no pages.** It is as long as the number of channels that a user is in. So far only the operator makes channels.
+- **The list of channels has no pages.** It is as long as the number of channels that a user is in. The app makes no more once there are 1,000 ([ADR 0087](0087-running-the-server-from-the-app.md)).
 - **With two proxies in a row, the outer one counts as the client.**
 - **If a proxy's field cannot be read, all clients are one address.** The program tells the operator (ADR 0072).
 - **What the system took for a client may still be in its buffers.** So the server's own memory is limited by this, and the system's by its settings for each connection.

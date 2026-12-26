@@ -80,6 +80,12 @@ pub(crate) fn waiting(config: &Config, sql: &'static str) {
 
 pub(crate) use in_database;
 
+/// Has each change of who is in a channel fail when it is committed.
+pub(crate) const NO_COMMIT: &str = "CREATE FUNCTION fail() RETURNS trigger LANGUAGE plpgsql
+         AS 'BEGIN RAISE EXCEPTION ''not now''; END';
+     CREATE CONSTRAINT TRIGGER late AFTER INSERT OR DELETE ON channel_members
+         DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION fail()";
+
 /// A user of whom only the number matters.
 pub(crate) fn name_of(connection: &mut Connection, user: i64) -> String {
     let sql = "SELECT name FROM users WHERE id = $1";

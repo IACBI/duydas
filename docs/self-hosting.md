@@ -233,7 +233,7 @@ sudo -u duydas /usr/local/bin/duydas-server --settings /etc/duydas/server.conf i
 
 It prints a code that begins with `duydas_i_`. Give it to those you invite, together with the server's address. In the app they choose to create an account and put the code into its field. Anyone who sees the code can use it, so do not post it in public, and rather make several with few uses. The code is shown only this once.
 
-`invite list` shows the invites that still hold: the number of each, how many accounts are left, until when, and the channels. `invite remove` with that number takes one back. Those who used it before keep their accounts.
+`invite list` shows the invites that did not run out and are not used up: the number of each, how many accounts are left, until when, the channels, and who made it if it was not you. While they may not invite, it says so, and the invite does not hold. `invite remove` with that number takes one back. Those who used it before keep their accounts.
 
 ## Roles
 
@@ -247,7 +247,16 @@ sudo -u duydas /usr/local/bin/duydas-server --settings /etc/duydas/server.conf r
 
 This holds for all channels, from the next message on. One that was on its way may still arrive. `role set` replaces all permissions of a role, so `role set everyone send-messages` puts it back. `role list` shows how many users have each role, and its permissions.
 
-There are two permissions so far: `send-messages`, and `administrator`, which is all of them, also those that later versions bring. So give it to few; everyone cannot have it. It does not let anyone read channels that they are not in. `role take` takes a role from a user, and `role remove` removes it altogether.
+These are the permissions so far:
+
+| | |
+|---|---|
+| `send-messages` | Write in the channels that one is in |
+| `manage-channels` | Make channels, and take users into and out of those that one is in |
+| `create-invites` | Make invites into the channels that one is in |
+| `administrator` | All of these, also those that later versions bring, and seeing everyone's invites |
+
+The app has no pages yet for making channels and invites, so for now only `send-messages` makes a difference there. Give `administrator` to few; everyone cannot have it. It does not let anyone read channels that they are not in. `role take` takes a role from a user, and `role remove` removes it altogether.
 
 ## Upgrades and backups
 

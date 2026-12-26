@@ -43,6 +43,10 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "roles",
         sql: include_str!("store/006_roles.sql"),
     },
+    Migration {
+        name: "who made an invite or a channel",
+        sql: include_str!("store/007_makers.sql"),
+    },
 ];
 
 /// The name of the server's event logs. Positions in them mean something only together with it.
@@ -417,7 +421,7 @@ fn message(row: &Row<'_>, at: usize) -> Result<MessageCreated, Error> {
     })
 }
 
-fn milliseconds(time: SystemTime) -> u64 {
+pub(crate) fn milliseconds(time: SystemTime) -> u64 {
     time.duration_since(UNIX_EPOCH)
         .map_or(0, |since| since.as_millis() as u64)
 }

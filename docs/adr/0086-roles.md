@@ -17,7 +17,7 @@ Until now, whoever is in a channel may read and write there, and everything else
 
 **`administrator` is all permissions, also those that come later.** It does not open channels: an administrator reads only those that they are in. Whoever runs the database can read everything anyway, but someone with a role should not do so without the others seeing that they are there.
 
-**A role can only have permissions that something asks roles for.** Today these are `send-messages` and `administrator`. The others are refused by name. An operator who took someone's right to write in a call, or gave them the right to remove others, would think that it works.
+**A role can only have permissions that something asks roles for.** Today these are `send-messages`, `manage-channels`, `create-invites` ([ADR 0087](0087-running-the-server-from-the-app.md)) and `administrator`. The others are refused by name. An operator who took someone's right to write in a call, or gave them the right to remove others, would think that it works.
 
 **It is looked at where the thing is done.** `store::send_message` reads the author's roles in the transaction that writes the message, after it got the lock on their membership. It is a statement of its own, because one that waits for a lock goes on with what it saw of other tables before the wait. Nothing is kept in the server's memory, so a change by a command holds from the next message on, and there is nobody to tell. A message that is written already is still confirmed when it is sent again (ADR 0066).
 
