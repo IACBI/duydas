@@ -23,6 +23,11 @@ password-hide = Hide
 # Variables:
 #   $count (Number) - the fewest characters
 password-hint = At least { $count } characters. Several words are easy to remember.
+# Label of the field for a code from the user's authenticator app, such as Aegis or Google
+# Authenticator.
+code = Code
+# Below that field. Recovery codes are those that the user wrote down when they set it up.
+code-hint = Your authenticator app shows it. One of your recovery codes works too.
 # Label of the field for the code of an invite, when someone makes an account.
 invite-code = Invite code
 # Below that field.
@@ -68,6 +73,11 @@ password-too-long = This password is too long.
 error-unauthorized = The user name or the password is wrong.
 error-name-taken = Someone already has this user name.
 error-banned = You are banned from this server.
+code-missing = Enter the code.
+# After the password was right. Below it is the field for the code.
+error-code-needed = This account also needs a code from your authenticator app.
+error-code-wrong = This code is wrong, too old, or was used already. Enter the one that the app shows now.
+error-codes-paused = There were too many wrong codes. Enter one of your recovery codes, or try again later.
 error-sign-up-closed = You need an invite to create an account on this server. Ask whoever runs it.
 error-invite-not-valid = This invite doesn't work. It may have expired or been used up. Ask for a new one.
 error-too-many = Too many attempts. Wait a while and try again.
@@ -101,5 +111,7 @@ sign-out-unsent =
         [one] One message has not been sent yet. If you sign out now, it is lost.
        *[other] { $countText } messages have not been sent yet. If you sign out now, they are lost.
     }
-# Button below that. The other one is "cancel".
+# The same for the codes that the user got for two-step sign-in and has not said to have saved.
+sign-out-codes = You haven't said that you saved your recovery codes. If you sign out now, nobody can show them again.
+# Button below these. The other one is "cancel".
 sign-out-anyway = Sign out anyway

@@ -98,3 +98,4 @@ Each ADR records one decision: context, decision, consequences. Copy [`template.
 | [0092](0092-removing-and-banning-users.md) | Removing and banning users, and a record of who did what | Accepted |
 | [0093](0093-moderation-in-the-app.md) | Deleting messages, removing and banning in the app | Accepted |
 | [0094](0094-codes-as-the-second-step.md) | Codes from an app as the second step of signing in | Accepted |
+| [0095](0095-two-step-sign-in-in-the-app.md) | Two-step sign-in in the app | Accepted |

@@ -178,9 +178,9 @@ def press(button):
     check(f"{button.get_name()} pressed", Atspi.Action.do_action(button, 0))
 
 
-wait_for("eight buttons beside the messages: two channels, five pages, and to sign out",
-         lambda: len(buttons_now()) > 9)
-genel, oyun, new_channel, invites, roles, bans, record, sign_out = buttons_now()[:8]
+wait_for("nine buttons beside the messages: two channels, six pages, and to sign out",
+         lambda: len(buttons_now()) > 10)
+genel, oyun, new_channel, invites, roles, bans, record, second, sign_out = buttons_now()[:9]
 
 
 def here():
@@ -269,6 +269,20 @@ wait_for("the page of who is banned",
 press(record)
 wait_for("what was done", lambda: len(rows()) == 1
          and all(part in rows()[0] for part in ("bora", "#oyun")))
+# A second step for signing in: the password, the key for the user's app, and the recovery codes.
+press(second)
+wait_for("the field for the password",
+         lambda: len(descendants(frame, Atspi.Role.PASSWORD_TEXT)) == 1)
+field = one(Atspi.Role.PASSWORD_TEXT)
+check("the password written", Atspi.EditableText.set_text_contents(field, PASSWORD))
+press(here()[1])
+wait_for("the key", lambda: len(here()) == 4 and descendants(frame, Atspi.Role.ENTRY))
+write("123456")
+press(here()[2])
+wait_for("the recovery codes", lambda: not descendants(frame, Atspi.Role.ENTRY)
+         and len(here()) == 3)
+press(here()[2])
+wait_for("it is on", lambda: len(form()) == 2)
 press(here()[0])
 wait_for("the messages again", lambda: "#yeni" in one(Atspi.Role.ENTRY).get_name())
 check("the first channel chosen again", Atspi.Action.do_action(genel, 0))

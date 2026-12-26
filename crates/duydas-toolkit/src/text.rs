@@ -217,9 +217,10 @@ impl TextSystem {
         text: &str,
         style: &TextStyle,
         scale: f32,
+        width: Option<f32>,
     ) -> Arc<Paragraph> {
         self.has_secrets = true;
-        self.cached(text, style, scale, None, true)
+        self.cached(text, style, scale, width, true)
     }
 
     fn cached(

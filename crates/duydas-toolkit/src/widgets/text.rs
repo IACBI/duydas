@@ -20,6 +20,7 @@ pub struct Text<'a> {
     style: TextStyle,
     color: Option<Color>,
     heading: Option<u8>,
+    is_secret: bool,
     width: Length,
     height: Length,
 }
@@ -31,6 +32,7 @@ pub fn text<'a>(content: impl Into<Cow<'a, str>>) -> Text<'a> {
         style: TextStyle::default(),
         color: None,
         heading: None,
+        is_secret: false,
         width: Length::Shrink,
         height: Length::Shrink,
     }
@@ -80,6 +82,14 @@ impl Text<'_> {
         self
     }
 
+    /// Keeps nothing of the text once it is not shown any more. Everyone can still read it on the
+    /// screen, and assistive technology too.
+    #[must_use]
+    pub fn secret(mut self) -> Self {
+        self.is_secret = true;
+        self
+    }
+
     /// The width.
     #[must_use]
     pub fn width(mut self, width: impl Into<Length>) -> Self {
@@ -108,7 +118,14 @@ impl<M> Widget<M> for Text<'_> {
         let scale = cx.scale();
         let max = limits.max().width;
         let width = max.is_finite().then_some(max * scale);
-        let mut paragraph = cx.paragraph(&self.content, &self.style, width);
+        let mut laid = |width| {
+            if self.is_secret {
+                cx.secret_paragraph(&self.content, &self.style, width)
+            } else {
+                cx.paragraph(&self.content, &self.style, width)
+            }
+        };
+        let mut paragraph = laid(width);
         let size = limits.resolve(self.width, self.height, paragraph.size());
         // Lines are placed across the width they were broken at; lay them out again at the
         // final width so alignment (and right-to-left text) lands inside the box. The content's
@@ -119,7 +136,7 @@ impl<M> Widget<M> for Text<'_> {
             size.width * scale
         };
         if paragraph.width() != Some(final_width) {
-            paragraph = cx.paragraph(&self.content, &self.style, Some(final_width));
+            paragraph = laid(Some(final_width));
         }
         Node::new(size).paragraph(paragraph)
     }

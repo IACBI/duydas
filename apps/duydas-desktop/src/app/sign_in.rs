@@ -13,6 +13,7 @@ use duydas_toolkit::{Alignment, Element, Length, Theme, Weight};
 use duydas_ui::tokens::{radius, space, text as type_scale};
 
 use super::Message as AppMessage;
+use super::manage::is_blank;
 use crate::backend::{Command, Problem, SignIn};
 
 const WIDTH: f32 = 400.0;
@@ -34,6 +35,8 @@ pub(crate) enum Field {
     Address,
     Name,
     Password,
+    /// Only if the server asked for it.
+    Code,
     /// Only for a new account.
     Invite,
 }
@@ -60,6 +63,9 @@ impl Wrong {
                 Field::Address
             }
             Self::Name | Self::Problem(Problem::NameTaken) => Field::Name,
+            Self::Problem(Problem::CodeNeeded | Problem::CodeWrong | Problem::CodesPaused) => {
+                Field::Code
+            }
             Self::NoPassword | Self::Password(_) | Self::Problem(_) => Field::Password,
         }
     }
@@ -84,6 +90,9 @@ impl Wrong {
                 Problem::Unauthorized => Key::ErrorUnauthorized,
                 Problem::NameTaken => Key::ErrorNameTaken,
                 Problem::Banned => Key::ErrorBanned,
+                Problem::CodeNeeded => Key::ErrorCodeNeeded,
+                Problem::CodeWrong => Key::ErrorCodeWrong,
+                Problem::CodesPaused => Key::ErrorCodesPaused,
                 Problem::SignUpClosed => Key::ErrorSignUpClosed,
                 Problem::InviteNotValid => Key::ErrorInviteNotValid,
                 Problem::TooMany(None) => Key::ErrorTooMany,
@@ -120,6 +129,9 @@ pub(super) struct Form {
     address: Content,
     name: Content,
     password: Content,
+    code: Content,
+    /// The account with this address and name needs one.
+    needs_code: bool,
     invite: Content,
     is_revealed: bool,
     is_new: bool,
@@ -142,6 +154,8 @@ impl Form {
             address: Content::new(),
             name: Content::new(),
             password: Content::secret(),
+            code: Content::new(),
+            needs_code: false,
             invite: Content::new(),
             is_revealed: false,
             is_new: false,
@@ -160,13 +174,18 @@ impl Form {
             // One that was on its way when the form was sent would not be in what was sent.
             Message::Edit(field, action) if self.waiting.is_none() => {
                 self.last = field;
+                let before = self.account();
                 self.content(field).perform(action);
+                if self.account() != before {
+                    self.ask_no_code();
+                }
             }
             Message::Edit(..) => {}
             Message::Reveal(is_revealed) => self.is_revealed = is_revealed,
             Message::New(is_new) if self.waiting.is_none() => {
                 self.is_new = is_new;
                 self.wrong = None;
+                self.ask_no_code();
                 // The keyboard stays with the button. A field that is new in the form would take
                 // it otherwise if it was sent there before.
                 self.focus.0 = None;
@@ -217,7 +236,25 @@ impl Form {
         } else {
             let made = was_signed_in && self.is_new;
             let problem = problem.or(made.then_some(Problem::MayHaveAccount));
-            self.refuse(problem.map(Wrong::Problem));
+            let wrong = problem.map(Wrong::Problem);
+            if wrong.is_some_and(|wrong| wrong.field(self.is_new) == Field::Code) {
+                self.needs_code = true;
+            }
+            // None is taken twice. What did not get to the server is still good.
+            let may_be_used = matches!(
+                problem,
+                None | Some(
+                    Problem::CodeNeeded
+                        | Problem::CodeWrong
+                        | Problem::CodesPaused
+                        | Problem::NoAnswer
+                        | Problem::ServerFailed
+                )
+            );
+            if may_be_used {
+                self.code = Content::new();
+            }
+            self.refuse(wrong);
         }
         self.is_signed_in = false;
     }
@@ -256,11 +293,36 @@ impl Form {
         self.is_new
     }
 
+    /// Whose session is asked for.
+    fn account(&self) -> (String, String) {
+        (self.address.text().trim().to_owned(), self.typed_name())
+    }
+
+    fn typed_name(&self) -> String {
+        self.name.text().trim().to_ascii_lowercase()
+    }
+
+    /// Another account may need none.
+    fn ask_no_code(&mut self) {
+        self.needs_code = false;
+        self.code = Content::new();
+        if self.last == Field::Code {
+            self.last = Field::Password;
+        }
+        if self
+            .wrong
+            .is_some_and(|wrong| wrong.field(self.is_new) == Field::Code)
+        {
+            self.wrong = None;
+        }
+    }
+
     fn content(&mut self, field: Field) -> &mut Content {
         match field {
             Field::Address => &mut self.address,
             Field::Name => &mut self.name,
             Field::Password => &mut self.password,
+            Field::Code => &mut self.code,
             Field::Invite => &mut self.invite,
         }
     }
@@ -268,7 +330,7 @@ impl Form {
     fn wanted(&self) -> Result<SignIn, Wrong> {
         let address: Address = self.address.text().parse().map_err(Wrong::Address)?;
         // As phones and some people begin a name with a capital letter.
-        let name = self.name.text().trim().to_ascii_lowercase();
+        let name = self.typed_name();
         check_user_name(&name).map_err(|_| Wrong::Name)?;
         let password = self.password.text();
         if password.is_empty() {
@@ -279,11 +341,14 @@ impl Form {
             Err(PasswordError::TooShort) if !self.is_new => {}
             checked => checked.map_err(Wrong::Password)?,
         }
+        // Without one the server says again that it needs one, unless that was turned off meanwhile.
+        let code = Some(self.code.text().trim()).filter(|code| self.needs_code && !is_blank(code));
         let invite = Some(self.invite.text().trim()).filter(|code| self.is_new && !code.is_empty());
         Ok(SignIn {
             address,
             name,
             password: Secret::new(password.to_owned()),
+            code: code.map(|code| Secret::new(code.to_owned())),
             is_new: self.is_new,
             invite: invite.map(|code| Secret::new(code.to_owned())),
             interrupt: Interrupt::new(),
@@ -313,7 +378,10 @@ impl Form {
                 .into()
         };
         let trouble = |wrong: Wrong| -> Element<'a, AppMessage> {
-            text(wrong.text(l)).color(theme.danger).into()
+            // That a code is needed is nothing that the user did wrong.
+            let is_wrong = wrong != Wrong::Problem(Problem::CodeNeeded);
+            let color = if is_wrong { theme.danger } else { theme.text };
+            text(wrong.text(l)).color(color).into()
         };
         let input = |field, content, label| -> TextEditor<'a, AppMessage> {
             let input = text_input(content)
@@ -377,6 +445,15 @@ impl Form {
             let hint = l.tr_args(Key::PasswordHint, &args!(count = shortest));
             last.push(quiet(hint).key("hint"));
         }
+        let code = self.needs_code.then(|| {
+            let field = input(Field::Code, &self.code, Key::Code);
+            let parts = vec![
+                quiet(l.tr(Key::Code)),
+                Element::from(field).key("field"),
+                quiet(l.tr(Key::CodeHint)).key("hint"),
+            ];
+            group(Field::Code, "code", parts)
+        });
         let invite = self.is_new.then(|| {
             let field = input(Field::Invite, &self.invite, Key::InviteCode);
             let parts = vec![
@@ -422,6 +499,7 @@ impl Form {
             ),
             group(Field::Password, "password", last),
         ];
+        form.extend(code);
         form.extend(invite);
         let buttons = row([submit.into(), other.into()])
             .spacing(space::SM)

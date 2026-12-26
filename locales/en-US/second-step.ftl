@@ -1,0 +1,38 @@
+### Codes from an authenticator app as the second step of signing in.
+
+# Button in the sidebar, and the heading of the page.
+second-step-heading = Two-step sign-in
+# On the page while it is off. Below that is the field for the password.
+second-step-about = Signing in then takes a code from an app on your phone as well as your password. Whoever finds out your password can't get in with it alone.
+# Button that shows the key for the app.
+second-step-begin = Set up
+# Above the key and the field for the code. Also said by screen readers.
+second-step-key-hint = Add this key to your authenticator app. Then enter the code that the app shows.
+# Label of the key: letters and digits that the user types into the app.
+second-step-key = Key
+# What a screen reader calls the button beside it. It has to begin with the same word as `copy`.
+copy-key = Copy key
+# Button that sends the code.
+second-step-turn-on = Turn on
+# Above the recovery codes. Also said by screen readers.
+second-step-codes-hint = Two-step sign-in is on. If you lose your phone, each of these recovery codes works once in place of a code. Keep them somewhere safe: they are shown only now.
+# What a screen reader calls the button that copies them. It has to begin with the same word as
+# `copy`.
+copy-recovery-codes = Copy recovery codes
+# Button that hides them for good.
+second-step-noted = I have saved them
+# When the codes came while the user is on another page. It has the words of the button for that page.
+second-step-codes-ready = Two-step sign-in is on. Your recovery codes are under “Two-step sign-in”.
+# On the page while it is on, and what is below that.
+second-step-is-on = Two-step sign-in is on.
+second-step-on-hint = For another phone or new recovery codes, turn it off and set it up again.
+# Button that turns it off.
+second-step-turn-off = Turn off
+# Once that is done. Also said by screen readers.
+second-step-off = Two-step sign-in is off.
+second-step-password-wrong = The password is wrong.
+# When the user began anew on another device meanwhile.
+second-step-key-gone = This key doesn't work any more. Set it up again.
+# When the server did not say whether it was turned on.
+# It can be on any page, so it has the words of the button for the one that says it.
+second-step-may-be-on = The server gave no clear answer. If “Two-step sign-in” says that it is on, your recovery codes were lost on the way: turn it off with a code from the app, and set it up again.

@@ -35,7 +35,6 @@ Until now a password was all that someone needed for an account. People use the 
 - **Sessions from before go on** when it is turned on. Whoever thinks that someone else is signed in changes the password too, which ends them.
 - **An administrator cannot demand it of others**, and does not see who has it.
 - **That the operator turned it off is not in the record** (ADR 0092), as it is about signing in and not about what someone may do.
-- **The app has no pages for this yet.**
 
 ## Alternatives considered
 
