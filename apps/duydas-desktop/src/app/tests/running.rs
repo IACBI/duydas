@@ -1170,14 +1170,41 @@ fn a_question_stays_when_another_right_is_lost() {
 /// Whoever types a name when the field goes away must press nothing with the next Enter.
 #[test]
 fn a_field_that_goes_away_sends_the_keys_nowhere() {
-    let (mut ui, commands) = at(Page::People);
-    type_text(&mut ui, "ce");
-    permit(&mut ui, Permissions::empty());
-    asked(&commands);
-    type_text(&mut ui, "m");
-    press(&mut ui, KeyName::Enter, false);
-    assert!(has_button(&mut ui, &words(Key::PageClose)), "still open");
-    assert_eq!(asked(&commands), []);
+    // Also whoever is just about to begin.
+    for typed in ["ce", ""] {
+        let (mut ui, commands) = at(Page::People);
+        type_text(&mut ui, typed);
+        permit(&mut ui, Permissions::empty());
+        asked(&commands);
+        type_text(&mut ui, "m");
+        press(&mut ui, KeyName::Enter, false);
+        assert!(has_button(&mut ui, &words(Key::PageClose)), "still open");
+        assert_eq!(asked(&commands), []);
+    }
+}
+
+/// The list may come while the user reads the question.
+#[test]
+fn a_question_stays_when_the_list_still_has_what_it_is_about() {
+    let (mut ui, _commands) = at(Page::People);
+    let there = || Ok(people(&[(1, "ada"), (77, "bora")]));
+    answer(&mut ui, Manage::Members(3), there());
+    push(&mut ui, &named(Key::PersonRemoveLabel, "bora"));
+    let ask = focused(&mut ui);
+    assert_eq!(ask, cancel(&named(Key::PersonRemoveAsk, "bora")));
+    answer(&mut ui, Manage::Members(3), there());
+    assert_eq!(focused(&mut ui), ask);
+
+    let (mut ui, _commands) = at(Page::Invites);
+    let there = || Ok(Managed::Invites(vec![invite(77, "ada", &[9])]));
+    answer(&mut ui, Manage::Invites, there());
+    let label = duydas_i18n::args!(invite = "#oyun");
+    let of = |key| Localizer::new(UiLocale::SHIPPED[0]).tr_args(key, &label);
+    push(&mut ui, &of(Key::InviteRemoveLabel));
+    let ask = cancel(&of(Key::InviteRemoveAsk));
+    assert_eq!(focused(&mut ui), ask);
+    answer(&mut ui, Manage::Invites, there());
+    assert_eq!(focused(&mut ui), ask);
 }
 
 /// Being taken out of a channel later is not the leaving from before.

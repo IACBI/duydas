@@ -290,6 +290,13 @@ fn a_role_is_removed_only_after_a_question() {
     assert_eq!(ui.take_announcements(), [words(Key::RoleRemoved)]);
     assert!(!has_button(&mut ui, &button));
     assert_eq!(focused(&mut ui), words(Key::PageClose));
+    // The question is over, so the list that comes then does not take the keys to it.
+    press(&mut ui, KeyName::Tab, false);
+    let there = focused(&mut ui);
+    assert_ne!(there, words(Key::PageClose));
+    let left = vec![role(1, "everyone", Permissions::SEND_MESSAGES, 9)];
+    answer(&mut ui, Manage::Roles, Ok(Managed::Roles(left)));
+    assert_eq!(focused(&mut ui), there);
 }
 
 #[test]
@@ -589,6 +596,8 @@ fn each_role_has_its_own_people() {
 fn a_role_of_administrators_can_only_be_looked_at() {
     let (mut ui, _commands) = at_roles(Page::RolePeople(4), Permissions::ADMINISTRATOR);
     assert!(has_row(&mut ui, "bora"));
+    // There is no field to have the keys.
+    assert_eq!(focused(&mut ui), words(Key::PageClose));
     assert!(is_in_tree(&mut ui, &words(Key::RoleOperatorOnly)));
     for key in [Key::RoleGive, Key::RoleLayDown] {
         assert!(!has_button(&mut ui, &words(key)));
