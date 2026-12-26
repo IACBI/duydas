@@ -5,6 +5,7 @@
 //! `CarbonEventsCore.h`.
 
 use std::ffi::c_void;
+use std::ptr::NonNull;
 
 use super::appkit::{CAPS_LOCK, COMMAND, CONTROL, OPTION, SHIFT};
 
@@ -14,6 +15,7 @@ const KEY_ACTION_DOWN: u16 = 0;
 
 #[link(name = "CoreFoundation", kind = "framework")]
 unsafe extern "C" {
+    fn CFEqual(one: CfRef, other: CfRef) -> u8;
     fn CFRelease(object: CfRef);
     fn CFDataGetBytePtr(data: CfRef) -> *const u8;
 }
@@ -40,28 +42,37 @@ unsafe extern "C" {
     fn DisableSecureEventInput() -> i32;
 }
 
-/// What the key types with these modifiers. `dead` is the state that dead keys before it left, 0
-/// if there were none, and becomes that after this key.
-///
-/// It is empty if the key types nothing, or the layout does not say.
-pub(super) fn translate(code: u16, flags: usize, dead: &mut u32) -> String {
-    let before = std::mem::take(dead);
-    // SAFETY: no preconditions on the main thread.
-    let source = unsafe { TISCopyCurrentKeyboardLayoutInputSource() };
-    if source.is_null() {
-        return String::new();
+/// A keyboard layout. Two are the same if they are the same input source.
+#[derive(Debug)]
+pub(super) struct Layout(NonNull<c_void>);
+
+impl Layout {
+    /// The one that the user types with now, or that is behind their input method.
+    pub(super) fn current() -> Option<Self> {
+        // SAFETY: no preconditions on the main thread.
+        let source = unsafe { TISCopyCurrentKeyboardLayoutInputSource() };
+        NonNull::new(source.cast_mut()).map(Self)
     }
-    // SAFETY: the framework sets its constants before any code of ours runs.
-    let property = unsafe { kTISPropertyUnicodeKeyLayoutData };
-    // SAFETY: a live input source and one of the names of its properties.
-    let data = unsafe { TISGetInputSourceProperty(source, property) };
-    let mut units = [0_u16; 16];
-    let mut length = 0;
-    if !data.is_null() {
+
+    /// What the key types with these modifiers. `dead` is the state that dead keys before it left,
+    /// 0 if there were none, and becomes that after this key.
+    ///
+    /// It is empty if the key types nothing, or the layout does not say.
+    pub(super) fn translate(&self, code: u16, flags: usize, dead: &mut u32) -> String {
+        let before = std::mem::take(dead);
+        // SAFETY: the framework sets its constants before any code of ours runs.
+        let property = unsafe { kTISPropertyUnicodeKeyLayoutData };
+        // SAFETY: a live input source and one of the names of its properties.
+        let data = unsafe { TISGetInputSourceProperty(self.0.as_ptr(), property) };
+        if data.is_null() {
+            return String::new();
+        }
         // SAFETY: the property is a `CFData`, which lives as long as the source.
         let layout = unsafe { CFDataGetBytePtr(data) };
         // SAFETY: no preconditions on the main thread.
         let keyboard = unsafe { LMGetKbdType() };
+        let mut units = [0_u16; 16];
+        let mut length = 0;
         *dead = before;
         // SAFETY: the data is a layout, the text has room for as many units as it says, and the
         // rest are places for one value each.
@@ -83,10 +94,33 @@ pub(super) fn translate(code: u16, flags: usize, dead: &mut u32) -> String {
             *dead = 0;
             length = 0;
         }
+        String::from_utf16_lossy(&units[..length.min(units.len())])
     }
-    // SAFETY: the copy is this function's, and nothing uses it or its data any more.
-    unsafe { CFRelease(source) };
-    String::from_utf16_lossy(&units[..length.min(units.len())])
+
+    /// The accent that dead keys left, by itself: what Space types after them.
+    pub(super) fn accent(&self, mut dead: u32) -> String {
+        const SPACE: u16 = 0x31;
+        let mut text = self.translate(SPACE, 0, &mut dead);
+        // Where a layout has nothing for the two together, the space comes after the accent.
+        if text.chars().count() > 1 && text.ends_with(' ') {
+            text.pop();
+        }
+        text
+    }
+}
+
+impl PartialEq for Layout {
+    fn eq(&self, other: &Self) -> bool {
+        // SAFETY: two live objects.
+        unsafe { CFEqual(self.0.as_ptr(), other.0.as_ptr()) != 0 }
+    }
+}
+
+impl Drop for Layout {
+    fn drop(&mut self) {
+        // SAFETY: the copy is this value's.
+        unsafe { CFRelease(self.0.as_ptr()) };
+    }
 }
 
 /// The modifiers as `UCKeyTranslate` wants them: those of a Carbon event, eight bits to the right.

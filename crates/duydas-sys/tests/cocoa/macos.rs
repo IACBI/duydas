@@ -253,6 +253,7 @@ class_methods!(NSEvent {
     ) -> NSEvent;
 });
 
+const CAPS_LOCK: usize = 1 << 16;
 const SHIFT: usize = 1 << 17;
 const CONTROL: usize = 1 << 18;
 const COMMAND: usize = 1 << 20;
@@ -286,11 +287,20 @@ fn view() -> View {
 
 fn key(code: u16, flags: usize, text: &str, pressed: bool) -> NSEvent {
     let kind = if pressed { 10 } else { 11 };
+    press_or_release(kind, code, flags, text, false)
+}
+
+/// The key is held down.
+fn repeated(code: u16, text: &str) -> NSEvent {
+    press_or_release(10, code, 0, text, true)
+}
+
+fn press_or_release(kind: usize, code: u16, flags: usize, text: &str, repeat: bool) -> NSEvent {
     let number = window_and_view().0.number();
     let text = string(text);
     let origin = NSPoint::default();
     NSEvent::key(
-        kind, origin, flags, 0.0, number, None, &text, &text, false, code,
+        kind, origin, flags, 0.0, number, None, &text, &text, repeat, code,
     )
 }
 

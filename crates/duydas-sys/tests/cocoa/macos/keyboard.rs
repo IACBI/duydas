@@ -77,8 +77,35 @@ impl Drop for Chosen {
     }
 }
 
+const E: u16 = 0x0E;
+
 fn press(view: &View, code: u16, flags: usize, text: &str) {
     view.key_down(&key(code, flags, text, true));
+}
+
+/// What came of these keys in a field without an input method: what was typed, and a sign for each
+/// of the other events that matter here.
+fn typed(keys: fn(&View)) -> String {
+    let events = play(move |cx| {
+        cx.set_ime_allowed(false);
+        keys(&view());
+    });
+    let sign = |event| match event {
+        Event::Char(c) => Some(c),
+        Event::PointerButton { pressed: true, .. } => Some('.'),
+        Event::Focused(false) => Some('!'),
+        Event::Key(KeyEvent { key, modifiers, .. }) => match key {
+            Key::Enter => Some('\n'),
+            Key::Tab => Some('\t'),
+            Key::ArrowLeft => Some('←'),
+            Key::Backspace => Some('<'),
+            Key::ImeProcess => Some('_'),
+            Key::Character(_) if modifiers.logo => Some('⌘'),
+            _ => None,
+        },
+        _ => None,
+    };
+    events.into_iter().filter_map(sign).collect()
 }
 
 /// It changes the keyboard of whoever is signed in, so it runs in CI only.
@@ -87,67 +114,79 @@ pub(super) fn dead_keys() {
         return;
     }
     let _chosen = Chosen::new("com.apple.keylayout.French");
-    let typed = |keys: fn(&View)| {
-        let events = play(move |cx| {
-            cx.set_ime_allowed(false);
-            keys(&view());
-        });
-        let mut said = String::new();
-        for event in events {
-            match event {
-                Event::Char(c) => said.push(c),
-                Event::Key(KeyEvent { key, .. }) => match key {
-                    Key::Enter => said.push('\n'),
-                    Key::Backspace => said.push('<'),
-                    Key::ImeProcess => said.push('_'),
-                    _ => {}
-                },
-                _ => {}
-            }
+    let composed = typed(|view| {
+        press(view, CIRCUMFLEX, 0, "");
+        press(view, E, 0, "e");
+        press(view, E, 0, "e");
+        press(view, CIRCUMFLEX, SHIFT, "");
+        press(view, E, SHIFT, "E");
+        press(view, CIRCUMFLEX, 0, "");
+        press(view, E, CAPS_LOCK, "E");
+    });
+    assert_eq!(composed, "êeËÊ");
+    let held = typed(|view| {
+        press(view, CIRCUMFLEX, 0, "");
+        for _ in 0..3 {
+            view.key_down(&repeated(CIRCUMFLEX, ""));
         }
-        said
-    };
-    assert_eq!(
-        typed(|view| {
+        press(view, E, 0, "e");
+    });
+    assert_eq!(held, "ê", "held down");
+    let alone = typed(|view| {
+        press(view, CIRCUMFLEX, 0, "");
+        press(view, 0x31, 0, " ");
+        press(view, CIRCUMFLEX, 0, "");
+        press(view, 0x07, 0, "x");
+        press(view, CIRCUMFLEX, 0, "");
+        press(view, CIRCUMFLEX, 0, "");
+        press(view, 0x31, 0, " ");
+    });
+    assert_eq!(alone, "^^x^^", "on no letter");
+    let taken_back = typed(|view| {
+        press(view, E, 0, "e");
+        press(view, CIRCUMFLEX, 0, "");
+        press(view, 0x33, 0, "\u{7F}");
+        press(view, E, 0, "e");
+        press(view, 0x33, 0, "\u{7F}");
+    });
+    assert_eq!(taken_back, "e_e<");
+    // Nobody sees that it waits, so whatever ends the wait has to type it.
+    let ended = typed(|view| {
+        for (code, flags, text) in [
+            (0x24, 0, "\r"),
+            (0x30, 0, "\t"),
+            (0x30, SHIFT, "\u{19}"),
+            (0x7B, 0, "\u{F702}"),
+            (0x09, COMMAND, "v"),
+        ] {
             press(view, CIRCUMFLEX, 0, "");
-            press(view, 0x0E, 0, "e");
-            press(view, 0x0E, 0, "e");
-            press(view, CIRCUMFLEX, SHIFT, "");
-            press(view, 0x0E, SHIFT, "E");
-        }),
-        "êeË"
-    );
-    assert_eq!(
-        typed(|view| {
-            press(view, CIRCUMFLEX, 0, "");
-            press(view, 0x31, 0, " ");
-            press(view, CIRCUMFLEX, 0, "");
-            press(view, 0x24, 0, "\r");
-        }),
-        "^^\n",
-        "alone"
-    );
-    assert_eq!(
-        typed(|view| {
-            press(view, 0x0E, 0, "e");
-            press(view, CIRCUMFLEX, 0, "");
-            press(view, 0x33, 0, "\u{7F}");
-            press(view, 0x0E, 0, "e");
-            press(view, 0x33, 0, "\u{7F}");
-        }),
-        "e_e<",
-        "taken back"
-    );
-    assert_eq!(
-        typed(|view| {
-            press(view, 0, 0, "gizli");
-            press(view, CIRCUMFLEX, 0, "");
-            press(view, 0, 0, "ß");
-            press(view, 0x0E, 0, "e");
-        }),
-        "gizliße",
-        "a program types it"
-    );
+            press(view, code, flags, text);
+        }
+        press(view, CIRCUMFLEX, 0, "");
+        let window = window_and_view().0;
+        let number = window.number();
+        let at = NSPoint { x: 10.0, y: 20.0 };
+        view.mouse_down(&NSEvent::mouse(1, at, 0, 0.0, number, None, 0, 1, 1.0));
+        press(view, CIRCUMFLEX, 0, "");
+        let delegate = window.delegate().expect("the window has one");
+        delegate.resigned_key(None);
+    });
+    assert_eq!(ended, "^\n^\t^\t^←^⌘^.^!");
+    let other_layout = typed(|view| {
+        press(view, CIRCUMFLEX, 0, "");
+        let _chosen = Chosen::new("com.apple.keylayout.US");
+        press(view, E, 0, "e");
+    });
+    assert_eq!(other_layout, "^e");
+    let by_a_program = typed(|view| {
+        press(view, 0, 0, "gizli");
+        press(view, CIRCUMFLEX, 0, "");
+        press(view, 0, 0, "ß");
+        press(view, CIRCUMFLEX, 0, "");
+        press(view, E, 0, "ê");
+        press(view, E, 0, "e");
+    });
+    assert_eq!(by_a_program, "gizli^ßêe");
 }
 
 /// Whether any program keeps the keys for itself.

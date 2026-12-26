@@ -320,6 +320,7 @@ impl Inner {
         if pressed {
             // Native text fields do the same.
             self.finish_composition();
+            self.type_accent();
             if buttons & bit != 0 {
                 // The release was lost, as when the screen locks.
                 self.release_buttons();
