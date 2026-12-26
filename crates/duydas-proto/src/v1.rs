@@ -763,6 +763,9 @@ impl ErrorCode {
     pub const UNAUTHORIZED: Self = Self(8);
     /// Someone has the name already. Only in answers over HTTPS.
     pub const NAME_TAKEN: Self = Self(9);
+    /// The invite is not one of this server's, ran out, was used up or was taken back: the server does
+    /// not say which. Only in answers over HTTPS.
+    pub const INVITE_NOT_VALID: Self = Self(10);
 }
 
 impl fmt::Debug for ErrorCode {
@@ -778,6 +781,7 @@ impl fmt::Debug for ErrorCode {
             Self::SERVER_TOO_OLD => f.write_str("SERVER_TOO_OLD"),
             Self::UNAUTHORIZED => f.write_str("UNAUTHORIZED"),
             Self::NAME_TAKEN => f.write_str("NAME_TAKEN"),
+            Self::INVITE_NOT_VALID => f.write_str("INVITE_NOT_VALID"),
             Self(number) => write!(f, "ErrorCode({number})"),
         }
     }

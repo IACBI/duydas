@@ -82,6 +82,8 @@ pub(crate) struct SignIn {
     pub(crate) password: Secret,
     /// Makes the account first.
     pub(crate) is_new: bool,
+    /// The code of an invite, for a new account.
+    pub(crate) invite: Option<Secret>,
     /// Ends the wait for the server.
     pub(crate) interrupt: Interrupt,
 }
@@ -156,8 +158,10 @@ pub(crate) enum Problem {
     /// The name or the password is wrong.
     Unauthorized,
     NameTaken,
-    /// The server does not let people sign up by themselves.
+    /// The server does not let people sign up without an invite.
     SignUpClosed,
+    /// The invite does not hold, or not any more.
+    InviteNotValid,
     /// Too many attempts. The seconds to wait, if the server said so.
     TooMany(Option<u64>),
     AppTooOld,
@@ -203,6 +207,7 @@ impl From<&Error> for Problem {
                 ErrorCode::UNAUTHORIZED => Self::Unauthorized,
                 ErrorCode::NAME_TAKEN => Self::NameTaken,
                 ErrorCode::NOT_ALLOWED => Self::SignUpClosed,
+                ErrorCode::INVITE_NOT_VALID => Self::InviteNotValid,
                 ErrorCode::RATE_LIMITED => {
                     // A part of a second is one more to wait.
                     let seconds =
@@ -442,15 +447,17 @@ fn sign_in(keeping: &Keeping, wanted: SignIn) -> Result<Session, Option<Problem>
         name,
         password,
         is_new,
+        invite,
         interrupt,
     } = wanted;
     let server = Server::new(address, trust()?, interrupt.clone());
-    let ask = if is_new {
-        Session::sign_up
+    let vault = keeping.vault();
+    let asked = if is_new {
+        Session::sign_up(server, vault, &name, &password, invite.as_ref(), device())
     } else {
-        Session::sign_in
+        Session::sign_in(server, vault, &name, &password, device())
     };
-    match ask(server, keeping.vault(), &name, &password, device()) {
+    match asked {
         Ok(mut session) => {
             // What ends this wait must not end what the session asks later, such as to sign out.
             session.use_interrupt(&Interrupt::new());
@@ -500,6 +507,24 @@ mod tests {
     use crate::chat::Chat;
 
     const PATIENCE: Duration = Duration::from_secs(30);
+
+    #[test]
+    fn what_the_server_refuses_is_told_as_it_is() {
+        for (code, problem) in [
+            (ErrorCode::UNAUTHORIZED, Problem::Unauthorized),
+            (ErrorCode::NAME_TAKEN, Problem::NameTaken),
+            (ErrorCode::NOT_ALLOWED, Problem::SignUpClosed),
+            (ErrorCode::INVITE_NOT_VALID, Problem::InviteNotValid),
+            (ErrorCode::RATE_LIMITED, Problem::TooMany(Some(2))),
+            (ErrorCode::CLIENT_TOO_OLD, Problem::AppTooOld),
+            (ErrorCode::SERVER_TOO_OLD, Problem::ServerTooOld),
+            (ErrorCode::INTERNAL, Problem::ServerFailed),
+        ] {
+            let retry_after = Some(Duration::from_millis(1500));
+            let refused = Error::Refused { code, retry_after };
+            assert_eq!(Problem::from(&refused), problem);
+        }
+    }
 
     #[test]
     fn a_profile_has_a_name_that_is_safe_in_a_path() {
@@ -592,6 +617,7 @@ mod tests {
             name: "ada".to_owned(),
             password: Secret::new("correct horse battery".to_owned()),
             is_new,
+            invite: None,
             interrupt: interrupt.clone(),
         };
         (Command::SignIn(Box::new(wanted)), interrupt)

@@ -7,7 +7,7 @@ use std::net::{SocketAddr, TcpListener};
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::mpsc::{Receiver, channel};
 use std::thread;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use common::wire::{Browser, Reply, Wire};
 use common::{PATIENCE, open};
@@ -15,7 +15,7 @@ use duydas_postgres::{Config, Connection, Host};
 use duydas_proto::Message;
 use duydas_proto::requests::{SignIn, SignUp, Tokens};
 use duydas_proto::v1::{
-    ChannelPosition, ClientFrameKind, EventKind, Hello, SendMessage, ServerFrameKind,
+    ChannelPosition, ClientFrameKind, ErrorCode, EventKind, Hello, SendMessage, ServerFrameKind,
 };
 use duydas_server::account::{self, AccountError, Attempt, Token};
 use duydas_server::serve::GATEWAY;
@@ -331,6 +331,120 @@ fn an_operator_starts_a_server_and_lets_people_in() {
 }
 
 #[test]
+fn an_operator_invites_people() {
+    let Some(config) = &empty_database!("duydas_p_invite") else {
+        return;
+    };
+    let server = Serving::new(&mut program(config));
+    done(config, &["user", "add", "ada"], &format!("{PASSWORD}\n"));
+    let channel = done(config, &["channel", "add", "Genel", "ada"], "");
+    let channel = channel.trim();
+    let code = done(config, &["invite", "add", "2", "7", channel], "");
+    let list = done(config, &["invite", "list"], "");
+    let row: Vec<&str> = list.trim_end().split('\t').collect();
+    let [number, "2", until, channels] = row[..] else {
+        panic!("{list}");
+    };
+    assert!(until.ends_with(" UTC") && channels == channel, "{list}");
+    assert!(refused(config, &["invite", "add", "0", "7"], "").contains("1 to 1000 accounts"));
+    assert!(refused(config, &["invite", "add", "1", "366"], "").contains("1 to 365 days"));
+    assert!(refused(config, &["invite", "add", "1", "1", "99"], "").contains("no channel 99"));
+
+    let sign_up = |name: &str| {
+        let body = SignUp {
+            name: name.to_owned(),
+            password: PASSWORD.to_owned(),
+            device: "Dizüstü".to_owned(),
+            invite: code.clone(),
+        };
+        let browser = &mut Browser::new(server.address);
+        post(browser, "/v1/accounts", &[], &body.encode()).status
+    };
+    assert_eq!(sign_up("bob"), 200);
+    assert_eq!(
+        done(config, &["channel", "members", channel], ""),
+        "ada\nbob\n"
+    );
+    assert_eq!(done(config, &["invite", "remove", number], ""), "done\n");
+    assert!(refused(config, &["invite", "remove", number], "").contains("no invite"));
+    assert_eq!(sign_up("cem"), 403);
+    assert_eq!(done(config, &["invite", "list"], ""), "");
+
+    // The server takes away what ran out, first when it starts.
+    drop(server);
+    done(config, &["invite", "add", "1", "1"], "");
+    let database = &mut open(config);
+    let late = "UPDATE invites SET until = clock_timestamp()";
+    assert_eq!(database.execute(late, &[]).expect("late"), 1);
+    let _server = Serving::new(&mut program(config));
+    let begun = Instant::now();
+    let left = "SELECT count(*) FROM invites";
+    let mut count = || database.query_optional(left, &[], |row| row.get::<i64>(0));
+    while count().expect("read") != Some(0) {
+        assert!(begun.elapsed() < PATIENCE, "it is still there");
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn an_operator_decides_who_writes() {
+    let Some(config) = &empty_database!("duydas_p_roles") else {
+        return;
+    };
+    let server = Serving::new(&mut program(config));
+    for name in ["ada", "bob"] {
+        done(config, &["user", "add", name], &format!("{PASSWORD}\n"));
+    }
+    let channel = done(config, &["channel", "add", "Duyurular", "ada"], "");
+    done(config, &["channel", "join", channel.trim(), "bob"], "");
+    let role = |rest: &[&str]| done(config, &[&["role"], rest].concat(), "");
+    assert_eq!(role(&["list"]), "2\tsend-messages\teveryone\n");
+    assert_eq!(role(&["set", "everyone", "none"]), "done\n");
+    assert_eq!(role(&["add", "Çay ekibi", "send-messages"]), "done\n");
+    assert_eq!(role(&["give", "Çay ekibi", "ada"]), "done\n");
+    assert!(role(&["give", "Çay ekibi", "ada"]).contains("already"));
+    assert_eq!(
+        role(&["list"]),
+        "2\tnone\teveryone\n1\tsend-messages\tÇay ekibi\n"
+    );
+
+    // The server that runs already goes by it.
+    let channel_id = channel.trim().parse().expect("a number");
+    let say = |wire: &mut Wire, id: u8| {
+        wire.send(ClientFrameKind::SendMessage(SendMessage {
+            channel_id,
+            send_id: vec![id; 16],
+            content: "çay hazır".to_owned(),
+        }))
+        .expect("sent");
+        loop {
+            match wire.next().expect("a frame") {
+                ServerFrameKind::MessageSent(_) => return None,
+                ServerFrameKind::Error(error) => return Some(error.code),
+                _ => {}
+            }
+        }
+    };
+    let (ada, bob) = &mut (
+        connect(server.address, "ada"),
+        connect(server.address, "bob"),
+    );
+    assert_eq!(say(ada, 1), None);
+    assert_eq!(say(bob, 2), Some(ErrorCode::NOT_ALLOWED));
+    assert_eq!(role(&["take", "Çay ekibi", "ada"]), "done\n");
+    assert_eq!(say(ada, 3), Some(ErrorCode::NOT_ALLOWED));
+
+    let no = |rest: &[&str]| refused(config, &[&["role"], rest].concat(), "");
+    assert!(no(&["add", "Çay ekibi", "none"]).contains("already"));
+    assert!(no(&["add", "a", "kick-members"]).contains("cannot have kick-members"));
+    assert!(no(&["set", "everyone", "administrator"]).contains("not everyone can be"));
+    assert!(no(&["give", "everyone", "ada"]).contains("everyone has this role"));
+    assert!(no(&["give", "Çay ekibi", "cem"]).contains("no user cem"));
+    assert_eq!(role(&["remove", "Çay ekibi"]), "done\n");
+    assert!(no(&["remove", "Çay ekibi"]).contains("no role Çay ekibi"));
+}
+
+#[test]
 fn a_second_server_does_not_start() {
     let Some(config) = &empty_database!("duydas_p_second") else {
         return;
@@ -481,6 +595,7 @@ fn the_settings_decide_who_comes_in() {
         name: "ada".to_owned(),
         password: PASSWORD.to_owned(),
         device: "Masaüstü".to_owned(),
+        invite: String::new(),
     };
     let ask = |server: &Serving, fields: &[(&str, &str)]| {
         let browser = &mut Browser::new(server.address);
@@ -812,7 +927,10 @@ fn a_backup_that_is_restored_has_other_logs() {
 
     // One from before an upgrade: no server may serve it with its old name.
     open(config)
-        .batch("DROP TABLE logs; DELETE FROM public.duydas_migrations WHERE version = 4")
+        .batch(
+            "DROP TABLE logs, invites, invite_channels, roles, user_roles;
+             DELETE FROM public.duydas_migrations WHERE version >= 4",
+        )
         .expect("older");
     done(config, &["restored"], "");
 }

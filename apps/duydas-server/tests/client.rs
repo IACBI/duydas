@@ -22,7 +22,7 @@ use duydas_net::tls::{ClientConfig, ServerConfig};
 use duydas_postgres::{Config, Connection, Isolation};
 use duydas_proto::v1::ErrorCode;
 use duydas_server::serve::{News, Rules};
-use duydas_server::{account, store};
+use duydas_server::{account, invite, store};
 use duydas_sys::crypto::issue::{Request, issue};
 
 const RULES: Rules = Rules {
@@ -154,13 +154,23 @@ impl Site {
     }
 
     fn sign_up(&self, vault: &Shared) -> Result<Session, Error> {
+        self.sign_up_with(vault, "ada", None)
+    }
+
+    fn sign_up_with(
+        &self,
+        vault: &Shared,
+        name: &str,
+        invite: Option<String>,
+    ) -> Result<Session, Error> {
         let vault = Box::new(vault.clone());
         let password = Secret::new(FIRST.to_owned());
         Session::sign_up(
             self.server(&interrupt()),
             vault,
-            "ada",
+            name,
             &password,
+            invite.map(Secret::new).as_ref(),
             "Masaüstü",
         )
     }
@@ -234,6 +244,25 @@ fn someone_signs_up_reads_and_comes_back() {
         assert_eq!(session.channels().expect("an answer").channels.len(), 1);
         session.sign_out().expect("the server knows");
         assert!(vault.is_empty());
+    });
+}
+
+#[test]
+fn someone_signs_up_with_an_invite() {
+    in_database!("duydas_client_invite", |config| {
+        let site = Site::new(config);
+        drop(site.sign_up(&Shared::default()).expect("a user"));
+        let database = &mut open(config);
+        let ada = account::user_named(database, "ada").expect("read");
+        let ada = ada.expect("the user");
+        let channel = store::create_channel(database, ada, "genel").expect("a channel");
+        let code = invite::create(database, 1, 1, &[channel]).expect("an invite");
+        let vault = Shared::default();
+        let sign_up = |name| site.sign_up_with(&vault, name, Some(code.text()));
+        let mut session = sign_up("bob").expect("a user");
+        assert_eq!(session.channels().expect("an answer").channels.len(), 1);
+        let late = sign_up("cem").expect_err("it is used up");
+        assert_eq!(refused(&late), Some(ErrorCode::INVITE_NOT_VALID));
     });
 }
 

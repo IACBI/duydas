@@ -26,7 +26,7 @@ These are the only requests that strangers can make, and some of them are expens
 - **The bodies are Protobuf**, as on the WebSocket, with the type `application/x-protobuf`, also when they are empty, as a list without anything in it is. The schema is `proto/duydas/v1/requests.proto`. An error has the same `Error` as there, with a stable code that the client puts into the user's language.
 - **The last four need an access token** as `Authorization: Bearer`. 401 means that a token does not hold, or that the name or the password is wrong at sign-in. A wrong old password is 403, so that the client does not throw its good token away.
 - **A page of the history has at most 100 messages and 256 KiB of text**, and says whether there are older ones.
-- **Nobody may sign up unless the operator allows it.** `Rules::sign_up` is off by default. Invites come in Phase 2.
+- **Nobody may sign up unless the operator allows it.** `Rules::sign_up` is off by default. (Since 2026-12-26 whoever has an invite may, see [ADR 0085](0085-invites.md).)
 - **Tokens and passwords are never in a path or a query**, where proxies would write them into their logs. All answers to what these paths ask have `Cache-Control: no-store`.
 - **Pages of other sites cannot ask for anything.** A `POST` needs the type above, and a token is needed as a field, never as a cookie. A browser asks for permission before it sends either for another site, and the server does not give it.
 

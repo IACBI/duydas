@@ -56,7 +56,7 @@ impl Running {
             vec![listener],
             pool,
             log,
-            Passwords::new(1, 1).expect("threads"),
+            Passwords::new(1, 4).expect("threads"),
             tls,
             rules,
             |_| {},

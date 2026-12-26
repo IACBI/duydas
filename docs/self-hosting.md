@@ -38,7 +38,7 @@ They are in the environment, or `NAME=value` lines in a file that you name with 
 | `DUYDAS_TLS_CERTIFICATE` | A file with the certificate and those that lead to an authority, in PEM (`fullchain.pem`) | No TLS |
 | `DUYDAS_TLS_KEY` | A file with its private key, in PEM (`privkey.pem`) | No TLS |
 | `DUYDAS_BEHIND_PROXY` | `yes` if all clients come through a reverse proxy | `no` |
-| `DUYDAS_SIGN_UP` | `yes` if anyone who reaches the server may make an account | `no` |
+| `DUYDAS_SIGN_UP` | `yes` if anyone who reaches the server may make an account, also without an [invite](#invites) | `no` |
 | `DUYDAS_DATABASE_HOST` | A name or an address, or the folder of a Unix socket, such as `/run/postgresql` | `localhost` |
 | `DUYDAS_DATABASE_PORT` | | `5432` |
 | `DUYDAS_DATABASE_NAME` | | `duydas` |
@@ -223,6 +223,32 @@ sudo -u duydas /usr/local/bin/duydas-server --settings /etc/duydas/server.conf c
 
 `user add` asks for the password. It has at least 15 characters. `channel add` says the channel's number, which the other commands want, and `channel list` shows all of them. `user password` sets another one and signs the user out everywhere. `channel leave` takes someone out of a channel, which a running server notices within a second or two. `duydas-server help` lists all commands.
 
+## Invites
+
+With an invite, people make their accounts themselves, and nobody else knows their passwords. This one is good for 5 accounts and holds for 7 days, and the new users are in channel 1 at once. More channels can follow, or none:
+
+```sh
+sudo -u duydas /usr/local/bin/duydas-server --settings /etc/duydas/server.conf invite add 5 7 1
+```
+
+It prints a code that begins with `duydas_i_`. Give it to those you invite, together with the server's address. In the app they choose to create an account and put the code into its field. Anyone who sees the code can use it, so do not post it in public, and rather make several with few uses. The code is shown only this once.
+
+`invite list` shows the invites that still hold: the number of each, how many accounts are left, until when, and the channels. `invite remove` with that number takes one back. Those who used it before keep their accounts.
+
+## Roles
+
+Someone reads the channels that they are in. What they may do there is said by roles. Everyone has the role `everyone`, which at first lets them write. To have only some people write, take that from everyone and give it to a role of its own:
+
+```sh
+sudo -u duydas /usr/local/bin/duydas-server --settings /etc/duydas/server.conf role set everyone none
+sudo -u duydas /usr/local/bin/duydas-server --settings /etc/duydas/server.conf role add Writers send-messages
+sudo -u duydas /usr/local/bin/duydas-server --settings /etc/duydas/server.conf role give Writers ada
+```
+
+This holds for all channels, from the next message on. One that was on its way may still arrive. `role set` replaces all permissions of a role, so `role set everyone send-messages` puts it back. `role list` shows how many users have each role, and its permissions.
+
+There are two permissions so far: `send-messages`, and `administrator`, which is all of them, also those that later versions bring. So give it to few; everyone cannot have it. It does not let anyone read channels that they are not in. `role take` takes a role from a user, and `role remove` removes it altogether.
+
 ## Upgrades and backups
 
 There is no way to undo a change to the tables, and an older server does not start on a newer database. So stop the server and make a backup before each upgrade. To go back, restore that backup and start the older version.
@@ -253,10 +279,10 @@ After any restored backup ([ADR 0083](adr/0083-restored-backups.md)):
 
 - Messages from after the backup are gone, on the apps' side too.
 - Whoever used the app for a while since the backup has to sign in again, and loses messages that were not sent yet.
-- Passwords, members of channels and sessions are as they were then. If you changed a password because someone else knew it, or took someone out of a channel, do it again before you start the server for everyone.
+- Passwords, members of channels, roles, sessions and invites are as they were then. If you changed a password because someone else knew it, took someone out of a channel, or took a role or an invite back, do it again before you start the server for everyone. Look at `role list` too. After a backup from before there were roles, everyone may write.
 
 ## Not there yet
 
 - Releases, packages and container images to download.
 - An address to ask whether the server is well, and figures on how it does.
-- Invites, roles, and deleting users or channels.
+- Rights that differ from channel to channel, and deleting users or channels.

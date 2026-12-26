@@ -19,7 +19,7 @@ All parts of the server are there (ADR 0067 to 0071), but nothing starts them. T
 - **Mistakes keep the server from starting.** An unknown name in the file is an error. In the environment it is only told, as Kubernetes, for example, puts names there that begin with a service's own.
 - **The safe choice is the default, and what is unsafe has to be said:**
   - It listens on `127.0.0.1`. For an address that others can reach, it wants a certificate, or `DUYDAS_BEHIND_PROXY=yes`.
-  - Nobody may sign up.
+  - Nobody may sign up without an invite (ADR 0085).
   - A database on another machine is reached with TLS unless `DUYDAS_DATABASE_TLS=no`.
   - A database over TCP needs a password.
 - **It listens once the tables are ready**, as clients would otherwise wait for an answer all that time. Whether it can listen is tried before the tables are changed, as the older version could not go on with them.
@@ -39,7 +39,7 @@ If that connection breaks, the lock is gone too. The server connects anew and ta
 
 ### Commands
 
-`user add`, `user password`, `user list`, `channel add`, `channel list`, `channel members`, `channel join` and `channel leave` **work on the database directly**, with the server's settings. So whoever has the database's password may use them, and nobody else. There is no network port for operators, and no user with special rights yet.
+`user add`, `user password`, `user list`, `channel add`, `channel list`, `channel members`, `channel join` and `channel leave` **work on the database directly**, with the server's settings. So whoever has the database's password may use them, and nobody else. There is no network port for operators, and no user with special rights yet. (Since 2026-12-26 there are also `invite add`, `invite list` and `invite remove`, see [ADR 0085](0085-invites.md), and the commands `role …`, see [ADR 0086](0086-roles.md).)
 
 **Changes leave a note in the table `changed_users`, in the same transaction.** The server looks there every second, tells the gateway, and then takes the note away. The note has a count, so that one which changed again meanwhile stays. A server without the lock leaves the notes for the one that has it. A command that ran while no server was there leaves its note for the next one, which does no harm.
 

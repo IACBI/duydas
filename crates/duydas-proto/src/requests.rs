@@ -15,8 +15,9 @@ use std::fmt;
 use crate::wire::{self, DecodeError, Message, Value};
 
 /// POST /v1/accounts: makes a user and begins a session. The answer is Tokens, NAME_TAKEN, or
-/// NOT_ALLOWED if the server does not let people sign up by themselves. If it is not known whether
-/// it was done, the client tries to sign in before it asks again: the name may be taken by itself.
+/// NOT_ALLOWED if the server does not let people sign up without an invite, or INVITE_NOT_VALID. If
+/// it is not known whether it was done, the client tries to sign in before it asks again: the name
+/// may be taken by itself.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct SignUp {
     /// 2 to 32 characters from a to z, 0 to 9, '.', '_' and '-', with a letter or digit at both ends.
@@ -25,6 +26,8 @@ pub struct SignUp {
     pub password: String,
     /// What the user knows the session by, such as the name of the computer: 1 to 64 characters.
     pub device: String,
+    /// The code of an invite, or empty. With one the user is in its channels at once.
+    pub invite: String,
 }
 
 impl Message for SignUp {
@@ -39,6 +42,9 @@ impl Message for SignUp {
         if !self.device.is_empty() {
             len += wire::bytes_len(3, self.device.len());
         }
+        if !self.invite.is_empty() {
+            len += wire::bytes_len(4, self.invite.len());
+        }
         len
     }
 
@@ -52,6 +58,9 @@ impl Message for SignUp {
         if !self.device.is_empty() {
             wire::put_bytes(out, 3, self.device.as_bytes());
         }
+        if !self.invite.is_empty() {
+            wire::put_bytes(out, 4, self.invite.as_bytes());
+        }
     }
 
     fn merge_field(&mut self, number: u32, value: Value<'_>) -> Result<(), DecodeError> {
@@ -59,6 +68,7 @@ impl Message for SignUp {
             (1, Value::Bytes(value)) => self.name = wire::text(value)?,
             (2, Value::Bytes(value)) => self.password = wire::text(value)?,
             (3, Value::Bytes(value)) => self.device = wire::text(value)?,
+            (4, Value::Bytes(value)) => self.invite = wire::text(value)?,
             _ => {}
         }
         Ok(())
@@ -71,6 +81,7 @@ impl fmt::Debug for SignUp {
             .field("name", &self.name)
             .field("password", &wire::Redacted(self.password.len()))
             .field("device", &self.device)
+            .field("invite", &wire::Redacted(self.invite.len()))
             .finish()
     }
 }

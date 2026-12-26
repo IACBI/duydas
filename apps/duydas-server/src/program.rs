@@ -15,6 +15,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use duydas_core::LONGEST_PASSWORD;
+use duydas_core::permissions::Permissions;
 use duydas_net::server::Handle;
 use duydas_net::tls::ServerConfig;
 use duydas_postgres::{self as postgres, Connection, Pool, missing};
@@ -23,8 +24,10 @@ use duydas_sys::stop;
 use duydas_sys::terminal::Hidden;
 
 use crate::account;
+use crate::invite;
 use crate::keeper::{self, BeginError, Begun, Keeper};
 use crate::password::{Chosen, Passwords, Stored, Typed};
+use crate::role;
 use crate::serve::{News, Notice, server};
 use crate::settings::{IdentityFiles, Settings};
 use crate::store::{self, MIGRATIONS};
@@ -41,6 +44,22 @@ Usage: duydas-server [--settings FILE] COMMAND
   channel members NUMBER    who is in a channel
   channel join NUMBER USER  take a user into a channel
   channel leave NUMBER USER take a user out of a channel
+  invite add USES DAYS [NUMBER ...]
+                            make an invite for so many accounts, which holds for so many days, and
+                            print its code. New users are in the channels with these numbers
+  invite list               the invites' numbers, for how many more accounts each is good, until
+                            when, and the channels
+  invite remove NUMBER      take an invite back. Whoever used it before stays
+  role add NAME PERMISSION ...
+                            make a role with these permissions: send-messages, or administrator,
+                            which is all of them, also later ones, or none
+  role list                 how many users have each role, its permissions, and its name
+  role set NAME PERMISSION ...
+                            give a role these permissions, or none, in place of those it has. The
+                            role \"everyone\" is that of all users
+  role give NAME USER       give a user a role
+  role take NAME USER       take a role from a user
+  role remove NAME          remove a role, also from those who have it
   restored                  after the database's files were put back from a copy: have all
                             clients load their channels anew. The server must not be running
   help                      this
@@ -109,6 +128,19 @@ enum Change {
     Members(i64),
     Join(i64, String),
     Leave(i64, String),
+    AddInvite {
+        uses: i32,
+        days: i32,
+        channels: Vec<i64>,
+    },
+    Invites,
+    RemoveInvite(i64),
+    AddRole(String, Permissions),
+    Roles,
+    SetRole(String, Permissions),
+    GiveRole(String, String),
+    TakeRole(String, String),
+    RemoveRole(String),
     Restored,
 }
 
@@ -131,6 +163,24 @@ impl Command {
             text.parse()
                 .map_err(|_| format!("\"{text}\" is not a channel's number"))
         };
+        let count = |text: &str| {
+            text.parse()
+                .map_err(|_| format!("\"{text}\" is not a number that fits here"))
+        };
+        let permissions = |names: &[&str]| {
+            // With nothing said, someone may have wanted to see what the role has.
+            match names {
+                [] => return Err("say which permissions, or none".to_owned()),
+                ["none"] => return Ok(Permissions::empty()),
+                _ => {}
+            }
+            let mut all = Permissions::empty();
+            for name in names {
+                let one = Permissions::from_name(name);
+                all.insert(one.ok_or_else(|| format!("there is no permission {name}"))?);
+            }
+            Ok(all)
+        };
         let words: Vec<&str> = words.iter().map(String::as_str).collect();
         let change = match words[..] {
             ["help" | "--help" | "-h"] => return Ok(Self::Help),
@@ -144,6 +194,31 @@ impl Command {
             ["channel", "members", channel] => Change::Members(number(channel)?),
             ["channel", "join", channel, user] => Change::Join(number(channel)?, user.to_owned()),
             ["channel", "leave", channel, user] => Change::Leave(number(channel)?, user.to_owned()),
+            ["invite", "add", uses, days, ref channels @ ..] => Change::AddInvite {
+                uses: count(uses)?,
+                days: count(days)?,
+                channels: channels
+                    .iter()
+                    .map(|&n| number(n))
+                    .collect::<Result<_, _>>()?,
+            },
+            ["invite", "list"] => Change::Invites,
+            ["invite", "remove", id] => {
+                let id = id
+                    .parse()
+                    .map_err(|_| format!("\"{id}\" is not an invite's number"))?;
+                Change::RemoveInvite(id)
+            }
+            ["role", "add", name, ref given @ ..] => {
+                Change::AddRole(name.to_owned(), permissions(given)?)
+            }
+            ["role", "list"] => Change::Roles,
+            ["role", "set", name, ref given @ ..] => {
+                Change::SetRole(name.to_owned(), permissions(given)?)
+            }
+            ["role", "give", name, user] => Change::GiveRole(name.to_owned(), user.to_owned()),
+            ["role", "take", name, user] => Change::TakeRole(name.to_owned(), user.to_owned()),
+            ["role", "remove", name] => Change::RemoveRole(name.to_owned()),
             ["restored"] => Change::Restored,
             [] => return Err("a command is missing".to_owned()),
             _ => return Err("there is no such command".to_owned()),
@@ -252,6 +327,74 @@ impl Change {
                 } else {
                     "the user was not in the channel\n"
                 })
+            }
+            Self::AddInvite {
+                uses,
+                days,
+                channels,
+            } => {
+                let code = invite::create(connection, uses, days, &channels)?;
+                print(&format!("{}\n", code.text()))
+            }
+            Self::Invites => {
+                let mut text = String::new();
+                for invite in invite::list(connection)? {
+                    let channels: Vec<_> = invite.channels.iter().map(i64::to_string).collect();
+                    text += &format!(
+                        "{}\t{}\t{} UTC\t{}\n",
+                        invite.id,
+                        invite.uses_left,
+                        invite.until,
+                        channels.join(" ")
+                    );
+                }
+                print(&text)
+            }
+            Self::RemoveInvite(id) => {
+                if invite::remove(connection, id)? {
+                    print("done\n")
+                } else {
+                    Err(format!("there is no invite {id}").into())
+                }
+            }
+            Self::AddRole(name, permissions) => {
+                role::create(connection, &name, permissions)?;
+                print("done\n")
+            }
+            Self::Roles => {
+                let mut text = String::new();
+                for role in role::list(connection)? {
+                    let mut permissions = role.permissions.names().collect::<Vec<_>>().join(" ");
+                    if permissions.is_empty() {
+                        "none".clone_into(&mut permissions);
+                    }
+                    text += &format!("{}\t{permissions}\t{}\n", role.users, role.name);
+                }
+                print(&text)
+            }
+            Self::SetRole(name, permissions) => {
+                role::set(connection, &name, permissions)?;
+                print("done\n")
+            }
+            Self::GiveRole(name, user) => {
+                let user = named(connection, &user)?;
+                print(if role::give(connection, &name, user)? {
+                    "done\n"
+                } else {
+                    "the user had the role already\n"
+                })
+            }
+            Self::TakeRole(name, user) => {
+                let user = named(connection, &user)?;
+                print(if role::take(connection, &name, user)? {
+                    "done\n"
+                } else {
+                    "the user did not have the role\n"
+                })
+            }
+            Self::RemoveRole(name) => {
+                role::remove(connection, &name)?;
+                print("done\n")
             }
             Self::Restored => match keeper::rename_logs(&settings.database) {
                 Ok(()) => print("done, start the server now\n"),
@@ -479,7 +622,7 @@ fn look_after(
         if !trouble.is_there() && cleared.is_none_or(|at| at.elapsed() >= CLEAR_EVERY) {
             cleared = Some(Instant::now());
             if let Err(error) = keeper.clear() {
-                say(&format!("cannot clear old sessions: {error}"));
+                say(&format!("cannot clear old sessions and invites: {error}"));
             }
         }
         if let Some(identity) = &mut identity

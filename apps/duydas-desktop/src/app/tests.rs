@@ -1035,6 +1035,90 @@ fn an_answer_that_nobody_waits_for_signs_nobody_in() {
     assert_eq!(trouble(&ui), None);
 }
 
+/// Whoever uses the keyboard is still at the button that they pressed.
+#[test]
+fn the_keyboard_stays_at_the_button_for_the_other_form() {
+    let (mut ui, commands) = signing_in(UiLocale::SHIPPED[0], SIZES[0], 1.0);
+    type_text(&mut ui, "uzun bir parola işte");
+    for _ in 0..3 {
+        tab(&mut ui);
+    }
+    let button = ui.focused();
+    assert!(button.is_some());
+    for is_new in [true, false, true] {
+        press(&mut ui, KeyName::Enter, false);
+        assert_eq!(form(&ui).is_new(), is_new);
+        assert_eq!(ui.focused(), button);
+    }
+    // Also after it was sent to the field that is only in one of them.
+    ui.update(Message::SignIn(sign_in::Message::Submit));
+    assert!(matches!(commands.try_recv(), Ok(Command::SignIn(_))));
+    hear(&mut ui, Event::SignedOut(Some(Problem::InviteNotValid)));
+    let invite = ui.focused();
+    assert!(invite.is_some() && invite != button);
+    tab(&mut ui);
+    tab(&mut ui);
+    for is_new in [false, true] {
+        assert_eq!(ui.focused(), button);
+        press(&mut ui, KeyName::Enter, false);
+        assert_eq!(form(&ui).is_new(), is_new);
+    }
+    assert_eq!(ui.focused(), button);
+}
+
+/// When the user ends the wait, the last field has the keyboard again, if it is still there.
+#[test]
+fn the_keyboard_does_not_go_to_a_field_of_the_other_form() {
+    let (mut ui, commands) = signing_in(UiLocale::SHIPPED[0], SIZES[0], 1.0);
+    type_text(&mut ui, "uzun bir parola işte");
+    let password = ui.focused();
+    ui.update(Message::SignIn(sign_in::Message::New(true)));
+    tab(&mut ui);
+    tab(&mut ui);
+    type_text(&mut ui, "duydas_i_0");
+    ui.update(Message::SignIn(sign_in::Message::New(false)));
+    ui.update(Message::SignIn(sign_in::Message::Submit));
+    assert!(matches!(commands.try_recv(), Ok(Command::SignIn(_))));
+    ui.update(Message::SignIn(sign_in::Message::Cancel));
+    hear(&mut ui, Event::SignedOut(None));
+    assert!(password.is_some());
+    assert_eq!(ui.focused(), password);
+}
+
+#[test]
+fn an_invite_goes_with_a_new_account_only() {
+    for (is_new, typed, sent) in [
+        (true, " duydas_i_0 ", Some("duydas_i_0")),
+        (true, "  ", None),
+        (false, "duydas_i_0", None),
+    ] {
+        let (mut ui, commands) = signing_in(UiLocale::SHIPPED[0], SIZES[0], 1.0);
+        type_text(&mut ui, "uzun bir parola işte");
+        ui.update(Message::SignIn(sign_in::Message::New(true)));
+        // Past the button that shows the password.
+        tab(&mut ui);
+        tab(&mut ui);
+        type_text(&mut ui, typed);
+        press(&mut ui, KeyName::Enter, false);
+        ui.update(Message::SignIn(sign_in::Message::Cancel));
+        let Ok(Command::SignIn(mut wanted)) = commands.try_recv() else {
+            panic!("{:?}", trouble(&ui));
+        };
+        if !is_new {
+            hear(&mut ui, Event::SignedOut(Some(Problem::InviteNotValid)));
+            assert_eq!(form(&ui).focused(), Some(Field::Invite));
+            ui.update(Message::SignIn(sign_in::Message::New(false)));
+            ui.update(Message::SignIn(sign_in::Message::Submit));
+            let Ok(Command::SignIn(again)) = commands.try_recv() else {
+                panic!("{:?}", trouble(&ui));
+            };
+            wanted = again;
+        }
+        assert_eq!(wanted.is_new, is_new);
+        assert!(wanted.invite == sent.map(|code| Secret::new(code.to_owned())));
+    }
+}
+
 /// The thread with the session ends at once if another app runs, and tells that itself.
 #[test]
 fn a_thread_that_is_over_is_no_problem_of_its_own() {
@@ -1054,6 +1138,8 @@ fn what_is_wrong_is_in_view() {
         Problem::NotTrusted,
         Problem::NameTaken,
         Problem::Unauthorized,
+        Problem::SignUpClosed,
+        Problem::InviteNotValid,
         Problem::ServerFailed,
         Problem::StoreClosed,
     ] {
@@ -1192,7 +1278,8 @@ fn every_problem_has_words() {
     let problems = [
         (Problem::Unauthorized, Some(Field::Password)),
         (Problem::NameTaken, Some(Field::Name)),
-        (Problem::SignUpClosed, None),
+        (Problem::SignUpClosed, Some(Field::Invite)),
+        (Problem::InviteNotValid, Some(Field::Invite)),
         (Problem::TooMany(None), None),
         (Problem::TooMany(Some(30)), None),
         (Problem::AppTooOld, None),
@@ -1213,11 +1300,12 @@ fn every_problem_has_words() {
     for (problem, field) in problems {
         // A new form, as what the store did not do would stay in this one.
         ui.update(Message::SignOut);
+        hear(&mut ui, Event::SignedOut(None));
         ui.update(Message::SignIn(sign_in::Message::New(true)));
         hear(&mut ui, Event::SignedOut(Some(problem)));
         said.push(trouble(&ui).expect("words"));
         if let Some(field) = field {
-            assert_eq!(form(&ui).focused(), field, "{problem:?}");
+            assert_eq!(form(&ui).focused(), Some(field), "{problem:?}");
         }
     }
     let count = said.len();
