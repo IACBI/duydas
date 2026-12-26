@@ -14,7 +14,7 @@ ADR 0021 kept the desktop app on Iced until the in-house toolkit could do what t
   - The history is a virtual list. It keeps every message, where it kept the last 200, and follows the newest.
   - Enter during a composition is the toolkit's business (ADR 0032). The app no longer tracks compositions.
 - **`duydas-ui` holds the spacing, type and radius scales,** and picks the toolkit's theme for the system's color scheme. The palettes were in the toolkit already.
-- **`App::first_frame_shown`** tells an app that its first frame is on screen. `cargo xtask perf` measures up to it, so the marker is now `first_present`. Iced only announced the start of a frame.
+- **`App::first_frame_shown`** tells an app that its first frame is on screen. `cargo xtask perf` measures up to it, so the marker is now `first_present`. Iced only announced the start of a frame. (Since 2026-12-26 it is `App::frame_shown`, after each frame, as the app also reports when a channel is there.)
 - **Windows release builds have no console window.**
 - **Removed with Iced:** the `duydas-ui` prototype of the virtual list, `spikes/virtual-list` and `cargo xtask vlist` (ADR 0018 and `docs/performance.md` keep their measurements), and the toolkit's `shell` example, which the app has become.
 

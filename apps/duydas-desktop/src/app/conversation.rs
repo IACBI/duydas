@@ -353,7 +353,8 @@ impl Conversation {
         self.rows.push(Row::Written(written));
     }
 
-    fn has_written(&self) -> bool {
+    /// Whether a message that the server has is here.
+    pub(crate) fn has_written(&self) -> bool {
         self.rows.iter().any(|row| matches!(row, Row::Written(_)))
     }
 

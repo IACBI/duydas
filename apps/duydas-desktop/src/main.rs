@@ -17,11 +17,18 @@ use std::process::ExitCode;
 
 fn main() -> ExitCode {
     let probe = perf::Probe::from_env();
+    let keeping = match backend::Keeping::from_env() {
+        Ok(keeping) => keeping,
+        Err(error) => {
+            eprintln!("duydas: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
     let connect = |sender: duydas_toolkit::Sender<app::Message>| {
         let tell = move |event| {
             sender.send(app::Message::Backend(event));
         };
-        let commands = backend::start(backend::Keeping::from_env(), tell).ok()?;
+        let commands = backend::start(keeping, tell).ok()?;
         Some(Box::new(move |command| commands.send(command)) as app::Commands)
     };
     let l10n = duydas_i18n::Localizer::system();

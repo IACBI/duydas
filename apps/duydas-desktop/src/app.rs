@@ -392,9 +392,12 @@ impl toolkit::App for App {
         Some(Message::ColorScheme(scheme))
     }
 
-    fn first_frame_shown(&self) {
-        if let Some(probe) = self.probe {
+    fn frame_shown(&self) {
+        if let Some(probe) = &self.probe {
             probe.first_present();
+            if matches!(&self.screen, Screen::Conversation(it) if it.has_written()) {
+                probe.interactive();
+            }
         }
     }
 }
