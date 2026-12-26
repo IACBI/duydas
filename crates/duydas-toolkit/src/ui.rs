@@ -557,6 +557,8 @@ impl<A: App> UserInterface<A> {
             }
             window::Event::PointerCaptureLost => self.cancel_capture(),
             window::Event::Wheel { dx, dy, x, y } => {
+                // Whoever scrolled in between saw what came to be under the pointer.
+                self.core.interaction.clicked = None;
                 if !dx.is_finite() || !dy.is_finite() {
                     return;
                 }
@@ -800,6 +802,7 @@ impl<A: App> UserInterface<A> {
         self.core.views += 1;
         let laid = self.core.layout(&root);
         let core = &mut self.core;
+        let before = (core.interaction.focused, core.interaction.focus_visible);
         if laid.popup.is_some() {
             let inside = core
                 .pointer
@@ -828,6 +831,9 @@ impl<A: App> UserInterface<A> {
         }
         let messages = self.core.dispatch(&root, &laid, event, None, (0.0, 0.0)).1;
         let core = &mut self.core;
+        if std::mem::take(&mut core.interaction.is_press_refused) {
+            (core.interaction.focused, core.interaction.focus_visible) = before;
+        }
         core.capture_kind = core
             .interaction
             .capture
@@ -1225,27 +1231,26 @@ impl<M> Core<M> {
 
     /// Tab and Shift+Tab: the next or previous focusable widget in tree order, wrapping.
     fn move_focus(&mut self, forward: bool) {
-        let focusable: Vec<Id> = self
+        let focused = self.interaction.focused;
+        // What has the focus counts also where Tab does not stop: it goes on from there.
+        let stops: Vec<Id> = self
             .hits
             .iter()
-            .filter(|h| h.interest.focusable)
+            .filter(|h| h.interest.is_tab_stop() || (h.interest.focusable && Some(h.id) == focused))
             .map(|h| h.id)
             .collect();
-        if focusable.is_empty() {
+        if stops.is_empty() {
             return;
         }
-        let n = focusable.len();
-        let current = self
-            .interaction
-            .focused
-            .and_then(|id| focusable.iter().position(|&f| f == id));
+        let n = stops.len();
+        let current = focused.and_then(|id| stops.iter().position(|&stop| stop == id));
         let next = match (current, forward) {
             (Some(i), true) => (i + 1) % n,
             (Some(i), false) => (i + n - 1) % n,
             (None, true) => 0,
             (None, false) => n - 1,
         };
-        self.focus(focusable[next]);
+        self.focus(stops[next]);
     }
 
     /// Gives a widget focus, and shows it.

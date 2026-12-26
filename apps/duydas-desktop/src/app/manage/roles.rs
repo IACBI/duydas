@@ -23,11 +23,14 @@ use crate::backend::{Command, Manage, Managed, Unmanaged};
 const NEW: Page = Page::RoleForm(None);
 
 /// What a role can be made to allow, as the user reads it. The server has no use for the others yet.
-const GRANTS: [(Permissions, Key); 4] = [
+const GRANTS: [(Permissions, Key); 7] = [
     (Permissions::SEND_MESSAGES, Key::PermissionSendMessages),
+    (Permissions::MANAGE_MESSAGES, Key::PermissionManageMessages),
     (Permissions::CREATE_INVITES, Key::PermissionCreateInvites),
     (Permissions::MANAGE_CHANNELS, Key::PermissionManageChannels),
     (Permissions::MANAGE_ROLES, Key::PermissionManageRoles),
+    (Permissions::KICK_MEMBERS, Key::PermissionKickMembers),
+    (Permissions::BAN_MEMBERS, Key::PermissionBanMembers),
 ];
 
 #[derive(Debug, Clone)]
@@ -152,17 +155,19 @@ fn allowed(l: &Localizer, role: &Role) -> String {
 }
 
 impl Pages {
-    pub(super) fn is_about_roles(&self) -> bool {
+    /// Whether the page is only for those with some permission.
+    pub(super) fn is_guarded(&self) -> bool {
         matches!(
             self.page,
-            Page::Roles | Page::RolePeople(_) | Page::RoleForm(_)
+            Page::Roles | Page::RolePeople(_) | Page::RoleForm(_) | Page::Bans | Page::Record
         )
     }
 
-    /// Whether the user may use the page about roles that is open.
-    pub(super) fn may_see_roles(&self) -> bool {
+    /// Whether the user may use the page that is open, if it is one of those.
+    pub(super) fn may_see(&self) -> bool {
         self.may(match self.page {
-            Page::RoleForm(_) => Permissions::ADMINISTRATOR,
+            Page::RoleForm(_) | Page::Record => Permissions::ADMINISTRATOR,
+            Page::Bans => Permissions::BAN_MEMBERS,
             _ => Permissions::MANAGE_ROLES,
         })
     }
@@ -191,7 +196,7 @@ impl Pages {
     }
 
     pub(super) fn has_field_for_roles(&self) -> bool {
-        self.may_see_roles()
+        self.may_see()
             && match self.page {
                 NEW => true,
                 // Everyone's role is always called the same.
@@ -353,7 +358,7 @@ impl Pages {
                 self.roles.refresh();
                 let is_shown = matches!(self.page, Page::Roles | Page::RoleForm(Some(_)));
                 self.is_failure_untold =
-                    is_shown && self.may_see_roles() && matches!(self.roles.all, List::Failed);
+                    is_shown && self.may_see() && matches!(self.roles.all, List::Failed);
             }
             (Manage::RoleMembers(id), answer) if self.roles.people.0 == Some(*id) => {
                 self.roles.people.1 = match answer {
@@ -362,7 +367,7 @@ impl Pages {
                 };
                 self.revision += 1;
                 self.is_failure_untold = self.page == Page::RolePeople(*id)
-                    && self.may_see_roles()
+                    && self.may_see()
                     && matches!(self.roles.people.1, List::Failed);
             }
             _ => {}
@@ -485,7 +490,7 @@ impl Pages {
             let back = act(l.tr(Key::RolesBack), ButtonStyle::Secondary, back);
             parts.push(Element::from(back).key("back"));
         }
-        if !self.may_see_roles() {
+        if !self.may_see() {
             parts.push(quiet(l.tr(Key::ManageNotAllowed), theme).key("not-allowed"));
             return parts;
         }

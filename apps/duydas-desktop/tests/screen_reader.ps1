@@ -62,33 +62,47 @@ Await 'the first channel, at its end' { Ends 'genel 60' }
 Check 'the author with the message' (@(Messages)[-1].StartsWith('bora'))
 
 function Press($button) { (Pattern $button ([System.Windows.Automation.InvokePattern])).Invoke() }
-Await 'eight buttons: two channels, a new one, invites, roles, to sign out, people, and to send' {
-  (All $window $C::Button).Count -eq 8
+Await 'eight buttons beside the messages: two channels, five pages, and to sign out' {
+  (All $window $C::Button).Count -gt 9
 }
-$genel, $oyun, $newChannel, $invites, $roles, $signOut, $people, $send = All $window $C::Button
+$genel, $oyun, $newChannel, $invites, $roles, $bans, $record, $signOut, $people = All $window $C::Button | Select-Object -First 9
 Check 'the channels by name' ($genel.Current.Name -ceq '#genel' -and $oyun.Current.Name -ceq '#oyun')
 (Pattern $oyun ([System.Windows.Automation.InvokePattern])).Invoke()
 Await 'the other channel' { Ends 'oyun 1' }
+# What is on the page, without what is beside it: that ends with the button that signs out.
+function Here {
+  $buttons = All $window $C::Button
+  for ($i = 0; $i -lt $buttons.Count; $i++) {
+    if (Same $buttons[$i] $signOut) { return @($buttons | Select-Object -Skip ($i + 1)) }
+  }
+}
+# The people in the channel, the message, and to send. The question has two buttons in its place.
+Await 'a button on the message' { @(Here).Count -eq 3 }
+Check 'a button that says what it deletes' (@(Here)[1].Current.Name.Contains('oyun 1'))
+Press @(Here)[1]
+Await 'the question' { @(Here).Count -eq 4 }
+Press @(Here)[1]
+Await 'no message' { @(Messages).Count -eq 0 -and @(Here).Count -eq 2 }
 (Pattern $genel ([System.Windows.Automation.InvokePattern])).Invoke()
 Await 'the first channel again' { Ends 'genel 60' }
 
-# A new channel, someone in it, and an invite into it and one more. A page's own buttons come after
-# those for the channels, the pages and signing out: first the one that brings the messages back.
+# A new channel, someone in it, and an invite into it and one more. The first button of each page
+# brings the messages back.
 function Write-Field($text) {
   $field = One $C::Edit
   (Pattern $field ([System.Windows.Automation.ValuePattern])).SetValue($text)
   Await "$text written" { (Pattern $field ([System.Windows.Automation.ValuePattern])).Current.Value -ceq $text }
 }
 Press $newChannel
-Await 'the page for a new channel' { (All $window $C::Button).Count -eq 8 -and (All $window $C::List).Count -eq 0 }
+Await 'the page for a new channel' { @(Here).Count -eq 2 -and (All $window $C::List).Count -eq 0 }
 Write-Field 'yeni'
-Press (All $window $C::Button)[7]
-Await 'the new channel' { (All $window $C::Button).Count -eq 9 -and (All $window $C::Button)[2].Current.Name -ceq '#yeni' }
+Press @(Here)[1]
+Await 'the new channel' { (All $window $C::Button)[2].Current.Name -ceq '#yeni' }
 Await 'its messages' { (One $C::Edit).Current.Name.Contains('#yeni') }
-Press (All $window $C::Button)[7]
+Press @(Here)[0]
 Await 'the people in it' { @(Messages).Count -eq 1 -and @(Messages)[0].StartsWith('ada') }
 Write-Field 'cem'
-Press (All $window $C::Button)[8]
+Press @(Here)[1]
 Await 'someone more in it' { @(Messages).Count -eq 2 -and @(Messages)[1].StartsWith('cem') }
 $out = (All $window $C::Button)[-1].Current.Name
 Check 'a button that says whom it takes out' ($out.Contains('cem'))
@@ -99,33 +113,37 @@ function IsOn($box) { (Pattern $box ([System.Windows.Automation.TogglePattern]))
 Check 'the channel that was shown chosen' ((IsOn $boxes[2]) -and -not (IsOn $boxes[0]) -and -not (IsOn $boxes[1]))
 (Pattern $boxes[0] ([System.Windows.Automation.TogglePattern])).Toggle()
 Await 'another channel chosen' { IsOn $boxes[0] }
-Press (All $window $C::Button)[8]
+Press @(Here)[1]
 Await 'the code' { @(All $window $C::Text | Where-Object { $_.Current.Name -ceq 'duydas_i_1' }).Count -eq 1 }
 
 # A new role that lets someone invite, and someone who gets it. The buttons of the list are the one
 # for the messages, the one for a new role, and those of each role, of which everyone's has one.
 Press $roles
-Await 'the page of roles' { (All $window $C::Button).Count -eq 10 -and (All $window $C::CheckBox).Count -eq 0 }
-Press (All $window $C::Button)[8]
-Await 'the page for a new role' { (All $window $C::CheckBox).Count -eq 4 }
+Await 'the page of roles' { @(Here).Count -eq 3 -and (All $window $C::CheckBox).Count -eq 0 }
+Press @(Here)[1]
+Await 'the page for a new role' { (All $window $C::CheckBox).Count -eq 7 }
 $role = "kap$([char]0x131)"
 Write-Field $role
 $boxes = All $window $C::CheckBox
-(Pattern $boxes[1] ([System.Windows.Automation.TogglePattern])).Toggle()
-Await 'what it allows chosen' { IsOn $boxes[1] }
-Press (All $window $C::Button)[9]
-Await 'the new role in the list' { (All $window $C::Button).Count -eq 13 }
-Check 'a button that says whose people it shows' ((All $window $C::Button)[10].Current.Name.Contains($role))
-Press (All $window $C::Button)[10]
-Await 'the page of those who have it' { (All $window $C::Edit).Count -eq 1 -and (All $window $C::Button).Count -eq 10 }
+(Pattern $boxes[2] ([System.Windows.Automation.TogglePattern])).Toggle()
+Await 'what it allows chosen' { IsOn $boxes[2] }
+Press @(Here)[2]
+Await 'the new role in the list' { @(Here).Count -eq 6 }
+Check 'a button that says whose people it shows' (@(Here)[3].Current.Name.Contains($role))
+Press @(Here)[3]
+Await 'the page of those who have it' { (All $window $C::Edit).Count -eq 1 -and @(Here).Count -eq 3 }
 Write-Field 'cem'
-Press (All $window $C::Button)[9]
+Press @(Here)[2]
 Await 'someone who has it' { @(Messages).Count -eq 1 -and @(Messages)[0].StartsWith('cem') }
-Press (All $window $C::Button)[7]
-Await 'the messages again' { (One $C::Edit).Current.Name.Contains('#yeni') -and (All $window $C::Button).Count -eq 9 }
+Press $bans
+Await 'the page of who is banned' { (All $window $C::Edit).Count -eq 0 -and @(Here).Count -eq 1 }
+Press $record
+Await 'what was done' { @(Messages).Count -eq 1 -and @(Messages)[0].Contains('bora') -and @(Messages)[0].Contains('#oyun') }
+Press @(Here)[0]
+Await 'the messages again' { (One $C::Edit).Current.Name.Contains('#yeni') }
 Press $genel
 Await 'the first channel once more' { Ends 'genel 60' }
-$send = (All $window $C::Button)[-1]
+$send = @(Here)[-1]
 
 $edit = One $C::Edit
 $combo = One $C::ComboBox

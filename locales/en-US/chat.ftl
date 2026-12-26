@@ -66,3 +66,15 @@ offline-refused = The server cannot do anything for you at the moment. { app-nam
 offline-not-trusted = This server can't prove that it is the one it says it is. { app-name } sends nothing to it, and keeps trying.
 offline-not-duydas = There is no { app-name } server at this address at the moment. { app-name } keeps trying.
 offline-replaced = Your session is in use somewhere else, so nothing new comes here. Close { app-name } there, and start it again here.
+
+# Button on each message that the user may delete, and what a screen reader calls it. Both have to
+# begin with the same words.
+message-delete = Delete
+# Variables:
+#   $start (String) - the beginning of the message
+message-delete-label = Delete: { $start }
+# Below the message, after a click on that button.
+message-delete-ask = Delete this message for everyone in the channel?
+# Said by screen readers once it is gone.
+message-deleted = The message is deleted.
+message-delete-not-allowed = You cannot delete this message. Whoever wrote it may do as much here as you.

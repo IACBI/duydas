@@ -9,8 +9,9 @@ use std::time::{Duration, Instant};
 use duydas_net::{http, websocket};
 use duydas_proto::Message;
 use duydas_proto::requests::{
-    Channel, ChannelId, Channels, HistoryMessage, Invite, Invites, MadeInvite, Me, Member, Members,
-    Messages, NewChannel, NewInvite, NewMember, NewRole, Role, Roles, Tokens,
+    Act, Ban, Bans, Channel, ChannelId, Channels, Entry, HistoryMessage, Invite, Invites,
+    MadeInvite, Me, Member, Members, Messages, NewChannel, NewInvite, NewMember, NewRole, Record,
+    Role, Roles, Tokens,
 };
 use duydas_proto::v1::{
     self, ChannelGone, ClientFrame, ClientFrameKind, ErrorCode, Event, EventKind, Hello,
@@ -39,6 +40,9 @@ struct Data {
     invites: Vec<Invite>,
     /// With the ids of those who have each, the user too.
     roles: Vec<(Role, Vec<u64>)>,
+    bans: Vec<Ban>,
+    /// What was done to others, the oldest first.
+    record: Vec<Entry>,
     /// The next change gets no answer, although it is made.
     is_mute: bool,
     rooms: Vec<Room>,
@@ -561,14 +565,23 @@ fn manage(
             Ok(empty())
         }
         (_, ["v1", "roles", of @ ..]) => roles(data, method, of, body),
+        ("DELETE", ["v1", "channels", _, "messages", _]) | (_, ["v1", "users" | "bans", ..]) => {
+            moderate(data, method, &path[1..])
+        }
+        ("GET", ["v1", last]) if last.starts_with("record?") => {
+            needs(data, ADMINISTRATOR).map(|()| answer(200, &record(data, target)))
+        }
         _ => return None,
     };
     Some(done)
 }
 
 const SEND_MESSAGES: u64 = 1 << 1;
+const MANAGE_MESSAGES: u64 = 1 << 2;
 const MANAGE_CHANNELS: u64 = 1 << 5;
 const MANAGE_ROLES: u64 = 1 << 6;
+const KICK_MEMBERS: u64 = 1 << 7;
+const BAN_MEMBERS: u64 = 1 << 8;
 const CREATE_INVITES: u64 = 1 << 9;
 const ADMINISTRATOR: u64 = 1 << 63;
 
@@ -587,7 +600,8 @@ fn check_role(
     own: Option<&Role>,
     new: &NewRole,
 ) -> Result<(), ErrorCode> {
-    let known = SEND_MESSAGES | MANAGE_CHANNELS | MANAGE_ROLES | CREATE_INVITES;
+    let moderation = MANAGE_MESSAGES | KICK_MEMBERS | BAN_MEMBERS;
+    let known = SEND_MESSAGES | MANAGE_CHANNELS | MANAGE_ROLES | CREATE_INVITES | moderation;
     if new.permissions & ADMINISTRATOR != 0 {
         return Err(ErrorCode::NOT_ALLOWED);
     }
@@ -706,6 +720,101 @@ fn roles(data: &mut Data, method: &str, of: &[&str], body: &[u8]) -> Result<Vec<
         }
         _ => Err(ErrorCode::NOT_ALLOWED),
     }
+}
+
+/// Deleting messages, removing and banning (ADRs 0091 and 0092).
+fn moderate(data: &mut Data, method: &str, of: &[&str]) -> Result<Vec<u8>, ErrorCode> {
+    let empty = || answer(204, &Channels::default());
+    if let [_, channel, _, message] = of {
+        let (channel, message) = (number(channel), number(message));
+        let room = data.room(channel).ok_or(ErrorCode::NOT_ALLOWED)?;
+        let deleted = MessageDeleted { sequence: message };
+        let deleted = Some(EventKind::MessageDeleted(deleted));
+        let mut log = room.log.iter();
+        // It may have been deleted before.
+        if log.any(|frame| matches!(frame, ServerFrameKind::Event(event) if event.kind == deleted))
+        {
+            return Ok(empty());
+        }
+        let mut messages = room.messages.iter();
+        let found = messages.find(|other| other.sequence == message);
+        let author = found.ok_or(ErrorCode::NOT_ALLOWED)?.author_name.clone();
+        if author != data.name {
+            needs(data, MANAGE_MESSAGES)?;
+            let channel_name = data.room(channel).map(|room| room.name.clone());
+            let entry = Entry {
+                act: Act::DELETED_MESSAGE,
+                name: author,
+                channel_id: channel,
+                channel_name: channel_name.unwrap_or_default(),
+                message,
+                ..Entry::default()
+            };
+            write_down(data, entry);
+        }
+        data.delete(channel, message);
+        return Ok(empty());
+    }
+    let is_ban = of[0] == "bans";
+    needs(data, if is_ban { BAN_MEMBERS } else { KICK_MEMBERS })?;
+    let [_, user] = of else {
+        let bans = data.bans.clone();
+        return Ok(answer(200, &Bans { bans, more: false }));
+    };
+    let user = OTHERS.iter().find(|(id, _)| *id == number(user));
+    let &(user_id, name) = user.ok_or(ErrorCode::NOT_ALLOWED)?;
+    data.bans.retain(|ban| ban.user_id != user_id);
+    let act = match (is_ban, method) {
+        (true, "DELETE") => Act::LET_BACK,
+        (true, _) => {
+            data.bans.push(Ban {
+                user_id,
+                name: name.to_owned(),
+                at_ms: 1_798_000_000_000,
+                by: data.name.clone(),
+            });
+            Act::BANNED
+        }
+        (false, _) => Act::REMOVED,
+    };
+    if act != Act::LET_BACK {
+        for room in &mut data.rooms {
+            room.members.retain(|id| *id != user_id);
+        }
+    }
+    let entry = Entry {
+        act,
+        user_id,
+        name: name.to_owned(),
+        ..Entry::default()
+    };
+    write_down(data, entry);
+    Ok(empty())
+}
+
+fn write_down(data: &mut Data, entry: Entry) {
+    let entry = Entry {
+        id: data.record.len() as u64 + 1,
+        at_ms: 1_798_000_000_000,
+        by: data.name.clone(),
+        ..entry
+    };
+    data.record.push(entry);
+}
+
+/// `/v1/record?limit=50&before=7`
+fn record(data: &Data, target: &str) -> Record {
+    let (_, query) = target.split_once('?').expect("a query");
+    let field = |name: &str| {
+        let field = query.split('&').find_map(|field| field.strip_prefix(name));
+        field.map(number)
+    };
+    let before = field("before=").unwrap_or(u64::MAX);
+    let limit = usize::try_from(field("limit=").expect("a limit")).expect("a small one");
+    let older = data.record.iter().rev().filter(|entry| entry.id < before);
+    let more = older.clone().count() > limit;
+    let entries = older.take(limit).cloned().collect();
+    Record { entries, more }
 }
 
 /// `/v1/channels/3/messages?limit=50&before=7`

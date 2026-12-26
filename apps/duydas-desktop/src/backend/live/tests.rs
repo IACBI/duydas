@@ -594,7 +594,13 @@ fn a_list_is_asked_for_once_at_a_time() {
     chat.permit(Permissions::ADMINISTRATOR.bits());
     chat.role(2, "kapı", 0, &[]);
     let is_list = |line: &&String| {
-        let lists = ["/members", "/invites", "/roles"];
+        let lists = [
+            "/members",
+            "/invites",
+            "/roles",
+            "/bans",
+            "/record?limit=50",
+        ];
         lists.iter().any(|list| line.ends_with(list))
     };
     for round in 1..=2 {
@@ -603,12 +609,14 @@ fn a_list_is_asked_for_once_at_a_time() {
             hands.live.manage(Manage::Invites);
             hands.live.manage(Manage::Roles);
             hands.live.manage(Manage::RoleMembers(2));
+            hands.live.manage(Manage::Bans);
+            hands.live.manage(Manage::Record(None));
         }
         // It is asked last, so all before it are over then.
         let last = Manage::RemoveInvite(77);
         hands.live.manage(last.clone());
         hands.until(|news| matches!(news, News::Managed(what, _) if *what == last));
-        assert_eq!(chat.asked().iter().filter(is_list).count(), 4 * round);
+        assert_eq!(chat.asked().iter().filter(is_list).count(), 6 * round);
     }
 }
 
@@ -864,6 +872,74 @@ fn roles_are_made_and_given_and_taken() {
     assert_eq!(hands.manage(&Manage::RemoveRole(2)), Ok(Managed::Done));
     assert_eq!(chat.roles().len(), 1);
     assert_eq!(hands.manage(&give("cem")), Err(Unmanaged::NotAllowed));
+}
+
+#[test]
+fn messages_are_deleted_and_people_removed_and_banned() {
+    let chat = Chat::new(&[(3, "genel", 3)]);
+    let mut hands = Hands::sign_in(&chat);
+    let delete = |sequence| Manage::DeleteMessage {
+        channel_id: 3,
+        sequence,
+    };
+    let bora = || "bora".to_owned();
+    let remove = |user_id| Manage::RemoveUser {
+        user_id,
+        name: bora(),
+    };
+    let ban = Manage::Ban {
+        user_id: 2,
+        name: bora(),
+    };
+    let let_back = Manage::LetBack {
+        user_id: 2,
+        name: bora(),
+    };
+    for what in [
+        delete(1),
+        remove(2),
+        ban.clone(),
+        let_back.clone(),
+        Manage::Bans,
+        Manage::Record(None),
+    ] {
+        assert_eq!(hands.manage(&what), Err(Unmanaged::NotAllowed), "{what:?}");
+    }
+    chat.permit(Permissions::ADMINISTRATOR.bits());
+    assert_eq!(hands.manage(&delete(2)), Ok(Managed::Done));
+    assert_eq!(chat.contents(3), ["genel 1", "genel 3"]);
+    assert_eq!(hands.manage(&delete(2)), Ok(Managed::Done));
+    assert_eq!(hands.manage(&delete(77)), Err(Unmanaged::NotAllowed));
+
+    for (name, id) in [("bora", 2), ("cem", 4)] {
+        assert_eq!(hands.manage(&add(3, name)), Ok(Managed::Done));
+        assert!(chat.members(3).contains(&id));
+    }
+    assert_eq!(hands.manage(&remove(4)), Ok(Managed::Done));
+    assert_eq!(chat.members(3), [2]);
+    assert_eq!(hands.manage(&remove(77)), Err(Unmanaged::NotAllowed));
+    assert_eq!(hands.manage(&ban), Ok(Managed::Done));
+    assert_eq!(chat.members(3), [0; 0]);
+    let banned = |hands: &mut Hands| {
+        let Ok(Managed::Bans(bans)) = hands.manage(&Manage::Bans) else {
+            panic!("no bans");
+        };
+        let bans = bans.bans.into_iter().map(|ban| (ban.user_id, ban.name));
+        bans.collect::<Vec<_>>()
+    };
+    assert_eq!(banned(&mut hands), [(2, bora())]);
+    assert_eq!(hands.manage(&let_back), Ok(Managed::Done));
+    assert_eq!(banned(&mut hands), []);
+
+    let record = |hands: &mut Hands, before| {
+        let Ok(Managed::Record(record)) = hands.manage(&Manage::Record(before)) else {
+            panic!("no record");
+        };
+        let entries = record.entries.iter().map(|entry| entry.id);
+        (entries.collect::<Vec<_>>(), record.more)
+    };
+    assert_eq!(record(&mut hands, None), (vec![4, 3, 2, 1], false));
+    assert_eq!(record(&mut hands, Some(3)), (vec![2, 1], false));
 }
 
 /// The user may have had the role, and the app offers what they may do.

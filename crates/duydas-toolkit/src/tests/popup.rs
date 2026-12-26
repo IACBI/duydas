@@ -901,3 +901,24 @@ fn the_thumb_shows_on_a_one_pixel_track() {
         (u32::from(thumb.r), u32::from(thumb.g), u32::from(thumb.b))
     );
 }
+
+/// The menu goes with the first click, and what was under it has not been read yet.
+#[test]
+fn a_double_click_on_an_option_does_not_press_what_is_under_it() {
+    let view = |picker: &Picker| {
+        let list = pick_list(&WORDS, picker.selected, Msg::Pick);
+        let below = button(label("below")).on_press(Msg::Toggle("hide"));
+        column([list.into(), below.height(120.0).width(80.0).into()]).into()
+    };
+    let mut ui = picker_ui(&[], None, view, 1.0);
+    let start = std::time::Instant::now();
+    ui.set_clock(start);
+    click(&mut ui, 20, 20);
+    click(&mut ui, 20, 100);
+    assert_eq!(ui.app().state.selected, Some("two"));
+    click(&mut ui, 20, 100);
+    assert!(!ui.app().state.hidden);
+    ui.set_clock(start + std::time::Duration::from_secs(1));
+    click(&mut ui, 20, 100);
+    assert!(ui.app().state.hidden);
+}

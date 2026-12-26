@@ -268,7 +268,8 @@ impl<'a, T, M> VirtualList<'a, T, M> {
 
     /// Lets Tab focus the list, and the arrow keys, Page Up and Down, Home and End move from row
     /// to row in it, which is how a screen reader reads a history. The row they are on shows the
-    /// focus ring.
+    /// focus ring, and Tab goes on to what is in it, also to
+    /// [buttons that it goes past otherwise](super::Button::in_row).
     #[must_use]
     pub fn browsable(mut self, browsable: bool) -> Self {
         self.browsable = browsable;
@@ -968,6 +969,10 @@ impl<'a, T, M: Clone> Widget<M> for VirtualList<'a, T, M> {
             viewport,
             top: state.top,
         };
+        let browsed = state.browsed(metrics).filter(|_| self.browsable);
+        if let Some(row) = browsed.and_then(|browsed| items.iter().position(|&i| i == browsed)) {
+            nodes[row].let_tab_in();
+        }
         cx.store.unvisit(&dropped);
         // A shrinking list is as wide as its widest row.
         let content_width = widest + padding.horizontal() + gutter;

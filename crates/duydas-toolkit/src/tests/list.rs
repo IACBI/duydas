@@ -2,6 +2,8 @@
 //! presses the row drawn there and says which it is. The window is 400 by 300; a list that
 //! overflows keeps 10 px at its right for the scroll bar.
 
+use std::time::{Duration, Instant};
+
 use duydas_render::{Canvas, Renderer, Scene};
 use duydas_sys::window::{self, Key};
 
@@ -152,6 +154,8 @@ fn list_ui(chat: Chat) -> UserInterface<Harness<Chat>> {
 /// The id of the row a click at `y` presses, if any.
 fn row_at(ui: &mut UserInterface<Harness<Chat>>, y: i32) -> Option<u32> {
     let before = log(ui).len();
+    // Far enough apart to be no double click.
+    ui.set_clock(Instant::now() + Duration::from_secs(before as u64));
     click(ui, 100, y);
     log(ui)[before..].iter().find_map(|m| match m {
         Msg::Press(id) => Some(*id),

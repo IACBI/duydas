@@ -1,6 +1,8 @@
 //! Toolkit tests, headless, on the box font: at 16 px a narrow character is 8 px wide, a wide
 //! one 16 px and a space 4 px; lines are 1.5 em (24 px) tall.
 
+use std::time::{Duration, Instant};
+
 use duydas_render::{Canvas, Renderer, Scene};
 use duydas_sys::window::{self, Key, KeyEvent, Modifiers, PointerButton};
 use duydas_text::font::Font;
@@ -472,6 +474,52 @@ fn clicks_focus_without_a_ring_and_tab_focus_shows_one() {
     // A click on nothing focusable clears focus.
     click(&mut ui, 300, 200);
     assert_eq!(ui.focused(), None);
+}
+
+/// The app may have put another button in its place, which nobody has read yet.
+#[test]
+fn a_double_click_presses_only_the_button_it_began_on() {
+    let view = |pressed: &u32| {
+        // The fourth one stays.
+        let at = (*pressed).min(3);
+        column([Element::from(button(label("Next")).on_press(Msg::Press(at))).key(at)]).into()
+    };
+    let mut ui = ui_with(0, view, |pressed, _| *pressed += 1, (400, 300), 1.0);
+    let start = Instant::now();
+    let mut click_at = |ms: u64, x: i32, y: i32| {
+        ui.set_clock(start + Duration::from_millis(ms));
+        click(&mut ui, x, y);
+        ui.app().state
+    };
+    assert_eq!(click_at(0, 12, 12), 1);
+    assert_eq!(click_at(200, 13, 12), 1, "the second one of a double click");
+    assert_eq!(click_at(650, 12, 12), 1, "the third one");
+    assert_eq!(click_at(700, 25, 12), 2, "somewhere else on it");
+    assert_eq!(
+        click_at(1201, 25, 12),
+        3,
+        "after the time of a double click"
+    );
+    assert_eq!(click_at(1202, 25, 20), 4, "further down on it");
+    // The same button may be clicked as fast as one likes.
+    assert_eq!(click_at(1203, 25, 20), 5);
+    assert_eq!(click_at(1204, 25, 20), 6);
+
+    // Whoever scrolls in between sees what comes.
+    let mut ui = ui_with(0, view, |pressed, _| *pressed += 1, (400, 300), 1.0);
+    ui.set_clock(start);
+    click(&mut ui, 12, 12);
+    // It does not look pressed either, and does not get the keys.
+    button_event(&mut ui, true, 12, 12);
+    assert_eq!(ui.focused(), None, "the one that had them is gone");
+    ui.take_redraw();
+    move_to(&mut ui, 13, 12);
+    assert!(!ui.take_redraw());
+    button_event(&mut ui, false, 13, 12);
+    assert_eq!(ui.app().state, 1);
+    wheel(&mut ui, 12, 12, 1.0);
+    click(&mut ui, 12, 12);
+    assert_eq!(ui.app().state, 2);
 }
 
 // Hover and idling.

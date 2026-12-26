@@ -174,31 +174,46 @@ def buttons_now():
     return descendants(frame, Atspi.Role.BUTTON)
 
 
-wait_for("eight buttons: two channels, a new one, invites, roles, to sign out, people, and to send",
-         lambda: len(buttons_now()) == 8)
-genel, oyun, new_channel, invites, roles, sign_out, people, send = buttons_now()
-check("the channels by name", (genel.get_name(), oyun.get_name()) == ("#genel", "#oyun"))
-check("the other channel chosen", Atspi.Action.do_action(oyun, 0))
-wait_for("the other channel", lambda: last_message().endswith("oyun 1"))
-check("the first channel chosen", Atspi.Action.do_action(genel, 0))
-wait_for("the first channel again", lambda: last_message().endswith("genel 60"))
+def press(button):
+    check(f"{button.get_name()} pressed", Atspi.Action.do_action(button, 0))
 
 
-# A new channel, someone in it, and an invite into it and one more. A page's own buttons come after
-# those for the channels, the pages and signing out: first the one that brings the messages back.
-def write(value):
-    field = one(Atspi.Role.ENTRY)
-    check(f"{value} written", Atspi.EditableText.set_text_contents(field, value))
-    wait_for(f"{value} read", lambda: text_of(field) == value)
+wait_for("eight buttons beside the messages: two channels, five pages, and to sign out",
+         lambda: len(buttons_now()) > 9)
+genel, oyun, new_channel, invites, roles, bans, record, sign_out = buttons_now()[:8]
 
 
-def press(at):
-    check(f"button {at} pressed", Atspi.Action.do_action(buttons_now()[at], 0))
+def here():
+    """The buttons on the page, without those beside it: they end with the one that signs out."""
+    names = [button.get_name() for button in buttons_now()]
+    return buttons_now()[names.index(sign_out.get_name()) + 1:]
 
 
 def rows():
     return [item.get_name() for found in descendants(frame, Atspi.Role.LIST)
             for item in descendants(found, Atspi.Role.LIST_ITEM)]
+
+
+check("the channels by name", (genel.get_name(), oyun.get_name()) == ("#genel", "#oyun"))
+check("the other channel chosen", Atspi.Action.do_action(oyun, 0))
+wait_for("the other channel", lambda: last_message().endswith("oyun 1"))
+# The people in the channel, the message, and to send. The question has two buttons in its place.
+wait_for("a button on the message", lambda: len(here()) == 3)
+check("a button that says what it deletes", "oyun 1" in here()[1].get_name())
+press(here()[1])
+wait_for("the question", lambda: len(here()) == 4)
+press(here()[1])
+wait_for("no message", lambda: not rows() and len(here()) == 2)
+check("the first channel chosen", Atspi.Action.do_action(genel, 0))
+wait_for("the first channel again", lambda: last_message().endswith("genel 60"))
+
+
+# A new channel, someone in it, and an invite into it and one more. The first button of each page
+# brings the messages back.
+def write(value):
+    field = one(Atspi.Role.ENTRY)
+    check(f"{value} written", Atspi.EditableText.set_text_contents(field, value))
+    wait_for(f"{value} read", lambda: text_of(field) == value)
 
 
 def is_on(box):
@@ -207,16 +222,15 @@ def is_on(box):
 
 check("a new channel wanted", Atspi.Action.do_action(new_channel, 0))
 wait_for("the page for a new channel",
-         lambda: len(buttons_now()) == 8 and not descendants(frame, Atspi.Role.LIST))
+         lambda: len(here()) == 2 and not descendants(frame, Atspi.Role.LIST))
 write("yeni")
-press(7)
-wait_for("the new channel",
-         lambda: len(buttons_now()) == 9 and buttons_now()[2].get_name() == "#yeni")
+press(here()[1])
+wait_for("the new channel", lambda: buttons_now()[2].get_name() == "#yeni")
 wait_for("its messages", lambda: "#yeni" in one(Atspi.Role.ENTRY).get_name())
-press(7)
+press(here()[0])
 wait_for("the people in it", lambda: [row.split()[0] for row in rows()] == ["ada"])
 write("cem")
-press(8)
+press(here()[1])
 wait_for("someone more in it", lambda: [row.split()[0] for row in rows()] == ["ada", "cem"])
 check("a button that says whom it takes out", "cem" in buttons_now()[-1].get_name())
 check("invites wanted", Atspi.Action.do_action(invites, 0))
@@ -225,7 +239,7 @@ boxes = descendants(frame, Atspi.Role.CHECK_BOX)
 check("the channel that was shown chosen", [is_on(box) for box in boxes] == [False, False, True])
 check("another channel wanted", Atspi.Action.do_action(boxes[0], 0))
 wait_for("another channel chosen", lambda: is_on(boxes[0]))
-press(8)
+press(here()[1])
 wait_for("the code", lambda: "duydas_i_1" in [
     label.get_name() for label in descendants(frame, Atspi.Role.LABEL)])
 
@@ -233,28 +247,33 @@ wait_for("the code", lambda: "duydas_i_1" in [
 # for the messages, the one for a new role, and those of each role, of which everyone's has one.
 check("roles wanted", Atspi.Action.do_action(roles, 0))
 wait_for("the page of roles", lambda: not descendants(frame, Atspi.Role.CHECK_BOX)
-         and len(buttons_now()) == 10)
-press(8)
-wait_for("the page for a new role", lambda: len(descendants(frame, Atspi.Role.CHECK_BOX)) == 4)
+         and len(here()) == 3)
+press(here()[1])
+wait_for("the page for a new role", lambda: len(descendants(frame, Atspi.Role.CHECK_BOX)) == 7)
 write("kapı")
-box = descendants(frame, Atspi.Role.CHECK_BOX)[1]
+box = descendants(frame, Atspi.Role.CHECK_BOX)[2]
 check("a permission wanted", Atspi.Action.do_action(box, 0))
 wait_for("what it allows chosen", lambda: is_on(box))
-press(9)
-wait_for("the new role in the list", lambda: len(buttons_now()) == 13)
-check("a button that says whose people it shows", "kapı" in buttons_now()[10].get_name())
-press(10)
+press(here()[2])
+wait_for("the new role in the list", lambda: len(here()) == 6)
+check("a button that says whose people it shows", "kapı" in here()[3].get_name())
+press(here()[3])
 wait_for("the page of those who have it", lambda: len(descendants(frame, Atspi.Role.ENTRY)) == 1
-         and len(buttons_now()) == 10)
+         and len(here()) == 3)
 write("cem")
-press(9)
+press(here()[2])
 wait_for("someone who has it", lambda: [row.split()[0] for row in rows()] == ["cem"])
-press(7)
-wait_for("the messages again", lambda: "#yeni" in one(Atspi.Role.ENTRY).get_name()
-         and len(buttons_now()) == 9)
+press(bans)
+wait_for("the page of who is banned",
+         lambda: not descendants(frame, Atspi.Role.ENTRY) and len(here()) == 1)
+press(record)
+wait_for("what was done", lambda: len(rows()) == 1
+         and all(part in rows()[0] for part in ("bora", "#oyun")))
+press(here()[0])
+wait_for("the messages again", lambda: "#yeni" in one(Atspi.Role.ENTRY).get_name())
 check("the first channel chosen again", Atspi.Action.do_action(genel, 0))
 wait_for("the first channel once more", lambda: last_message().endswith("genel 60"))
-send = buttons_now()[-1]
+send = here()[-1]
 
 entry = one(Atspi.Role.ENTRY)
 combo = one(Atspi.Role.COMBO_BOX)

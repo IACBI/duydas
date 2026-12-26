@@ -9,6 +9,7 @@ use super::super::manage::{Copied, Message as Do, Page};
 use super::*;
 use crate::backend::{Manage, Managed, Unmanaged};
 
+mod moderation;
 mod roles;
 
 const ALL: Permissions = Permissions::ADMINISTRATOR;
@@ -33,10 +34,17 @@ fn open_page(ui: &mut Ui, page: Page) {
     say_to(ui, conversation::Message::Manage(Do::Open(page)));
 }
 
-/// Someone who may do everything, with that page open.
+/// Someone who may do everything about channels and invites, with that page open.
 fn at(page: Page) -> (Ui, Receiver<Command>) {
+    at_with(
+        page,
+        Permissions::MANAGE_CHANNELS | Permissions::CREATE_INVITES,
+    )
+}
+
+fn at_with(page: Page, permissions: Permissions) -> (Ui, Receiver<Command>) {
     let (mut ui, commands) = start(UiLocale::SHIPPED[0], SIZES[0], 1.0);
-    permit(&mut ui, ALL);
+    permit(&mut ui, permissions);
     open_page(&mut ui, page);
     ui.take_announcements();
     (ui, commands)
@@ -254,7 +262,8 @@ fn the_server_is_run_in_every_language_and_size() {
             answer(&mut ui, add("cem"), Ok(Managed::Done));
             let button = l.tr_args(Key::PersonRemoveLabel, &duydas_i18n::args!(name = "bora"));
             push(&mut ui, &button);
-            push(&mut ui, &l.tr(Key::PersonRemove));
+            // Whoever may do more than that chooses first.
+            push(&mut ui, &l.tr(Key::PersonOutOfChannel));
             assert_eq!(asked(&commands), [Manage::Members(3), remove(2, "bora")]);
             answer(&mut ui, remove(2, "bora"), Ok(Managed::Done));
 

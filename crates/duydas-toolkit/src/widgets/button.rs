@@ -23,6 +23,9 @@ pub enum ButtonStyle {
     Secondary,
     /// Text only, until hovered.
     Text,
+    /// As [`Text`](Self::Text), and as quiet as a caption until hovered or focused: for something
+    /// that each row of a long list has.
+    Quiet,
 }
 
 /// A button that publishes a message when clicked, or when Enter or Space is pressed while it
@@ -37,6 +40,7 @@ pub struct Button<'a, M> {
     style: ButtonStyle,
     label: Option<Cow<'a, str>>,
     focus: Option<u64>,
+    in_row: bool,
 }
 
 /// A button around `content`.
@@ -50,6 +54,7 @@ pub fn button<'a, M>(content: impl Into<Element<'a, M>>) -> Button<'a, M> {
         style: ButtonStyle::Primary,
         label: None,
         focus: None,
+        in_row: false,
     }
 }
 
@@ -128,6 +133,15 @@ impl<'a, M> Button<'a, M> {
         self.focus = Some(revision);
         self
     }
+
+    /// Has Tab go past it, unless the keys are on its row of a
+    /// [browsable list](super::VirtualList::browsable): with a button in each row, the way through a
+    /// long list would be a long one. It is clicked and focused as any other.
+    #[must_use]
+    pub fn in_row(mut self, in_row: bool) -> Self {
+        self.in_row = in_row;
+        self
+    }
 }
 
 impl<M: Clone> Widget<M> for Button<'_, M> {
@@ -163,6 +177,8 @@ impl<M: Clone> Widget<M> for Button<'_, M> {
         Node::with_children(size, vec![child]).interest(Interest {
             hover: enabled,
             focusable: enabled,
+            in_row: self.in_row,
+            in_current_row: false,
             ime: false,
             secret: false,
             cursor: enabled.then_some(Cursor::Pointer),
@@ -180,6 +196,10 @@ impl<M: Clone> Widget<M> for Button<'_, M> {
             ButtonStyle::Primary => (Some(theme.primary), theme.on_primary),
             ButtonStyle::Secondary => (Some(theme.surface), theme.text),
             ButtonStyle::Text => (None, theme.primary),
+            ButtonStyle::Quiet if hovered || pressed || cx.shows_focus(node) => {
+                (None, theme.primary)
+            }
+            ButtonStyle::Quiet => (None, theme.text_muted),
         };
         // States move the fill away from the label, so the label keeps its contrast.
         let tint = |base: duydas_render::Color| {
@@ -240,9 +260,12 @@ impl<M: Clone> Widget<M> for Button<'_, M> {
                 button: PointerButton::Left,
                 ..
             } => {
+                // The first click may have brought this button to where another one was, and
+                // nobody has read yet what it does.
+                let counts = !cx.is_second_click_of_another(node);
                 cx.state::<State>(node).pressed = Pressed {
-                    down: true,
-                    over: true,
+                    down: counts,
+                    over: counts,
                 };
                 cx.capture(node);
                 Status::Captured
@@ -250,6 +273,7 @@ impl<M: Clone> Widget<M> for Button<'_, M> {
             Event::PointerMoved { .. } if cx.is_captured(node) => {
                 let over = cx.hit(node);
                 let state = &mut cx.state::<State>(node).pressed;
+                let over = over && state.down;
                 if state.over != over {
                     state.over = over;
                     cx.request_redraw();
@@ -265,6 +289,7 @@ impl<M: Clone> Widget<M> for Button<'_, M> {
                 // Only a press on this button clicks it: a widget that took over its slot
                 // mid-press inherits nothing.
                 if state.down && cx.hit(node) {
+                    cx.note_click(node);
                     cx.publish(message.clone());
                 }
                 Status::Captured
