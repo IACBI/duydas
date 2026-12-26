@@ -48,11 +48,13 @@ Usage: duydas-server [--settings FILE] COMMAND
                             make an invite for so many accounts, which holds for so many days, and
                             print its code. New users are in the channels with these numbers
   invite list               the invites' numbers, for how many more accounts each is good, until
-                            when, and the channels
+                            when, the channels, and who made it in the app, if anyone
   invite remove NUMBER      take an invite back. Whoever used it before stays
   role add NAME PERMISSION ...
-                            make a role with these permissions: send-messages, or administrator,
-                            which is all of them, also later ones, or none
+                            make a role with these permissions, or none: send-messages;
+                            manage-channels, to make channels, and to take users into and out
+                            of those that one is in; create-invites, to invite into those; and
+                            administrator, which is all of them, also later ones
   role list                 how many users have each role, its permissions, and its name
   role set NAME PERMISSION ...
                             give a role these permissions, or none, in place of those it has. The
@@ -340,8 +342,14 @@ impl Change {
                 let mut text = String::new();
                 for invite in invite::list(connection)? {
                     let channels: Vec<_> = invite.channels.iter().map(i64::to_string).collect();
+                    let made_by = invite.made_by.as_deref().unwrap_or("-");
+                    let not_now = if invite.holds {
+                        ""
+                    } else {
+                        ", who may not invite now"
+                    };
                     text += &format!(
-                        "{}\t{}\t{} UTC\t{}\n",
+                        "{}\t{}\t{} UTC\t{}\t{made_by}{not_now}\n",
                         invite.id,
                         invite.uses_left,
                         invite.until,

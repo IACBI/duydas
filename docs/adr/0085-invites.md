@@ -23,7 +23,7 @@ A server lets nobody sign up unless the operator opens it to everyone (ADR 0071)
 
 **An invite has to hold even if everyone may sign up,** as someone who gives one wants its channels.
 
-**The operator makes them, with commands** (ADR 0072): `invite add`, `invite list` and `invite remove`. The list has numbers, not codes. In the app this comes with roles, which will say who may invite. To take an invite back does not remove those who used it.
+**The operator makes them, with commands** (ADR 0072): `invite add`, `invite list` and `invite remove`. The list has numbers, not codes. Whoever has a role for it can ask the server for one too ([ADR 0087](0087-running-the-server-from-the-app.md)). To take an invite back does not remove those who used it.
 
 **What ran out or was used up is deleted** within an hour, with the old sessions.
 

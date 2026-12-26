@@ -8,6 +8,7 @@ pub mod invite;
 mod jobs;
 mod keeper;
 mod limit;
+pub mod manage;
 pub mod password;
 pub mod program;
 pub mod role;

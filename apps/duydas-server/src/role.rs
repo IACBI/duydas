@@ -9,19 +9,37 @@ use duydas_postgres::{Connection, Error, Isolation, Transaction};
 /// The permissions that this version of the server looks at. A role cannot have others, as whoever
 /// gave them would think that they do something.
 pub const IN_USE: Permissions = Permissions::from_bits_retain(
-    Permissions::SEND_MESSAGES.bits() | Permissions::ADMINISTRATOR.bits(),
+    Permissions::SEND_MESSAGES.bits()
+        | Permissions::MANAGE_CHANNELS.bits()
+        | Permissions::CREATE_INVITES.bits()
+        | Permissions::ADMINISTRATOR.bits(),
 );
 
+/// The query for the bits of what a user may do, with the text for their number.
+macro_rules! permissions_of {
+    ($user:literal) => {
+        concat!(
+            "SELECT coalesce(bit_or(permissions), 0) FROM roles
+             WHERE is_everyone OR id IN (SELECT role_id FROM user_roles WHERE user_id = ",
+            $user,
+            ")"
+        )
+    };
+}
+pub(crate) use permissions_of;
+
+/// What the bits of [`permissions_of`] allow.
+pub(crate) fn of_bits(bits: i64) -> Permissions {
+    Permissions::effective([&Permissions::from_bits_truncate(bits.cast_unsigned())])
+}
+
 /// What a user may do: what their roles let them do together. Whoever does something for a user asks
-/// in the transaction that does it, after it has the locks that it waits for.
+/// in the transaction that does it, after it has the lock on their membership of the channel, if it
+/// is about one.
 pub(crate) fn of_user(transaction: &mut Transaction<'_>, user: i64) -> Result<Permissions, Error> {
-    let sql = "SELECT coalesce(bit_or(permissions), 0) FROM roles
-         WHERE is_everyone OR id IN (SELECT role_id FROM user_roles WHERE user_id = $1)";
-    let bits: Option<i64> = transaction.query_optional(sql, &[user.into()], |row| row.get(0))?;
-    let bits = bits.ok_or(Error::Count)?.cast_unsigned();
-    Ok(Permissions::effective([&Permissions::from_bits_truncate(
-        bits,
-    )]))
+    let sql = permissions_of!("$1");
+    let bits = transaction.query_optional(sql, &[user.into()], |row| row.get(0))?;
+    Ok(of_bits(bits.ok_or(Error::Count)?))
 }
 
 /// Why a role was not changed.

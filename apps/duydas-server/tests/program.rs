@@ -18,6 +18,7 @@ use duydas_proto::v1::{
     ChannelPosition, ClientFrameKind, ErrorCode, EventKind, Hello, SendMessage, ServerFrameKind,
 };
 use duydas_server::account::{self, AccountError, Attempt, Token};
+use duydas_server::manage;
 use duydas_server::serve::GATEWAY;
 
 const PASSWORD: &str = "bir uzun parola, evet";
@@ -342,7 +343,7 @@ fn an_operator_invites_people() {
     let code = done(config, &["invite", "add", "2", "7", channel], "");
     let list = done(config, &["invite", "list"], "");
     let row: Vec<&str> = list.trim_end().split('\t').collect();
-    let [number, "2", until, channels] = row[..] else {
+    let [number, "2", until, channels, "-"] = row[..] else {
         panic!("{list}");
     };
     assert!(until.ends_with(" UTC") && channels == channel, "{list}");
@@ -370,10 +371,24 @@ fn an_operator_invites_people() {
     assert_eq!(sign_up("cem"), 403);
     assert_eq!(done(config, &["invite", "list"], ""), "");
 
+    // One that a user made says by whom it is, and when it is good for nothing.
+    let database = &mut open(config);
+    let ada = account::user_named(database, "ada").expect("read");
+    let ada = ada.expect("the user");
+    done(config, &["role", "add", "Davet", "create-invites"], "");
+    done(config, &["role", "give", "Davet", "ada"], "");
+    manage::create_invite(database, ada, 1, 1, &[]).expect("made");
+    let list = done(config, &["invite", "list"], "");
+    assert!(list.ends_with("\tada\n"), "{list}");
+    done(config, &["role", "take", "Davet", "ada"], "");
+    let list = done(config, &["invite", "list"], "");
+    assert!(list.ends_with("\tada, who may not invite now\n"), "{list}");
+    let number = list.split('\t').next().expect("a number");
+    done(config, &["invite", "remove", number], "");
+
     // The server takes away what ran out, first when it starts.
     drop(server);
     done(config, &["invite", "add", "1", "1"], "");
-    let database = &mut open(config);
     let late = "UPDATE invites SET until = clock_timestamp()";
     assert_eq!(database.execute(late, &[]).expect("late"), 1);
     let _server = Serving::new(&mut program(config));
@@ -929,6 +944,7 @@ fn a_backup_that_is_restored_has_other_logs() {
     open(config)
         .batch(
             "DROP TABLE logs, invites, invite_channels, roles, user_roles;
+             ALTER TABLE channels DROP COLUMN made_by;
              DELETE FROM public.duydas_migrations WHERE version >= 4",
         )
         .expect("older");

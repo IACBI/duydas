@@ -766,6 +766,10 @@ impl ErrorCode {
     /// The invite is not one of this server's, ran out, was used up or was taken back: the server does
     /// not say which. Only in answers over HTTPS.
     pub const INVITE_NOT_VALID: Self = Self(10);
+    /// Nobody has the name. Only in answers over HTTPS, to those who may take people into a channel.
+    pub const NO_SUCH_USER: Self = Self(11);
+    /// There are as many as there may be. Only in answers over HTTPS.
+    pub const TOO_MANY: Self = Self(12);
 }
 
 impl fmt::Debug for ErrorCode {
@@ -782,6 +786,8 @@ impl fmt::Debug for ErrorCode {
             Self::UNAUTHORIZED => f.write_str("UNAUTHORIZED"),
             Self::NAME_TAKEN => f.write_str("NAME_TAKEN"),
             Self::INVITE_NOT_VALID => f.write_str("INVITE_NOT_VALID"),
+            Self::NO_SUCH_USER => f.write_str("NO_SUCH_USER"),
+            Self::TOO_MANY => f.write_str("TOO_MANY"),
             Self(number) => write!(f, "ErrorCode({number})"),
         }
     }

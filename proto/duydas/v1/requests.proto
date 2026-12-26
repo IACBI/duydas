@@ -101,3 +101,86 @@ message HistoryMessage {
   // The author's name when this was sent to the client.
   string author_name = 6;
 }
+
+// The answer to GET /v1/me, with an access token.
+message Me {
+  uint64 user_id = 1;
+  string name = 2;
+  // What the user's roles allow, as the bits of duydas-core. A client leaves out those that it does
+  // not know. They may change at any time, and the server looks at each request itself.
+  uint64 permissions = 3;
+}
+
+// POST /v1/channels, with an access token: makes a channel with the user in it. The answer is the
+// Channel, or NOT_ALLOWED, INVALID or TOO_MANY. If it is not known whether it was done, the client
+// looks at its channels before it asks again.
+message NewChannel {
+  // 1 to 100 characters, without control characters, and without spaces around it.
+  string name = 1;
+}
+
+// The answer to GET /v1/channels/{id}/members, with an access token: who is in a channel that the
+// user is in, by name. If the user is not in it, or there is none, the answer is NOT_ALLOWED.
+message Members {
+  repeated Member members = 1;
+}
+
+message Member {
+  uint64 user_id = 1;
+  string name = 2;
+}
+
+// POST /v1/channels/{id}/members, with an access token: takes someone into a channel that the user
+// is in. The answer is empty, also if they were in it already, or NOT_ALLOWED or NO_SUCH_USER.
+//
+// DELETE /v1/channels/{id}/members/{user_id} takes someone out again. The answer is empty, also if
+// they were not in it, or NOT_ALLOWED. Everyone may take themselves out. If that is asked for again,
+// such as after a lost answer, it is NOT_ALLOWED, as they are not in the channel any more.
+message NewMember {
+  string name = 1;
+}
+
+// POST /v1/invites, with an access token: makes an invite. The answer is MadeInvite, or
+// NOT_ALLOWED, INVALID or TOO_MANY. If it is not known whether it was done, there may be one whose
+// code nobody knows. It is in the list and can be taken back.
+message NewInvite {
+  // For how many accounts it is good: 1 to 1000.
+  uint32 accounts = 1;
+  // For how many days it holds: 1 to 365.
+  uint32 days = 2;
+  // New users are in these at once. The one who invites has to be in them. At most 100.
+  repeated ChannelId channels = 3;
+}
+
+// Only which one it is, not its name.
+message ChannelId {
+  uint64 id = 1;
+}
+
+message MadeInvite {
+  uint64 id = 1;
+  // For SignUp. The server shows it only this once.
+  string code = 2 [debug_redact = true];
+}
+
+// The answer to GET /v1/invites, with an access token: those that the user made and that did
+// not run out and are not used up, the oldest first. An administrator gets those of all.
+//
+// DELETE /v1/invites/{id} takes one of these back. The answer is empty, or NOT_ALLOWED.
+message Invites {
+  repeated Invite invites = 1;
+}
+
+message Invite {
+  uint64 id = 1;
+  // For how many accounts it is still good.
+  uint32 accounts_left = 2;
+  // Until when it holds, in milliseconds since 1970-01-01 00:00 UTC, by the clock of the server's
+  // database.
+  uint64 until_ms = 3;
+  repeated ChannelId channels = 4;
+  // Who made it, or empty if it was the operator.
+  string made_by = 5;
+  // Whether it is good for anything now. It is not while its maker may not invite.
+  bool holds = 6;
+}

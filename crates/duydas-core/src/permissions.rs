@@ -33,7 +33,7 @@ flags! {
     CONNECT = 3;
     /// Transmit audio in voice channels.
     SPEAK = 4;
-    /// Create, edit and delete channels.
+    /// Create channels, and take users into and out of those that one is in.
     MANAGE_CHANNELS = 5;
     /// Create roles, and give and take them.
     MANAGE_ROLES = 6;
@@ -41,6 +41,8 @@ flags! {
     KICK_MEMBERS = 7;
     /// Ban members from the community.
     BAN_MEMBERS = 8;
+    /// Make invites to the channels that one is in.
+    CREATE_INVITES = 9;
     /// Implies every permission.
     ADMINISTRATOR = 63;
 }
@@ -244,8 +246,9 @@ mod tests {
     fn wire_values_are_stable() {
         assert_eq!(P::VIEW_CHANNEL.bits(), 1);
         assert_eq!(P::BAN_MEMBERS.bits(), 1 << 8);
+        assert_eq!(P::CREATE_INVITES.bits(), 1 << 9);
         assert_eq!(P::ADMINISTRATOR.bits(), 1 << 63);
-        assert_eq!(P::all().bits(), 0x1ff | 1 << 63);
+        assert_eq!(P::all().bits(), 0x3ff | 1 << 63);
     }
 
     #[test]
@@ -273,7 +276,7 @@ mod tests {
             assert_eq!(P::from_name(wrong), None, "{wrong}");
         }
         let all: Vec<_> = P::all().names().collect();
-        assert_eq!(all.len(), 10);
+        assert_eq!(all.len(), 11);
         let read = all.iter().map(|name| P::from_name(name).expect(name));
         assert_eq!(read.fold(P::empty(), |all, one| all | one), P::all());
         assert_eq!(P::from_bits_retain(1 << 20).names().count(), 0);

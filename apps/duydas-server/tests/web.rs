@@ -10,17 +10,21 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use common::wire::{Browser, Reply, Running, Status, Wire, hear_after_the_end};
-use common::{PATIENCE, in_database, open, waiting};
+use common::{NO_COMMIT, PATIENCE, in_database, open, waiting};
+use duydas_core::permissions::Permissions;
 use duydas_net::tls::{ClientConfig, ServerConfig};
 use duydas_postgres::{Config, Isolation};
-use duydas_proto::requests::{ChangePassword, Channels, Messages, Refresh, SignIn, SignUp, Tokens};
+use duydas_proto::requests::{
+    ChangePassword, Channel, ChannelId, Channels, Invites, MadeInvite, Me, Members, Messages,
+    NewChannel, NewInvite, NewMember, Refresh, SignIn, SignUp, Tokens,
+};
 use duydas_proto::v1::{ClientFrameKind, Error, ErrorCode, Hello, ServerFrameKind};
 use duydas_proto::{Message, close};
 use duydas_server::account;
 use duydas_server::invite;
 use duydas_server::password::Stored;
 use duydas_server::serve::{GATEWAY, Rules};
-use duydas_server::store;
+use duydas_server::{role, store};
 use duydas_sys::crypto::issue::{Request, issue};
 
 const OPEN: Rules = Rules {
@@ -1038,5 +1042,149 @@ fn a_client_cannot_take_a_long_answer_for_ever() {
             let _ = socket.read_to_end(&mut rest);
             assert!(rest.len() < 8_000_000, "{}", rest.len());
         }
+    });
+}
+
+/// Someone runs the server from the app, and those who are connected notice it.
+#[test]
+fn channels_and_invites_are_made_over_https() {
+    in_database!("duydas_w_manage", |config| {
+        let server = Running::with(config, None, OPEN);
+        let browser = &mut Browser::new(server.address);
+        let ada = tokens(&sign_up(browser, "ada")).access_token;
+        let bob = tokens(&sign_up(browser, "bob")).access_token;
+        let name = || "Çay ocağı".to_owned();
+        let new = NewChannel { name: name() };
+        let no = post(browser, "/v1/channels", Some(&ada), &new);
+        refused(&no, 403, ErrorCode::NOT_ALLOWED);
+
+        let manager = Permissions::MANAGE_CHANNELS | Permissions::CREATE_INVITES;
+        let database = &mut open(config);
+        role::create(database, "yönetici", manager).expect("a role");
+        role::give(database, "yönetici", user_of(config, "ada")).expect("given");
+        let me = Me::decode(&ask(browser, "GET", "/v1/me", &ada).body).expect("me");
+        assert_eq!(
+            (me.user_id, &*me.name),
+            (user_of(config, "ada").cast_unsigned(), "ada")
+        );
+        assert_eq!(
+            me.permissions,
+            (manager | Permissions::SEND_MESSAGES).bits()
+        );
+
+        let wire = &mut connect(&server, &bob);
+        let her_wire = &mut connect(&server, &ada);
+        let made = post(browser, "/v1/channels", Some(&ada), &new);
+        let made = Channel::decode(&made.body).expect("a channel");
+        let resync = her_wire.next();
+        assert!(
+            matches!(&resync, Ok(ServerFrameKind::Resync(r)) if r.channel_id == made.id),
+            "{resync:?}"
+        );
+        assert_eq!(made.name, name());
+        let wrong = NewChannel {
+            name: "\n".to_owned(),
+        };
+        let wrong = post(browser, "/v1/channels", Some(&ada), &wrong);
+        refused(&wrong, 400, ErrorCode::INVALID);
+
+        let members = format!("/v1/channels/{}/members", made.id);
+        let member = |name: &str| NewMember {
+            name: name.to_owned(),
+        };
+        let none = ask(browser, "GET", &members, &bob);
+        refused(&none, 404, ErrorCode::NOT_ALLOWED);
+        let added = post(browser, &members, Some(&ada), &member("bob"));
+        assert_eq!((added.status, added.body.len()), (204, 0));
+        // The gateway is told, and does not find it out by the note, which nobody reads here.
+        let resync = wire.next();
+        let is_new =
+            |channel| matches!(&resync, Ok(ServerFrameKind::Resync(r)) if r.channel_id == channel);
+        assert!(is_new(made.id), "{resync:?}");
+        let nobody = post(browser, &members, Some(&ada), &member("cem"));
+        refused(&nobody, 404, ErrorCode::NO_SUCH_USER);
+        let wrong = post(browser, &members, Some(&ada), &member("Cem!"));
+        refused(&wrong, 400, ErrorCode::INVALID);
+        let list = Members::decode(&ask(browser, "GET", &members, &bob).body).expect("a list");
+        let names: Vec<_> = list.members.iter().map(|member| &*member.name).collect();
+        assert_eq!(names, ["ada", "bob"]);
+
+        let bobs = format!("{members}/{}", list.members[1].user_id);
+        let adas = format!("{members}/{}", list.members[0].user_id);
+        refused(
+            &ask(browser, "DELETE", &adas, &bob),
+            403,
+            ErrorCode::NOT_ALLOWED,
+        );
+        assert_eq!(ask(browser, "DELETE", &bobs, &ada).status, 204);
+        let gone = wire.next();
+        assert!(
+            matches!(&gone, Ok(ServerFrameKind::ChannelGone(g)) if g.channel_id == made.id),
+            "{gone:?}"
+        );
+
+        let new = |accounts| NewInvite {
+            accounts,
+            days: 7,
+            channels: vec![ChannelId { id: made.id }],
+        };
+        refused(
+            &post(browser, "/v1/invites", Some(&bob), &new(1)),
+            403,
+            ErrorCode::NOT_ALLOWED,
+        );
+        for wrong in [0, 1001, u32::MAX] {
+            let wrong = post(browser, "/v1/invites", Some(&ada), &new(wrong));
+            refused(&wrong, 400, ErrorCode::INVALID);
+        }
+        let mut long = new(1);
+        long.channels = vec![ChannelId { id: made.id }; 101];
+        let long = post(browser, "/v1/invites", Some(&ada), &long);
+        refused(&long, 409, ErrorCode::TOO_MANY);
+        let invite = post(browser, "/v1/invites", Some(&ada), &new(2));
+        assert_eq!(invite.status, 200);
+        let invite = MadeInvite::decode(&invite.body).expect("an invite");
+        tokens(&sign_up_with(browser, "cem", &invite.code));
+        let list = Invites::decode(&ask(browser, "GET", "/v1/invites", &ada).body).expect("a list");
+        let [one] = &list.invites[..] else {
+            panic!("{list:?}");
+        };
+        assert_eq!(
+            (one.id, one.accounts_left, &*one.made_by, one.holds),
+            (invite.id, 1, "ada", true)
+        );
+        assert_eq!(one.channels, new(1).channels);
+        let path = format!("/v1/invites/{}", invite.id);
+        refused(
+            &ask(browser, "DELETE", &path, &bob),
+            404,
+            ErrorCode::NOT_ALLOWED,
+        );
+        assert_eq!(ask(browser, "DELETE", &path, &ada).status, 204);
+        let late = sign_up_with(browser, "derya", &invite.code);
+        refused(&late, 403, ErrorCode::INVITE_NOT_VALID);
+        let list = Members::decode(&ask(browser, "GET", &members, &ada).body).expect("a list");
+        assert_eq!(list.members.len(), 2, "ada and cem");
+
+        // If nobody knows whether it was done, the gateway looks. Here it finds another channel, of
+        // which it was not told.
+        let (ada_id, bob_id) = (user_of(config, "ada"), user_of(config, "bob"));
+        let other = store::create_channel(database, ada_id, "Sessiz").expect("a channel");
+        store::add_member(database, other, bob_id).expect("added");
+        database.batch(NO_COMMIT).expect("a trigger");
+        let failed = post(browser, &members, Some(&ada), &member("bob"));
+        assert_eq!(failed.status, 503);
+        let resync = wire.next();
+        assert!(
+            matches!(&resync, Ok(ServerFrameKind::Resync(r)) if r.channel_id == other.cast_unsigned()),
+            "{resync:?}"
+        );
+
+        // A path that takes two methods says so.
+        let other = ask(browser, "DELETE", "/v1/invites", &ada);
+        assert_eq!(
+            (other.status, other.field("allow")),
+            (405, Some("GET, POST"))
+        );
     });
 }

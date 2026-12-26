@@ -505,3 +505,422 @@ impl fmt::Debug for HistoryMessage {
             .finish()
     }
 }
+
+/// The answer to GET /v1/me, with an access token.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Me {
+    pub user_id: u64,
+    pub name: String,
+    /// What the user's roles allow, as the bits of duydas-core. A client leaves out those that it does
+    /// not know. They may change at any time, and the server looks at each request itself.
+    pub permissions: u64,
+}
+
+impl Message for Me {
+    fn encoded_len(&self) -> usize {
+        let mut len = 0;
+        if self.user_id != 0 {
+            len += wire::number_len(1, self.user_id);
+        }
+        if !self.name.is_empty() {
+            len += wire::bytes_len(2, self.name.len());
+        }
+        if self.permissions != 0 {
+            len += wire::number_len(3, self.permissions);
+        }
+        len
+    }
+
+    fn encode_to(&self, out: &mut Vec<u8>) {
+        if self.user_id != 0 {
+            wire::put_number(out, 1, self.user_id);
+        }
+        if !self.name.is_empty() {
+            wire::put_bytes(out, 2, self.name.as_bytes());
+        }
+        if self.permissions != 0 {
+            wire::put_number(out, 3, self.permissions);
+        }
+    }
+
+    fn merge_field(&mut self, number: u32, value: Value<'_>) -> Result<(), DecodeError> {
+        match (number, value) {
+            (1, Value::Varint(value)) => self.user_id = value,
+            (2, Value::Bytes(value)) => self.name = wire::text(value)?,
+            (3, Value::Varint(value)) => self.permissions = value,
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+/// POST /v1/channels, with an access token: makes a channel with the user in it. The answer is the
+/// Channel, or NOT_ALLOWED, INVALID or TOO_MANY. If it is not known whether it was done, the client
+/// looks at its channels before it asks again.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NewChannel {
+    /// 1 to 100 characters, without control characters, and without spaces around it.
+    pub name: String,
+}
+
+impl Message for NewChannel {
+    fn encoded_len(&self) -> usize {
+        let mut len = 0;
+        if !self.name.is_empty() {
+            len += wire::bytes_len(1, self.name.len());
+        }
+        len
+    }
+
+    fn encode_to(&self, out: &mut Vec<u8>) {
+        if !self.name.is_empty() {
+            wire::put_bytes(out, 1, self.name.as_bytes());
+        }
+    }
+
+    fn merge_field(&mut self, number: u32, value: Value<'_>) -> Result<(), DecodeError> {
+        match (number, value) {
+            (1, Value::Bytes(value)) => self.name = wire::text(value)?,
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+/// The answer to GET /v1/channels/{id}/members, with an access token: who is in a channel that the
+/// user is in, by name. If the user is not in it, or there is none, the answer is NOT_ALLOWED.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Members {
+    pub members: Vec<Member>,
+}
+
+impl Message for Members {
+    fn encoded_len(&self) -> usize {
+        let mut len = 0;
+        for value in &self.members {
+            len += wire::message_len(1, value);
+        }
+        len
+    }
+
+    fn encode_to(&self, out: &mut Vec<u8>) {
+        for value in &self.members {
+            wire::put_message(out, 1, value);
+        }
+    }
+
+    fn merge_field(&mut self, number: u32, value: Value<'_>) -> Result<(), DecodeError> {
+        match (number, value) {
+            (1, Value::Bytes(value)) => self.members.push(Member::decode(value)?),
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Member {
+    pub user_id: u64,
+    pub name: String,
+}
+
+impl Message for Member {
+    fn encoded_len(&self) -> usize {
+        let mut len = 0;
+        if self.user_id != 0 {
+            len += wire::number_len(1, self.user_id);
+        }
+        if !self.name.is_empty() {
+            len += wire::bytes_len(2, self.name.len());
+        }
+        len
+    }
+
+    fn encode_to(&self, out: &mut Vec<u8>) {
+        if self.user_id != 0 {
+            wire::put_number(out, 1, self.user_id);
+        }
+        if !self.name.is_empty() {
+            wire::put_bytes(out, 2, self.name.as_bytes());
+        }
+    }
+
+    fn merge_field(&mut self, number: u32, value: Value<'_>) -> Result<(), DecodeError> {
+        match (number, value) {
+            (1, Value::Varint(value)) => self.user_id = value,
+            (2, Value::Bytes(value)) => self.name = wire::text(value)?,
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+/// POST /v1/channels/{id}/members, with an access token: takes someone into a channel that the user
+/// is in. The answer is empty, also if they were in it already, or NOT_ALLOWED or NO_SUCH_USER.
+///
+/// DELETE /v1/channels/{id}/members/{user_id} takes someone out again. The answer is empty, also if
+/// they were not in it, or NOT_ALLOWED. Everyone may take themselves out. If that is asked for again,
+/// such as after a lost answer, it is NOT_ALLOWED, as they are not in the channel any more.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NewMember {
+    pub name: String,
+}
+
+impl Message for NewMember {
+    fn encoded_len(&self) -> usize {
+        let mut len = 0;
+        if !self.name.is_empty() {
+            len += wire::bytes_len(1, self.name.len());
+        }
+        len
+    }
+
+    fn encode_to(&self, out: &mut Vec<u8>) {
+        if !self.name.is_empty() {
+            wire::put_bytes(out, 1, self.name.as_bytes());
+        }
+    }
+
+    fn merge_field(&mut self, number: u32, value: Value<'_>) -> Result<(), DecodeError> {
+        match (number, value) {
+            (1, Value::Bytes(value)) => self.name = wire::text(value)?,
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+/// POST /v1/invites, with an access token: makes an invite. The answer is MadeInvite, or
+/// NOT_ALLOWED, INVALID or TOO_MANY. If it is not known whether it was done, there may be one whose
+/// code nobody knows. It is in the list and can be taken back.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NewInvite {
+    /// For how many accounts it is good: 1 to 1000.
+    pub accounts: u32,
+    /// For how many days it holds: 1 to 365.
+    pub days: u32,
+    /// New users are in these at once. The one who invites has to be in them. At most 100.
+    pub channels: Vec<ChannelId>,
+}
+
+impl Message for NewInvite {
+    fn encoded_len(&self) -> usize {
+        let mut len = 0;
+        if self.accounts != 0 {
+            len += wire::number_len(1, u64::from(self.accounts));
+        }
+        if self.days != 0 {
+            len += wire::number_len(2, u64::from(self.days));
+        }
+        for value in &self.channels {
+            len += wire::message_len(3, value);
+        }
+        len
+    }
+
+    fn encode_to(&self, out: &mut Vec<u8>) {
+        if self.accounts != 0 {
+            wire::put_number(out, 1, u64::from(self.accounts));
+        }
+        if self.days != 0 {
+            wire::put_number(out, 2, u64::from(self.days));
+        }
+        for value in &self.channels {
+            wire::put_message(out, 3, value);
+        }
+    }
+
+    fn merge_field(&mut self, number: u32, value: Value<'_>) -> Result<(), DecodeError> {
+        match (number, value) {
+            (1, Value::Varint(value)) => self.accounts = value as u32,
+            (2, Value::Varint(value)) => self.days = value as u32,
+            (3, Value::Bytes(value)) => self.channels.push(ChannelId::decode(value)?),
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+/// Only which one it is, not its name.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ChannelId {
+    pub id: u64,
+}
+
+impl Message for ChannelId {
+    fn encoded_len(&self) -> usize {
+        let mut len = 0;
+        if self.id != 0 {
+            len += wire::number_len(1, self.id);
+        }
+        len
+    }
+
+    fn encode_to(&self, out: &mut Vec<u8>) {
+        if self.id != 0 {
+            wire::put_number(out, 1, self.id);
+        }
+    }
+
+    fn merge_field(&mut self, number: u32, value: Value<'_>) -> Result<(), DecodeError> {
+        match (number, value) {
+            (1, Value::Varint(value)) => self.id = value,
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct MadeInvite {
+    pub id: u64,
+    /// For SignUp. The server shows it only this once.
+    pub code: String,
+}
+
+impl Message for MadeInvite {
+    fn encoded_len(&self) -> usize {
+        let mut len = 0;
+        if self.id != 0 {
+            len += wire::number_len(1, self.id);
+        }
+        if !self.code.is_empty() {
+            len += wire::bytes_len(2, self.code.len());
+        }
+        len
+    }
+
+    fn encode_to(&self, out: &mut Vec<u8>) {
+        if self.id != 0 {
+            wire::put_number(out, 1, self.id);
+        }
+        if !self.code.is_empty() {
+            wire::put_bytes(out, 2, self.code.as_bytes());
+        }
+    }
+
+    fn merge_field(&mut self, number: u32, value: Value<'_>) -> Result<(), DecodeError> {
+        match (number, value) {
+            (1, Value::Varint(value)) => self.id = value,
+            (2, Value::Bytes(value)) => self.code = wire::text(value)?,
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+impl fmt::Debug for MadeInvite {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MadeInvite")
+            .field("id", &self.id)
+            .field("code", &wire::Redacted(self.code.len()))
+            .finish()
+    }
+}
+
+/// The answer to GET /v1/invites, with an access token: those that the user made and that did
+/// not run out and are not used up, the oldest first. An administrator gets those of all.
+///
+/// DELETE /v1/invites/{id} takes one of these back. The answer is empty, or NOT_ALLOWED.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Invites {
+    pub invites: Vec<Invite>,
+}
+
+impl Message for Invites {
+    fn encoded_len(&self) -> usize {
+        let mut len = 0;
+        for value in &self.invites {
+            len += wire::message_len(1, value);
+        }
+        len
+    }
+
+    fn encode_to(&self, out: &mut Vec<u8>) {
+        for value in &self.invites {
+            wire::put_message(out, 1, value);
+        }
+    }
+
+    fn merge_field(&mut self, number: u32, value: Value<'_>) -> Result<(), DecodeError> {
+        match (number, value) {
+            (1, Value::Bytes(value)) => self.invites.push(Invite::decode(value)?),
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Invite {
+    pub id: u64,
+    /// For how many accounts it is still good.
+    pub accounts_left: u32,
+    /// Until when it holds, in milliseconds since 1970-01-01 00:00 UTC, by the clock of the server's
+    /// database.
+    pub until_ms: u64,
+    pub channels: Vec<ChannelId>,
+    /// Who made it, or empty if it was the operator.
+    pub made_by: String,
+    /// Whether it is good for anything now. It is not while its maker may not invite.
+    pub holds: bool,
+}
+
+impl Message for Invite {
+    fn encoded_len(&self) -> usize {
+        let mut len = 0;
+        if self.id != 0 {
+            len += wire::number_len(1, self.id);
+        }
+        if self.accounts_left != 0 {
+            len += wire::number_len(2, u64::from(self.accounts_left));
+        }
+        if self.until_ms != 0 {
+            len += wire::number_len(3, self.until_ms);
+        }
+        for value in &self.channels {
+            len += wire::message_len(4, value);
+        }
+        if !self.made_by.is_empty() {
+            len += wire::bytes_len(5, self.made_by.len());
+        }
+        if self.holds {
+            len += wire::number_len(6, u64::from(self.holds));
+        }
+        len
+    }
+
+    fn encode_to(&self, out: &mut Vec<u8>) {
+        if self.id != 0 {
+            wire::put_number(out, 1, self.id);
+        }
+        if self.accounts_left != 0 {
+            wire::put_number(out, 2, u64::from(self.accounts_left));
+        }
+        if self.until_ms != 0 {
+            wire::put_number(out, 3, self.until_ms);
+        }
+        for value in &self.channels {
+            wire::put_message(out, 4, value);
+        }
+        if !self.made_by.is_empty() {
+            wire::put_bytes(out, 5, self.made_by.as_bytes());
+        }
+        if self.holds {
+            wire::put_number(out, 6, u64::from(self.holds));
+        }
+    }
+
+    fn merge_field(&mut self, number: u32, value: Value<'_>) -> Result<(), DecodeError> {
+        match (number, value) {
+            (1, Value::Varint(value)) => self.id = value,
+            (2, Value::Varint(value)) => self.accounts_left = value as u32,
+            (3, Value::Varint(value)) => self.until_ms = value,
+            (4, Value::Bytes(value)) => self.channels.push(ChannelId::decode(value)?),
+            (5, Value::Bytes(value)) => self.made_by = wire::text(value)?,
+            (6, Value::Varint(value)) => self.holds = value != 0,
+            _ => {}
+        }
+        Ok(())
+    }
+}
