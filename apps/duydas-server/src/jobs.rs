@@ -98,6 +98,7 @@ fn send<C>(
     );
     let sent = sent.map_err(|error| match error {
         StoreError::NotAllowed => Unwritten::Refused(ErrorCode::NOT_ALLOWED),
+        StoreError::NoRole => Unwritten::NoRole,
         StoreError::Content(ContentError::TooLong) => Unwritten::Refused(ErrorCode::TOO_LONG),
         StoreError::Content(_) | StoreError::ChannelName(_) => {
             Unwritten::Refused(ErrorCode::INVALID)

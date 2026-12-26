@@ -37,6 +37,53 @@ fn invites_are_understood() {
 }
 
 #[test]
+fn roles_are_understood() {
+    let write = Permissions::SEND_MESSAGES;
+    let name = || "Çay ekibi".to_owned();
+    let words = |words: &[&str]| Command::parse(words.iter().map(OsString::from));
+    let role = |rest: &[&str]| match words(&[&["role"], rest].concat()) {
+        Ok(Command::Change(None, change)) => change,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(
+        role(&["add", "Çay ekibi", "none"]),
+        Change::AddRole(name(), Permissions::empty())
+    );
+    assert_eq!(
+        role(&["add", "Çay ekibi", "send-messages", "administrator"]),
+        Change::AddRole(name(), write | Permissions::ADMINISTRATOR)
+    );
+    assert_eq!(
+        role(&["set", "Çay ekibi", "send-messages"]),
+        Change::SetRole(name(), write)
+    );
+    assert_eq!(role(&["list"]), Change::Roles);
+    let ada = || "ada".to_owned();
+    assert_eq!(
+        role(&["give", "Çay ekibi", "ada"]),
+        Change::GiveRole(name(), ada())
+    );
+    assert_eq!(
+        role(&["take", "Çay ekibi", "ada"]),
+        Change::TakeRole(name(), ada())
+    );
+    assert_eq!(role(&["remove", "Çay ekibi"]), Change::RemoveRole(name()));
+    for wrong in [
+        &["role"][..],
+        &["role", "add"],
+        &["role", "add", "a"],
+        &["role", "add", "a", "write"],
+        &["role", "add", "a", "none", "send-messages"],
+        &["role", "set"],
+        &["role", "set", "everyone"],
+        &["role", "give", "a"],
+        &["role", "remove", "a", "b"],
+    ] {
+        assert!(words(wrong).is_err(), "{wrong:?}");
+    }
+}
+
+#[test]
 fn commands_are_understood() {
     let ada = || "ada".to_owned();
     assert_eq!(parsed("help"), Ok(Command::Help));

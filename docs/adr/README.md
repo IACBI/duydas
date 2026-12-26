@@ -89,3 +89,4 @@ Each ADR records one decision: context, decision, consequences. Copy [`template.
 | [0083](0083-restored-backups.md) | After a backup is restored: the logs get another name | Accepted |
 | [0084](0084-container-image.md) | A container image that anyone can build, and none that is published yet | Accepted |
 | [0085](0085-invites.md) | Invites: a code that makes an account, good for a few and for a while | Accepted |
+| [0086](0086-roles.md) | Roles: what someone may do, beside which channels they are in | Accepted |

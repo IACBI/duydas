@@ -64,8 +64,7 @@ for version in 15 19; do
     echo "The server on PostgreSQL $version"
     DUYDAS_TEST_POSTGRES="localhost 15432 duydas duydas" \
         DUYDAS_TEST_POSTGRES_CONTAINER="$name" \
-        cargo test --locked -p duydas-server --test store --test account --test gateway --test web \
-            --test program --test client --test invite
+        cargo test --locked -p duydas-server --test '*'
     echo "PostgreSQL $version over TLS"
     DUYDAS_TEST_POSTGRES="localhost 15432 duydas duydas" \
         DUYDAS_TEST_POSTGRES_AUTHORITY="$folder/server.crt" \

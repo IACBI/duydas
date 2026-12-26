@@ -82,6 +82,8 @@ pub(crate) enum Failure {
 pub(crate) enum Unwritten {
     /// This is what the client is told.
     Refused(ErrorCode),
+    /// The user is in the channel, but may not write.
+    NoRole,
     Failed(Failure),
 }
 
@@ -1185,6 +1187,11 @@ impl<C: Copy + Eq + Hash> Gateway<C> {
                     peer.look_again();
                     self.want(connection);
                 }
+                return;
+            }
+            Err(Unwritten::NoRole) => {
+                // Unlike above, this says nothing about which channels the user is in.
+                self.error(connection, ErrorCode::NOT_ALLOWED, Some(send_id), None);
                 return;
             }
             Err(Unwritten::Failed(failure)) => failure,

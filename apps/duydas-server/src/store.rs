@@ -10,9 +10,12 @@
 use std::fmt;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use duydas_core::permissions::Permissions;
 use duydas_core::{ChannelNameError, ContentError, check_channel_name, check_content};
 use duydas_postgres::{Connection, Error, Isolation, Migration, Row, Rows, Transaction};
 use duydas_proto::v1::{Event, EventKind, MessageCreated};
+
+use crate::role;
 
 /// The server's tables, for [`migrate`](duydas_postgres::migrate).
 pub const MIGRATIONS: &[Migration] = &[
@@ -36,6 +39,10 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "invites",
         sql: include_str!("store/005_invites.sql"),
     },
+    Migration {
+        name: "roles",
+        sql: include_str!("store/006_roles.sql"),
+    },
 ];
 
 /// The name of the server's event logs. Positions in them mean something only together with it.
@@ -54,6 +61,8 @@ pub const LONGEST_PAGE: u32 = 200;
 pub enum StoreError {
     /// The user may not do this, or there is no such thing.
     NotAllowed,
+    /// The user is in the channel, but has no role that lets them do this.
+    NoRole,
     /// The message cannot be one.
     Content(ContentError),
     /// The channel's name cannot be one.
@@ -67,6 +76,7 @@ impl fmt::Display for StoreError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NotAllowed => f.write_str("not allowed, or there is no such thing"),
+            Self::NoRole => f.write_str("no role of the user allows this"),
             Self::Content(error) => error.fmt(f),
             Self::ChannelName(error) => error.fmt(f),
             Self::Database(error) => error.fmt(f),
@@ -77,7 +87,7 @@ impl fmt::Display for StoreError {
 impl std::error::Error for StoreError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::NotAllowed => None,
+            Self::NotAllowed | Self::NoRole => None,
             Self::Content(error) => Some(error),
             Self::ChannelName(error) => Some(error),
             Self::Database(error) => Some(error),
@@ -113,6 +123,7 @@ pub struct Sent {
 ///
 /// - [`StoreError::Content`] if `content` cannot be a message of at most `longest` bytes.
 /// - [`StoreError::NotAllowed`] if the author is not in the channel.
+/// - [`StoreError::NoRole`] if no role lets the author write.
 /// - [`StoreError::Database`] if the database fails.
 pub fn send_message(
     connection: &mut Connection,
@@ -134,13 +145,20 @@ pub fn send_message(
         // lock. With one that they can share (FOR SHARE), they could keep the other out for ever.
         let member = "SELECT 1 FROM channel_members WHERE channel_id = $1 AND user_id = $2
              FOR NO KEY UPDATE";
-        if transaction
+        let is_member = !transaction
             .query(member, &[channel.into(), author.into()])?
-            .is_empty()
-        {
-            // It may have been written by another connection, and the author taken out, since this
-            // looked.
-            return sent_before(&mut transaction, author, send_id)?.ok_or(StoreError::NotAllowed);
+            .is_empty();
+        let refused = if !is_member {
+            Some(StoreError::NotAllowed)
+        } else if !role::of_user(&mut transaction, author)?.allows(Permissions::SEND_MESSAGES) {
+            Some(StoreError::NoRole)
+        } else {
+            None
+        };
+        if let Some(refused) = refused {
+            // It may have been written by another connection, and the author taken out or their
+            // role taken, since this looked.
+            return sent_before(&mut transaction, author, send_id)?.ok_or(refused);
         }
         // The channel's row stays locked until the end, so the next number is given out only once
         // this one is there for all to see, and is given out again if this fails. It is one

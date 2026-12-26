@@ -45,6 +45,8 @@ struct World {
     random: Random,
     logs: BTreeMap<i64, Vec<Event>>,
     members: BTreeSet<(i64, i64)>,
+    /// Those whom no role lets write.
+    mute: BTreeSet<i64>,
     /// Those who left a channel, and how long its log was when the gateway was told.
     left: BTreeMap<(i64, i64), i64>,
     /// The user of each session that goes on.
@@ -80,6 +82,7 @@ impl World {
             random: Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1),
             logs: (1..=3).map(|channel| (channel, Vec::new())).collect(),
             members: BTreeSet::new(),
+            mute: BTreeSet::new(),
             left: BTreeMap::new(),
             sessions: BTreeMap::new(),
             clients: BTreeMap::new(),
@@ -361,7 +364,9 @@ impl World {
         let new = before.is_none();
         let event = match before {
             Some(event) => event,
-            None if self.members.contains(&(write.channel, write.user)) => {
+            None if self.members.contains(&(write.channel, write.user))
+                && !self.mute.contains(&write.user) =>
+            {
                 // What was unknown may have been done or not.
                 if fails.is_some() && self.random.one_in(2) {
                     let content = write.content.clone();
@@ -377,6 +382,9 @@ impl World {
                 )
             }
             None if fails.is_some() => return Err(Unwritten::Failed(Failure::Unknown)),
+            None if self.members.contains(&(write.channel, write.user)) => {
+                return Err(Unwritten::NoRole);
+            }
             None => return Err(Unwritten::Refused(ErrorCode::NOT_ALLOWED)),
         };
         if fails.is_some() {
@@ -932,6 +940,25 @@ fn a_stranger_has_a_lane_of_their_own() {
         world.error.take().map(|e| e.code),
         Some(ErrorCode::NOT_ALLOWED)
     );
+    world.check();
+}
+
+/// Whoever is in a channel and may not write there goes on reading it. Nothing has to be looked up
+/// again.
+#[test]
+fn whoever_may_not_write_reads_on() {
+    let (mut world, all) = World::with(&[(1, 2)], &[1]);
+    world.mute.insert(2);
+    world.send(all[0], 1);
+    world.work();
+    world.answer();
+    let error = world.error.take().map(|error| error.code);
+    assert_eq!(error, Some(ErrorCode::NOT_ALLOWED));
+    assert!(world.jobs.is_empty(), "{:?}", world.jobs);
+    world.mute.clear();
+    world.send(all[0], 1);
+    world.settle();
+    assert_eq!(world.clients[&all[0]].has[&1], 1);
     world.check();
 }
 
