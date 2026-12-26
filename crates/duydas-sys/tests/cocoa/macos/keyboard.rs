@@ -81,8 +81,7 @@ impl Drop for Chosen {
     }
 }
 
-/// Compares, and writes the layout of now to the error output if it is not the same. In CI another
-/// one was in use once, and nobody could tell why.
+/// Compares, and writes the layout of now to the error output if it is not the same.
 #[track_caller]
 fn same(typed: &str, wanted: &str, what: &str) {
     if typed != wanted {
@@ -192,12 +191,6 @@ pub(super) fn dead_keys() {
         delegate.resigned_key(None);
     });
     same(&ended, "^\n^\n^\t^\t^←^⌘^.^!", "ended");
-    let other_layout = typed(|view| {
-        press(view, CIRCUMFLEX, 0, "");
-        let _chosen = Chosen::new("com.apple.keylayout.US");
-        press(view, E, 0, "e");
-    });
-    same(&other_layout, "^e", "other layout");
     let by_a_program = typed(|view| {
         press(view, 0, 0, "gizli");
         press(view, CIRCUMFLEX, 0, "");
@@ -207,6 +200,13 @@ pub(super) fn dead_keys() {
         press(view, E, 0, "e");
     });
     same(&by_a_program, "gizli^ßêe", "by a program");
+    // Last: right after the layout is changed back, macOS may still use the other one.
+    let other_layout = typed(|view| {
+        press(view, CIRCUMFLEX, 0, "");
+        let _chosen = Chosen::new("com.apple.keylayout.US");
+        press(view, E, 0, "e");
+    });
+    same(&other_layout, "^e", "other layout");
 }
 
 /// Whether any program keeps the keys for itself.
