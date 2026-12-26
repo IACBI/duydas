@@ -46,6 +46,7 @@ invite-remove = Geri al
 invite-remove-label = Geri al: { $invite }
 invite-remove-ask = Bu davet geri alınsın mı? Elinde olanlar artık kullanamaz.
 invite-removed = Davet geri alındı.
+cancel-asked = Vazgeç: { $question }
 list-loading = Yükleniyor…
 list-failed = Liste yüklenemedi.
 manage-not-allowed = Bunu yapma izniniz artık yok.

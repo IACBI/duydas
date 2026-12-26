@@ -1,5 +1,5 @@
 //! The pages that take the place of the messages to run the server: a new channel, who is in a
-//! channel, and invites. What they offer is what the user may do, as far as the app knows. The
+//! channel, invites, and roles. What they offer is what the user may do, as far as the app knows. The
 //! server looks at each request itself.
 
 use duydas_client::secret::Secret;
@@ -18,6 +18,9 @@ use duydas_ui::tokens::{radius, space, text as type_scale};
 use super::Message as AppMessage;
 use super::conversation;
 use crate::backend::{Command, Manage, Managed, Unmanaged};
+use roles::{RoleMessage, Roles};
+
+mod roles;
 
 /// For how many people an invite can be, and for how many days.
 const ACCOUNTS: [u32; 5] = [1, 5, 10, 25, 100];
@@ -47,6 +50,7 @@ pub(crate) enum Message {
     /// The user has the code.
     Hide,
     RemoveInvite(u64),
+    Role(RoleMessage),
     /// Asks for the list of the page once more.
     Reload,
 }
@@ -58,6 +62,11 @@ pub(crate) enum Page {
     /// Those in the channel that is shown.
     People,
     Invites,
+    Roles,
+    /// Those who have this role.
+    RolePeople(u64),
+    /// To change this role, or to make a new one.
+    RoleForm(Option<u64>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,6 +81,15 @@ enum List<T> {
     Loading,
     Here(Vec<T>),
     Failed,
+}
+
+impl<T> List<T> {
+    fn has(&self, is: impl Fn(&T) -> bool) -> bool {
+        match self {
+            Self::Here(all) => all.iter().any(is),
+            Self::Loading | Self::Failed => false,
+        }
+    }
 }
 
 /// What came of the last thing that the user did.
@@ -89,6 +107,12 @@ enum Outcome {
     /// Another program keeps the clipboard.
     NotCopied,
     ChannelName,
+    /// Who, and the role.
+    Given(String, String),
+    Taken(String, String),
+    RoleSaved,
+    RoleRemoved,
+    RoleName,
     Not(Manage, Unmanaged),
 }
 
@@ -108,6 +132,10 @@ enum Keys {
     Keep,
     /// The button that asked about it.
     Ask(u64),
+    /// The button that saves a role without a field for its name.
+    Save,
+    /// The button for a new role.
+    New,
     /// The button that hides the code, or else the one that makes an invite.
     Invite,
 }
@@ -138,6 +166,8 @@ pub(super) struct Pages {
     is_untold: bool,
     /// Nor of a list that did not come.
     is_failure_untold: bool,
+    /// The user may not use the page any more.
+    is_loss_untold: bool,
     asked: Option<u64>,
     keys: (Keys, u64),
     /// Text for the clipboard.
@@ -162,6 +192,8 @@ pub(super) struct Pages {
     is_into_chosen: bool,
     code: Option<Secret>,
     invites: List<Invite>,
+
+    roles: Roles,
 }
 
 impl Pages {
@@ -174,6 +206,7 @@ impl Pages {
             outcome: None,
             is_untold: false,
             is_failure_untold: false,
+            is_loss_untold: false,
             asked: None,
             keys: (Keys::Field, 0),
             copy: None,
@@ -189,6 +222,7 @@ impl Pages {
             is_into_chosen: false,
             code: None,
             invites: List::Loading,
+            roles: Roles::new(),
         }
     }
 
@@ -217,6 +251,13 @@ impl Pages {
                 self.send_keys_to_channels(first);
             }
         }
+    }
+
+    /// Whoever left a channel while they look at another one does not wait for it to go.
+    pub(super) fn channels_are(&mut self, channels: &[Channel], shown: Option<u64>) {
+        let is_waited_for =
+            |id: &u64| shown == Some(*id) || channels.iter().any(|channel| channel.id == *id);
+        self.left = self.left.filter(is_waited_for);
     }
 
     /// There is no composer to take the keys: they go to the first channel, if there is one. It is
@@ -257,6 +298,47 @@ impl Pages {
         }
     }
 
+    /// What had the keys is gone, and not by what the user did last. If that may have been a field,
+    /// they go nowhere: the user may be typing, and the next space or Enter would press a button.
+    fn send_keys_away(&mut self) {
+        let may_type = matches!(self.keys.0, Keys::Field | Keys::Stay);
+        self.send_keys(if may_type { Keys::Stay } else { Keys::Close });
+    }
+
+    /// Whether the page has a field to type in.
+    fn has_field(&self) -> bool {
+        match self.page {
+            Page::NewChannel => true,
+            Page::People => self.may(Permissions::MANAGE_CHANNELS),
+            Page::Messages | Page::Invites => false,
+            Page::Roles | Page::RolePeople(_) | Page::RoleForm(_) => self.has_field_for_roles(),
+        }
+    }
+
+    /// After a list came: what the user was asked about, or the button that asked, may not be in it
+    /// any more. The user may have gone on to the field by then.
+    fn settle_keys(&mut self) {
+        let id = match (self.asked, self.keys.0) {
+            (Some(id), _) | (None, Keys::Ask(id)) => id,
+            _ => return,
+        };
+        let is_there = match self.page {
+            Page::People => self.people.1.has(|member| member.user_id == id),
+            Page::Invites => self.invites.has(|invite| invite.id == id),
+            _ => self.has_in_roles(id),
+        };
+        if !is_there {
+            self.asked = None;
+            self.revision += 1;
+            self.send_keys_to_start();
+        }
+    }
+
+    fn send_keys_to_start(&mut self) {
+        let has_field = self.has_field();
+        self.send_keys(if has_field { Keys::Field } else { Keys::Close });
+    }
+
     fn tell(&mut self, outcome: Outcome) {
         self.outcome = Some(outcome);
         self.is_untold = true;
@@ -284,7 +366,7 @@ impl Pages {
                 if self.made.is_some() {
                     return None;
                 }
-                let name = channel_name(&self.name);
+                let name = line(&self.name);
                 if check_channel_name(&name).is_err() {
                     self.tell(Outcome::ChannelName);
                     self.send_keys(Keys::Field);
@@ -377,6 +459,7 @@ impl Pages {
                 self.send_keys(Keys::Invite);
             }
             Message::RemoveInvite(id) => return self.change(Manage::RemoveInvite(id)),
+            Message::Role(message) => return self.update_roles(message),
             Message::Reload => {
                 // The button goes away.
                 self.send_keys(Keys::Close);
@@ -391,12 +474,8 @@ impl Pages {
         self.page = page;
         self.is_untold = false;
         // The button that opened the page may be gone, and the keys would be nowhere.
-        let has_field = match page {
-            Page::NewChannel => true,
-            Page::People => self.may(Permissions::MANAGE_CHANNELS),
-            Page::Messages | Page::Invites => false,
-        };
-        self.send_keys(if has_field { Keys::Field } else { Keys::Close });
+        self.open_roles();
+        self.send_keys_to_start();
         if page == Page::Invites {
             self.keep_known(place);
             self.choose_shown(place);
@@ -435,17 +514,25 @@ impl Pages {
                 }
                 Some(Command::Manage(Manage::Invites))
             }
+            Page::Roles | Page::RolePeople(_) | Page::RoleForm(_) => self.load_roles(),
         }
     }
 
     pub(super) fn know(&mut self, me: Me) {
         let could = self.may(Permissions::MANAGE_CHANNELS);
+        let could_see_roles = self.is_about_roles() && self.may_see_roles();
+        let was_admin = self.may(Permissions::ADMINISTRATOR);
         self.me = Some(me);
         self.revision += 1;
         // The field and the buttons are gone, one of which had the keys.
-        if could && !self.may(Permissions::MANAGE_CHANNELS) {
+        let lost_people =
+            self.page == Page::People && could && !self.may(Permissions::MANAGE_CHANNELS);
+        let lost_roles = could_see_roles && !self.may_see_roles();
+        self.is_loss_untold |= lost_roles;
+        let is_less = was_admin && !self.may(Permissions::ADMINISTRATOR);
+        if lost_people || lost_roles || (is_less && self.page == Page::Roles) {
             self.asked = None;
-            self.send_keys_on(Page::People, Keys::Close);
+            self.send_keys_away();
         }
     }
 
@@ -465,10 +552,15 @@ impl Pages {
     pub(super) fn hear(
         &mut self,
         what: Manage,
-        answer: Result<Managed, Unmanaged>,
+        mut answer: Result<Managed, Unmanaged>,
         place: Place<'_>,
     ) -> Option<Command> {
+        self.hear_roles(&what, &mut answer);
         match (&what, answer) {
+            (Manage::Roles | Manage::RoleMembers(_), _) => {
+                self.settle_keys();
+                None
+            }
             (Manage::Members(channel_id), answer) => {
                 // Not if another channel is on the page by now.
                 if self.people.0 == Some(*channel_id) {
@@ -480,6 +572,7 @@ impl Pages {
                     self.is_failure_untold =
                         self.page == Page::People && matches!(self.people.1, List::Failed);
                 }
+                self.settle_keys();
                 None
             }
             (Manage::Invites, answer) => {
@@ -489,6 +582,7 @@ impl Pages {
                 };
                 self.is_failure_untold =
                     self.page == Page::Invites && matches!(self.invites, List::Failed);
+                self.settle_keys();
                 None
             }
             (_, Ok(done)) => self.done(what, done, place),
@@ -498,7 +592,12 @@ impl Pages {
                     Manage::CreateChannel(_) => self.send_keys_on(Page::NewChannel, Keys::Field),
                     Manage::AddMember { .. } => self.send_keys_on(Page::People, Keys::Field),
                     Manage::CreateInvite { .. } => self.send_keys_on(Page::Invites, Keys::Invite),
-                    _ => self.close_question(),
+                    Manage::RemoveMember { .. }
+                    | Manage::Leave { .. }
+                    | Manage::RemoveInvite(_) => {
+                        self.close_question();
+                    }
+                    _ => self.role_not_done(&what, why),
                 }
                 self.tell(Outcome::Not(what, why));
                 // It may show what became of it, or who is not there any more.
@@ -523,7 +622,7 @@ impl Pages {
         match what {
             Manage::CreateChannel(name) => {
                 // Not what was typed since.
-                if channel_name(&self.name) == name {
+                if line(&self.name) == name {
                     self.name = Content::new();
                 }
                 // Whoever has gone on to something else is not brought there.
@@ -584,6 +683,7 @@ impl Pages {
                 self.tell(Outcome::TakenBack);
             }
             Manage::Members(_) | Manage::Invites => {}
+            _ => return self.role_done(what),
         }
         self.load(place.shown)
     }
@@ -604,7 +704,15 @@ impl Pages {
         let outcome = outcome.map(|outcome| self.said(l, outcome));
         let is_failure_untold = std::mem::take(&mut self.is_failure_untold);
         let failure = is_failure_untold.then(|| l.tr(Key::ListFailed));
-        outcome.into_iter().chain(failure).collect()
+        let is_loss_untold = std::mem::take(&mut self.is_loss_untold);
+        let loss = is_loss_untold.then(|| l.tr(Key::ManageNotAllowed));
+        // The answer to the last request may have said so already.
+        let last = self.outcome.as_ref().map(|outcome| self.said(l, outcome));
+        let loss = loss.filter(|loss| last.as_ref() != Some(loss));
+        let is_wait_untold = std::mem::take(&mut self.roles.is_wait_untold);
+        let wait = is_wait_untold.then(|| l.tr(Key::ListLoading));
+        let alerts = outcome.into_iter().chain(failure).chain(loss).chain(wait);
+        alerts.collect()
     }
 
     /// What the page is called, if it is not the messages.
@@ -614,6 +722,7 @@ impl Pages {
             Page::NewChannel => Some(l.tr(Key::ChannelNew)),
             Page::People => Some(l.tr_args(Key::PeopleHeading, &args!(channel = channel))),
             Page::Invites => Some(l.tr(Key::InvitesHeading)),
+            Page::Roles | Page::RolePeople(_) | Page::RoleForm(_) => Some(self.role_title(l)),
         }
     }
 
@@ -640,6 +749,7 @@ impl Pages {
                 Key::InvitesHeading,
                 Page::Invites,
             ),
+            open(Permissions::MANAGE_ROLES, Key::RolesHeading, Page::Roles),
         ];
         let mut buttons = buttons.into_iter().flatten().peekable();
         buttons.peek()?;
@@ -668,8 +778,13 @@ impl Pages {
         ];
         let page = match self.page {
             Page::Messages | Page::NewChannel => self.channel_page(l, theme),
-            Page::People => {
-                parts.extend(self.people_page(l, theme));
+            // Their lists scroll by themselves.
+            Page::People | Page::RolePeople(_) => {
+                parts.extend(if self.page == Page::People {
+                    self.people_page(l, theme)
+                } else {
+                    self.roles_page(l, theme)
+                });
                 return column(parts)
                     .spacing(space::MD)
                     .padding(space::XL)
@@ -678,6 +793,7 @@ impl Pages {
                     .into();
             }
             Page::Invites => self.invites_page(l, theme, place),
+            Page::Roles | Page::RoleForm(_) => self.roles_page(l, theme),
         };
         parts.extend(page);
         let parts = column(parts)
@@ -687,6 +803,8 @@ impl Pages {
         let page = scrollable(parts).width(Length::Fill).height(Length::Fill);
         Element::from(page).key(match self.page {
             Page::Invites => "invites",
+            Page::Roles => "roles",
+            Page::RoleForm(_) => "role",
             _ => "new",
         })
     }
@@ -700,7 +818,7 @@ impl Pages {
         let outcome = self.outcome.as_ref()?;
         let is_wrong = matches!(
             outcome,
-            Outcome::ChannelName | Outcome::NotCopied | Outcome::Not(..)
+            Outcome::ChannelName | Outcome::RoleName | Outcome::NotCopied | Outcome::Not(..)
         );
         let is_shown = match outcome {
             // The page itself says that there is a new invite.
@@ -882,7 +1000,9 @@ impl Pages {
             l.tr(Key::Cancel),
             ButtonStyle::Secondary,
             free(Message::Keep),
-        );
+        )
+        // It gets the keys, so the question is what a screen reader says next.
+        .label(l.tr_args(Key::CancelAsked, &args!(question = question.as_str())));
         let buttons = row([
             Element::from(go).key("go"),
             self.with_keys(keep, Keys::Keep).key("keep"),
@@ -1098,9 +1218,9 @@ fn channels_of(l: &Localizer, place: Place<'_>, invite: &Invite) -> String {
 }
 
 /// As the server takes it: one line, without spaces around it.
-fn channel_name(typed: &Content) -> String {
-    let line = |c: char| if c.is_control() { ' ' } else { c };
-    let name: String = typed.text().chars().map(line).collect();
+fn line(typed: &Content) -> String {
+    let plain = |c: char| if c.is_control() { ' ' } else { c };
+    let name: String = typed.text().chars().map(plain).collect();
     name.trim().to_owned()
 }
 
@@ -1155,6 +1275,17 @@ impl Pages {
             Outcome::Made(channel) => {
                 return l.tr_args(Key::ChannelMade, &args!(channel = channel.as_str()));
             }
+            Outcome::Given(name, role) => {
+                let of = args!(name = name.as_str(), role = role.as_str());
+                return l.tr_args(Key::RoleGiven, &of);
+            }
+            Outcome::Taken(name, role) => {
+                let of = args!(name = name.as_str(), role = role.as_str());
+                return l.tr_args(Key::RoleTaken, &of);
+            }
+            Outcome::RoleSaved => Key::RoleSaved,
+            Outcome::RoleRemoved => Key::RoleRemoved,
+            Outcome::RoleName => Key::RoleNameWrong,
             Outcome::Added(name, channel) => return both(Key::PersonAdded, name, channel),
             Outcome::Removed(name, channel) => return both(Key::PersonRemoved, name, channel),
             Outcome::Invited if self.page == Page::Invites => Key::InviteMade,
@@ -1164,7 +1295,10 @@ impl Pages {
             Outcome::NotCopied => Key::NotCopied,
             Outcome::ChannelName => Key::ChannelNameWrong,
             Outcome::Not(what, why) => match (why, what) {
-                (Unmanaged::NoSuchUser, Manage::AddMember { name, .. }) => {
+                (
+                    Unmanaged::NoSuchUser,
+                    Manage::AddMember { name, .. } | Manage::GiveRole { name, .. },
+                ) => {
                     return named(Key::PersonUnknown, name);
                 }
                 (Unmanaged::NotAllowed, Manage::RemoveMember { name, .. }) => {
@@ -1172,7 +1306,14 @@ impl Pages {
                 }
                 (Unmanaged::NotAllowed, Manage::CreateInvite { .. }) => Key::InviteNotAllowed,
                 (Unmanaged::NotAllowed, Manage::RemoveInvite(_)) => Key::InviteGone,
+                (Unmanaged::NotAllowed, Manage::GiveRole { .. }) => Key::RoleGiveNotAllowed,
+                (Unmanaged::NotAllowed, Manage::TakeRole { .. }) => Key::RoleTakeNotAllowed,
+                (Unmanaged::NotAllowed, Manage::ChangeRole { .. } | Manage::RemoveRole(_)) => {
+                    Key::RoleGone
+                }
                 (Unmanaged::NotAllowed, _) => Key::ManageNotAllowed,
+                (Unmanaged::NameTaken, _) => Key::RoleNameTaken,
+                (Unmanaged::TooMany, Manage::CreateRole { .. }) => Key::RolesTooMany,
                 (Unmanaged::TooMany, Manage::CreateInvite { .. }) => Key::InvitesTooMany,
                 (Unmanaged::TooMany, _) => Key::ChannelsTooMany,
                 (Unmanaged::TooFast, _) => Key::ManageTooFast,

@@ -126,6 +126,12 @@ invite-remove-ask = Take this invite back? Whoever has it cannot use it then.
 # Once that is done. Also said by screen readers.
 invite-removed = The invite is taken back.
 
+# On the button that takes nothing away, for screen readers, which say it when the question comes. It
+# has to begin with the same word as the button, which is `cancel`.
+# Variables:
+#   $question (String) - the question, such as "Delete the role Guests?"
+cancel-asked = Cancel: { $question }
+
 # While a list is on its way.
 list-loading = Loading…
 # When it did not come. Below it is the button to try again.

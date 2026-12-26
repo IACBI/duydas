@@ -16,8 +16,9 @@ use duydas_client::secret::Secret;
 use duydas_client::server::{Error, Server};
 use duydas_client::session::{Memory, Session, Vault, VaultError};
 use duydas_client::{ConnectError, Interrupt};
+use duydas_core::permissions::Permissions;
 use duydas_net::tls::{ClientConfig, Failure};
-use duydas_proto::requests::{Channel, HistoryMessage, Invite, Me, Member};
+use duydas_proto::requests::{Channel, HistoryMessage, Invite, Me, Member, Role};
 use duydas_proto::v1::ErrorCode;
 
 use live::{Live, News};
@@ -81,6 +82,29 @@ pub(crate) enum Manage {
         channels: Vec<u64>,
     },
     RemoveInvite(u64),
+    Roles,
+    CreateRole {
+        name: String,
+        permissions: Permissions,
+    },
+    ChangeRole {
+        role_id: u64,
+        name: String,
+        permissions: Permissions,
+    },
+    RemoveRole(u64),
+    /// Who has this role.
+    RoleMembers(u64),
+    GiveRole {
+        role_id: u64,
+        name: String,
+    },
+    TakeRole {
+        role_id: u64,
+        user_id: u64,
+        /// To say what became of it.
+        name: String,
+    },
 }
 
 /// What the server answered to [`Manage`].
@@ -93,6 +117,7 @@ pub(crate) enum Managed {
     Invites(Vec<Invite>),
     /// The code of the new invite.
     Invite(Secret),
+    Roles(Vec<Role>),
 }
 
 /// Why that did not work.
@@ -100,6 +125,7 @@ pub(crate) enum Managed {
 pub(crate) enum Unmanaged {
     NotAllowed,
     NoSuchUser,
+    NameTaken,
     /// The user has made as many as one may.
     TooMany,
     /// Too many requests in a short time.
@@ -119,6 +145,7 @@ impl From<&Error> for Unmanaged {
             Error::Refused { code, .. } => match *code {
                 ErrorCode::NOT_ALLOWED => Self::NotAllowed,
                 ErrorCode::NO_SUCH_USER => Self::NoSuchUser,
+                ErrorCode::NAME_TAKEN => Self::NameTaken,
                 ErrorCode::TOO_MANY => Self::TooMany,
                 ErrorCode::RATE_LIMITED => Self::TooFast,
                 ErrorCode::INTERNAL => Self::MayBeDone,

@@ -10,7 +10,7 @@ use duydas_net::{http, websocket};
 use duydas_proto::Message;
 use duydas_proto::requests::{
     Channel, ChannelId, Channels, HistoryMessage, Invite, Invites, MadeInvite, Me, Member, Members,
-    Messages, NewChannel, NewInvite, NewMember, Tokens,
+    Messages, NewChannel, NewInvite, NewMember, NewRole, Role, Roles, Tokens,
 };
 use duydas_proto::v1::{
     self, ChannelGone, ClientFrame, ClientFrameKind, ErrorCode, Event, EventKind, Hello,
@@ -36,6 +36,8 @@ struct Data {
     /// It is one of before there were roles.
     is_old: bool,
     invites: Vec<Invite>,
+    /// With the ids of those who have each, the user too.
+    roles: Vec<(Role, Vec<u64>)>,
     /// The next change gets no answer, although it is made.
     is_mute: bool,
     rooms: Vec<Room>,
@@ -122,6 +124,29 @@ impl Chat {
     pub(crate) fn members(&self, channel_id: u64) -> Vec<u64> {
         let mut data = lock(&self.data);
         data.room(channel_id).expect("it is there").members.clone()
+    }
+
+    /// Makes a role that these have.
+    #[allow(dead_code)]
+    pub(crate) fn role(&self, id: u64, name: &str, permissions: u64, users: &[u64]) {
+        let role = Role {
+            id,
+            name: name.to_owned(),
+            permissions,
+            is_everyone: name == "everyone",
+            users: 0,
+        };
+        lock(&self.data).roles.push((role, users.to_vec()));
+    }
+
+    /// What each role is called and allows, and who has it.
+    #[allow(dead_code)]
+    pub(crate) fn roles(&self) -> Vec<(String, u64, Vec<u64>)> {
+        let data = lock(&self.data);
+        let roles = data.roles.iter();
+        roles
+            .map(|(role, users)| (role.name.clone(), role.permissions, users.clone()))
+            .collect()
     }
 
     #[allow(dead_code)]
@@ -420,14 +445,7 @@ fn manage(
     target: &str,
     body: &[u8],
 ) -> Option<Result<Vec<u8>, ErrorCode>> {
-    const MANAGE_CHANNELS: u64 = 1 << 5;
-    const CREATE_INVITES: u64 = 1 << 9;
     let path: Vec<&str> = target.trim_start_matches('/').split('/').collect();
-    let number = |text: &str| text.parse::<u64>().expect("a number");
-    let needs = |data: &Data, permission| {
-        let may = data.permissions & permission != 0;
-        may.then_some(()).ok_or(ErrorCode::NOT_ALLOWED)
-    };
     let empty = || answer(204, &Channels::default());
     let done = match (method, &path[..]) {
         (_, ["v1", "me"]) if data.is_old => Err(ErrorCode::NOT_ALLOWED),
@@ -509,9 +527,152 @@ fn manage(
             data.invites.retain(|invite| invite.id != id);
             Ok(empty())
         }
+        (_, ["v1", "roles", of @ ..]) => roles(data, method, of, body),
         _ => return None,
     };
     Some(done)
+}
+
+const SEND_MESSAGES: u64 = 1 << 1;
+const MANAGE_CHANNELS: u64 = 1 << 5;
+const MANAGE_ROLES: u64 = 1 << 6;
+const CREATE_INVITES: u64 = 1 << 9;
+const ADMINISTRATOR: u64 = 1 << 63;
+
+fn needs(data: &Data, permission: u64) -> Result<(), ErrorCode> {
+    let may = data.permissions & (permission | ADMINISTRATOR) != 0;
+    may.then_some(()).ok_or(ErrorCode::NOT_ALLOWED)
+}
+
+fn number(text: &str) -> u64 {
+    text.parse().expect("a number")
+}
+
+/// What a role can have, as the real server has it. That of everyone keeps its name.
+fn check_role(
+    roles: &[(Role, Vec<u64>)],
+    own: Option<&Role>,
+    new: &NewRole,
+) -> Result<(), ErrorCode> {
+    let known = SEND_MESSAGES | MANAGE_CHANNELS | MANAGE_ROLES | CREATE_INVITES;
+    if new.permissions & ADMINISTRATOR != 0 {
+        return Err(ErrorCode::NOT_ALLOWED);
+    }
+    let is_renamed = own.is_none_or(|own| own.name != new.name);
+    if new.permissions & !known != 0 || (is_renamed && own.is_some_and(|own| own.is_everyone)) {
+        return Err(ErrorCode::INVALID);
+    }
+    let is_taken = roles.iter().any(|(role, _)| role.name == new.name);
+    if is_renamed && is_taken {
+        return Err(ErrorCode::NAME_TAKEN);
+    }
+    Ok(())
+}
+
+/// Nobody gives or takes the role that everyone has, or removes it.
+fn of_some(role: &Role) -> Result<(), ErrorCode> {
+    let is_of_some = !role.is_everyone;
+    is_of_some.then_some(()).ok_or(ErrorCode::INVALID)
+}
+
+/// Whether one user is above another is for the real server to say.
+fn roles(data: &mut Data, method: &str, of: &[&str], body: &[u8]) -> Result<Vec<u8>, ErrorCode> {
+    let empty = || answer(204, &Channels::default());
+    needs(data, MANAGE_ROLES)?;
+    let name_of = |id: u64| match OTHERS.iter().find(|(other, _)| *other == id) {
+        Some((_, name)) => (*name).to_owned(),
+        None => data.name.clone(),
+    };
+    let changed = || NewRole::decode(body).expect("a role");
+    let at = |id: &str| {
+        let id = number(id);
+        let at = data.roles.iter().position(|(role, _)| role.id == id);
+        at.ok_or(ErrorCode::NOT_ALLOWED)
+    };
+    match (method, of) {
+        ("GET", []) => {
+            let roles = data.roles.iter().map(|(role, users)| Role {
+                users: u64::try_from(users.len()).expect("few"),
+                ..role.clone()
+            });
+            let roles = roles.collect();
+            Ok(answer(200, &Roles { roles }))
+        }
+        ("POST", []) => {
+            needs(data, ADMINISTRATOR)?;
+            let new = changed();
+            check_role(&data.roles, None, &new)?;
+            let role = Role {
+                id: data
+                    .roles
+                    .iter()
+                    .map(|(role, _)| role.id)
+                    .max()
+                    .unwrap_or(0)
+                    + 1,
+                name: new.name,
+                permissions: new.permissions,
+                ..Role::default()
+            };
+            let made = answer(200, &role);
+            data.roles.push((role, Vec::new()));
+            Ok(made)
+        }
+        ("PUT", [id]) => {
+            needs(data, ADMINISTRATOR)?;
+            let at = at(id)?;
+            let new = changed();
+            let own = &data.roles[at].0;
+            check_role(&data.roles, Some(own), &new)?;
+            if own.permissions & ADMINISTRATOR != 0 {
+                return Err(ErrorCode::NOT_ALLOWED);
+            }
+            let role = &mut data.roles[at].0;
+            (role.name, role.permissions) = (new.name, new.permissions);
+            Ok(empty())
+        }
+        ("DELETE", [id]) => {
+            needs(data, ADMINISTRATOR)?;
+            let at = at(id)?;
+            of_some(&data.roles[at].0)?;
+            if data.roles[at].0.permissions & ADMINISTRATOR != 0 {
+                return Err(ErrorCode::NOT_ALLOWED);
+            }
+            data.roles.remove(at);
+            Ok(empty())
+        }
+        ("GET", [id, "members"]) => {
+            let (role, users) = &data.roles[at(id)?];
+            of_some(role)?;
+            let users = users.iter();
+            let members = users.map(|&user_id| Member {
+                user_id,
+                name: name_of(user_id),
+            });
+            let mut members: Vec<_> = members.collect();
+            members.sort_by(|a, b| a.name.cmp(&b.name));
+            Ok(answer(200, &Members { members }))
+        }
+        ("POST", [id, "members"]) => {
+            let at = at(id)?;
+            of_some(&data.roles[at].0)?;
+            let name = NewMember::decode(body).expect("a name").name;
+            let user = OTHERS.iter().find(|(_, other)| *other == name);
+            let (user, _) = user.ok_or(ErrorCode::NO_SUCH_USER)?;
+            let users = &mut data.roles[at].1;
+            if !users.contains(user) {
+                users.push(*user);
+            }
+            Ok(empty())
+        }
+        ("DELETE", [id, "members", user]) => {
+            let (at, user) = (at(id)?, number(user));
+            of_some(&data.roles[at].0)?;
+            data.roles[at].1.retain(|id| *id != user);
+            Ok(empty())
+        }
+        _ => Err(ErrorCode::NOT_ALLOWED),
+    }
 }
 
 /// `/v1/channels/3/messages?limit=50&before=7`

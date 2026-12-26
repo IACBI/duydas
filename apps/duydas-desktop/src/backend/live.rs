@@ -249,7 +249,11 @@ impl Live {
     }
 
     pub(super) fn manage(&mut self, what: Manage) {
-        if matches!(what, Manage::Members(_) | Manage::Invites) {
+        let is_list = matches!(
+            what,
+            Manage::Members(_) | Manage::Invites | Manage::Roles | Manage::RoleMembers(_)
+        );
+        if is_list {
             // Whoever opens a page again and again does not hold up all that comes after.
             if self.lists.contains(&what) {
                 return;
@@ -347,6 +351,14 @@ impl Live {
                     self.ask(Ask::Channels);
                     // The server is there, so what failed before need not wait.
                     self.ask_again();
+                }
+                // The user may have the role themselves.
+                let is_about_roles = matches!(
+                    what,
+                    Manage::ChangeRole { .. } | Manage::RemoveRole(_) | Manage::TakeRole { .. }
+                );
+                if is_about_roles && matches!(answer, Ok(_) | Err(Unmanaged::MayBeDone)) {
+                    self.ask(Ask::Me);
                 }
                 if answer == Err(Unmanaged::NotAllowed) {
                     self.ask(Ask::Me);
@@ -681,6 +693,27 @@ fn manage(session: &mut Session, what: &Manage) -> Result<Managed, Error> {
             .create_invite(*accounts, *days, channels)
             .map(|(_, code)| Managed::Invite(code)),
         Manage::RemoveInvite(id) => session.remove_invite(*id).map(|()| Managed::Done),
+        Manage::Roles => session.roles().map(Managed::Roles),
+        Manage::CreateRole { name, permissions } => session
+            .create_role(name, *permissions)
+            .map(|_| Managed::Done),
+        Manage::ChangeRole {
+            role_id,
+            name,
+            permissions,
+        } => session
+            .change_role(*role_id, name, *permissions)
+            .map(|()| Managed::Done),
+        Manage::RemoveRole(id) => session.remove_role(*id).map(|()| Managed::Done),
+        Manage::RoleMembers(id) => session.role_members(*id).map(Managed::Members),
+        Manage::GiveRole { role_id, name } => {
+            session.give_role(*role_id, name).map(|()| Managed::Done)
+        }
+        Manage::TakeRole {
+            role_id, user_id, ..
+        } => session
+            .take_role(*role_id, *user_id)
+            .map(|()| Managed::Done),
     }
 }
 

@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use duydas_client::secret::Secret;
 use duydas_client::server::Server;
 use duydas_client::session::{Vault, VaultError};
+use duydas_core::permissions::Permissions;
 
 use super::*;
 use crate::chat::Chat;
@@ -590,17 +591,24 @@ fn a_list_is_asked_for_once_at_a_time() {
     let chat = Chat::new(&[(3, "genel", 2)]);
     let mut hands = Hands::sign_in(&chat);
     hands.permissions();
-    let is_list = |line: &&String| line.ends_with("/members") || line.ends_with("/invites");
+    chat.permit(Permissions::ADMINISTRATOR.bits());
+    chat.role(2, "kapı", 0, &[]);
+    let is_list = |line: &&String| {
+        let lists = ["/members", "/invites", "/roles"];
+        lists.iter().any(|list| line.ends_with(list))
+    };
     for round in 1..=2 {
         for _ in 0..5 {
             hands.live.manage(Manage::Members(3));
             hands.live.manage(Manage::Invites);
+            hands.live.manage(Manage::Roles);
+            hands.live.manage(Manage::RoleMembers(2));
         }
         // It is asked last, so all before it are over then.
         let last = Manage::RemoveInvite(77);
         hands.live.manage(last.clone());
         hands.until(|news| matches!(news, News::Managed(what, _) if *what == last));
-        assert_eq!(chat.asked().iter().filter(is_list).count(), 2 * round);
+        assert_eq!(chat.asked().iter().filter(is_list).count(), 4 * round);
     }
 }
 
@@ -680,4 +688,114 @@ fn after_a_change_the_channels_are_asked_for() {
     assert!(hands.live.again_at().is_some());
     hands.hear(News::Managed(create(), Ok(Managed::Channel(12))));
     assert_eq!(hands.live.again_at(), None);
+}
+
+#[test]
+fn roles_are_made_and_given_and_taken() {
+    let chat = Chat::new(&[(3, "genel", 2)]);
+    chat.permit(Permissions::ADMINISTRATOR.bits());
+    // One that only a newer server knows. It is sent all the same, and this one refuses it.
+    let unknown = Permissions::from_bits_retain(1 << 40);
+    chat.role(1, "everyone", 2, &[1, 2, 4, 5]);
+    let mut hands = Hands::sign_in(&chat);
+    let create = |name: &str| Manage::CreateRole {
+        name: name.to_owned(),
+        permissions: Permissions::CREATE_INVITES,
+    };
+    assert_eq!(hands.manage(&create("kapı")), Ok(Managed::Done));
+    assert_eq!(chat.roles()[1].1, Permissions::CREATE_INVITES.bits());
+    assert_eq!(hands.manage(&create("kapı")), Err(Unmanaged::NameTaken));
+    let change = |role_id, name: &str, permissions| Manage::ChangeRole {
+        role_id,
+        name: name.to_owned(),
+        permissions,
+    };
+    let invites = Permissions::CREATE_INVITES;
+    assert_eq!(
+        hands.manage(&change(2, "kapı", invites | unknown)),
+        Err(Unmanaged::Failed)
+    );
+    assert_eq!(
+        hands.manage(&change(2, "everyone", invites)),
+        Err(Unmanaged::NameTaken)
+    );
+    assert_eq!(
+        hands.manage(&change(2, "davetçi", invites)),
+        Ok(Managed::Done)
+    );
+    assert_eq!(
+        hands.manage(&change(1, "everyone", invites)),
+        Ok(Managed::Done)
+    );
+    let give = |name: &str| Manage::GiveRole {
+        role_id: 2,
+        name: name.to_owned(),
+    };
+    assert_eq!(hands.manage(&give("cem")), Ok(Managed::Done));
+    assert_eq!(hands.manage(&give("nobody")), Err(Unmanaged::NoSuchUser));
+    assert_eq!(
+        chat.roles()[1],
+        ("davetçi".to_owned(), invites.bits(), vec![4])
+    );
+
+    let Ok(Managed::Roles(roles)) = hands.manage(&Manage::Roles) else {
+        panic!("no roles");
+    };
+    let roles: Vec<_> = roles
+        .iter()
+        .map(|r| (r.id, r.is_everyone, r.users))
+        .collect();
+    assert_eq!(roles, [(1, true, 4), (2, false, 1)]);
+    let Ok(Managed::Members(members)) = hands.manage(&Manage::RoleMembers(2)) else {
+        panic!("nobody");
+    };
+    assert_eq!(members[0].name, "cem");
+    let take = Manage::TakeRole {
+        role_id: 2,
+        user_id: 4,
+        name: "cem".to_owned(),
+    };
+    assert_eq!(hands.manage(&take), Ok(Managed::Done));
+    assert_eq!(chat.roles()[1].2, Vec::<u64>::new());
+    assert_eq!(hands.manage(&Manage::RemoveRole(2)), Ok(Managed::Done));
+    assert_eq!(chat.roles().len(), 1);
+    assert_eq!(hands.manage(&give("cem")), Err(Unmanaged::NotAllowed));
+}
+
+/// The user may have had the role, and the app offers what they may do.
+#[test]
+fn after_a_role_was_changed_the_app_looks_what_the_user_may_do() {
+    let chat = Chat::new(&[(3, "genel", 2)]);
+    let mut hands = Hands::sign_in(&chat);
+    hands.permissions();
+    let change = Manage::ChangeRole {
+        role_id: 2,
+        name: "a".to_owned(),
+        permissions: Permissions::empty(),
+    };
+    let take = Manage::TakeRole {
+        role_id: 2,
+        user_id: 1,
+        name: "ada".to_owned(),
+    };
+    let give = Manage::GiveRole {
+        role_id: 2,
+        name: "cem".to_owned(),
+    };
+    let done = || Ok(Managed::Done);
+    for (what, answer, asks) in [
+        (change, done(), true),
+        (Manage::RemoveRole(2), done(), true),
+        (take.clone(), done(), true),
+        (take.clone(), Err(Error::NoAnswer), true),
+        (take, Err(Error::NotDuydas(404)), false),
+        // Nobody can give themselves a role.
+        (give, done(), false),
+    ] {
+        let case = format!("{what:?} {answer:?}");
+        hands.live.asked.clear();
+        hands.hear(News::Managed(what, answer));
+        let mut asked = hands.live.asked.iter();
+        assert_eq!(asked.any(|a| a.ask == Ask::Me), asks, "{case}");
+    }
 }

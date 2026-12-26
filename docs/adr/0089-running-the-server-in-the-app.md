@@ -15,7 +15,7 @@ The server lets users make channels, take people into and out of them, and invit
 
 **What changes something is asked for once.** If no answer comes, a second try could make a second channel or invite. So the app says that it may have been done, loads the list again, and leaves the rest to the user. There is one such request at a time, and its buttons do nothing until the answer is there. What the user types meanwhile stays. The same holds if an answer came that makes no sense, from the server or from something in front of it. Requests that still wait when the user signs out are dropped.
 
-**Taking someone out, leaving, and taking back an invite ask first,** in the same place in the list. The keys are on the button that changes nothing. Whoever is the last one in a channel is told that only the operator can bring them back.
+**Taking someone out, leaving, and taking back an invite ask first,** in the same place in the list. The keys are on the button that changes nothing, and what a screen reader calls it includes the question. Whoever is the last one in a channel is told that only the operator can bring them back.
 
 **The code of an invite is shown once,** with the address of the server, each with a button to copy it. If another program keeps the clipboard, the page says that nothing was copied. The app keeps the code only in memory, until the user says that they have it or signs out. What was copied stays on the clipboard. Whoever looks at a channel meanwhile finds it on the page again.
 
@@ -23,13 +23,13 @@ The server lets users make channels, take people into and out of them, and invit
 
 **A channel that was made opens as soon as the app hears of it,** unless the user has gone on to something else. Until then the page says that it is made, and makes no other.
 
-**What came of it is one line on the page,** which a screen reader is told too. It names the channel, as the user may be looking at another one by then. If the user has left the page, they are told beside the messages what did not work, and that an invite is made, as its code is still to be passed on; that anything else worked, only the screen reader says. The keys go back to where the user goes on: the field, or the button that asked. If that place is gone, they go to the button that closes the page, or to the first channel. When others take the user out of a channel, the keys go nowhere: the user may be typing, and Enter would open something.
+**What came of it is one line on the page,** which a screen reader is told too. It names the channel, as the user may be looking at another one by then. If the user has left the page, they are told beside the messages what did not work, and that an invite is made, as its code is still to be passed on; that anything else worked, only the screen reader says. The keys go back to where the user goes on: the field, or the button that asked. If that place is gone, they go to the field of the page, to the button that closes it if there is none, or to the first channel. When others take the user out of a channel, the keys go nowhere: the user may be typing, and Enter would open something. The same holds if a field goes away because the user may not use it any more.
 
 **A button's name can say more than the button shows.** "Take out" is on each row, and a screen reader says "Take out ada". The name begins with the words on the button, as speech input goes by those.
 
 ## Not covered
 
-- Roles: giving them, and making them. The requests are there (ADR 0088), and the pages come next.
+- Roles: giving them, and making them. Their pages came later (ADR 0090).
 - The list of people is as it was when the page was opened, or when the user last changed it. The server does not tell the app about others who come and go.
 - Nothing can be searched: neither in the list of people nor among those who have an account. Whoever adds someone has to know their user name.
 - A channel cannot be renamed or deleted in the app. The operator has no command for that either.

@@ -47,13 +47,16 @@ fn start() -> Running {
     app
 }
 
+#[cfg(any(windows, target_os = "linux"))]
+const ADMINISTRATOR: u64 = 1 << 63;
+
 /// The server that the scripts expect: two channels, the first with 60 messages, and a user who may
 /// run it.
 #[cfg(any(windows, target_os = "linux"))]
 fn server() -> chat::Chat {
     let chat = chat::Chat::new(&[(3, "genel", 60), (9, "oyun", 1)]);
-    // To make channels, and to make invites.
-    chat.permit(1 << 5 | 1 << 9);
+    chat.permit(ADMINISTRATOR);
+    chat.role(1, "everyone", 1 << 1, &[1, 2, 4, 5]);
     chat
 }
 
@@ -70,6 +73,8 @@ fn check(server: &chat::Chat) {
     };
     let invites: Vec<_> = server.invites().iter().map(into).collect();
     assert_eq!(invites, [[10, 3]]);
+    // The role that was made, to invite, with the one who got it.
+    assert_eq!(server.roles()[1..], [("kapı".to_owned(), 1 << 9, vec![4])]);
 }
 
 #[test]

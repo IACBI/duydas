@@ -152,6 +152,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - `duydas-client`: the cache on the device (ADR 0077). The channels, their last messages and what was not sent yet are there after a start, also without the network. The file is encrypted, and its key goes when the session ends.
 - `duydas-toolkit`: fields for secrets, such as passwords (ADR 0078). They show dots, copy nothing, keep no undo history, keep input methods out, and tell screen readers what they are.
 - The app has pages for making channels, for seeing, adding and removing the people in one, and for invites. Everyone sees who is in a channel with them; the rest is for those whose role allows it (ADR 0089).
+- The app has pages for roles: who has one, giving and taking them, and, for administrators, making and changing them (ADR 0090).
 - `duydas-toolkit`: check boxes. Screen readers on Windows, macOS and Linux see whether they are on, and can turn them.
 - The app signs in to a server, makes accounts, goes on with the last session at the next start, and signs out (ADR 0079). It runs once for each user.
 - A message says what its author is called (ADR 0080), in the live connection, in the history and in the cache on the device.
