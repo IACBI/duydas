@@ -292,6 +292,7 @@ impl Conversation {
                 self.is_known |= !channels.is_empty() || self.status == Status::Online;
                 let title = self.title();
                 self.channels = channels;
+                self.pages.channels_are(&self.channels, self.shown);
                 if let Some(command) = self.go_to_made() {
                     return Some(command);
                 }

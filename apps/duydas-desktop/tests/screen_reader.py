@@ -109,9 +109,9 @@ def descendants(node, role):
 
 
 def one(role):
-    found = descendants(frame, role)
-    check(f"one {role.value_nick}", len(found) >= 1)
-    return found[0]
+    """The first one of this role. While a page takes another one's place, there may be none yet."""
+    wait_for(f"one {role.value_nick}", lambda: descendants(frame, role))
+    return descendants(frame, role)[0]
 
 
 def text_of(node):
@@ -174,9 +174,9 @@ def buttons_now():
     return descendants(frame, Atspi.Role.BUTTON)
 
 
-wait_for("seven buttons: two channels, a new one, invites, to sign out, people, and to send",
-         lambda: len(buttons_now()) == 7)
-genel, oyun, new_channel, invites, sign_out, people, send = buttons_now()
+wait_for("eight buttons: two channels, a new one, invites, roles, to sign out, people, and to send",
+         lambda: len(buttons_now()) == 8)
+genel, oyun, new_channel, invites, roles, sign_out, people, send = buttons_now()
 check("the channels by name", (genel.get_name(), oyun.get_name()) == ("#genel", "#oyun"))
 check("the other channel chosen", Atspi.Action.do_action(oyun, 0))
 wait_for("the other channel", lambda: last_message().endswith("oyun 1"))
@@ -207,16 +207,16 @@ def is_on(box):
 
 check("a new channel wanted", Atspi.Action.do_action(new_channel, 0))
 wait_for("the page for a new channel",
-         lambda: len(buttons_now()) == 7 and not descendants(frame, Atspi.Role.LIST))
+         lambda: len(buttons_now()) == 8 and not descendants(frame, Atspi.Role.LIST))
 write("yeni")
-press(6)
+press(7)
 wait_for("the new channel",
-         lambda: len(buttons_now()) == 8 and buttons_now()[2].get_name() == "#yeni")
+         lambda: len(buttons_now()) == 9 and buttons_now()[2].get_name() == "#yeni")
 wait_for("its messages", lambda: "#yeni" in one(Atspi.Role.ENTRY).get_name())
-press(6)
+press(7)
 wait_for("the people in it", lambda: [row.split()[0] for row in rows()] == ["ada"])
 write("cem")
-press(7)
+press(8)
 wait_for("someone more in it", lambda: [row.split()[0] for row in rows()] == ["ada", "cem"])
 check("a button that says whom it takes out", "cem" in buttons_now()[-1].get_name())
 check("invites wanted", Atspi.Action.do_action(invites, 0))
@@ -225,12 +225,33 @@ boxes = descendants(frame, Atspi.Role.CHECK_BOX)
 check("the channel that was shown chosen", [is_on(box) for box in boxes] == [False, False, True])
 check("another channel wanted", Atspi.Action.do_action(boxes[0], 0))
 wait_for("another channel chosen", lambda: is_on(boxes[0]))
-press(7)
+press(8)
 wait_for("the code", lambda: "duydas_i_1" in [
     label.get_name() for label in descendants(frame, Atspi.Role.LABEL)])
-press(6)
-wait_for("the messages again", lambda: not descendants(frame, Atspi.Role.CHECK_BOX)
-         and len(buttons_now()) == 8)
+
+# A new role that lets someone invite, and someone who gets it. The buttons of the list are the one
+# for the messages, the one for a new role, and those of each role, of which everyone's has one.
+check("roles wanted", Atspi.Action.do_action(roles, 0))
+wait_for("the page of roles", lambda: not descendants(frame, Atspi.Role.CHECK_BOX)
+         and len(buttons_now()) == 10)
+press(8)
+wait_for("the page for a new role", lambda: len(descendants(frame, Atspi.Role.CHECK_BOX)) == 4)
+write("kapı")
+box = descendants(frame, Atspi.Role.CHECK_BOX)[1]
+check("a permission wanted", Atspi.Action.do_action(box, 0))
+wait_for("what it allows chosen", lambda: is_on(box))
+press(9)
+wait_for("the new role in the list", lambda: len(buttons_now()) == 13)
+check("a button that says whose people it shows", "kapı" in buttons_now()[10].get_name())
+press(10)
+wait_for("the page of those who have it", lambda: len(descendants(frame, Atspi.Role.ENTRY)) == 1
+         and len(buttons_now()) == 10)
+write("cem")
+press(9)
+wait_for("someone who has it", lambda: [row.split()[0] for row in rows()] == ["cem"])
+press(7)
+wait_for("the messages again", lambda: "#yeni" in one(Atspi.Role.ENTRY).get_name()
+         and len(buttons_now()) == 9)
 check("the first channel chosen again", Atspi.Action.do_action(genel, 0))
 wait_for("the first channel once more", lambda: last_message().endswith("genel 60"))
 send = buttons_now()[-1]

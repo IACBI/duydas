@@ -9,7 +9,15 @@ use super::super::manage::{Copied, Message as Do, Page};
 use super::*;
 use crate::backend::{Manage, Managed, Unmanaged};
 
+mod roles;
+
 const ALL: Permissions = Permissions::ADMINISTRATOR;
+
+/// What a screen reader calls the button that takes nothing away.
+fn cancel(question: &str) -> String {
+    let question = duydas_i18n::args!(question = question);
+    Localizer::new(UiLocale::SHIPPED[0]).tr_args(Key::CancelAsked, &question)
+}
 
 fn permit(ui: &mut Ui, permissions: Permissions) {
     let me = Me {
@@ -457,7 +465,10 @@ fn someone_is_taken_out_only_after_a_question() {
     push(&mut ui, &button);
     assert!(has_row(&mut ui, &named(Key::PersonRemoveAsk, "bora")));
     // Enter, pressed by mistake, keeps them.
-    assert_eq!(focused(&mut ui), words(Key::Cancel));
+    assert_eq!(
+        focused(&mut ui),
+        cancel(&named(Key::PersonRemoveAsk, "bora"))
+    );
     press(&mut ui, KeyName::Enter, false);
     assert_eq!(focused(&mut ui), button);
     assert_eq!(asked(&commands), []);
@@ -711,8 +722,12 @@ fn invites_say_what_they_are_good_for_and_can_be_taken_back() {
     };
     let first = take_back("#genel, #oyun");
     push(&mut ui, &first);
-    assert_eq!(focused(&mut ui), words(Key::Cancel));
-    push(&mut ui, &words(Key::Cancel));
+    let ask = {
+        let label = duydas_i18n::args!(invite = "#genel, #oyun");
+        cancel(&Localizer::new(UiLocale::SHIPPED[0]).tr_args(Key::InviteRemoveAsk, &label))
+    };
+    assert_eq!(focused(&mut ui), ask);
+    push(&mut ui, &ask);
     assert_eq!(focused(&mut ui), first);
     assert_eq!(asked(&commands), []);
     push(&mut ui, &first);
@@ -892,7 +907,7 @@ fn a_button_that_comes_into_view_again_leaves_the_keys_alone() {
     let field = middle(&mut ui, &words(Key::PersonName));
     for clicks in [false, true] {
         push(&mut ui, &button);
-        push(&mut ui, &words(Key::Cancel));
+        push(&mut ui, &cancel(&named(Key::PersonRemoveAsk, "u003")));
         assert_eq!(focused(&mut ui), button);
         if clicks {
             click(&mut ui, field);
@@ -1101,6 +1116,115 @@ fn the_last_one_in_a_channel_is_told_so() {
         answer(&mut ui, Manage::Members(3), Ok(people(members)));
         push(&mut ui, &words(Key::ChannelLeave));
         assert!(has_row(&mut ui, &words(ask)));
-        push(&mut ui, &words(Key::Cancel));
+        push(&mut ui, &cancel(&words(ask)));
     }
+}
+
+/// Otherwise nothing would have the keys.
+#[test]
+fn what_is_gone_from_a_new_list_does_not_keep_the_keys() {
+    let (mut ui, _commands) = at(Page::People);
+    let button = named(Key::PersonRemoveLabel, "bora");
+    for list in [Ok(people(&[(1, "ada")])), Err(Unmanaged::Failed)] {
+        answer(
+            &mut ui,
+            Manage::Members(3),
+            Ok(people(&[(1, "ada"), (2, "bora")])),
+        );
+        push(&mut ui, &button);
+        push(&mut ui, &words(Key::PersonRemove));
+        answer(&mut ui, remove(2, "bora"), Err(Unmanaged::MayBeDone));
+        assert_eq!(focused(&mut ui), button);
+        answer(&mut ui, Manage::Members(3), list);
+        assert_eq!(focused(&mut ui), words(Key::PersonName));
+    }
+    let (mut ui, _commands) = at(Page::Invites);
+    let there = Managed::Invites(vec![invite(1, "ada", &[9])]);
+    answer(&mut ui, Manage::Invites, Ok(there));
+    let label = duydas_i18n::args!(invite = "#oyun");
+    let label = Localizer::new(UiLocale::SHIPPED[0]).tr_args(Key::InviteRemoveLabel, &label);
+    push(&mut ui, &label);
+    push(&mut ui, &words(Key::InviteRemove));
+    answer(&mut ui, Manage::RemoveInvite(1), Err(Unmanaged::NotAllowed));
+    assert_eq!(focused(&mut ui), label);
+    answer(&mut ui, Manage::Invites, Ok(Managed::Invites(Vec::new())));
+    assert_eq!(focused(&mut ui), words(Key::PageClose));
+}
+
+/// A question about an invite has nothing to do with who may make channels.
+#[test]
+fn a_question_stays_when_another_right_is_lost() {
+    let (mut ui, _commands) = start(UiLocale::SHIPPED[0], SIZES[0], 1.0);
+    let invites = Permissions::CREATE_INVITES;
+    permit(&mut ui, invites | Permissions::MANAGE_CHANNELS);
+    open_page(&mut ui, Page::Invites);
+    let there = Managed::Invites(vec![invite(1, "ada", &[9])]);
+    answer(&mut ui, Manage::Invites, Ok(there));
+    let label = duydas_i18n::args!(invite = "#oyun");
+    let of = |key| Localizer::new(UiLocale::SHIPPED[0]).tr_args(key, &label);
+    push(&mut ui, &of(Key::InviteRemoveLabel));
+    permit(&mut ui, invites);
+    assert_eq!(focused(&mut ui), cancel(&of(Key::InviteRemoveAsk)));
+}
+
+/// Whoever types a name when the field goes away must press nothing with the next Enter.
+#[test]
+fn a_field_that_goes_away_sends_the_keys_nowhere() {
+    // Also whoever is just about to begin.
+    for typed in ["ce", ""] {
+        let (mut ui, commands) = at(Page::People);
+        type_text(&mut ui, typed);
+        permit(&mut ui, Permissions::empty());
+        asked(&commands);
+        type_text(&mut ui, "m");
+        press(&mut ui, KeyName::Enter, false);
+        assert!(has_button(&mut ui, &words(Key::PageClose)), "still open");
+        assert_eq!(asked(&commands), []);
+    }
+}
+
+/// The list may come while the user reads the question.
+#[test]
+fn a_question_stays_when_the_list_still_has_what_it_is_about() {
+    let (mut ui, _commands) = at(Page::People);
+    let there = || Ok(people(&[(1, "ada"), (77, "bora")]));
+    answer(&mut ui, Manage::Members(3), there());
+    push(&mut ui, &named(Key::PersonRemoveLabel, "bora"));
+    let ask = focused(&mut ui);
+    assert_eq!(ask, cancel(&named(Key::PersonRemoveAsk, "bora")));
+    answer(&mut ui, Manage::Members(3), there());
+    assert_eq!(focused(&mut ui), ask);
+
+    let (mut ui, _commands) = at(Page::Invites);
+    let there = || Ok(Managed::Invites(vec![invite(77, "ada", &[9])]));
+    answer(&mut ui, Manage::Invites, there());
+    let label = duydas_i18n::args!(invite = "#oyun");
+    let of = |key| Localizer::new(UiLocale::SHIPPED[0]).tr_args(key, &label);
+    push(&mut ui, &of(Key::InviteRemoveLabel));
+    let ask = cancel(&of(Key::InviteRemoveAsk));
+    assert_eq!(focused(&mut ui), ask);
+    answer(&mut ui, Manage::Invites, there());
+    assert_eq!(focused(&mut ui), ask);
+}
+
+/// Being taken out of a channel later is not the leaving from before.
+#[test]
+fn a_channel_that_was_left_from_another_one_is_forgotten() {
+    let (mut ui, _commands) = at(Page::People);
+    let leave = Manage::Leave {
+        channel_id: 3,
+        user_id: 1,
+    };
+    answer(&mut ui, leave, Ok(Managed::Done));
+    let show = |id| conversation::Message::Show(id);
+    say_to(&mut ui, show(9));
+    let both = || vec![channel_of(3, "genel"), channel_of(9, "oyun")];
+    hear(&mut ui, Event::Channels(vec![channel_of(9, "oyun")]));
+    hear(&mut ui, Event::Channels(both()));
+    say_to(&mut ui, show(3));
+    open_page(&mut ui, Page::People);
+    type_text(&mut ui, "ce");
+    hear(&mut ui, Event::Channels(vec![channel_of(9, "oyun")]));
+    press(&mut ui, KeyName::Enter, false);
+    assert_eq!(conversation(&ui).shown, None);
 }
