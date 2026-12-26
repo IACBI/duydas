@@ -18,7 +18,7 @@ use duydas_client::session::{Memory, Session, Vault, VaultError};
 use duydas_client::{ConnectError, Interrupt};
 use duydas_core::permissions::Permissions;
 use duydas_net::tls::{ClientConfig, Failure};
-use duydas_proto::requests::{Channel, HistoryMessage, Invite, Me, Member, Role};
+use duydas_proto::requests::{Bans, Channel, HistoryMessage, Invite, Me, Member, Record, Role};
 use duydas_proto::v1::ErrorCode;
 
 use live::{Live, News};
@@ -105,6 +105,27 @@ pub(crate) enum Manage {
         /// To say what became of it.
         name: String,
     },
+    DeleteMessage {
+        channel_id: u64,
+        sequence: u64,
+    },
+    /// Takes someone out of all channels, with their roles and invites.
+    RemoveUser {
+        user_id: u64,
+        name: String,
+    },
+    Ban {
+        user_id: u64,
+        name: String,
+    },
+    LetBack {
+        user_id: u64,
+        name: String,
+    },
+    /// Who is banned.
+    Bans,
+    /// What was done to others, before the one with this number or up to now.
+    Record(Option<u64>),
 }
 
 /// What the server answered to [`Manage`].
@@ -118,6 +139,8 @@ pub(crate) enum Managed {
     /// The code of the new invite.
     Invite(Secret),
     Roles(Vec<Role>),
+    Bans(Bans),
+    Record(Record),
 }
 
 /// Why that did not work.

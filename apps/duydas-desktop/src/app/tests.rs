@@ -20,6 +20,7 @@ use super::*;
 use crate::backend::{Draft, Offline, Pending, Refusal, State};
 use duydas_i18n::local_time;
 use duydas_toolkit::editor::Action;
+use std::time::{Duration, Instant};
 
 mod running;
 
@@ -686,6 +687,33 @@ fn a_message_that_the_server_refuses_can_be_sent_again_or_deleted() {
             hear(&mut ui, Event::Pending(vec![refused.clone()]));
         }
     }
+}
+
+/// The next one comes to where the first one was.
+#[test]
+fn a_double_click_does_not_discard_two_messages() {
+    let (mut ui, commands) = start(UiLocale::SHIPPED[0], SIZES[1], 1.0);
+    let refused = |content| pending(3, content, State::Refused(Refusal::Other));
+    let (first, second) = (refused("bir"), refused("dört"));
+    assert_ne!(first.send_id, second.send_id);
+    // On a very busy computer the two can be too far apart to be one.
+    loop {
+        hear(&mut ui, Event::Pending(vec![first.clone(), second.clone()]));
+        commands.try_iter().count();
+        let button = middle(&mut ui, &say(Key::MessageDiscard).expect("words"));
+        let begun = Instant::now();
+        click(&mut ui, button);
+        hear(&mut ui, Event::Pending(vec![second.clone()]));
+        click(&mut ui, button);
+        if begun.elapsed() < Duration::from_millis(400) {
+            break;
+        }
+    }
+    let discarded: Vec<_> = commands.try_iter().collect();
+    assert!(
+        matches!(&discarded[..], [Command::Discard(id)] if *id == first.send_id),
+        "{discarded:?}"
+    );
 }
 
 /// Nothing else shows it, and signing out would ask about it for ever.

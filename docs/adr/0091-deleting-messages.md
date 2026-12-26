@@ -30,7 +30,6 @@ Whoever wrote something by mistake has to be able to take it back, and someone h
 - **An older app keeps showing the message** until it is updated. It does not know this event and goes on with the next one, as ADR 0066 has it. An app of another version loads the channel anew, because each cache in which something was left out or deleted says by which version. So a channel in which something was deleted is loaded anew after each update. Two builds with the same version number do not notice this, which matters only to those who build the app themselves.
 - **Two administrators cannot delete each other's messages.** The operator can take the role from one of them first.
 - **A restored backup brings deleted messages back**, for everyone, as the apps load everything anew then (ADR 0083). Whoever restores one has to delete again what was deleted since.
-- **The app has no button for it yet.** It follows what others delete.
 - **Nobody is told who deleted a message.** The server keeps it, and administrators can read who deleted a message of someone else (ADR 0092).
 - **Many deleted messages in a row are read over** by the server when it looks for a page of older ones.
 

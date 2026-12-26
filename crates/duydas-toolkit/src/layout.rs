@@ -213,6 +213,12 @@ pub struct Interest {
     pub hover: bool,
     /// Tab and clicks can focus it.
     pub focusable: bool,
+    /// Tab goes past it, unless the keys are on the row of a
+    /// [browsable list](crate::widgets::VirtualList::browsable) that it is in. What the row is called
+    /// says nothing of it either.
+    pub in_row: bool,
+    /// The keys are on that row.
+    pub(crate) in_current_row: bool,
     /// It takes text from input methods while focused.
     pub ime: bool,
     /// What is typed into it is a secret.
@@ -224,6 +230,11 @@ pub struct Interest {
 impl Interest {
     fn is_empty(&self) -> bool {
         *self == Self::default()
+    }
+
+    /// Tab stops at it.
+    pub(crate) fn is_tab_stop(&self) -> bool {
+        self.focusable && (!self.in_row || self.in_current_row)
     }
 }
 
@@ -283,6 +294,12 @@ impl Node {
     pub fn interest(mut self, interest: Interest) -> Self {
         self.interest = interest;
         self
+    }
+
+    /// Tab stops at all in it that can have the focus.
+    pub(crate) fn let_tab_in(&mut self) {
+        self.interest.in_current_row = true;
+        self.children.iter_mut().for_each(Self::let_tab_in);
     }
 
     /// The node with its children clipped to `rect`, relative to the node.
