@@ -135,7 +135,8 @@ message Member {
 //
 // DELETE /v1/channels/{id}/members/{user_id} takes someone out again. The answer is empty, also if
 // they were not in it, or NOT_ALLOWED. Everyone may take themselves out. If that is asked for again,
-// such as after a lost answer, it is NOT_ALLOWED, as they are not in the channel any more.
+// such as after a lost answer, it is NOT_ALLOWED, as they are not in the channel any more. Others can
+// only be taken out by those who may do all that they may, and more.
 message NewMember {
   string name = 1;
 }
@@ -183,4 +184,41 @@ message Invite {
   string made_by = 5;
   // Whether it is good for anything now. It is not while its maker may not invite.
   bool holds = 6;
+}
+
+// The answer to GET /v1/roles, with an access token, for those who may give roles: all of them,
+// first the one that everyone has. For others it is NOT_ALLOWED.
+message Roles {
+  repeated Role roles = 1;
+}
+
+message Role {
+  uint64 id = 1;
+  string name = 2;
+  // The bits as in Me.
+  uint64 permissions = 3;
+  // Whether everyone has it, always. Then it cannot be removed, renamed, given or taken.
+  bool is_everyone = 4;
+  // How many have it.
+  uint64 users = 5;
+}
+
+// POST /v1/roles, with the access token of an administrator: makes a role that nobody has yet. The
+// answer is the Role, or NOT_ALLOWED, INVALID, NAME_TAKEN or TOO_MANY.
+//
+// PUT /v1/roles/{id}, with the same: gives a role this name and these permissions. DELETE
+// /v1/roles/{id} removes it, also from those who have it. The answer is empty, or one of the same
+// errors.
+//
+// None of these is for roles of administrators. Only the operator can make, change and remove them.
+//
+// GET /v1/roles/{id}/members, for those who may give roles: who has it, as Members. POST to it, with
+// NewMember, gives it to someone, and DELETE /v1/roles/{id}/members/{user_id} takes it away. The
+// answer is empty, also if they had it already or had it not, or NOT_ALLOWED, INVALID or
+// NO_SUCH_USER. Whoever gives or takes a role has to be allowed all that the other one may do with
+// it, and more. Those who may give roles may also take their own.
+message NewRole {
+  // 1 to 100 characters, without control characters, and without spaces around it.
+  string name = 1;
+  uint64 permissions = 2;
 }

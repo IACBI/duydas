@@ -761,12 +761,13 @@ impl ErrorCode {
     pub const SERVER_TOO_OLD: Self = Self(7);
     /// The name or the password is wrong, or the token does not hold. Only in answers over HTTPS.
     pub const UNAUTHORIZED: Self = Self(8);
-    /// Someone has the name already. Only in answers over HTTPS.
+    /// Someone or something has the name already. Only in answers over HTTPS.
     pub const NAME_TAKEN: Self = Self(9);
     /// The invite is not one of this server's, ran out, was used up or was taken back: the server does
     /// not say which. Only in answers over HTTPS.
     pub const INVITE_NOT_VALID: Self = Self(10);
-    /// Nobody has the name. Only in answers over HTTPS, to those who may take people into a channel.
+    /// Nobody has the name. Only in answers over HTTPS, to those who may take people into a channel
+    /// or give roles.
     pub const NO_SUCH_USER: Self = Self(11);
     /// There are as many as there may be. Only in answers over HTTPS.
     pub const TOO_MANY: Self = Self(12);

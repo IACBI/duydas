@@ -660,7 +660,8 @@ impl Message for Member {
 ///
 /// DELETE /v1/channels/{id}/members/{user_id} takes someone out again. The answer is empty, also if
 /// they were not in it, or NOT_ALLOWED. Everyone may take themselves out. If that is asked for again,
-/// such as after a lost answer, it is NOT_ALLOWED, as they are not in the channel any more.
+/// such as after a lost answer, it is NOT_ALLOWED, as they are not in the channel any more. Others can
+/// only be taken out by those who may do all that they may, and more.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct NewMember {
     pub name: String,
@@ -919,6 +920,153 @@ impl Message for Invite {
             (4, Value::Bytes(value)) => self.channels.push(ChannelId::decode(value)?),
             (5, Value::Bytes(value)) => self.made_by = wire::text(value)?,
             (6, Value::Varint(value)) => self.holds = value != 0,
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+/// The answer to GET /v1/roles, with an access token, for those who may give roles: all of them,
+/// first the one that everyone has. For others it is NOT_ALLOWED.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Roles {
+    pub roles: Vec<Role>,
+}
+
+impl Message for Roles {
+    fn encoded_len(&self) -> usize {
+        let mut len = 0;
+        for value in &self.roles {
+            len += wire::message_len(1, value);
+        }
+        len
+    }
+
+    fn encode_to(&self, out: &mut Vec<u8>) {
+        for value in &self.roles {
+            wire::put_message(out, 1, value);
+        }
+    }
+
+    fn merge_field(&mut self, number: u32, value: Value<'_>) -> Result<(), DecodeError> {
+        match (number, value) {
+            (1, Value::Bytes(value)) => self.roles.push(Role::decode(value)?),
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Role {
+    pub id: u64,
+    pub name: String,
+    /// The bits as in Me.
+    pub permissions: u64,
+    /// Whether everyone has it, always. Then it cannot be removed, renamed, given or taken.
+    pub is_everyone: bool,
+    /// How many have it.
+    pub users: u64,
+}
+
+impl Message for Role {
+    fn encoded_len(&self) -> usize {
+        let mut len = 0;
+        if self.id != 0 {
+            len += wire::number_len(1, self.id);
+        }
+        if !self.name.is_empty() {
+            len += wire::bytes_len(2, self.name.len());
+        }
+        if self.permissions != 0 {
+            len += wire::number_len(3, self.permissions);
+        }
+        if self.is_everyone {
+            len += wire::number_len(4, u64::from(self.is_everyone));
+        }
+        if self.users != 0 {
+            len += wire::number_len(5, self.users);
+        }
+        len
+    }
+
+    fn encode_to(&self, out: &mut Vec<u8>) {
+        if self.id != 0 {
+            wire::put_number(out, 1, self.id);
+        }
+        if !self.name.is_empty() {
+            wire::put_bytes(out, 2, self.name.as_bytes());
+        }
+        if self.permissions != 0 {
+            wire::put_number(out, 3, self.permissions);
+        }
+        if self.is_everyone {
+            wire::put_number(out, 4, u64::from(self.is_everyone));
+        }
+        if self.users != 0 {
+            wire::put_number(out, 5, self.users);
+        }
+    }
+
+    fn merge_field(&mut self, number: u32, value: Value<'_>) -> Result<(), DecodeError> {
+        match (number, value) {
+            (1, Value::Varint(value)) => self.id = value,
+            (2, Value::Bytes(value)) => self.name = wire::text(value)?,
+            (3, Value::Varint(value)) => self.permissions = value,
+            (4, Value::Varint(value)) => self.is_everyone = value != 0,
+            (5, Value::Varint(value)) => self.users = value,
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+/// POST /v1/roles, with the access token of an administrator: makes a role that nobody has yet. The
+/// answer is the Role, or NOT_ALLOWED, INVALID, NAME_TAKEN or TOO_MANY.
+///
+/// PUT /v1/roles/{id}, with the same: gives a role this name and these permissions. DELETE
+/// /v1/roles/{id} removes it, also from those who have it. The answer is empty, or one of the same
+/// errors.
+///
+/// None of these is for roles of administrators. Only the operator can make, change and remove them.
+///
+/// GET /v1/roles/{id}/members, for those who may give roles: who has it, as Members. POST to it, with
+/// NewMember, gives it to someone, and DELETE /v1/roles/{id}/members/{user_id} takes it away. The
+/// answer is empty, also if they had it already or had it not, or NOT_ALLOWED, INVALID or
+/// NO_SUCH_USER. Whoever gives or takes a role has to be allowed all that the other one may do with
+/// it, and more. Those who may give roles may also take their own.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NewRole {
+    /// 1 to 100 characters, without control characters, and without spaces around it.
+    pub name: String,
+    pub permissions: u64,
+}
+
+impl Message for NewRole {
+    fn encoded_len(&self) -> usize {
+        let mut len = 0;
+        if !self.name.is_empty() {
+            len += wire::bytes_len(1, self.name.len());
+        }
+        if self.permissions != 0 {
+            len += wire::number_len(2, self.permissions);
+        }
+        len
+    }
+
+    fn encode_to(&self, out: &mut Vec<u8>) {
+        if !self.name.is_empty() {
+            wire::put_bytes(out, 1, self.name.as_bytes());
+        }
+        if self.permissions != 0 {
+            wire::put_number(out, 2, self.permissions);
+        }
+    }
+
+    fn merge_field(&mut self, number: u32, value: Value<'_>) -> Result<(), DecodeError> {
+        match (number, value) {
+            (1, Value::Bytes(value)) => self.name = wire::text(value)?,
+            (2, Value::Varint(value)) => self.permissions = value,
             _ => {}
         }
         Ok(())

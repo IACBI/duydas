@@ -7,12 +7,14 @@ use std::fmt;
 use std::net::{IpAddr, SocketAddr};
 use std::time::{Duration, Instant};
 
+use duydas_core::permissions::Permissions;
 use duydas_core::{check_device_name, check_user_name};
 use duydas_net::http::{Fields, Request, Status};
 use duydas_postgres::Connection;
 use duydas_proto::requests::{
     ChangePassword, Channel, ChannelId, Channels, HistoryMessage, Invite, Invites, MadeInvite, Me,
-    Member, Members, Messages, NewChannel, NewInvite, NewMember, Refresh, SignIn, SignUp,
+    Member, Members, Messages, NewChannel, NewInvite, NewMember, NewRole, Refresh, Role, Roles,
+    SignIn, SignUp,
 };
 use duydas_proto::v1::{Error, ErrorCode, MessageCreated};
 use duydas_proto::{Message, requests};
@@ -21,7 +23,7 @@ use duydas_sys::crypto;
 use crate::account::{self, ACCESS_FOR, AccountError, Attempt, Kind, SessionId, Token, Tokens};
 use crate::invite::{self, Code, InviteError};
 use crate::limit::Limit;
-use crate::manage::{self, ManageError};
+use crate::manage::{self, ManageError, roles};
 use crate::password::{Checked, Chosen, Stored, Typed};
 use crate::serve::Notice;
 use crate::store::{self, StoreError};
@@ -126,6 +128,24 @@ enum Route {
     RemoveInvite {
         id: i64,
     },
+    Roles,
+    NewRole,
+    ChangeRole {
+        role: i64,
+    },
+    RemoveRole {
+        role: i64,
+    },
+    RoleMembers {
+        role: i64,
+    },
+    GiveRole {
+        role: i64,
+    },
+    TakeRole {
+        role: i64,
+        member: i64,
+    },
 }
 
 /// A request whose body is still to come.
@@ -146,7 +166,10 @@ impl Asked {
             | Route::ChangePassword
             | Route::NewChannel
             | Route::NewMember { .. }
-            | Route::NewInvite => LONGEST_BODY,
+            | Route::NewInvite
+            | Route::NewRole
+            | Route::ChangeRole { .. }
+            | Route::GiveRole { .. } => LONGEST_BODY,
             Route::SignOut
             | Route::Channels
             | Route::Messages { .. }
@@ -154,7 +177,11 @@ impl Asked {
             | Route::Members { .. }
             | Route::RemoveMember { .. }
             | Route::Invites
-            | Route::RemoveInvite { .. } => 0,
+            | Route::RemoveInvite { .. }
+            | Route::Roles
+            | Route::RemoveRole { .. }
+            | Route::RoleMembers { .. }
+            | Route::TakeRole { .. } => 0,
         }
     }
 
@@ -312,6 +339,26 @@ pub(crate) enum Manage {
         channels: Vec<i64>,
     },
     RemoveInvite(i64),
+    Roles,
+    NewRole {
+        name: String,
+        permissions: Permissions,
+    },
+    ChangeRole {
+        role: i64,
+        name: String,
+        permissions: Permissions,
+    },
+    RemoveRole(i64),
+    RoleMembers(i64),
+    GiveRole {
+        role: i64,
+        name: String,
+    },
+    TakeRole {
+        role: i64,
+        member: i64,
+    },
 }
 
 impl Step {
@@ -388,6 +435,19 @@ impl Answer {
             retry_after,
             ..Self::new(status, error.encode())
         }
+    }
+
+    fn done() -> Self {
+        Self::new(Status::NO_CONTENT, Vec::new())
+    }
+
+    fn members(members: Vec<(i64, String)>) -> Self {
+        let members = members.into_iter().map(|(id, name)| Member {
+            user_id: id.cast_unsigned(),
+            name,
+        });
+        let members = members.collect();
+        Self::new(Status::OK, Members { members }.encode())
     }
 
     fn invalid() -> Self {
@@ -620,7 +680,7 @@ impl<C> Web<C> {
             });
         }
         // A browser asks before it sends this type for a page of another site, and is not answered.
-        if method == "POST" && !is_protobuf(&request.fields) {
+        if matches!(method, "POST" | "PUT") && !is_protobuf(&request.fields) {
             let status = Status::UNSUPPORTED_MEDIA_TYPE;
             return Err(Answer::error(status, ErrorCode::INVALID, None));
         }
@@ -810,10 +870,7 @@ impl<C> Web<C> {
                 Step::Database(Query::Manage(token, Manage::Members { channel }))
             }
             (Route::NewMember { channel }, Some(token)) => {
-                let NewMember { name } = read(&asked.body)?;
-                if check_user_name(&name).is_err() {
-                    return Err(Answer::invalid());
-                }
+                let name = member_name(&asked.body)?;
                 Step::Database(Query::Manage(token, Manage::NewMember { channel, name }))
             }
             (Route::RemoveMember { channel, member }, Some(token)) => {
@@ -835,6 +892,35 @@ impl<C> Web<C> {
             }
             (Route::RemoveInvite { id }, Some(token)) => {
                 Step::Database(Query::Manage(token, Manage::RemoveInvite(id)))
+            }
+            (Route::Roles, Some(token)) => Step::Database(Query::Manage(token, Manage::Roles)),
+            (Route::NewRole, Some(token)) => {
+                let NewRole { name, permissions } = read(&asked.body)?;
+                let permissions = Permissions::from_bits_retain(permissions);
+                let new = Manage::NewRole { name, permissions };
+                Step::Database(Query::Manage(token, new))
+            }
+            (Route::ChangeRole { role }, Some(token)) => {
+                let NewRole { name, permissions } = read(&asked.body)?;
+                let change = Manage::ChangeRole {
+                    role,
+                    name,
+                    permissions: Permissions::from_bits_retain(permissions),
+                };
+                Step::Database(Query::Manage(token, change))
+            }
+            (Route::RemoveRole { role }, Some(token)) => {
+                Step::Database(Query::Manage(token, Manage::RemoveRole(role)))
+            }
+            (Route::RoleMembers { role }, Some(token)) => {
+                Step::Database(Query::Manage(token, Manage::RoleMembers(role)))
+            }
+            (Route::GiveRole { role }, Some(token)) => {
+                let name = member_name(&asked.body)?;
+                Step::Database(Query::Manage(token, Manage::GiveRole { role, name }))
+            }
+            (Route::TakeRole { role, member }, Some(token)) => {
+                Step::Database(Query::Manage(token, Manage::TakeRole { role, member }))
             }
             // They were not let in without one.
             (_, None) => return Err(Answer::unauthorized()),
@@ -933,8 +1019,39 @@ fn route(request: &Request<'_>) -> Result<(Route, &'static str), Answer> {
         ["invites"] if posts => (Route::NewInvite, "GET, POST"),
         ["invites"] => (Route::Invites, "GET, POST"),
         ["invites", invite] => (Route::RemoveInvite { id: id(invite)? }, "DELETE"),
+        ["roles"] if posts => (Route::NewRole, "GET, POST"),
+        ["roles"] => (Route::Roles, "GET, POST"),
+        ["roles", role] => {
+            let role = id(role)?;
+            let route = if request.method == "PUT" {
+                Route::ChangeRole { role }
+            } else {
+                Route::RemoveRole { role }
+            };
+            (route, "PUT, DELETE")
+        }
+        ["roles", role, "members"] => {
+            let role = id(role)?;
+            let route = if posts {
+                Route::GiveRole { role }
+            } else {
+                Route::RoleMembers { role }
+            };
+            (route, "GET, POST")
+        }
+        ["roles", role, "members", member] => {
+            let (role, member) = (id(role)?, id(member)?);
+            (Route::TakeRole { role, member }, "DELETE")
+        }
         _ => return Err(not_found()),
     })
+}
+
+/// The name in a request to take someone in, if it can be a user's.
+fn member_name(body: &[u8]) -> Result<String, Answer> {
+    let NewMember { name } = read(body)?;
+    check_user_name(&name).map_err(|_| Answer::invalid())?;
+    Ok(name)
 }
 
 /// Which page of a channel's history is asked for.
@@ -1158,7 +1275,7 @@ fn step(query: Query, database: &mut Connection) -> Result<Step, Answer> {
             match account::sign_out(database, token.session()) {
                 Ok(_) => Answer {
                     ended: vec![token.session()],
-                    ..Answer::new(Status::NO_CONTENT, Vec::new())
+                    ..Answer::done()
                 },
                 Err(_) => Answer::failed_for(user),
             }
@@ -1215,21 +1332,15 @@ fn run(database: &mut Connection, user: i64, what: Manage) -> Answer {
                 let id = id.cast_unsigned();
                 Answer::new(Status::OK, Channel { id, name }.encode())
             }),
-        Manage::Members { channel } => manage::members(database, user, channel).map(|members| {
-            let members = members.into_iter().map(|(id, name)| Member {
-                user_id: id.cast_unsigned(),
-                name,
-            });
-            let members = members.collect();
-            Answer::new(Status::OK, Members { members }.encode())
-        }),
+        Manage::Members { channel } => {
+            manage::members(database, user, channel).map(Answer::members)
+        }
         Manage::NewMember { channel, name } => {
-            manage::add_member(database, user, channel, &name, &mut changed)
-                .map(|_| Answer::new(Status::NO_CONTENT, Vec::new()))
+            manage::add_member(database, user, channel, &name, &mut changed).map(|_| Answer::done())
         }
         Manage::RemoveMember { channel, member } => {
             manage::remove_member(database, user, channel, member, &mut changed)
-                .map(|_| Answer::new(Status::NO_CONTENT, Vec::new()))
+                .map(|_| Answer::done())
         }
         Manage::Invites => manage::invites(database, user).map(|invites| {
             let invites = invites.into_iter().map(|invite| Invite {
@@ -1260,8 +1371,43 @@ fn run(database: &mut Connection, user: i64, what: Manage) -> Answer {
             drop(Secret(made.code.into_bytes()));
             Answer::new(Status::OK, body)
         }),
-        Manage::RemoveInvite(id) => manage::remove_invite(database, user, id)
-            .map(|()| Answer::new(Status::NO_CONTENT, Vec::new())),
+        Manage::RemoveInvite(id) => {
+            manage::remove_invite(database, user, id).map(|()| Answer::done())
+        }
+        Manage::Roles => roles::list(database, user).map(|roles| {
+            let roles = roles.into_iter().map(|role| Role {
+                id: role.id.cast_unsigned(),
+                name: role.name,
+                permissions: role.permissions.bits(),
+                is_everyone: role.is_everyone,
+                users: role.users.cast_unsigned(),
+            });
+            let roles = roles.collect();
+            Answer::new(Status::OK, Roles { roles }.encode())
+        }),
+        Manage::NewRole { name, permissions } => roles::create(database, user, &name, permissions)
+            .map(|id| {
+                let role = Role {
+                    id: id.cast_unsigned(),
+                    name,
+                    permissions: permissions.bits(),
+                    ..Role::default()
+                };
+                Answer::new(Status::OK, role.encode())
+            }),
+        Manage::ChangeRole {
+            role,
+            name,
+            permissions,
+        } => roles::change(database, user, role, &name, permissions).map(|()| Answer::done()),
+        Manage::RemoveRole(role) => roles::remove(database, user, role).map(|()| Answer::done()),
+        Manage::RoleMembers(role) => roles::members(database, user, role).map(Answer::members),
+        Manage::GiveRole { role, name } => {
+            roles::give(database, user, role, &name).map(|_| Answer::done())
+        }
+        Manage::TakeRole { role, member } => {
+            roles::take(database, user, role, member).map(|_| Answer::done())
+        }
     };
     let answer = answer.unwrap_or_else(|error| not_managed(&error));
     Answer { changed, ..answer }
@@ -1273,10 +1419,13 @@ fn not_managed(error: &ManageError) -> Answer {
         ManageError::NotThere => (Status::NOT_FOUND, ErrorCode::NOT_ALLOWED),
         ManageError::NoUser => (Status::NOT_FOUND, ErrorCode::NO_SUCH_USER),
         ManageError::TooMany => (Status::CONFLICT, ErrorCode::TOO_MANY),
+        ManageError::NameTaken => (Status::CONFLICT, ErrorCode::NAME_TAKEN),
         ManageError::Invite(InviteError::Crypto(_)) | ManageError::Database(_) => {
             return Answer::failed();
         }
-        ManageError::ChannelName(_) | ManageError::Invite(_) => return Answer::invalid(),
+        ManageError::ChannelName(_) | ManageError::Invite(_) | ManageError::Role(_) => {
+            return Answer::invalid();
+        }
     };
     Answer::error(status, code, None)
 }
@@ -1394,6 +1543,14 @@ mod tests {
         assert_eq!(of("/v1/channels/7/members/9"), Ok(member));
         assert_eq!(of("/v1/invites"), Ok(Route::Invites));
         assert_eq!(of("/v1/invites/3"), Ok(Route::RemoveInvite { id: 3 }));
+        assert_eq!(of("/v1/roles"), Ok(Route::Roles));
+        assert_eq!(of("/v1/roles/3"), Ok(Route::RemoveRole { role: 3 }));
+        assert_eq!(
+            of("/v1/roles/3/members"),
+            Ok(Route::RoleMembers { role: 3 })
+        );
+        let member = Route::TakeRole { role: 3, member: 9 };
+        assert_eq!(of("/v1/roles/3/members/9"), Ok(member));
         for (path, wants, methods) in [
             ("/v1/channels", Route::NewChannel, "GET, POST"),
             (
@@ -1403,6 +1560,12 @@ mod tests {
             ),
             ("/v1/invites", Route::NewInvite, "GET, POST"),
             ("/v1/me", Route::Me, "GET"),
+            ("/v1/roles", Route::NewRole, "GET, POST"),
+            (
+                "/v1/roles/3/members",
+                Route::GiveRole { role: 3 },
+                "GET, POST",
+            ),
         ] {
             let found = with(&format!("POST {path} HTTP/1.1"), |request| {
                 route(request).map_err(|answer| answer.status.0)
@@ -1552,6 +1715,10 @@ mod tests {
                 (415, None),
             ),
             ("POST /v1/sessions HTTP/1.1".to_owned(), (415, None)),
+            (
+                channels.replace("GET /v1/channels", "PUT /v1/roles/1"),
+                (415, None),
+            ),
             (channels.replace("Bearer", "Basic"), (401, None)),
             ("GET /v1/channels HTTP/1.1".to_owned(), (401, None)),
         ];

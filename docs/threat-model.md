@@ -42,6 +42,7 @@ On the device, the last messages of each channel and those that were not sent ye
 - The server does not start without TLS on an address that others can reach, unless the operator says that a proxy is in front of it (ADR 0072). Whoever can reach it past that proxy can make up their address, and has no limits for it.
 - Whoever has the database's password can do all that the operator's commands do (ADR 0072), and read all that is stored.
 - What a user may do is read from their roles in the transaction that does it (ADR 0086), so a role that was taken no longer counts. An administrator reads only the channels that they are in, and nobody can take themselves into another one (ADR 0087).
+- In the app nobody can give anyone a role that allows as much as they may themselves, or take a role from someone who may do as much. Administrators can change and remove roles that are not for administrators. Only the operator decides who is one. What someone gave to others stays when their own role is taken, so the operator has to look at that too (ADR 0088).
 - An invite that a user made holds only as long as they may invite, and leads only into channels that they are still in (ADR 0087).
 - A restored backup brings back old passwords, members, roles, sessions and invites (ADR 0083). The operator has to take back again what was taken back since.
 - No arbitrary URL fetching on the server until SSRF controls (egress allowlist, redirect limits, decode budgets) exist.
