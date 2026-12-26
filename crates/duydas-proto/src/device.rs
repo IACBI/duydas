@@ -28,6 +28,7 @@ impl Message for Record {
             Some(RecordKind::Timeline(value)) => wire::message_len(2, value),
             Some(RecordKind::Dropped(value)) => wire::message_len(3, value),
             Some(RecordKind::Unsent(value)) => wire::message_len(4, value),
+            Some(RecordKind::NewLog(value)) => wire::message_len(5, value),
             None => 0,
         };
         len
@@ -39,6 +40,7 @@ impl Message for Record {
             Some(RecordKind::Timeline(value)) => wire::put_message(out, 2, value),
             Some(RecordKind::Dropped(value)) => wire::put_message(out, 3, value),
             Some(RecordKind::Unsent(value)) => wire::put_message(out, 4, value),
+            Some(RecordKind::NewLog(value)) => wire::put_message(out, 5, value),
             None => {}
         }
     }
@@ -61,6 +63,10 @@ impl Message for Record {
                 Some(RecordKind::Unsent(message)) => message.merge(value)?,
                 _ => self.kind = Some(RecordKind::Unsent(UnsentChange::decode(value)?)),
             },
+            (5, Value::Bytes(value)) => match &mut self.kind {
+                Some(RecordKind::NewLog(message)) => message.merge(value)?,
+                _ => self.kind = Some(RecordKind::NewLog(NewLog::decode(value)?)),
+            },
             _ => {}
         }
         Ok(())
@@ -74,6 +80,37 @@ pub enum RecordKind {
     Timeline(Timeline),
     Dropped(ChannelDropped),
     Unsent(UnsentChange),
+    NewLog(NewLog),
+}
+
+/// The server's event logs are others from here on. All timelines from before are dropped.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NewLog {
+    pub log_id: Vec<u8>,
+}
+
+impl Message for NewLog {
+    fn encoded_len(&self) -> usize {
+        let mut len = 0;
+        if !self.log_id.is_empty() {
+            len += wire::bytes_len(1, self.log_id.len());
+        }
+        len
+    }
+
+    fn encode_to(&self, out: &mut Vec<u8>) {
+        if !self.log_id.is_empty() {
+            wire::put_bytes(out, 1, &self.log_id);
+        }
+    }
+
+    fn merge_field(&mut self, number: u32, value: Value<'_>) -> Result<(), DecodeError> {
+        match (number, value) {
+            (1, Value::Bytes(value)) => self.log_id = value.to_vec(),
+            _ => {}
+        }
+        Ok(())
+    }
 }
 
 /// The channels that the user reads, in place of those from before.

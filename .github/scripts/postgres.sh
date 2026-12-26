@@ -62,6 +62,7 @@ for version in 15 19; do
         cargo test --locked -p duydas-postgres --test database
     echo "The server on PostgreSQL $version"
     DUYDAS_TEST_POSTGRES="localhost 15432 duydas duydas" \
+        DUYDAS_TEST_POSTGRES_CONTAINER="$name" \
         cargo test --locked -p duydas-server --test store --test account --test gateway --test web \
             --test program --test client
     echo "PostgreSQL $version over TLS"

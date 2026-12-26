@@ -162,9 +162,11 @@ fn measure(config: &Config, channel: i64, tokens: &[String], secure: bool) -> Re
     })?;
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
     let address = listener.local_addr()?;
+    let log = store::log_id(&mut Connection::open(config)?)?;
     let server = server(
         vec![listener],
         pool,
+        log,
         Passwords::new(1, 1)?,
         secure.then(|| Arc::new(tls)),
         Rules::default(),

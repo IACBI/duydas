@@ -335,6 +335,48 @@ fn older_messages_that_do_not_fit_any_more_leave_what_is_there() {
     assert_eq!(messages.len(), 50);
 }
 
+/// The server has as many messages as before, so only the name of the logs tells that they are
+/// others.
+#[test]
+fn a_server_whose_backup_was_restored_is_read_anew() {
+    let chat = Chat::new(&[(3, "genel", 2)]);
+    let mut hands = Hands::sign_in(&chat);
+    hands.until_shown(3);
+    chat.restore(3, &["başka 1", "başka 2"]);
+    let mut events = hands.until(|news| matches!(news, News::Update(Update::NewLog { .. })));
+    let empty = events
+        .iter()
+        .any(|event| matches!(event, Event::Shown { messages, .. } if messages.is_empty()));
+    assert!(empty, "{events:?}");
+    events = hands.until(|news| matches!(news, News::Older { page: Ok(_), .. }));
+    let older = events.iter().find_map(|event| match event {
+        Event::Older { messages, .. } => Some(messages),
+        _ => None,
+    });
+    let contents: Vec<_> = older
+        .expect("they came")
+        .iter()
+        .map(|m| &m.content)
+        .collect();
+    assert_eq!(contents, ["başka 1", "başka 2"]);
+}
+
+/// Nobody knows any more whether the server has it.
+#[test]
+fn what_was_written_into_other_logs_is_not_shown_as_written() {
+    let chat = Chat::new(&[(3, "genel", 2)]);
+    chat.answer_first();
+    let mut hands = Hands::sign_in(&chat);
+    hands.until_shown(3);
+    hands.act(|live, tell| live.send(draft(3, "selam"), &tell));
+    let events = hands.until(|news| matches!(news, News::Update(Update::Sent { .. })));
+    let written = vec![("selam".to_owned(), State::Written(3))];
+    assert_eq!(pending(&events), Some(written));
+    let log_id = [9; 16];
+    let events = hands.act(|live, tell| live.update(Update::NewLog { log_id }, &tell));
+    assert_eq!(pending(&events), Some(Vec::new()));
+}
+
 /// The server should hear first of all that the session is over.
 #[test]
 fn nothing_is_asked_for_after_signing_out() {

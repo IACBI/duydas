@@ -692,3 +692,40 @@ fn no_more_is_read_than_is_asked_for() {
         }
     });
 }
+
+#[test]
+fn the_logs_keep_their_name_until_they_are_copied() {
+    in_database!("duydas_s_named", |config| {
+        let name = |config| store::log_id(&mut open(config)).expect("a name");
+        let first = name(config);
+        open(config).batch("VACUUM FULL logs").expect("done");
+        assert_eq!(name(config), first);
+
+        // What `pg_restore --clean` does: the same rows in a table that is made anew.
+        let again = "ALTER TABLE logs RENAME TO before; \
+                     CREATE TABLE logs (LIKE before INCLUDING ALL); \
+                     INSERT INTO logs SELECT * FROM before; DROP TABLE before";
+        open(config).batch(again).expect("made anew");
+        let restored = name(config);
+        assert_ne!(restored, first);
+        let first = restored;
+
+        let maker = &mut open(&common::config().expect("there is one"));
+        maker
+            .batch("DROP DATABASE IF EXISTS duydas_s_named_2")
+            .expect("none");
+        maker
+            .batch("CREATE DATABASE duydas_s_named_2 TEMPLATE duydas_s_named")
+            .expect("a copy");
+        let mut copy = config.clone();
+        copy.database = "duydas_s_named_2".to_owned();
+        let second = name(&copy);
+        assert_ne!(second, first);
+        assert_eq!(name(&copy), second);
+        assert_eq!(name(config), first);
+        let third = store::new_log(&mut open(&copy)).expect("another");
+        assert_ne!(third, second);
+        assert_eq!(name(&copy), third);
+        maker.batch("DROP DATABASE duydas_s_named_2").expect("gone");
+    });
+}

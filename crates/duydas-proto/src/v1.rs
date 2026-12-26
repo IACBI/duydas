@@ -83,6 +83,9 @@ pub struct Hello {
     /// here it sends Resync as well, and for one that the user may not read ChannelGone. It looks at
     /// the first 1,000 of them, and does as if the others were not here.
     pub positions: Vec<ChannelPosition>,
+    /// The log_id of the server that the positions are from. With another one than the server has now
+    /// they mean nothing, and it sends Resync for each channel.
+    pub log_id: Vec<u8>,
 }
 
 impl Message for Hello {
@@ -100,6 +103,9 @@ impl Message for Hello {
         for value in &self.positions {
             len += wire::message_len(4, value);
         }
+        if !self.log_id.is_empty() {
+            len += wire::bytes_len(5, self.log_id.len());
+        }
         len
     }
 
@@ -116,6 +122,9 @@ impl Message for Hello {
         for value in &self.positions {
             wire::put_message(out, 4, value);
         }
+        if !self.log_id.is_empty() {
+            wire::put_bytes(out, 5, &self.log_id);
+        }
     }
 
     fn merge_field(&mut self, number: u32, value: Value<'_>) -> Result<(), DecodeError> {
@@ -124,6 +133,7 @@ impl Message for Hello {
             (2, Value::Varint(value)) => self.oldest_version = value as u32,
             (3, Value::Bytes(value)) => self.client_version = wire::text(value)?,
             (4, Value::Bytes(value)) => self.positions.push(ChannelPosition::decode(value)?),
+            (5, Value::Bytes(value)) => self.log_id = value.to_vec(),
             _ => {}
         }
         Ok(())
@@ -355,6 +365,10 @@ pub struct Ready {
     pub user_id: u64,
     /// The longest content of a message that the server takes, in bytes of UTF-8.
     pub max_content_bytes: u32,
+    /// The name of the server's event logs, 16 random bytes. It is another one after a backup was
+    /// restored: the same sequence may be another event since then. So the client drops all events
+    /// and positions that it has from before.
+    pub log_id: Vec<u8>,
 }
 
 impl Message for Ready {
@@ -372,6 +386,9 @@ impl Message for Ready {
         if self.max_content_bytes != 0 {
             len += wire::number_len(4, u64::from(self.max_content_bytes));
         }
+        if !self.log_id.is_empty() {
+            len += wire::bytes_len(5, self.log_id.len());
+        }
         len
     }
 
@@ -388,6 +405,9 @@ impl Message for Ready {
         if self.max_content_bytes != 0 {
             wire::put_number(out, 4, u64::from(self.max_content_bytes));
         }
+        if !self.log_id.is_empty() {
+            wire::put_bytes(out, 5, &self.log_id);
+        }
     }
 
     fn merge_field(&mut self, number: u32, value: Value<'_>) -> Result<(), DecodeError> {
@@ -396,6 +416,7 @@ impl Message for Ready {
             (2, Value::Bytes(value)) => self.server_version = wire::text(value)?,
             (3, Value::Varint(value)) => self.user_id = value,
             (4, Value::Varint(value)) => self.max_content_bytes = value as u32,
+            (5, Value::Bytes(value)) => self.log_id = value.to_vec(),
             _ => {}
         }
         Ok(())

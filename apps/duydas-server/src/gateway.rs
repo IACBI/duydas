@@ -26,7 +26,7 @@ use duydas_proto::{Message, PROTOCOL_VERSION, close};
 
 use crate::account::{Access, Kind, SessionId, Token};
 use crate::limit::Limit;
-use crate::store::Sent;
+use crate::store::{LogId, Sent};
 
 #[cfg(test)]
 mod tests;
@@ -343,6 +343,8 @@ enum Reader<C> {
 
 #[derive(Debug)]
 pub(crate) struct Gateway<C> {
+    /// What clients' positions have to be from.
+    log: LogId,
     entering: HashMap<C, Entering>,
     entered: u64,
     peers: HashMap<C, Peer>,
@@ -370,8 +372,9 @@ pub(crate) struct Gateway<C> {
 }
 
 impl<C: Copy + Eq + Hash> Gateway<C> {
-    pub(crate) fn new() -> Self {
+    pub(crate) fn new(log: LogId) -> Self {
         Self {
+            log,
             entering: HashMap::new(),
             entered: 0,
             peers: HashMap::new(),
@@ -578,13 +581,12 @@ impl<C: Copy + Eq + Hash> Gateway<C> {
             return;
         };
         peer.hello_until = None;
+        let is_ours = hello.log_id == self.log;
         let positions = hello.positions.iter().take(POSITIONS).map(|position| {
-            // No channel has the number 0, and no log is that long.
+            // No channel has the number 0, and no log is that long, so the client starts anew.
             let channel = i64::try_from(position.channel_id).unwrap_or(0);
-            (
-                channel,
-                i64::try_from(position.sequence).unwrap_or(i64::MAX),
-            )
+            let sequence = i64::try_from(position.sequence).ok().filter(|_| is_ours);
+            (channel, sequence.unwrap_or(i64::MAX))
         });
         peer.positions = Some(positions.collect());
         peer.look_again();
@@ -593,6 +595,7 @@ impl<C: Copy + Eq + Hash> Gateway<C> {
             server_version: env!("CARGO_PKG_VERSION").to_owned(),
             user_id: peer.user.cast_unsigned(),
             max_content_bytes: LONGEST_CONTENT as u32,
+            log_id: self.log.to_vec(),
         };
         self.send(connection, ServerFrameKind::Ready(ready));
         self.want(connection);

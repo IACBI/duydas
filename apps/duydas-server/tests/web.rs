@@ -106,7 +106,7 @@ fn connect(server: &Running, token: &str) -> Wire {
         newest_version: 1,
         oldest_version: 1,
         client_version: "test".to_owned(),
-        positions: Vec::new(),
+        ..Hello::default()
     };
     wire.send(ClientFrameKind::Hello(hello)).expect("sent");
     assert!(matches!(wire.next(), Ok(ServerFrameKind::Ready(_))));
@@ -828,7 +828,7 @@ fn whoever_finds_no_room_is_told_so() {
         });
         let mut away = config.clone();
         away.database = "duydas_w_nowhere".to_owned();
-        let server = Running::with(&away, None, OPEN);
+        let server = Running::with_log(&away, [7; 16], None, OPEN);
         // It costs nothing of what the name may try.
         for _ in 0..15 {
             let browser = &mut Browser::new(server.address);

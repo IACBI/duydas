@@ -15,6 +15,7 @@ use duydas_proto::Message;
 use duydas_proto::v1::{ClientFrame, ClientFrameKind, ServerFrame, ServerFrameKind};
 use duydas_server::password::Passwords;
 use duydas_server::serve::{News, Rules, server};
+use duydas_server::store::{self, LogId};
 
 use super::PATIENCE;
 
@@ -22,6 +23,8 @@ use super::PATIENCE;
 pub(crate) struct Running {
     pub(crate) address: SocketAddr,
     pub(crate) handle: Handle<News>,
+    /// The name of its logs.
+    pub(crate) log: LogId,
     thread: Option<thread::JoinHandle<()>>,
 }
 
@@ -31,6 +34,17 @@ impl Running {
     }
 
     pub(crate) fn with(config: &Config, tls: Option<Arc<ServerConfig>>, rules: Rules) -> Self {
+        let log = store::log_id(&mut super::open(config)).expect("a name");
+        Self::with_log(config, log, tls, rules)
+    }
+
+    /// Does not ask the database for the name of its logs.
+    pub(crate) fn with_log(
+        config: &Config,
+        log: LogId,
+        tls: Option<Arc<ServerConfig>>,
+        rules: Rules,
+    ) -> Self {
         let options = Options {
             connections: 6,
             ..Options::default()
@@ -41,6 +55,7 @@ impl Running {
         let server = server(
             vec![listener],
             pool,
+            log,
             Passwords::new(1, 1).expect("threads"),
             tls,
             rules,
@@ -52,6 +67,7 @@ impl Running {
         Self {
             address,
             handle,
+            log,
             thread: Some(thread),
         }
     }

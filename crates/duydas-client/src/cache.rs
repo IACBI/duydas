@@ -14,13 +14,14 @@ use std::path::{Path, PathBuf};
 
 use duydas_proto::Message as _;
 use duydas_proto::device::{
-    self, ChannelDropped, ChannelList, KeptMessage, KnownChannel, Record, RecordKind, UnsentChange,
+    self, ChannelDropped, ChannelList, KeptMessage, KnownChannel, NewLog, Record, RecordKind,
+    UnsentChange,
 };
 use duydas_proto::requests::{Channel, HistoryMessage, Messages};
 use duydas_proto::v1::ErrorCode;
 use duydas_sys::crypto::{self, HmacSha256, fill_random, wipe};
 
-use crate::gateway::Update;
+use crate::gateway::{LogId, Update};
 use crate::outbox::{Outbox, SendId, Unsent};
 use journal::{AROUND, Journal};
 
@@ -227,6 +228,8 @@ struct Most {
 #[derive(Default)]
 pub struct Cache {
     channels: Vec<Channel>,
+    /// Which of the server's logs the timelines are from.
+    log_id: Option<LogId>,
     timelines: BTreeMap<u64, Timeline>,
     unsent: Vec<Unsent>,
     /// The channel that the user looks at.
@@ -351,6 +354,13 @@ impl Cache {
         self.timelines.get(&channel_id)
     }
 
+    /// Which logs the [positions](Self::positions) are in, for
+    /// [`Gateway::new`](crate::gateway::Gateway::new).
+    #[must_use]
+    pub fn log_id(&self) -> Option<LogId> {
+        self.log_id
+    }
+
     /// Where the client is, for [`Gateway::new`](crate::gateway::Gateway::new).
     pub fn positions(&self) -> impl Iterator<Item = (u64, u64)> {
         let position = |(channel_id, timeline): (&u64, &Timeline)| (*channel_id, timeline.position);
@@ -374,6 +384,11 @@ impl Cache {
     /// Takes in what the gateway tells. The others are nothing that is kept.
     pub fn apply(&mut self, update: &Update) {
         match update {
+            Update::NewLog { log_id } => {
+                // Both at once, or old positions could be taken for some in the new logs.
+                self.begin_log(Some(*log_id));
+                self.keep(&new_log(*log_id), false);
+            }
             Update::Message {
                 channel_id,
                 sequence,
@@ -598,6 +613,8 @@ impl Cache {
                 let channel = |KnownChannel { id, name }| Channel { id, name };
                 self.channels = list.channels.into_iter().map(channel).collect();
             }
+            // One that is no name leaves none, and then the server has everything loaded anew.
+            RecordKind::NewLog(NewLog { log_id }) => self.begin_log(log_id.try_into().ok()),
             RecordKind::Timeline(record) => {
                 let timeline = self.timelines.entry(record.channel_id).or_default();
                 if record.anew {
@@ -682,9 +699,15 @@ impl Cache {
         });
         // First what nobody else has, so that no damage behind it takes it away.
         unsent
+            .chain(self.log_id.map(new_log))
             .chain(std::iter::once(channel_list(&self.channels)))
             .chain(timelines)
             .map(|record| record.encode())
+    }
+
+    fn begin_log(&mut self, log_id: Option<LogId>) {
+        self.log_id = log_id;
+        self.timelines.clear();
     }
 
     /// Says whether it was there.
@@ -725,6 +748,13 @@ impl Cache {
         // Of the old one too, or it would be tried again with each record.
         let length = journal.as_ref().map_or(0, |journal| journal.length);
         (journal, length)
+    }
+}
+
+fn new_log(log_id: LogId) -> Record {
+    let log_id = log_id.to_vec();
+    Record {
+        kind: Some(RecordKind::NewLog(NewLog { log_id })),
     }
 }
 

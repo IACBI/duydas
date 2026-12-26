@@ -8,9 +8,9 @@ use std::io::{self, BufRead as _, IsTerminal as _, Write as _};
 use std::net::{SocketAddr, TcpListener};
 use std::path::PathBuf;
 use std::process::ExitCode;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
+use std::sync::{Arc, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -23,7 +23,7 @@ use duydas_sys::stop;
 use duydas_sys::terminal::Hidden;
 
 use crate::account;
-use crate::keeper::{BeginError, Keeper};
+use crate::keeper::{self, BeginError, Begun, Keeper};
 use crate::password::{Chosen, Passwords, Stored, Typed};
 use crate::serve::{News, Notice, server};
 use crate::settings::{IdentityFiles, Settings};
@@ -41,6 +41,8 @@ Usage: duydas-server [--settings FILE] COMMAND
   channel members NUMBER    who is in a channel
   channel join NUMBER USER  take a user into a channel
   channel leave NUMBER USER take a user out of a channel
+  restored                  after the database's files were put back from a copy: have all
+                            clients load their channels anew. The server must not be running
   help                      this
   version                   the version
 
@@ -107,6 +109,7 @@ enum Change {
     Members(i64),
     Join(i64, String),
     Leave(i64, String),
+    Restored,
 }
 
 impl Command {
@@ -141,6 +144,7 @@ impl Command {
             ["channel", "members", channel] => Change::Members(number(channel)?),
             ["channel", "join", channel, user] => Change::Join(number(channel)?, user.to_owned()),
             ["channel", "leave", channel, user] => Change::Leave(number(channel)?, user.to_owned()),
+            ["restored"] => Change::Restored,
             [] => return Err("a command is missing".to_owned()),
             _ => return Err("there is no such command".to_owned()),
         };
@@ -179,8 +183,9 @@ fn print(text: &str) -> Result<(), Failure> {
 impl Change {
     fn make(self, settings: &Settings) -> Result<(), Failure> {
         let connection = &mut Connection::open(&settings.database)?;
-        // It is the server that changes the tables, once no older one is running.
-        if missing(connection, MIGRATIONS)? > 0 {
+        // It is the server that changes the tables, once no older one is running. After a backup was
+        // restored no server may run before this command, so it does that itself.
+        if !matches!(self, Self::Restored) && missing(connection, MIGRATIONS)? > 0 {
             return Err(
                 "the tables are not up to date: start the server of this version first".into(),
             );
@@ -248,6 +253,13 @@ impl Change {
                     "the user was not in the channel\n"
                 })
             }
+            Self::Restored => match keeper::rename_logs(&settings.database) {
+                Ok(()) => print("done, start the server now\n"),
+                Err(BeginError::NotAlone) => {
+                    Err("a server is running on this database: stop it first".into())
+                }
+                Err(error) => Err(error.into()),
+            },
         }
     }
 }
@@ -319,7 +331,7 @@ fn serve(settings: Settings) -> Result<(), Failure> {
     // Before the tables are changed, as the older version could not go on with them. It is opened
     // for good after that, or clients would wait for an answer all that time.
     drop(listen(&settings.listen)?);
-    let (keeper, made) = match Keeper::begin(&settings.database, &asked) {
+    let Begun { keeper, made, log } = match Keeper::begin(&settings.database, &asked) {
         Err(BeginError::Stopped) => {
             say("stopped");
             return Ok(());
@@ -347,17 +359,18 @@ fn serve(settings: Settings) -> Result<(), Failure> {
     let addresses: Result<Vec<_>, _> = listeners.iter().map(TcpListener::local_addr).collect();
     let addresses = addresses?;
     let scheme = if tls.is_some() { "https" } else { "http" };
-    let server = server(listeners, pool, passwords, tls, settings.rules, notices())?;
+    let rules = settings.rules;
+    let server = server(listeners, pool, log, passwords, tls, rules, notices())?;
 
     let handle = server.handle();
     let _ = give_handle.send(handle.clone());
     let (ended, end) = channel::<()>();
-    let replaced = Arc::new(AtomicBool::new(false));
+    let why = Arc::new(OnceLock::new());
     let chores = thread::Builder::new().name("keeper".to_owned());
-    let tell_replaced = Arc::clone(&replaced);
+    let tell_why = Arc::clone(&why);
     chores.spawn(move || {
-        if look_after(keeper, identity, &handle, &end) {
-            tell_replaced.store(true, Ordering::Relaxed);
+        if let Some(reason) = look_after(keeper, identity, &handle, &end) {
+            let _ = tell_why.set(reason);
             handle.stop();
         }
     })?;
@@ -367,8 +380,8 @@ fn serve(settings: Settings) -> Result<(), Failure> {
     // What is being written to the database is finished when this drops the pool.
     drop(server.run()?);
     drop(ended);
-    if replaced.load(Ordering::Relaxed) {
-        return Err("stopped, as another server is running on this database".into());
+    if let Some(why) = why.get() {
+        return Err(format!("stopped, as {why}").into());
     }
     say("stopped");
     Ok(())
@@ -424,14 +437,14 @@ impl Seldom {
     }
 }
 
-/// Does what is to be done now and then, until the server has stopped. Says whether it has to stop
-/// because another one took over.
+/// Does what is to be done now and then, until the server has stopped. Says why, if it is the
+/// database that it has to stop for.
 fn look_after(
     mut keeper: Keeper,
     mut identity: Option<Identity>,
     handle: &Handle<News>,
     end: &Receiver<()>,
-) -> bool {
+) -> Option<&'static str> {
     let (mut cleared, mut renewed) = (None::<Instant>, Instant::now());
     let mut trouble = Trouble::new("what commands change is noticed again");
     let mut other = Trouble::new("no other server is running on the database");
@@ -450,7 +463,10 @@ fn look_after(
             }));
         }
         if keeper.is_replaced() {
-            return true;
+            return Some("another server is running on this database");
+        }
+        if keeper.is_restored() {
+            return Some("a backup was restored in this database: start it again");
         }
         if keeper.has_missed() {
             let _ = handle.send(News::all_changed());
@@ -468,7 +484,7 @@ fn look_after(
             identity.renew(handle);
         }
     }
-    false
+    None
 }
 
 /// Something that goes wrong for a while. It is written down when it begins or changes, and when it
