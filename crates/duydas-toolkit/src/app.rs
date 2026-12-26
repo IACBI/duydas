@@ -290,6 +290,7 @@ pub fn run<A: App + 'static>(settings: Settings, app: A) -> Result<A, Error> {
         dark,
         cursor: Cursor::Default,
         ime_allowed: None,
+        secret_input: false,
         ime_area: None,
         pending_wake: false,
         proxied: false,
@@ -323,6 +324,8 @@ struct Runner<A: App> {
     cursor: Cursor,
     /// What the window was last told; none yet, so the first frame tells it either way.
     ime_allowed: Option<bool>,
+    /// The window knows that a secret is typed.
+    secret_input: bool,
     /// Where the window was last told the input method's caret is.
     ime_area: Option<window::Rect>,
     /// A batch of messages ran: once its frame is up, settle the queue and wake again if more
@@ -438,6 +441,11 @@ impl<A: App> Runner<A> {
         if self.ime_allowed != Some(ime) {
             self.ime_allowed = Some(ime);
             cx.set_ime_allowed(ime);
+        }
+        let secret = self.ui.is_secret_focused();
+        if secret != self.secret_input {
+            self.secret_input = secret;
+            cx.set_secret_input(secret);
         }
         if let Some(area) = self.ui.ime_cursor_area()
             && self.ime_area != Some(area)

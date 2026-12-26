@@ -7,6 +7,7 @@
 mod access;
 mod appkit;
 mod keys;
+mod layout;
 mod run_loop;
 mod surface;
 mod text;
@@ -571,6 +572,7 @@ impl Inner {
     fn teardown(&self) {
         self.close_access();
         CURRENT.with(|current| current.take());
+        self.set_secret_input(false);
         self.window.set_delegate(None);
         self.window.close();
         // AppKit may keep the window for a while, but not for input.
@@ -652,6 +654,10 @@ impl Context {
 
     pub(crate) fn set_ime_allowed(&mut self, allowed: bool) {
         self.inner.set_ime_allowed(allowed);
+    }
+
+    pub(crate) fn set_secret_input(&mut self, secret: bool) {
+        self.inner.set_secret_input(secret);
     }
 
     pub(crate) fn set_ime_cursor_area(&mut self, area: Rect) {

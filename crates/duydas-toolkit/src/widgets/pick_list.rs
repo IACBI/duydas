@@ -169,6 +169,7 @@ where
             hover: true,
             focusable: true,
             ime: false,
+            secret: false,
             cursor: Some(Cursor::Pointer),
         })
     }

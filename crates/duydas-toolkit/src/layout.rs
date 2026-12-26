@@ -215,6 +215,8 @@ pub struct Interest {
     pub focusable: bool,
     /// It takes text from input methods while focused.
     pub ime: bool,
+    /// What is typed into it is a secret.
+    pub secret: bool,
     /// The cursor to show over it.
     pub cursor: Option<Cursor>,
 }
