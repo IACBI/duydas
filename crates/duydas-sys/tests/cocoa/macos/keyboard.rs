@@ -159,6 +159,10 @@ fn is_secure() -> bool {
 pub(super) fn secure_input() {
     if is_secure() {
         // Another program has it on, such as a terminal, and nobody can tell them apart.
+        assert!(
+            std::env::var_os("DUYDAS_TEST_KEYBOARD").is_none(),
+            "nothing else runs in CI"
+        );
         return;
     }
     play(|cx| {
