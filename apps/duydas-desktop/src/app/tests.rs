@@ -1,8 +1,10 @@
 //! The app without a window, on a font of boxes.
 
+use std::ops::Range;
 use std::sync::mpsc::{Receiver, channel};
 
 use duydas_client::secret::Secret;
+use duydas_proto::requests::{Channel, HistoryMessage};
 use duydas_render::Scene;
 use duydas_sys::access::{self, Node, NodeId};
 use duydas_sys::window::{
@@ -12,8 +14,11 @@ use duydas_text::font::Font;
 use duydas_text::testing::boxes;
 use duydas_toolkit::{App as _, Fonts, UserInterface};
 
+use super::conversation::Row;
 use super::sign_in::Field;
 use super::*;
+use crate::backend::{Draft, Offline, Pending, Refusal, State};
+use duydas_toolkit::editor::Action;
 
 /// What the settings ask for at the start, and the least the user can resize the window to.
 const SIZES: [(u32, u32); 2] = [(1100, 720), (640, 480)];
@@ -25,7 +30,11 @@ fn open(locale: UiLocale, size: (u32, u32), scale: f32) -> (Ui, Receiver<Command
     let font = Font::from_data(boxes(), 0).expect("the box font parses");
     let fonts = Fonts::new(vec![font], Vec::new());
     let (sender, commands) = channel();
-    let connect: Connect = Box::new(|_| Some(sender));
+    let connect: Connect = Box::new(|_| {
+        // The test may have ended the other side.
+        let send: Commands = Box::new(move |command| drop(sender.send(command)));
+        Some(send)
+    });
     let app = App::new(Localizer::new(locale), connect, None);
     let mut ui = Ui::new(app, fonts, size, scale);
     ui.set_language(locale.tag());
@@ -34,11 +43,53 @@ fn open(locale: UiLocale, size: (u32, u32), scale: f32) -> (Ui, Receiver<Command
     (ui, commands)
 }
 
-/// The app after someone signed in.
-fn start(locale: UiLocale, size: (u32, u32), scale: f32) -> Ui {
-    let (mut ui, _) = open(locale, size, scale);
+/// The app after someone signed in who is in two channels, with a message in the first.
+fn start(locale: UiLocale, size: (u32, u32), scale: f32) -> (Ui, Receiver<Command>) {
+    let (mut ui, commands) = open(locale, size, scale);
     hear(&mut ui, Event::SignedIn(account()));
-    ui
+    hear(
+        &mut ui,
+        Event::Channels(vec![channel_of(3, "genel"), channel_of(9, "oyun")]),
+    );
+    assert!(matches!(commands.try_recv(), Ok(Command::Show(Some(3)))));
+    hear(&mut ui, Event::Online { longest: 100 });
+    hear(&mut ui, shown(3, 7..8, true));
+    (ui, commands)
+}
+
+fn channel_of(id: u64, name: &str) -> Channel {
+    Channel {
+        id,
+        name: name.to_owned(),
+    }
+}
+
+fn written(sequence: u64) -> HistoryMessage {
+    HistoryMessage {
+        sequence,
+        author_id: sequence % 3,
+        created_at_ms: sequence,
+        content: format!("text {sequence}"),
+        send_id: vec![0; 16],
+        author_name: format!("ğ{}", sequence % 3),
+    }
+}
+
+fn shown(channel_id: u64, sequences: Range<u64>, has_older: bool) -> Event {
+    Event::Shown {
+        channel_id,
+        messages: sequences.map(written).collect(),
+        has_older,
+    }
+}
+
+fn pending(channel_id: u64, content: &str, state: State) -> Pending {
+    Pending {
+        send_id: [content.len() as u8; 16],
+        channel_id,
+        content: content.to_owned(),
+        state,
+    }
 }
 
 fn account() -> Account {
@@ -107,35 +158,51 @@ fn type_text(ui: &mut Ui, text: &str) {
     draw(ui);
 }
 
-/// Clicks into the composer, at the bottom of the window.
-fn focus_composer(ui: &mut Ui, (_, height): (i32, i32)) {
-    let point = find(ui, Cursor::Text, (0..height).rev().map(|y| (400, y)));
-    click(ui, point);
-    assert!(ui.ime_allowed(), "the composer has focus");
+fn conversation(ui: &Ui) -> &Conversation {
+    match &ui.app().screen {
+        Screen::Conversation(conversation) => conversation,
+        _ => panic!("no conversation"),
+    }
 }
 
-fn sent(ui: &Ui) -> Vec<&str> {
-    ui.app().sent.iter().map(|s| s.body.as_str()).collect()
+fn rows(ui: &Ui) -> Vec<&str> {
+    let rows = conversation(ui).rows.iter().map(|row| match row {
+        Row::Written(message) => message.content.as_str(),
+        Row::Pending(message) => message.content.as_str(),
+    });
+    rows.collect()
+}
+
+fn say_to(ui: &mut Ui, message: conversation::Message) {
+    ui.update(Message::Conversation(message));
+    draw(ui);
+}
+
+/// What was sent, and where.
+fn sent(commands: &Receiver<Command>) -> Vec<(u64, String)> {
+    let sent = commands.try_iter().filter_map(|command| match command {
+        Command::Send(draft) => Some((draft.channel_id, draft.content)),
+        _ => None,
+    });
+    sent.collect()
 }
 
 #[test]
 fn messages_are_sent_in_every_language_and_size() {
     for locale in UiLocale::selectable() {
         for (size, scale) in [(SIZES[0], 1.0), (SIZES[1], 1.0), ((1280, 960), 2.0)] {
-            let mut ui = start(locale, size, scale);
+            let (mut ui, commands) = start(locale, size, scale);
             let (width, height) = (size.0 as i32, size.1 as i32);
+            // The composer has the keys from the start.
+            type_text(&mut ui, "Merhaba, ｄünya 世界 😀");
+            press(&mut ui, KeyName::Enter, false);
+            let hello = (3, "Merhaba, ｄünya 世界 😀".to_owned());
+            assert_eq!(sent(&commands), [hello], "{locale:?} {size:?}");
+            assert_eq!(conversation(&ui).draft().text(), "", "{locale:?} {size:?}");
+            // The button is to the right of the composer.
             let x = if scale > 1.0 { 900 } else { 400 };
             let composer = find(&mut ui, Cursor::Text, (0..height).rev().map(|y| (x, y)));
             click(&mut ui, composer);
-            type_text(&mut ui, "Merhaba, ｄünya 世界 😀");
-            press(&mut ui, KeyName::Enter, false);
-            assert_eq!(
-                sent(&ui),
-                ["Merhaba, ｄünya 世界 😀"],
-                "{locale:?} {size:?}"
-            );
-            assert_eq!(ui.app().composer.text(), "", "{locale:?} {size:?}");
-            // The button is to the right of the composer.
             type_text(&mut ui, "ikinci");
             let send = find(
                 &mut ui,
@@ -143,32 +210,27 @@ fn messages_are_sent_in_every_language_and_size() {
                 (0..width).rev().map(|x| (x, composer.1)),
             );
             click(&mut ui, send);
-            assert_eq!(sent(&ui).len(), 2, "{locale:?} {size:?}");
+            assert_eq!(sent(&commands).len(), 1, "{locale:?} {size:?}");
         }
     }
 }
 
 #[test]
 fn blank_messages_are_not_sent() {
-    let mut ui = start(UiLocale::SHIPPED[0], SIZES[0], 1.0);
-    focus_composer(&mut ui, (1100, 720));
+    let (mut ui, commands) = start(UiLocale::SHIPPED[0], SIZES[0], 1.0);
     press(&mut ui, KeyName::Enter, false);
     type_text(&mut ui, "   ");
     press(&mut ui, KeyName::Enter, false);
-    assert!(sent(&ui).is_empty());
+    assert!(sent(&commands).is_empty());
     type_text(&mut ui, "x ");
     press(&mut ui, KeyName::Enter, false);
-    assert_eq!(
-        sent(&ui),
-        ["   x"],
-        "indented as typed, without the end's spaces"
-    );
+    // Indented as typed, without the spaces at the end.
+    assert_eq!(sent(&commands), [(3, "   x".to_owned())]);
 }
 
 #[test]
 fn enter_with_shift_starts_a_line_and_enter_while_composing_sends_nothing() {
-    let mut ui = start(UiLocale::SHIPPED[0], SIZES[0], 1.0);
-    focus_composer(&mut ui, (1100, 720));
+    let (mut ui, commands) = start(UiLocale::SHIPPED[0], SIZES[0], 1.0);
     type_text(&mut ui, "a");
     press(&mut ui, KeyName::Enter, true);
     ui.event(WindowEvent::Ime(ImeEvent::Start));
@@ -178,19 +240,484 @@ fn enter_with_shift_starts_a_line_and_enter_while_composing_sends_nothing() {
     }));
     press(&mut ui, KeyName::ImeProcess, false);
     press(&mut ui, KeyName::Enter, false);
-    assert!(sent(&ui).is_empty());
+    assert!(sent(&commands).is_empty());
     ui.event(WindowEvent::Ime(ImeEvent::Commit("日本".into())));
     ui.event(WindowEvent::Ime(ImeEvent::End));
     draw(&mut ui);
-    assert_eq!(ui.app().composer.text(), "a\n日本");
+    assert_eq!(conversation(&ui).draft().text(), "a\n日本");
     press(&mut ui, KeyName::Enter, false);
-    assert_eq!(sent(&ui), ["a\n日本"]);
+    assert_eq!(sent(&commands), [(3, "a\n日本".to_owned())]);
+}
+
+#[test]
+fn a_message_that_cannot_be_sent_stays_where_it_was_typed() {
+    let (mut ui, commands) = start(UiLocale::SHIPPED[0], SIZES[0], 1.0);
+    // The server counts bytes, and these have two each.
+    type_text(&mut ui, &"ğ".repeat(51));
+    ui.take_announcements();
+    press(&mut ui, KeyName::Enter, false);
+    assert!(sent(&commands).is_empty());
+    let said = say(Key::MessageTooLong).expect("words");
+    assert_eq!(ui.take_announcements(), std::slice::from_ref(&said));
+    in_tree(&mut ui, &said);
+    press(&mut ui, KeyName::Backspace, false);
+    press(&mut ui, KeyName::Enter, false);
+    assert_eq!(sent(&commands), [(3, "ğ".repeat(50))]);
+
+    // One that could not even be kept comes back, before what was typed since.
+    type_text(&mut ui, "sonra");
+    hear(&mut ui, not_taken(3, "önce", Refusal::TooLong));
+    assert_eq!(conversation(&ui).draft().text(), "önce\nsonra");
+    assert_eq!(ui.take_announcements(), std::slice::from_ref(&said));
+    // One of another channel is not said to be too long here.
+    say_to(&mut ui, conversation::Message::Edit(Action::SelectAll));
+    hear(&mut ui, not_taken(9, "orada", Refusal::Other));
+    assert!(!is_in_tree(&mut ui, &said));
+    let not_sent = say(Key::MessageNotSent).expect("words");
+    assert!(!is_in_tree(&mut ui, &not_sent));
+    assert_eq!(ui.take_announcements(), [not_sent]);
+}
+
+#[test]
+fn each_channel_has_its_messages_and_its_draft() {
+    let (mut ui, commands) = start(UiLocale::SHIPPED[0], SIZES[0], 1.0);
+    type_text(&mut ui, "taslak");
+    ui.take_announcements();
+    say_to(&mut ui, conversation::Message::Show(9));
+    assert!(matches!(commands.try_recv(), Ok(Command::Show(Some(9)))));
+    assert_eq!(ui.take_announcements(), ["#oyun"]);
+    assert!(rows(&ui).is_empty(), "not those of the other channel");
+    // What still comes for the other one is not shown here.
+    hear(&mut ui, shown(3, 1..5, false));
+    hear(&mut ui, message(3, 8, None));
+    hear(&mut ui, shown(9, 1..3, false));
+    assert_eq!(rows(&ui), ["text 1", "text 2"]);
+    // The composer has the keys again.
+    type_text(&mut ui, "burada");
+    press(&mut ui, KeyName::Enter, false);
+    assert_eq!(sent(&commands), [(9, "burada".to_owned())]);
+    say_to(&mut ui, conversation::Message::Show(3));
+    assert_eq!(conversation(&ui).draft().text(), "taslak");
+    // The one that is shown already is not asked for again.
+    commands.try_iter().count();
+    say_to(&mut ui, conversation::Message::Show(3));
+    assert!(commands.try_recv().is_err());
+}
+
+/// The middle of what a screen reader finds under this name.
+fn middle(ui: &mut Ui, name: &str) -> (i32, i32) {
+    let bounds = in_tree(ui, name).bounds;
+    let middle = |start: i32, length: u32| start + length.cast_signed() / 2;
+    (
+        middle(bounds.x, bounds.width),
+        middle(bounds.y, bounds.height),
+    )
+}
+
+/// Whether that is on the screen, below the title and above the composer.
+fn is_in_view(ui: &mut Ui, content: &str) -> bool {
+    walk(ui, |node| node.name.ends_with(content)).is_some_and(|node| !node.offscreen)
+}
+
+#[test]
+fn a_channel_that_is_chosen_has_the_keys_and_begins_at_its_end() {
+    let (mut ui, commands) = start(UiLocale::SHIPPED[0], SIZES[0], 1.0);
+    let place = middle(&mut ui, "#oyun");
+    click(&mut ui, place);
+    assert!(matches!(commands.try_recv(), Ok(Command::Show(Some(9)))));
+    type_text(&mut ui, "hemen");
+    assert_eq!(conversation(&ui).draft().text(), "hemen");
+    // First what is here already, which is nothing, and then the newest page.
+    hear(&mut ui, shown(9, 0..0, true));
+    let Event::Shown { messages, .. } = shown(9, 51..101, true) else {
+        unreachable!()
+    };
+    hear(
+        &mut ui,
+        Event::Older {
+            channel_id: 9,
+            messages,
+            has_older: true,
+        },
+    );
+    assert!(is_in_view(&mut ui, "text 100"));
+    assert!(!is_in_view(&mut ui, "text 51"));
+    // Back in a channel that was scrolled up, its end is there again.
+    say_to(&mut ui, conversation::Message::Show(3));
+    hear(&mut ui, shown(3, 1..101, false));
+    assert!(is_in_view(&mut ui, "text 100"));
+}
+
+fn scroll_up_to(ui: &mut Ui, content: &str) {
+    let list = in_tree(ui, &say(Key::MessageHistory).expect("words")).bounds;
+    let (x, y) = (list.x + 20, list.y + 20);
+    move_to(ui, (x, y));
+    for _ in 0..100 {
+        if is_in_view(ui, content) {
+            return;
+        }
+        ui.event(WindowEvent::Wheel {
+            dx: 0.0,
+            dy: 3.0,
+            x,
+            y,
+        });
+        draw(ui);
+    }
+    panic!("{content} does not come into view");
+}
+
+#[test]
+fn a_channel_that_begins_anew_is_shown_at_its_end() {
+    let (mut ui, _commands) = start(UiLocale::SHIPPED[0], SIZES[0], 1.0);
+    hear(&mut ui, shown(3, 1..101, false));
+    scroll_up_to(&mut ui, "text 51");
+    // The server had it loaded anew, so the place is not there any more.
+    hear(&mut ui, shown(3, 51..201, true));
+    assert!(is_in_view(&mut ui, "text 200"));
+    assert!(!is_in_view(&mut ui, "text 51"));
+}
+
+#[test]
+fn the_newest_messages_come_above_one_that_waits() {
+    let (mut ui, _commands) = start(UiLocale::SHIPPED[0], SIZES[0], 1.0);
+    hear(&mut ui, shown(3, 0..0, true));
+    hear(
+        &mut ui,
+        Event::Pending(vec![pending(3, "bekler", State::Waiting)]),
+    );
+    let Event::Shown { messages, .. } = shown(3, 51..101, true) else {
+        unreachable!()
+    };
+    hear(
+        &mut ui,
+        Event::Older {
+            channel_id: 3,
+            messages,
+            has_older: true,
+        },
+    );
+    // Its words come last in its row, and so do its state's.
+    let waits = say(Key::MessageWaiting).expect("words");
+    assert!(is_in_view(&mut ui, &waits));
+    assert!(is_in_view(&mut ui, "text 100"));
+    assert!(!is_in_view(&mut ui, "text 51"));
+}
+
+#[test]
+fn older_messages_leave_the_place_alone() {
+    let (mut ui, commands) = start(UiLocale::SHIPPED[0], SIZES[0], 1.0);
+    hear(&mut ui, shown(3, 51..101, true));
+    scroll_up_to(&mut ui, "text 51");
+    assert!(commands.try_iter().any(|c| matches!(c, Command::Older)));
+    let before = walk(&mut ui, |node| node.name.ends_with("text 52")).expect("there");
+    let Event::Shown { messages, .. } = shown(3, 1..51, false) else {
+        unreachable!()
+    };
+    hear(
+        &mut ui,
+        Event::Older {
+            channel_id: 3,
+            messages,
+            has_older: false,
+        },
+    );
+    let after = walk(&mut ui, |node| node.name.ends_with("text 52")).expect("there");
+    assert_eq!(after.bounds, before.bounds);
+    assert!(commands.try_iter().all(|c| !matches!(c, Command::Older)));
+}
+
+fn not_taken(channel_id: u64, content: &str, why: Refusal) -> Event {
+    let content = content.to_owned();
+    Event::NotTaken(
+        Draft {
+            channel_id,
+            content,
+        },
+        why,
+    )
+}
+
+fn message(channel_id: u64, sequence: u64, pending: Option<Vec<Pending>>) -> Event {
+    Event::Message {
+        channel_id,
+        message: written(sequence),
+        pending,
+    }
+}
+
+#[test]
+fn what_is_not_there_yet_comes_after_what_is() {
+    let (mut ui, commands) = start(UiLocale::SHIPPED[0], SIZES[0], 1.0);
+    let elsewhere = pending(9, "öteki", State::Waiting);
+    let first = pending(3, "bir", State::Waiting);
+    let second = pending(3, "iki!", State::Waiting);
+    hear(
+        &mut ui,
+        Event::Pending(vec![elsewhere.clone(), first.clone(), second.clone()]),
+    );
+    assert_eq!(rows(&ui), ["text 7", "bir", "iki!"]);
+    hear(&mut ui, message(3, 8, None));
+    assert_eq!(rows(&ui), ["text 7", "text 8", "bir", "iki!"]);
+    // The first of them came back.
+    hear(&mut ui, message(3, 9, Some(vec![elsewhere, second])));
+    assert_eq!(rows(&ui), ["text 7", "text 8", "text 9", "iki!"]);
+    // Older ones are asked for once.
+    commands.try_iter().count();
+    say_to(&mut ui, conversation::Message::Older);
+    say_to(&mut ui, conversation::Message::Older);
+    assert!(matches!(commands.try_recv(), Ok(Command::Older)));
+    assert!(commands.try_recv().is_err());
+    let older = |sequences: Range<u64>, has_older| Event::Older {
+        channel_id: 3,
+        messages: sequences.map(written).collect(),
+        has_older,
+    };
+    hear(&mut ui, older(5..7, true));
+    assert_eq!(rows(&ui)[..3], ["text 5", "text 6", "text 7"]);
+    say_to(&mut ui, conversation::Message::Older);
+    assert!(matches!(commands.try_recv(), Ok(Command::Older)));
+    hear(&mut ui, older(1..5, false));
+    assert_eq!(rows(&ui)[0], "text 1");
+    say_to(&mut ui, conversation::Message::Older);
+    assert!(commands.try_recv().is_err(), "there are no older ones");
+}
+
+#[test]
+fn a_message_that_the_server_refuses_can_be_sent_again_or_deleted() {
+    let (mut ui, commands) = start(UiLocale::SHIPPED[0], SIZES[1], 1.0);
+    for (refusal, why) in [
+        (Refusal::TooLong, Key::RefusedTooLong),
+        (Refusal::NotAllowed, Key::RefusedNotAllowed),
+        (Refusal::Other, Key::RefusedOther),
+    ] {
+        let refused = pending(3, "hayır", State::Refused(refusal));
+        hear(&mut ui, Event::Pending(Vec::new()));
+        ui.take_announcements();
+        hear(&mut ui, Event::Pending(vec![refused.clone()]));
+        hear(&mut ui, Event::Pending(vec![refused.clone()]));
+        let said = [format!("{} hayır", say(why).expect("words"))];
+        assert_eq!(ui.take_announcements(), said, "once");
+        for key in [why, Key::MessageRetry, Key::MessageDiscard] {
+            let node = in_tree(&mut ui, &say(key).expect("words"));
+            assert!(!node.offscreen, "{key:?}");
+        }
+        let row = names(&mut ui).into_iter().find(|n| n.contains("ada"));
+        let not_sent = say(Key::MessageNotSent).expect("words");
+        assert!(row.is_some_and(|row| row.contains("hayır") && row.contains(&not_sent)));
+        for (key, is_retry) in [(Key::MessageRetry, true), (Key::MessageDiscard, false)] {
+            let button = middle(&mut ui, &say(key).expect("words"));
+            click(&mut ui, button);
+            let command = commands.try_recv();
+            assert!(
+                matches!(command, Ok(Command::Retry(id)) if is_retry && id == refused.send_id)
+                    || matches!(command, Ok(Command::Discard(id)) if !is_retry && id == refused.send_id)
+            );
+            // The keys are in the composer again, and not with a button that goes away.
+            hear(&mut ui, Event::Pending(Vec::new()));
+            type_text(&mut ui, "x");
+            assert_eq!(conversation(&ui).draft().text(), "x");
+            press(&mut ui, KeyName::Backspace, false);
+            hear(&mut ui, Event::Pending(vec![refused.clone()]));
+        }
+    }
+}
+
+/// Nothing else shows it, and signing out would ask about it for ever.
+#[test]
+fn a_message_for_a_channel_that_is_gone_can_be_deleted() {
+    let (mut ui, commands) = start(UiLocale::SHIPPED[0], SIZES[1], 1.0);
+    let refused = pending(12, "geç kaldı", State::Refused(Refusal::NotAllowed));
+    hear(&mut ui, Event::Pending(vec![refused.clone()]));
+    let retry = say(Key::MessageRetry).expect("words");
+    let discard = say(Key::MessageDiscard).expect("words");
+    for channels in [vec![channel_of(3, "genel")], Vec::new()] {
+        hear(&mut ui, Event::Channels(channels));
+        commands.try_iter().count();
+        assert!(!is_in_tree(&mut ui, &retry), "it would be refused again");
+        let button = middle(&mut ui, &discard);
+        click(&mut ui, button);
+        let command = commands.try_recv();
+        assert!(matches!(command, Ok(Command::Discard(id)) if id == refused.send_id));
+    }
+}
+
+#[test]
+fn a_message_that_was_refused_elsewhere_says_where_it_was_to_go() {
+    let (mut ui, commands) = start(UiLocale::SHIPPED[0], SIZES[1], 1.0);
+    let why = say(Key::RefusedNotAllowed).expect("words");
+    let refused = |channel_id, content| {
+        let state = State::Refused(Refusal::NotAllowed);
+        pending(channel_id, content, state)
+    };
+    let (there, here) = (refused(9, "orada"), refused(3, "burada!"));
+    ui.take_announcements();
+    hear(&mut ui, Event::Pending(vec![there.clone()]));
+    assert!(is_in_tree(&mut ui, "#oyun · orada"));
+    let said = [format!("{why} #oyun · orada")];
+    assert_eq!(ui.take_announcements(), said);
+    // One of this channel comes first, and the other has its turn again after it.
+    hear(&mut ui, Event::Pending(vec![there.clone(), here]));
+    assert!(is_in_tree(&mut ui, "burada!"));
+    assert!(!is_in_tree(&mut ui, "#oyun · orada"));
+    assert_eq!(ui.take_announcements(), [format!("{why} burada!")]);
+    hear(&mut ui, Event::Pending(vec![there.clone()]));
+    assert!(is_in_tree(&mut ui, "#oyun · orada"));
+    assert!(ui.take_announcements().is_empty(), "it was said already");
+    // Sent again and refused again, it is news.
+    let button = middle(&mut ui, &say(Key::MessageRetry).expect("words"));
+    click(&mut ui, button);
+    let command = commands.try_recv();
+    assert!(matches!(command, Ok(Command::Retry(id)) if id == there.send_id));
+    hear(
+        &mut ui,
+        Event::Pending(vec![pending(9, "orada", State::Waiting)]),
+    );
+    hear(&mut ui, Event::Pending(vec![there]));
+    assert_eq!(ui.take_announcements(), said);
+}
+
+#[test]
+fn signing_out_asks_first_if_something_would_be_lost() {
+    let (mut ui, commands) = start(UiLocale::SHIPPED[0], SIZES[0], 1.0);
+    let waiting = |count: usize| {
+        let waiting = (1..=count).map(|n| pending(9, &"x".repeat(n), State::Waiting));
+        // The server has this one already.
+        let written = pending(3, "yazıldı", State::Written(8));
+        Event::Pending(waiting.chain([written]).collect())
+    };
+    hear(&mut ui, waiting(2));
+    ui.take_announcements();
+    ui.update(Message::SignOut);
+    assert!(commands.try_recv().is_err());
+    let said = ui.take_announcements();
+    assert!(said.len() == 1 && said[0].contains('2'), "{said:?}");
+    ui.update(Message::Stay);
+    assert_eq!(rows(&ui), ["text 7", "yazıldı"]);
+    // They want to all the same.
+    ui.update(Message::SignOut);
+    ui.update(Message::SignOut);
+    assert!(matches!(commands.try_recv(), Ok(Command::SignOut)));
+    assert!(matches!(ui.app().screen, Screen::SigningOut));
+
+    // Or the messages are sent before they decide.
+    let (mut ui, commands) = start(UiLocale::SHIPPED[0], SIZES[0], 1.0);
+    hear(&mut ui, waiting(1));
+    ui.update(Message::SignOut);
+    hear(&mut ui, waiting(1));
+    assert!(commands.try_recv().is_err());
+    hear(&mut ui, waiting(0));
+    assert!(matches!(commands.try_recv(), Ok(Command::SignOut)));
+}
+
+#[test]
+fn the_app_says_whether_the_server_is_there() {
+    let (mut ui, _commands) = start(UiLocale::SHIPPED[0], SIZES[1], 1.0);
+    ui.take_announcements();
+    let mut said = Vec::new();
+    for offline in [
+        Offline::Unreachable,
+        Offline::NotTrusted,
+        Offline::Refused,
+        Offline::NotDuydas,
+        Offline::AppTooOld,
+        Offline::ServerTooOld,
+        Offline::Replaced,
+    ] {
+        // Each new attempt says the same, which is heard once.
+        hear(&mut ui, Event::Offline(offline));
+        hear(&mut ui, Event::Offline(offline));
+        let now = ui.take_announcements();
+        assert_eq!(now.len(), 1, "{offline:?}");
+        assert!(!in_tree(&mut ui, &now[0]).offscreen);
+        said.extend(now);
+    }
+    hear(&mut ui, Event::Online { longest: 100 });
+    assert_eq!(ui.take_announcements(), Vec::from_iter(say(Key::Online)));
+    let count = said.len();
+    said.sort();
+    said.dedup();
+    assert_eq!(said.len(), count, "each has words of its own");
+}
+
+#[test]
+fn channels_come_and_go() {
+    let (mut ui, commands) = open(UiLocale::SHIPPED[0], SIZES[0], 1.0);
+    hear(&mut ui, Event::SignedIn(account()));
+    // Nothing is kept here, and nobody asked the server yet.
+    hear(&mut ui, Event::Channels(Vec::new()));
+    let none = say(Key::NoChannels).expect("words");
+    assert!(!is_in_tree(&mut ui, &none));
+    hear(&mut ui, Event::Online { longest: 100 });
+    hear(&mut ui, Event::Channels(Vec::new()));
+    assert!(is_in_tree(&mut ui, &none));
+    assert!(commands.try_recv().is_err());
+    hear(&mut ui, Event::Channels(vec![channel_of(9, "oyun")]));
+    assert!(matches!(commands.try_recv(), Ok(Command::Show(Some(9)))));
+    // Another one before it changes nothing for the user.
+    hear(
+        &mut ui,
+        Event::Channels(vec![channel_of(3, "genel"), channel_of(9, "oyunlar")]),
+    );
+    assert!(commands.try_recv().is_err());
+    assert_eq!(conversation(&ui).title().as_deref(), Some("#oyunlar"));
+
+    // What is being typed must not go to another channel when this one is gone.
+    type_text(&mut ui, "sadece oyuna ");
+    ui.take_announcements();
+    hear(&mut ui, Event::Channels(vec![channel_of(3, "genel")]));
+    assert!(matches!(commands.try_recv(), Ok(Command::Show(None))));
+    let left = Localizer::new(UiLocale::SHIPPED[0]);
+    let left = left.tr_args(Key::ChannelLeft, &args!(channel = "oyunlar"));
+    assert_eq!(ui.take_announcements(), std::slice::from_ref(&left));
+    type_text(&mut ui, "gizli");
+    press(&mut ui, KeyName::Enter, false);
+    assert!(commands.try_recv().is_err());
+    hear(&mut ui, Event::Channels(vec![channel_of(3, "genel")]));
+    assert!(is_in_tree(&mut ui, &left));
+    say_to(&mut ui, conversation::Message::Show(3));
+    assert!(matches!(commands.try_recv(), Ok(Command::Show(Some(3)))));
+    assert!(!is_in_tree(&mut ui, &left));
+    assert_eq!(conversation(&ui).draft().text(), "");
+    // Taken out and let in again, nothing is wrong any more, but the user chooses.
+    hear(&mut ui, Event::Channels(vec![channel_of(9, "oyun")]));
+    assert!(matches!(commands.try_recv(), Ok(Command::Show(None))));
+    let left = Localizer::new(UiLocale::SHIPPED[0]);
+    let left = left.tr_args(Key::ChannelLeft, &args!(channel = "genel"));
+    assert!(is_in_tree(&mut ui, &left));
+    hear(
+        &mut ui,
+        Event::Channels(vec![channel_of(3, "genel"), channel_of(9, "oyun")]),
+    );
+    assert!(!is_in_tree(&mut ui, &left));
+    assert!(!is_in_tree(&mut ui, &none));
+    assert!(commands.try_recv().is_err());
+    // Back in the other one, what was typed for those who were in it then is not there either.
+    say_to(&mut ui, conversation::Message::Show(9));
+    assert_eq!(conversation(&ui).draft().text(), "");
+}
+
+#[test]
+fn an_author_without_a_name_has_a_number() {
+    let (mut ui, _commands) = start(UiLocale::SHIPPED[0], SIZES[0], 1.0);
+    let mut nameless = written(8);
+    nameless.author_name.clear();
+    nameless.author_id = 1_234_567;
+    hear(
+        &mut ui,
+        Event::Message {
+            channel_id: 3,
+            message: nameless,
+            pending: None,
+        },
+    );
+    let row = names(&mut ui).into_iter().find(|n| n.contains("text 8"));
+    assert!(row.is_some_and(|row| row.contains("User 1234567")));
 }
 
 #[test]
 fn the_language_changes_at_once_and_keeps_the_draft() {
-    let mut ui = start(UiLocale::SHIPPED[0], SIZES[0], 1.0);
-    focus_composer(&mut ui, (1100, 720));
+    let (mut ui, _commands) = start(UiLocale::SHIPPED[0], SIZES[0], 1.0);
     type_text(&mut ui, "taslak");
     // The lowest of what can be clicked in the sidebar.
     let picker = find(&mut ui, Cursor::Pointer, (0..720).rev().map(|y| (60, y)));
@@ -199,13 +726,13 @@ fn the_language_changes_at_once_and_keeps_the_draft() {
     press(&mut ui, KeyName::Enter, false);
     let app = ui.app();
     assert_eq!(app.l10n.ui_locale(), app.languages[1].0);
-    assert_eq!(app.composer.text(), "taslak");
+    assert_eq!(conversation(&ui).draft().text(), "taslak");
     assert_eq!(ui.take_title(), Some(ui.app().l10n.tr(Key::AppName)));
 }
 
 #[test]
 fn the_theme_follows_the_system() {
-    let mut ui = start(UiLocale::SHIPPED[0], SIZES[0], 1.0);
+    let (mut ui, _commands) = start(UiLocale::SHIPPED[0], SIZES[0], 1.0);
     assert_eq!(ui.app().theme(), Theme::DARK);
     for (scheme, theme) in [
         (Some(ColorScheme::Light), Theme::LIGHT),
@@ -413,18 +940,41 @@ fn what_is_wrong_is_in_view() {
 
 /// What has these words, as a screen reader sees it.
 fn in_tree(ui: &mut Ui, name: &str) -> Node {
+    search(ui, name).unwrap_or_else(|| panic!("not in the tree: {name}"))
+}
+
+/// Of everything a screen reader finds.
+fn names(ui: &mut Ui) -> Vec<String> {
+    let mut names = Vec::new();
+    walk(ui, |node| {
+        names.push(node.name.clone());
+        false
+    });
+    names
+}
+
+fn is_in_tree(ui: &mut Ui, name: &str) -> bool {
+    search(ui, name).is_some()
+}
+
+fn search(ui: &mut Ui, name: &str) -> Option<Node> {
+    walk(ui, |node| node.name == name)
+}
+
+/// The first node that is it.
+fn walk(ui: &mut Ui, mut is_it: impl FnMut(&Node) -> bool) -> Option<Node> {
     ui.event(WindowEvent::Access(access::Event::Activated));
     ui.draw(&mut Scene::new());
     let tree = ui.take_access_tree().expect("a tree");
     let mut ids = vec![NodeId::WINDOW];
     while let Some(id) = ids.pop() {
         let node = tree.get(id).expect("a node");
-        if node.name == name {
-            return node.clone();
+        if is_it(node) {
+            return Some(node.clone());
         }
         ids.extend(tree.children(id));
     }
-    panic!("not in the tree: {name}");
+    None
 }
 
 #[test]
@@ -472,19 +1022,18 @@ fn what_the_store_did_not_do_can_be_tried_again() {
 
 #[test]
 fn signing_out_leaves_nothing_on_the_screen() {
-    let (mut ui, commands) = open(UiLocale::SHIPPED[0], SIZES[0], 1.0);
-    hear(&mut ui, Event::SignedIn(account()));
-    focus_composer(&mut ui, (1100, 720));
-    type_text(&mut ui, "one");
-    press(&mut ui, KeyName::Enter, false);
+    let (mut ui, commands) = start(UiLocale::SHIPPED[0], SIZES[0], 1.0);
     type_text(&mut ui, "taslak");
     ui.update(Message::SignOut);
     assert!(matches!(commands.try_recv(), Ok(Command::SignOut)));
     draw(&mut ui);
     assert!(matches!(ui.app().screen, Screen::SigningOut));
+    // What came just before does not bring anything back.
+    hear(&mut ui, message(3, 8, None));
     hear(&mut ui, Event::SignedOut(None));
-    assert!(ui.app().sent.is_empty());
-    assert_eq!(ui.app().composer.text(), "");
+    hear(&mut ui, Event::SignedIn(account()));
+    assert!(rows(&ui).is_empty());
+    assert_eq!(conversation(&ui).draft().text(), "");
 }
 
 #[test]
@@ -514,6 +1063,7 @@ fn every_problem_has_words() {
         (Problem::ServerTooOld, None),
         (Problem::ServerFailed, None),
         (Problem::MayHaveAccount, None),
+        (Problem::SessionOver, None),
         (Problem::NotDuydas, Some(Field::Address)),
         (Problem::Unreachable, Some(Field::Address)),
         (Problem::NotTrusted, Some(Field::Address)),

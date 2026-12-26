@@ -1,0 +1,376 @@
+use std::cell::RefCell;
+use std::path::PathBuf;
+
+use duydas_client::secret::Secret;
+use duydas_client::server::Server;
+use duydas_client::session::{Vault, VaultError};
+
+use super::*;
+use crate::chat::Chat;
+
+const PATIENCE: Duration = Duration::from_secs(30);
+
+/// Keeps the session from one start to the next.
+#[derive(Default, Clone)]
+struct Kept(Arc<Mutex<Option<Vec<u8>>>>);
+
+impl Vault for Kept {
+    fn load(&mut self) -> Result<Option<Vec<u8>>, VaultError> {
+        Ok(self.0.lock().expect("no panic").clone())
+    }
+
+    fn save(&mut self, content: &[u8]) -> Result<(), VaultError> {
+        *self.0.lock().expect("no panic") = Some(content.to_vec());
+        Ok(())
+    }
+
+    fn clear(&mut self) -> Result<(), VaultError> {
+        *self.0.lock().expect("no panic") = None;
+        Ok(())
+    }
+}
+
+/// The live part, whose news the test hands on one by one.
+struct Hands {
+    live: Live,
+    news: Receiver<Work>,
+    told: RefCell<Vec<Event>>,
+}
+
+impl Hands {
+    fn sign_in(chat: &Chat) -> Self {
+        Self::start(signed_in(chat, Kept::default()), None)
+    }
+
+    fn start(session: Session, base: Option<&Path>) -> Self {
+        let (work, news) = channel();
+        let told = RefCell::new(Vec::new());
+        let tell = |event| told.borrow_mut().push(event);
+        let live = Live::start(1, session, base, &work, &tell).expect("threads");
+        Self { live, news, told }
+    }
+
+    /// Hands on what comes, and tells what the interface hears of it, until that came.
+    fn until(&mut self, is_it: impl Fn(&News) -> bool) -> Vec<Event> {
+        loop {
+            let news = self.next();
+            let is_last = is_it(&news);
+            let events = self.hear(news);
+            if is_last {
+                return events;
+            }
+        }
+    }
+
+    fn next(&self) -> News {
+        match self.news.recv_timeout(PATIENCE) {
+            Ok(Work::News(1, news)) => news,
+            Ok(_) => panic!("only news come here"),
+            Err(error) => panic!("{error}"),
+        }
+    }
+
+    fn hear(&mut self, news: News) -> Vec<Event> {
+        self.act(|live, tell| assert_eq!(live.hear(news, &tell), None))
+    }
+
+    fn act(&mut self, act: impl FnOnce(&mut Live, &dyn Fn(Event))) -> Vec<Event> {
+        let told = &self.told;
+        act(&mut self.live, &|event| told.borrow_mut().push(event));
+        self.told.take()
+    }
+
+    /// Online, with the channel shown and its messages there.
+    fn until_shown(&mut self, channel_id: u64) {
+        self.until(|news| matches!(news, News::Channels(Ok(_))));
+        self.act(|live, tell| live.show(Some(channel_id), &tell));
+        self.until(|news| matches!(news, News::Older { page: Ok(_), .. }));
+    }
+}
+
+fn draft(channel_id: u64, content: &str) -> Draft {
+    let content = content.to_owned();
+    Draft {
+        channel_id,
+        content,
+    }
+}
+
+/// The channels, as the interface was told last.
+fn channels(events: &[Event]) -> Vec<&str> {
+    let last = events.iter().rev().find_map(|event| match event {
+        Event::Channels(channels) => Some(channels),
+        _ => None,
+    });
+    let last = last.expect("told of the channels");
+    last.iter().map(|channel| &*channel.name).collect()
+}
+
+fn signed_in(chat: &Chat, vault: Kept) -> Session {
+    let address = chat.address.parse().expect("an address");
+    let server = Server::new(
+        address,
+        crate::backend::trust().expect("trust"),
+        Interrupt::new(),
+    );
+    let password = Secret::new("correct horse battery".to_owned());
+    Session::sign_in(server, Box::new(vault), "ada", &password, "test").expect("signed in")
+}
+
+/// What is not there yet, as the interface was told last.
+fn pending(events: &[Event]) -> Option<Vec<(String, State)>> {
+    let last = events.iter().rev().find_map(|event| match event {
+        Event::Pending(pending) => Some(pending),
+        Event::Message { pending, .. } => pending.as_ref(),
+        _ => None,
+    })?;
+    let last = last.iter().map(|p| (p.content.clone(), p.state));
+    Some(last.collect())
+}
+
+#[test]
+fn a_message_stays_until_it_comes_back_in_its_place() {
+    let chat = Chat::new(&[(3, "genel", 2)]);
+    chat.answer_first();
+    let mut hands = Hands::sign_in(&chat);
+    hands.until_shown(3);
+    let events = hands.act(|live, tell| live.send(draft(3, "selam"), &tell));
+    let waits = vec![("selam".to_owned(), State::Waiting)];
+    assert_eq!(pending(&events), Some(waits));
+    let events = hands.until(|news| matches!(news, News::Update(Update::Sent { .. })));
+    let written = vec![("selam".to_owned(), State::Written(3))];
+    assert_eq!(pending(&events), Some(written));
+    let events = hands.until(|news| matches!(news, News::Update(Update::Message { .. })));
+    let [
+        Event::Message {
+            message, pending, ..
+        },
+    ] = &*events
+    else {
+        panic!("{events:?}");
+    };
+    assert_eq!((&*message.content, pending), ("selam", &Some(Vec::new())));
+}
+
+#[test]
+fn what_failed_is_asked_for_again_and_less_often_each_time() {
+    let chat = Chat::new(&[(3, "genel", 2)]);
+    let mut hands = Hands::sign_in(&chat);
+    hands.until(|news| matches!(news, News::Channels(Ok(_))));
+    assert_eq!(hands.live.again_at(), None);
+    chat.fail(2);
+    hands.act(|live, tell| live.show(Some(3), &tell));
+    for pause in [AGAIN, 2 * AGAIN] {
+        assert_eq!(hands.live.pause, pause);
+        hands.until(|news| matches!(news, News::Older { page: Err(_), .. }));
+        let at = hands.live.again_at().expect("again");
+        assert!(at <= Instant::now() + pause);
+        // It is not asked for twice.
+        hands.live.older();
+        assert_eq!(hands.live.asked.len(), 1);
+        hands.live.ask_again();
+        assert_eq!(hands.live.again_at(), None);
+    }
+    let events = hands.until(|news| matches!(news, News::Older { .. }));
+    assert!(matches!(&*events, [Event::Older { messages, .. }] if messages.len() == 2));
+    assert_eq!(hands.live.pause, AGAIN);
+    assert!(hands.live.asked.is_empty());
+}
+
+#[test]
+fn a_new_connection_brings_the_names_and_what_failed() {
+    let chat = Chat::new(&[(3, "genel", 2)]);
+    let mut hands = Hands::sign_in(&chat);
+    hands.until(|news| matches!(news, News::Channels(Ok(_))));
+    chat.fail(1);
+    hands.act(|live, tell| live.show(Some(3), &tell));
+    hands.until(|news| matches!(news, News::Older { page: Err(_), .. }));
+    chat.rename(3, "sohbet");
+    chat.cut();
+    hands.until(|news| matches!(news, News::Update(Update::Online { .. })));
+    assert_eq!(hands.live.again_at(), None);
+    let mut events = hands.until(|news| matches!(news, News::Channels(_)));
+    events.extend(hands.until(|news| matches!(news, News::Older { .. })));
+    let name = events.iter().find_map(|event| match event {
+        Event::Channels(channels) => channels.first().map(|channel| &*channel.name),
+        _ => None,
+    });
+    assert_eq!(name, Some("sohbet"));
+    assert!(matches!(events.last(), Some(Event::Older { messages, .. }) if messages.len() == 2));
+}
+
+#[test]
+fn a_channel_that_is_gone_is_not_shown_any_more() {
+    let chat = Chat::new(&[(3, "genel", 60), (9, "oyun", 1)]);
+    let mut hands = Hands::sign_in(&chat);
+    hands.until_shown(3);
+    chat.close(3);
+    let events = hands.until(|news| matches!(news, News::Update(Update::Gone { .. })));
+    assert!(matches!(&*events, [Event::Channels(channels)] if channels.len() == 1));
+    hands.live.older();
+    assert_eq!(hands.live.shown, None);
+    assert!(hands.live.asked.is_empty());
+}
+
+#[test]
+fn what_was_not_sent_is_there_at_the_next_start() {
+    let name = format!("duydas-unsent-{}", std::process::id());
+    let folder: PathBuf = std::env::temp_dir().join(name);
+    std::fs::create_dir_all(&folder).expect("a folder");
+    let chat = Chat::new(&[(3, "genel", 2)]);
+    let kept = Kept::default();
+    let mut hands = Hands::start(signed_in(&chat, kept.clone()), Some(&folder));
+    hands.until_shown(3);
+    chat.shut(true);
+    hands.until(|news| matches!(news, News::Update(Update::Offline { .. })));
+    for text in ["bir", "iki"] {
+        hands.act(|live, tell| live.send(draft(3, text), &tell));
+    }
+    let expected: &[&[&str]] = &[&["bir", "iki"], &["iki"], &[]];
+    for expected in expected {
+        // As if the app had ended just now.
+        hands.live.stop();
+        drop(hands);
+        let trust = crate::backend::trust().expect("trust");
+        let session = Session::resume(Box::new(kept.clone()), trust, Interrupt::new());
+        let session = session.expect("it opens").expect("there");
+        hands = Hands::start(session, Some(&folder));
+        let events = hands.told.take();
+        let there = pending(&events).unwrap_or_default();
+        let there: Vec<_> = there.iter().map(|(text, _)| &**text).collect();
+        assert_eq!(there, *expected);
+        // Without a connection, what was read is there too.
+        let events = hands.act(|live, tell| live.show(Some(3), &tell));
+        assert!(matches!(&*events, [Event::Shown { messages, .. }] if messages.len() == 2));
+        if let Some(first) = hands.live.pending.first().map(|p| p.send_id) {
+            hands.act(|live, tell| live.discard(&first, &tell));
+        }
+    }
+    assert_eq!(hands.live.sign_out(), None);
+    std::fs::remove_dir_all(&folder).expect("removed");
+}
+
+#[test]
+fn nothing_goes_on_after_the_end() {
+    let chat = Chat::new(&[(3, "genel", 2)]);
+    let mut hands = Hands::sign_in(&chat);
+    hands.until_shown(3);
+    hands.live.stop();
+    hands.until(|news| matches!(news, News::Ended(End::Stopped)));
+}
+
+/// As after the first sign-in, when the server only says where each channel begins.
+#[test]
+fn a_channel_with_a_new_message_or_two_gets_its_older_ones_too() {
+    let chat = Chat::new(&[(3, "genel", 2), (9, "oyun", 60)]);
+    let mut hands = Hands::sign_in(&chat);
+    hands.until_shown(3);
+    chat.write(9, "bora", "yeni");
+    hands.until(|news| matches!(news, News::Update(Update::Message { .. })));
+    let events = hands.act(|live, tell| live.show(Some(9), &tell));
+    assert!(matches!(&*events, [Event::Shown { messages, .. }] if messages.len() == 1));
+    let events = hands.until(|news| matches!(news, News::Older { .. }));
+    let [
+        Event::Older {
+            messages,
+            has_older,
+            ..
+        },
+    ] = &*events
+    else {
+        panic!("{events:?}");
+    };
+    assert_eq!((messages.len(), *has_older), (50, true));
+}
+
+#[test]
+fn what_changed_while_the_channels_were_asked_for_is_not_missed() {
+    let chat = Chat::new(&[(3, "genel", 2), (9, "oyun", 1)]);
+    let mut hands = Hands::sign_in(&chat);
+    hands.until_shown(3);
+    chat.slow_down(Duration::from_millis(1500));
+    let asked = || {
+        let is_it = |line: &String| line.ends_with("/v1/channels");
+        chat.asked().iter().filter(|line| is_it(line)).count()
+    };
+    let before = asked();
+    chat.open(12, "yeni");
+    // The first answer is on its way, and knows nothing of what comes now.
+    hands.until(|news| matches!(news, News::Update(Update::Resync { .. })));
+    while asked() == before {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    chat.open(13, "daha yeni");
+    chat.close(9);
+    let events = hands.until(|news| matches!(news, News::Channels(_)));
+    assert_eq!(channels(&events), ["genel", "yeni"]);
+    let events = hands.until(|news| matches!(news, News::Channels(_)));
+    assert_eq!(channels(&events), ["genel", "yeni", "daha yeni"]);
+    assert!(hands.live.asked.is_empty());
+    assert_eq!(asked(), before + 2);
+}
+
+/// The interface waits for an answer, and has to hear that it can ask again.
+#[test]
+fn older_messages_that_do_not_fit_any_more_leave_what_is_there() {
+    let chat = Chat::new(&[(3, "genel", 60)]);
+    let mut hands = Hands::sign_in(&chat);
+    hands.until_shown(3);
+    // The channel began anew since this was asked for.
+    let events = hands.hear(News::Older {
+        channel_id: 3,
+        before: 40,
+        page: Ok(Messages::default()),
+    });
+    let [
+        Event::Shown {
+            channel_id: 3,
+            messages,
+            has_older: true,
+        },
+    ] = &events[..]
+    else {
+        panic!("{events:?}");
+    };
+    assert_eq!(messages.len(), 50);
+}
+
+/// The server should hear first of all that the session is over.
+#[test]
+fn nothing_is_asked_for_after_signing_out() {
+    let chat = Chat::new(&[(3, "genel", 200), (9, "oyun", 200)]);
+    let mut hands = Hands::sign_in(&chat);
+    hands.until_shown(3);
+    // Signing out does not wait for it.
+    chat.slow_down(PATIENCE);
+    hands.live.ask(Ask::Channels);
+    for before in 1..20 {
+        hands.live.ask(Ask::Older {
+            channel_id: 9,
+            before,
+        });
+    }
+    assert_eq!(hands.live.sign_out(), None);
+    let is_told = |line: &String| line.starts_with("DELETE");
+    let until = Instant::now() + PATIENCE;
+    while !chat.asked().iter().any(is_told) {
+        assert!(Instant::now() < until, "{:?}", chat.asked());
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let asked = chat.asked();
+    let pages = asked.iter().filter(|line| line.contains("/9/messages"));
+    assert_eq!(pages.count(), 0, "{asked:?}");
+}
+
+#[test]
+fn nothing_that_was_written_is_in_the_debug_output() {
+    let draft = draft(3, "gizli");
+    let pending = Pending {
+        send_id: SendId::default(),
+        channel_id: 3,
+        content: "gizli".to_owned(),
+        state: State::Waiting,
+    };
+    let all = format!("{:?} {pending:?}", Event::NotTaken(draft, Refusal::Other));
+    assert!(!all.contains("gizli"), "{all}");
+}

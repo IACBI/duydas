@@ -7,6 +7,9 @@ use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
 
+#[cfg(any(windows, target_os = "linux"))]
+mod chat;
+
 const PATIENCE: Duration = Duration::from_secs(60);
 
 /// Ends the app however the test ends.
@@ -44,60 +47,17 @@ fn start() -> Running {
     app
 }
 
-/// A server that lets everyone sign in and out. Gives its address.
+/// The server that the scripts expect: two channels, the first with 60 messages.
 #[cfg(any(windows, target_os = "linux"))]
-fn server() -> String {
-    use std::io::{Read, Write};
-    use std::net::{TcpListener, TcpStream};
+fn server() -> chat::Chat {
+    chat::Chat::new(&[(3, "genel", 60), (9, "oyun", 1)])
+}
 
-    use duydas_proto::Message;
-    use duydas_proto::requests::Tokens;
-
-    fn serve(stream: &TcpStream) -> std::io::Result<()> {
-        let mut input = BufReader::new(stream);
-        loop {
-            let mut head = Vec::new();
-            loop {
-                let mut line = String::new();
-                if input.read_line(&mut line)? == 0 {
-                    return Ok(());
-                }
-                if line.trim().is_empty() {
-                    break;
-                }
-                head.push(line.trim().to_ascii_lowercase());
-            }
-            let length = head.iter().find_map(|l| l.strip_prefix("content-length:"));
-            let length: u64 = length.map_or(0, |l| l.trim().parse().expect("a length"));
-            std::io::copy(&mut (&mut input).take(length), &mut std::io::sink())?;
-            let mut output = stream;
-            if head[0].starts_with("post /v1/sessions ") {
-                let tokens = Tokens {
-                    access_token: "duydas_a_1".to_owned(),
-                    refresh_token: "duydas_r_1".to_owned(),
-                    access_for_ms: 900_000,
-                };
-                let body = tokens.encode();
-                let head = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/x-protobuf\r\n\
-                     Content-Length: {}\r\n\r\n",
-                    body.len()
-                );
-                output.write_all(&[head.as_bytes(), &body].concat())?;
-            } else {
-                output.write_all(b"HTTP/1.1 204 No Content\r\n\r\n")?;
-            }
-        }
-    }
-
-    let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
-    let address = format!("http://{}", listener.local_addr().expect("its address"));
-    std::thread::spawn(move || {
-        for stream in listener.incoming().map_while(Result::ok) {
-            std::thread::spawn(move || serve(&stream));
-        }
-    });
-    address
+/// What reached the server is what was written.
+#[cfg(any(windows, target_os = "linux"))]
+fn check(server: &chat::Chat) {
+    assert_eq!(server.contents(3)[60..], ["Merhaba dünya, 日本語"]);
+    assert_eq!(server.contents(9), ["oyun 1"]);
 }
 
 #[test]
@@ -116,6 +76,7 @@ fn a_screen_reader_reads_writes_and_sends() {
         return;
     }
     let app = start();
+    let server = server();
     let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/screen_reader.ps1");
     let output = Command::new("powershell")
         .args([
@@ -129,11 +90,12 @@ fn a_screen_reader_reads_writes_and_sends() {
         .arg("-ProcessId")
         .arg(app.0.id().to_string())
         .arg("-Server")
-        .arg(server())
+        .arg(&server.address)
         .output()
         .expect("PowerShell runs");
     let said = String::from_utf8_lossy(&output.stdout) + String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{said}");
+    check(&server);
 }
 
 /// Signs in, reads, writes, sends, changes the language and signs out as Orca does, through
@@ -148,13 +110,15 @@ fn a_screen_reader_reads_writes_and_sends() {
         return;
     }
     let app = start();
+    let server = server();
     let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/screen_reader.py");
     let output = Command::new("python3")
         .arg(script)
         .arg(app.0.id().to_string())
-        .arg(server())
+        .arg(&server.address)
         .output()
         .expect("Python runs");
     let said = String::from_utf8_lossy(&output.stdout) + String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{said}");
+    check(&server);
 }

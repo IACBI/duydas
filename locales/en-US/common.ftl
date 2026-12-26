@@ -6,5 +6,3 @@ app-name = Duydaş
 app-tagline = Talk, together.
 # Welcome screen heading.
 welcome-heading = Welcome to { app-name }
-# Welcome screen body text.
-welcome-body = Communities, channels and voice chat. Lightweight, secure and open source.

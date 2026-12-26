@@ -46,3 +46,7 @@ error-may-have-account = アカウントはすでに作成されている可能�
 error-store-closed = システムのパスワード保管庫が開かれなかったため、前回のセッションを読み込めません。もう一度試すか、改めてサインインしてください。
 error-not-forgotten = サインアウトしましたが、システムのパスワード保管庫にセッションが残っている可能性があります。削除するには、もう一度試してください。
 error-system = { app-name } に必要なものがこのシステムにありません。
+error-session-over = サーバーがセッションを終了しました。もう一度サインインしてください。
+# Japanese has no grammatical plural; a counter word is used instead.
+sign-out-unsent = まだ送信されていないメッセージが { $countText } 件あります。今サインアウトすると失われます。
+sign-out-anyway = それでもサインアウト

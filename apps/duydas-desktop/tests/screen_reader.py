@@ -121,9 +121,18 @@ def text_of(node):
 def wait_for(what, ok):
     """For what the app does after an action: a busy machine takes its time."""
     end = time.monotonic() + 10
-    while not ok():
+    while not holds(ok):
+        check(f"{what}, and the app still there", app.get_process_id() == PID)
         check(what, time.monotonic() < end)
         settle(0.05)
+
+
+def holds(ok):
+    """Not yet, if something went away while it was looked at."""
+    try:
+        return ok()
+    except GLib.Error:
+        return False
 
 
 def form():
@@ -148,12 +157,27 @@ wait_for("the address written", lambda: text_of(fields[0]) == SERVER)
 check("the password not told", PASSWORD not in text_of(fields[2]))
 check("nobody heard the password", not any(PASSWORD in str(e.any_data) for e in HEARD))
 check("the form sent", Atspi.Action.do_action(buttons[1], 0))
-wait_for("the conversation", lambda: len(descendants(frame, Atspi.Role.LIST)) == 1)
+
+
+def last_message():
+    """The name of the newest message that is there now."""
+    items = [item for found in descendants(frame, Atspi.Role.LIST)
+             for item in descendants(found, Atspi.Role.LIST_ITEM)]
+    return items[-1].get_name() if items else ""
+
+
+wait_for("the first channel, at its end", lambda: last_message().endswith("genel 60"))
+check("the author with the message", last_message().startswith("bora"))
+buttons = descendants(frame, Atspi.Role.BUTTON)
+check("four buttons: two channels, to sign out and to send", len(buttons) == 4)
+genel, oyun, sign_out, send = buttons
+check("the channels by name", (genel.get_name(), oyun.get_name()) == ("#genel", "#oyun"))
+check("the other channel chosen", Atspi.Action.do_action(oyun, 0))
+wait_for("the other channel", lambda: last_message().endswith("oyun 1"))
+check("the first channel chosen", Atspi.Action.do_action(genel, 0))
+wait_for("the first channel again", lambda: last_message().endswith("genel 60"))
 
 entry = one(Atspi.Role.ENTRY)
-buttons = descendants(frame, Atspi.Role.BUTTON)
-check("two buttons, to sign out and to send", len(buttons) == 2)
-sign_out, send = buttons
 combo = one(Atspi.Role.COMBO_BOX)
 history = one(Atspi.Role.LIST)
 for node in (entry, send, combo, history):
@@ -196,10 +220,10 @@ check("the selection read", (selection.start_offset, selection.end_offset) == (s
 
 check("the button named click", Atspi.Action.get_action_name(send, 0) == "click")
 check("the button pressed", Atspi.Action.do_action(send, 0))
-settle()
-check("the composer emptied", text_of(entry) == "")
-items = descendants(history, Atspi.Role.LIST_ITEM)
-check("the message in the history", len(items) == 1 and items[0].get_name() == message)
+wait_for("the composer emptied", lambda: text_of(entry) == "")
+# Until the server has it, a line below it says that it is being sent.
+wait_for("the message in the history", lambda: last_message().endswith(message))
+check("the author of the message", last_message().startswith("ada"))
 check("heard as added", heard_from(Atspi.Role.LIST, "object:children-changed:add"))
 
 language = combo.get_attributes().get("valuetext", "")

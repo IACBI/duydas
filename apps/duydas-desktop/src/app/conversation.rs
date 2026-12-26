@@ -1,0 +1,616 @@
+//! What someone who is signed in sees: their channels, and the messages of one of them.
+
+use std::collections::HashMap;
+
+use duydas_client::outbox::SendId;
+use duydas_i18n::{Key, Localizer, args};
+use duydas_proto::requests::{Channel, HistoryMessage};
+use duydas_toolkit::editor::{Action, Content};
+use duydas_toolkit::widgets::{
+    ButtonStyle, ContainerStyle, Jump, button, column, container, row, text, text_editor,
+    virtual_list,
+};
+use duydas_toolkit::{Alignment, Element, Length, Theme, Weight};
+use duydas_ui::tokens::{radius, space, text as type_scale};
+
+use super::Message as AppMessage;
+use crate::backend::{Account, Command, Draft, Event, Offline, Pending, Refusal, State};
+
+/// Upper bound for the composer before it scrolls internally, so a large paste cannot squeeze
+/// the history pane away.
+const COMPOSER_MAX_HEIGHT: f32 = 240.0;
+
+#[derive(Debug, Clone)]
+pub(crate) enum Message {
+    Show(u64),
+    Edit(Action),
+    Send,
+    /// The first message that is here has come into view.
+    Older,
+    Retry(SendId),
+    Discard(SendId),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Status {
+    Connecting,
+    Online,
+    Offline(Offline),
+}
+
+#[derive(Debug)]
+pub(crate) enum Row {
+    Written(HistoryMessage),
+    Pending(Pending),
+}
+
+#[derive(Hash)]
+enum RowKey {
+    Written(u64),
+    Pending(SendId),
+}
+
+impl Row {
+    fn key(&self) -> RowKey {
+        match self {
+            Self::Written(message) => RowKey::Written(message.sequence),
+            Self::Pending(message) => RowKey::Pending(message.send_id),
+        }
+    }
+}
+
+/// Something that happened without the user doing anything, or in place of what they wanted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Alert {
+    NotTaken(Refusal),
+    Left(String),
+}
+
+pub(crate) struct Conversation {
+    pub(crate) account: Account,
+    status: Status,
+    /// How many bytes a message may have, once the server said so.
+    longest: Option<usize>,
+    channels: Vec<Channel>,
+    /// This device or the server said which ones there are.
+    is_known: bool,
+    pub(crate) shown: Option<u64>,
+    /// The messages of that channel, and then those of the user's that it has not yet.
+    pub(crate) rows: Vec<Row>,
+    has_older: bool,
+    /// Older ones are on their way.
+    is_asking: bool,
+    /// Of all channels.
+    pending: Vec<Pending>,
+    /// What the user began to write, for each channel.
+    drafts: HashMap<u64, Content>,
+    /// For the channel that is shown while there is none.
+    nothing: Content,
+    /// The last draft that could not be sent from here, where, and why.
+    not_taken: Option<(u64, Refusal)>,
+    /// The channel that was shown when the user was taken out of it, until another one is.
+    left: Option<(u64, String)>,
+    /// What a screen reader is still to be told.
+    alerts: Vec<Alert>,
+    /// Which of the refused messages it was told of.
+    told: Vec<SendId>,
+    /// Counts the changes to the rows.
+    revision: u64,
+    /// Counts how often the list goes to its end.
+    to_end: u64,
+    /// Counts the channels that were shown. The keys go to the composer each time.
+    visits: u64,
+}
+
+impl Conversation {
+    pub(crate) fn new(account: Account) -> Self {
+        Self {
+            account,
+            status: Status::Connecting,
+            longest: None,
+            channels: Vec::new(),
+            is_known: false,
+            shown: None,
+            rows: Vec::new(),
+            has_older: true,
+            is_asking: false,
+            pending: Vec::new(),
+            drafts: HashMap::new(),
+            nothing: Content::new(),
+            not_taken: None,
+            left: None,
+            alerts: Vec::new(),
+            told: Vec::new(),
+            revision: 0,
+            to_end: 0,
+            visits: 0,
+        }
+    }
+
+    pub(crate) fn draft(&self) -> &Content {
+        self.shown
+            .and_then(|channel_id| self.drafts.get(&channel_id))
+            .unwrap_or(&self.nothing)
+    }
+
+    /// How many messages the server does not have yet.
+    pub(crate) fn unsent(&self) -> usize {
+        let is_unsent = |message: &&Pending| !matches!(message.state, State::Written(_));
+        self.pending.iter().filter(is_unsent).count()
+    }
+
+    pub(crate) fn update(&mut self, message: Message) -> Option<Command> {
+        match message {
+            Message::Show(channel_id) => self.show(Some(channel_id)),
+            Message::Edit(action) => {
+                self.not_taken = None;
+                if let Some(channel_id) = self.shown {
+                    self.drafts.entry(channel_id).or_default().perform(action);
+                }
+                None
+            }
+            Message::Send => self.send(),
+            Message::Older => {
+                let can_ask = self.has_older && !self.is_asking && self.has_written();
+                can_ask.then(|| {
+                    self.is_asking = true;
+                    Command::Older
+                })
+            }
+            // The button that has the keys goes away.
+            Message::Retry(send_id) => {
+                self.visits += 1;
+                Some(Command::Retry(send_id))
+            }
+            Message::Discard(send_id) => {
+                self.visits += 1;
+                Some(Command::Discard(send_id))
+            }
+        }
+    }
+
+    fn send(&mut self) -> Option<Command> {
+        let channel_id = self.shown?;
+        let content = self.draft().text().trim_end();
+        if content.trim_start().is_empty() {
+            return None;
+        }
+        if self.longest.is_some_and(|longest| content.len() > longest) {
+            self.do_not_take(channel_id, Refusal::TooLong);
+            return None;
+        }
+        let content = content.to_owned();
+        self.drafts.remove(&channel_id);
+        // Sending shows the message, wherever the user had scrolled to.
+        self.to_end += 1;
+        Some(Command::Send(Draft {
+            channel_id,
+            content,
+        }))
+    }
+
+    fn show(&mut self, channel_id: Option<u64>) -> Option<Command> {
+        if self.shown == channel_id {
+            return None;
+        }
+        self.shown = channel_id;
+        self.visits += 1;
+        self.not_taken = None;
+        self.left = None;
+        self.set_messages(Vec::new(), true);
+        Some(Command::Show(channel_id))
+    }
+
+    /// What the thread with the session has to do about it.
+    pub(crate) fn hear(&mut self, event: Event) -> Option<Command> {
+        match event {
+            Event::Online { longest } => {
+                self.status = Status::Online;
+                self.longest = Some(longest);
+            }
+            Event::Offline(offline) => self.status = Status::Offline(offline),
+            Event::Channels(channels) => {
+                // An empty list may only mean that nobody asked yet.
+                self.is_known |= !channels.is_empty() || self.status == Status::Online;
+                let title = self.title();
+                self.channels = channels;
+                match self.shown {
+                    Some(shown) if self.is_in(shown) => {}
+                    // Another one in its place would get what the user is just typing.
+                    Some(shown) => {
+                        self.drafts.remove(&shown);
+                        let command = self.show(None);
+                        self.left = title.clone().map(|title| (shown, title));
+                        self.alerts.extend(title.map(Alert::Left));
+                        return command;
+                    }
+                    None if self.left.is_none() => {
+                        return self.show(self.channels.first().map(|channel| channel.id));
+                    }
+                    None => {}
+                }
+            }
+            Event::Shown {
+                channel_id,
+                messages,
+                has_older,
+            } if self.shown == Some(channel_id) => self.set_messages(messages, has_older),
+            Event::Message {
+                channel_id,
+                message,
+                pending,
+            } => {
+                if let Some(pending) = pending {
+                    self.set_pending(pending);
+                }
+                if self.shown == Some(channel_id) {
+                    self.drop_pending_rows();
+                    self.rows.push(Row::Written(message));
+                    self.add_pending_rows();
+                }
+            }
+            Event::Older {
+                channel_id,
+                messages,
+                has_older,
+            } if self.shown == Some(channel_id) => {
+                self.is_asking = false;
+                self.has_older = has_older;
+                self.rows
+                    .splice(..0, messages.into_iter().map(Row::Written));
+                self.revision += 1;
+            }
+            Event::Pending(pending) => {
+                self.set_pending(pending);
+                self.drop_pending_rows();
+                self.add_pending_rows();
+            }
+            Event::NotTaken(
+                Draft {
+                    channel_id,
+                    mut content,
+                },
+                why,
+            ) => {
+                self.do_not_take(channel_id, why);
+                let draft = self.drafts.entry(channel_id).or_default();
+                if !draft.is_empty() {
+                    content.push('\n');
+                    content.push_str(draft.text());
+                }
+                *draft = Content::with_text(&content);
+            }
+            _ => {}
+        }
+        None
+    }
+
+    fn set_messages(&mut self, messages: Vec<HistoryMessage>, has_older: bool) {
+        self.rows.clear();
+        self.rows.extend(messages.into_iter().map(Row::Written));
+        self.has_older = has_older;
+        self.is_asking = false;
+        self.to_end += 1;
+        self.add_pending_rows();
+    }
+
+    fn has_written(&self) -> bool {
+        matches!(self.rows.first(), Some(Row::Written(_)))
+    }
+
+    fn drop_pending_rows(&mut self) {
+        while let Some(Row::Pending(_)) = self.rows.last() {
+            self.rows.pop();
+        }
+    }
+
+    fn add_pending_rows(&mut self) {
+        let shown = self.shown;
+        let here = self
+            .pending
+            .iter()
+            .filter(|message| Some(message.channel_id) == shown);
+        self.rows.extend(here.cloned().map(Row::Pending));
+        self.revision += 1;
+    }
+
+    /// What is wrong with the connection, or that there is none yet.
+    pub(crate) fn trouble(&self, l: &Localizer) -> Option<String> {
+        Some(l.tr(match self.status {
+            Status::Online => return None,
+            Status::Connecting => Key::Connecting,
+            Status::Offline(offline) => match offline {
+                Offline::Unreachable => Key::OfflineUnreachable,
+                Offline::NotTrusted => Key::OfflineNotTrusted,
+                Offline::Refused => Key::OfflineRefused,
+                Offline::NotDuydas => Key::OfflineNotDuydas,
+                Offline::AppTooOld => Key::ErrorAppTooOld,
+                Offline::ServerTooOld => Key::ErrorServerTooOld,
+                Offline::Replaced => Key::OfflineReplaced,
+            },
+        }))
+    }
+
+    /// What a screen reader is to be told, once.
+    pub(crate) fn take_alerts(&mut self, l: &Localizer) -> Vec<String> {
+        let say = |alert| match alert {
+            Alert::NotTaken(why) => l.tr(not_taken(why)),
+            Alert::Left(title) => has_left(l, &title),
+        };
+        let alerts = std::mem::take(&mut self.alerts).into_iter().map(say);
+        let mut said: Vec<String> = alerts.collect();
+        // Only what the screen offers now. The others have their turn once this one is dealt with.
+        let offered = self.offered().map(|(message, why)| {
+            let what = format!("{} {}", l.tr(refused(why)), self.start_of(message));
+            (message.send_id, what)
+        });
+        if let Some((send_id, what)) = offered
+            && !self.told.contains(&send_id)
+        {
+            self.told.push(send_id);
+            said.push(what);
+        }
+        said
+    }
+
+    fn is_in(&self, channel_id: u64) -> bool {
+        self.channels.iter().any(|channel| channel.id == channel_id)
+    }
+
+    fn do_not_take(&mut self, channel_id: u64, why: Refusal) {
+        self.not_taken = Some((channel_id, why));
+        self.alerts.push(Alert::NotTaken(why));
+    }
+
+    fn set_pending(&mut self, pending: Vec<Pending>) {
+        self.pending = pending;
+        // One that is sent again may be refused again.
+        let refused = self.pending.iter().filter(|message| is_refused(message));
+        let refused: Vec<SendId> = refused.map(|message| message.send_id).collect();
+        self.told.retain(|send_id| refused.contains(send_id));
+    }
+
+    /// The channel that is shown, as a heading says it.
+    pub(crate) fn title(&self) -> Option<String> {
+        let channel_id = self.shown?;
+        let channel = self.channels.iter().find(|c| c.id == channel_id)?;
+        Some(format!("#{}", channel.name))
+    }
+
+    /// The channels, one below the other.
+    pub(crate) fn list(&self) -> Element<'_, AppMessage> {
+        let channels = self.channels.iter().map(|channel| {
+            let is_shown = self.shown == Some(channel.id);
+            let name = button(text(format!("#{}", channel.name)).width(Length::Fill))
+                .style(if is_shown {
+                    ButtonStyle::Primary
+                } else {
+                    ButtonStyle::Text
+                })
+                .on_press(AppMessage::Conversation(Message::Show(channel.id)))
+                .width(Length::Fill)
+                .padding(space::SM);
+            Element::from(name).key(channel.id)
+        });
+        column(channels)
+            .spacing(space::XS)
+            .width(Length::Fill)
+            .into()
+    }
+
+    pub(crate) fn view<'a>(&'a self, l: &'a Localizer, theme: &Theme) -> Element<'a, AppMessage> {
+        let theme = *theme;
+        let quiet = move |said: String| text(said).color(theme.text_muted);
+        let mut parts: Vec<Element<'a, AppMessage>> = Vec::new();
+        if let Some(title) = self.title() {
+            let title = text(title)
+                .size(type_scale::TITLE)
+                .heading(1)
+                .weight(Weight::Semibold);
+            parts.push(Element::from(title).key("title"));
+        }
+        if let Some(trouble) = self.trouble(l) {
+            let is_waiting = self.status == Status::Connecting;
+            let color = if is_waiting {
+                theme.text_muted
+            } else {
+                theme.danger
+            };
+            parts.push(Element::from(text(trouble).color(color)).key("status"));
+        }
+        if self.shown.is_none() {
+            let said = if self.is_known {
+                Key::NoChannels
+            } else {
+                Key::ChannelLoading
+            };
+            if let Some((channel_id, title)) = &self.left {
+                // They may be in it again by now.
+                if !self.is_in(*channel_id) {
+                    parts.push(Element::from(text(has_left(l, title))).key("left"));
+                }
+            } else if self.is_known || self.status == Status::Online {
+                // Without a connection, what is said about that is enough.
+                parts.push(quiet(l.tr(said)).into());
+            }
+            parts.extend(self.refused(l, theme));
+        } else {
+            if self.rows.is_empty() {
+                let said = if self.has_older {
+                    Key::ChannelLoading
+                } else {
+                    Key::ChannelEmpty
+                };
+                let said = container(quiet(l.tr(said)))
+                    .width(Length::Fill)
+                    .height(Length::Fill);
+                parts.push(Element::from(said).key("empty"));
+            } else {
+                parts.push(self.history(l, theme));
+            }
+            parts.extend(self.refused(l, theme));
+            if let Some((channel_id, why)) = self.not_taken
+                && self.shown == Some(channel_id)
+            {
+                let said = text(l.tr(not_taken(why))).color(theme.danger);
+                parts.push(Element::from(said).key("not-taken"));
+            }
+            parts.push(self.composer(l));
+            let hint = quiet(l.tr(Key::ComposerHint)).size(type_scale::CAPTION);
+            parts.push(Element::from(hint).key("hint"));
+        }
+        column(parts)
+            .spacing(space::MD)
+            .padding(space::XL)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
+    }
+
+    fn history<'a>(&'a self, l: &'a Localizer, theme: Theme) -> Element<'a, AppMessage> {
+        let style = ContainerStyle {
+            background: Some(theme.surface),
+            radius: radius::SM,
+            ..ContainerStyle::default()
+        };
+        let list = virtual_list(&self.rows, Row::key, move |row| {
+            let (author, body, state) = match row {
+                Row::Written(message) if message.author_name.is_empty() => {
+                    let number = message.author_id.to_string();
+                    let author = l.tr_args(Key::AuthorUnknown, &args!(number = number.as_str()));
+                    (author, &message.content, None)
+                }
+                Row::Written(message) => (message.author_name.clone(), &message.content, None),
+                Row::Pending(message) => {
+                    let state = match message.state {
+                        State::Waiting => Some((Key::MessageWaiting, theme.text_muted)),
+                        State::Refused(_) => Some((Key::MessageNotSent, theme.danger)),
+                        State::Written(_) => None,
+                    };
+                    (self.account.name.clone(), &message.content, state)
+                }
+            };
+            let author = text(author)
+                .size(type_scale::CAPTION)
+                .weight(Weight::Semibold)
+                .color(theme.text_muted);
+            let body = text(body.as_str()).size(type_scale::BODY);
+            let state =
+                state.map(|(key, color)| text(l.tr(key)).size(type_scale::CAPTION).color(color));
+            let parts = [author.into(), body.into()];
+            container(column(parts.into_iter().chain(state.map(Element::from))))
+                .padding(space::SM)
+                .width(Length::Fill)
+                .style(style)
+                .into()
+        })
+        .spacing(space::XS)
+        .estimate((type_scale::BODY + type_scale::CAPTION) * 1.5 + 2.0 * space::SM)
+        .revision(self.revision)
+        .follow_end(true)
+        .jump(self.to_end, Jump::end())
+        .on_reach_start(AppMessage::Conversation(Message::Older))
+        // Tab reaches the history, and the arrow keys go from message to message, which is how
+        // a screen reader reads it.
+        .browsable(true)
+        .label(l.tr(Key::MessageHistory));
+        // Each channel begins at its end, and keeps its place whatever else is shown.
+        Element::from(list).key(("history", self.shown))
+    }
+
+    /// The first message that the server does not take: one of this channel, or else one of
+    /// another, as nothing says there that something is wrong.
+    fn offered(&self) -> Option<(&Pending, Refusal)> {
+        let is_here = |message: &&Pending| Some(message.channel_id) == self.shown;
+        let mut refused = self.pending.iter().filter(|message| is_refused(message));
+        let message = refused.clone().find(is_here).or_else(|| refused.next())?;
+        match message.state {
+            State::Refused(why) => Some((message, why)),
+            _ => None,
+        }
+    }
+
+    /// Enough of a message to know which one it is, and where it was to go if that is not here.
+    fn start_of(&self, message: &Pending) -> String {
+        let start: String = message.content.chars().take(80).collect();
+        let is_it = |channel: &&Channel| channel.id == message.channel_id;
+        match self.channels.iter().find(is_it) {
+            Some(channel) if self.shown != Some(channel.id) => {
+                format!("#{} · {start}", channel.name)
+            }
+            _ => start,
+        }
+    }
+
+    /// The first message that the server does not take, and what the user can do.
+    fn refused<'a>(&'a self, l: &Localizer, theme: Theme) -> Option<Element<'a, AppMessage>> {
+        let (message, why) = self.offered()?;
+        let why = l.tr(refused(why));
+        let act = |key, act| {
+            button(text(l.tr(key)))
+                .style(ButtonStyle::Secondary)
+                .on_press(AppMessage::Conversation(act))
+                .padding(space::SM)
+        };
+        let retry = self
+            .is_in(message.channel_id)
+            .then(|| act(Key::MessageRetry, Message::Retry(message.send_id)).into());
+        let discard = act(Key::MessageDiscard, Message::Discard(message.send_id)).into();
+        let actions = row(retry.into_iter().chain([discard])).spacing(space::SM);
+        let parts = column([
+            text(why).color(theme.danger).into(),
+            text(self.start_of(message)).color(theme.text_muted).into(),
+            actions.into(),
+        ])
+        .spacing(space::XS)
+        .width(Length::Fill);
+        Some(Element::from(parts).key("refused"))
+    }
+
+    fn composer(&self, l: &Localizer) -> Element<'_, AppMessage> {
+        let title = self.title().unwrap_or_default();
+        let channel = title.trim_start_matches('#');
+        let editor = text_editor(self.draft())
+            .placeholder(l.tr_args(Key::ComposerPlaceholder, &args!(channel = channel)))
+            .on_action(|action| AppMessage::Conversation(Message::Edit(action)))
+            .on_submit(AppMessage::Conversation(Message::Send))
+            .size(type_scale::BODY)
+            .padding(space::MD)
+            .max_height(COMPOSER_MAX_HEIGHT)
+            .focus(self.visits);
+        let send = button(text(l.tr(Key::ComposerSend)))
+            .on_press(AppMessage::Conversation(Message::Send))
+            .padding(space::MD);
+        let composer = row([editor.into(), send.into()])
+            .spacing(space::SM)
+            .align_items(Alignment::End)
+            .width(Length::Fill);
+        Element::from(composer).key("composer")
+    }
+}
+
+fn has_left(l: &Localizer, title: &str) -> String {
+    let channel = title.trim_start_matches('#');
+    l.tr_args(Key::ChannelLeft, &args!(channel = channel))
+}
+
+fn is_refused(message: &Pending) -> bool {
+    matches!(message.state, State::Refused(_))
+}
+
+/// Why the draft stays where it is.
+fn not_taken(why: Refusal) -> Key {
+    match why {
+        Refusal::TooLong => Key::MessageTooLong,
+        Refusal::NotAllowed | Refusal::Other => Key::MessageNotSent,
+    }
+}
+
+/// Why the server did not take a message.
+fn refused(why: Refusal) -> Key {
+    match why {
+        Refusal::TooLong => Key::RefusedTooLong,
+        Refusal::NotAllowed => Key::RefusedNotAllowed,
+        Refusal::Other => Key::RefusedOther,
+    }
+}

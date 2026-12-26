@@ -22,7 +22,7 @@ This document is the map. Decisions and their reasoning live in [`adr/`](adr/REA
 └────────────────────────────────────────────────────────────────────────────────┘
 ```
 
-This is the planned shape: application boundaries and protocols, not current behaviour. Today the desktop app runs on the in-house toolkit, without any third-party crate (ADR 0041), and signs in to a server (ADR 0079); its conversation does not reach the server yet. ADR 0021 sets the order in which dependencies are replaced and earlier library choices revised, keeping only Opus and audited cryptography from outside. The crate table records what exists today.
+This is the planned shape: application boundaries and protocols, not current behaviour. Today the desktop app runs on the in-house toolkit, without any third-party crate (ADR 0041), signs in to a server (ADR 0079), and shows and writes messages in its channels (ADR 0081). ADR 0021 sets the order in which dependencies are replaced and earlier library choices revised, keeping only Opus and audited cryptography from outside. The crate table records what exists today.
 
 ## Crates
 
@@ -40,13 +40,13 @@ This is the planned shape: application boundaries and protocols, not current beh
 | `duydas-text` | Text stack: Unicode segmentation (grapheme clusters, words, line breaking with Japanese rules), OpenType parsing and glyph rasterization, shaping (GSUB, GPOS, legacy `kern`) and font fallback, bidirectional text (UAX #9), paragraph layout with the caret, hit testing and selection, and a glyph cache. No dependencies, no `unsafe` (ADR 0025 to 0030 and 0038). | Segmentation and bidirectional levels (Unicode 18.0), fonts (TrueType and CFF outlines, variable fonts, coverage masks), shaping that matches HarfBuzz in both directions for scripts without a script-specific shaper, Hebrew included, apart from documented exceptions (ADR 0028), paragraph layout and the glyph cache |
 | `duydas-toolkit` | In-house UI toolkit: Elm-style apps, layout, widgets, event routing and focus, and the update loop on `duydas-sys`, `duydas-render` and `duydas-text`. No `unsafe` (ADR 0031 to 0034). | Core and basic widgets (text, container, row, column, space, rule, button, scrollable), text editing, pop-ups and the virtual list, headless and in a window on Windows, Linux and macOS, with the system's fonts (ADR 0039) and color scheme (ADR 0040) |
 | `duydas-ui` | Design system: what the app's screens share on top of the toolkit. | Spacing, type and radius tokens; the choice of theme |
-| `apps/duydas-desktop` | The desktop application (ADR 0041). | Signing in and out (ADR 0079); a conversation that stays on the screen |
+| `apps/duydas-desktop` | The desktop application (ADR 0041). | Signing in and out (ADR 0079); channels, their history, and writing (ADR 0081) |
 | `apps/duydas-server` | Self-hostable server binary. | The store: channels, members, messages and event logs in PostgreSQL (ADR 0067), accounts and sessions (ADR 0069), the gateway, which passes messages on to those who are connected (ADR 0070), and the requests to sign up and in and to load channels and their history (ADR 0071). The program that serves, with its settings and the operator's commands (ADR 0072); Phase 1 |
 | `xtask` | `i18n-check`, `perf`, benchmarks, generators, later release helpers. | i18n-check, perf, render-bench, proto-gen, unicode-gen, wayland-gen |
 
 ## Key invariants
 
-These are design requirements. The current shell already keeps the UI a function of state; the call engine does real-time audio (ADR 0056). The rest of client I/O, durable delivery and authorization arrive with the phases below.
+These are design requirements. The current shell already keeps the UI a function of state; the call engine does real-time audio (ADR 0056). Messages reach everyone in order and survive lost connections and crashes (ADR 0070, ADR 0076). Roles and the rest arrive with the phases below.
 
 - **The UI is a function of state.** All I/O happens in `duydas-client`; `duydas-voice` does none itself. The UI receives events through bounded channels and sends commands back.
 - **Message delivery is durable.** The server writes each message and its event-log entry in one transaction and assigns a per-channel sequence number. A new event goes straight to the clients that have the one before it. The others read the log from their last sequence, and one that is too far behind gets an explicit resync (ADR 0070). The client gives each message a random send id: the server writes a message once for each, however often it is sent, and the client finds its own message in the log by it (ADR 0066).

@@ -46,6 +46,8 @@ Iced's time is to the start of its first frame, the in-house one until the windo
 
 The same window and machine, with the client, its TLS and the form for signing in ([ADR 0079](adr/0079-signing-in.md)): **6.8 MB** private bytes, 17 MB working set, an executable of **1.7 MB**. The first frame did not come later in a way that could be told from chance. The computer was busy with other programs, so only the comparison counts: 77 ms (57–106) from spawn, against 72 ms (56–162) for the last build without it, 11 starts each, in turns.
 
+With channels, their history and the live connection ([ADR 0081](adr/0081-channels-in-the-app.md)), before anyone signs in: **7.0 MB** private bytes, 19 MB working set, an executable of **1.9 MB**. The first frame came after 50 ms (28–101) in 11 starts on a busy computer, which cannot be compared with the numbers above.
+
 ## Iced baseline: Phase 0 shell (2026-11-21)
 
 Iced is gone since ADR 0041. This section and the next stay for comparison.

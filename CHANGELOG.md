@@ -149,8 +149,9 @@ All notable changes to this project are documented here. The format follows [Kee
 - `duydas-client`: the outbox (ADR 0076). A message is written once and in its order, also when the connection breaks while it is on its way.
 - `duydas-client`: the cache on the device (ADR 0077). The channels, their last messages and what was not sent yet are there after a start, also without the network. The file is encrypted, and its key goes when the session ends.
 - `duydas-toolkit`: fields for secrets, such as passwords (ADR 0078). They show dots, copy nothing, keep no undo history, keep input methods out, and tell screen readers what they are.
-- The app signs in to a server, makes accounts, goes on with the last session at the next start, and signs out (ADR 0079). It runs once for each user. After signing in, messages still stay on the screen.
+- The app signs in to a server, makes accounts, goes on with the last session at the next start, and signs out (ADR 0079). It runs once for each user.
 - A message says what its author is called (ADR 0080), in the live connection, in the history and in the cache on the device.
+- The app shows the server's channels and their history, gets new messages as they are written, and sends the user's own (ADR 0081). It opens with what is on the device, also without a network, and sends later what was written meanwhile.
 
 ### Changed
 

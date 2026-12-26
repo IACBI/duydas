@@ -47,12 +47,25 @@ Await 'the address written' {
 $told = try { (Pattern $fields[2] ([System.Windows.Automation.TextPattern])).DocumentRange.GetText(-1) } catch { '' }
 Check 'the password not told' (-not $told.Contains($password))
 (Pattern $buttons[1] ([System.Windows.Automation.InvokePattern])).Invoke()
-Await 'the conversation' { (All $window $C::List).Count -eq 1 }
+# The names of the messages that are there now, the oldest first.
+function Messages {
+  $lists = All $window $C::List
+  if ($lists.Count -eq 1) { All $lists[0] $C::ListItem | ForEach-Object { $_.Current.Name } }
+}
+function Ends($with) { $last = @(Messages)[-1]; $null -ne $last -and $last.EndsWith($with) }
+Await 'the first channel, at its end' { Ends 'genel 60' }
+Check 'the author with the message' (@(Messages)[-1].StartsWith('bora'))
+
+$buttons = All $window $C::Button
+Check 'four buttons: two channels, to sign out and to send' ($buttons.Count -eq 4)
+$genel, $oyun, $signOut, $send = $buttons
+Check 'the channels by name' ($genel.Current.Name -ceq '#genel' -and $oyun.Current.Name -ceq '#oyun')
+(Pattern $oyun ([System.Windows.Automation.InvokePattern])).Invoke()
+Await 'the other channel' { Ends 'oyun 1' }
+(Pattern $genel ([System.Windows.Automation.InvokePattern])).Invoke()
+Await 'the first channel again' { Ends 'genel 60' }
 
 $edit = One $C::Edit
-$buttons = All $window $C::Button
-Check 'two buttons, to sign out and to send' ($buttons.Count -eq 2)
-$send = $buttons[1]
 $combo = One $C::ComboBox
 $list = One $C::List
 foreach ($e in @($edit, $send, $combo, $list)) {
@@ -95,11 +108,12 @@ Await 'the word selected' { $text.GetSelection()[0].GetText(-1) -ceq "d$([char]0
 
 (Pattern $send ([System.Windows.Automation.InvokePattern])).Invoke()
 Await 'the composer emptied' { (Pattern $edit ([System.Windows.Automation.ValuePattern])).Current.Value -ceq '' }
-Await 'a message in the history' { (All $list $C::ListItem).Count -ge 1 }
-$items = All $list $C::ListItem
-Check 'the message in the history' ($items.Count -eq 1 -and $items[0].Current.Name -ceq $message)
-$items[0].SetFocus()
-if ($foreground) { Await 'focus on the message' { Same $A::FocusedElement $items[0] } }
+Await 'the message in the history' { Ends $message }
+# Until the server has it, a line below it says that it is being sent.
+Check 'the author of the message' (@(Messages)[-1].StartsWith('ada'))
+$item = (All $list $C::ListItem)[-1]
+$item.SetFocus()
+if ($foreground) { Await 'focus on the message' { Same $A::FocusedElement $item } }
 
 $language = (Pattern $combo ([System.Windows.Automation.ValuePattern])).Current.Value
 $label = $send.Current.Name
@@ -116,9 +130,9 @@ $picked = $other.Current.Name
 (Pattern $other ([System.Windows.Automation.SelectionItemPattern])).Select()
 Await 'the menu closed' { $expand.Current.ExpandCollapseState -eq 'Collapsed' }
 Await 'the language changed' { (Pattern $combo ([System.Windows.Automation.ValuePattern])).Current.Value -ceq $picked }
-Await 'the button in the new language' { (All $window $C::Button)[1].Current.Name -cne $label }
+Await 'the button in the new language' { (All $window $C::Button)[-1].Current.Name -cne $label }
 
-(Pattern $buttons[0] ([System.Windows.Automation.InvokePattern])).Invoke()
+(Pattern $signOut ([System.Windows.Automation.InvokePattern])).Invoke()
 Await 'the form again' { (All $window $C::Edit).Count -eq 3 }
 Check 'nothing left in the form' `
   ((Pattern (All $window $C::Edit)[0] ([System.Windows.Automation.ValuePattern])).Current.Value -ceq '')
