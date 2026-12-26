@@ -141,6 +141,73 @@ server {
 
 If the proxy does not send the address, or `DUYDAS_BEHIND_PROXY` was forgotten for a proxy on the same machine, the server says so in its log.
 
+## With Docker
+
+There is no image to download yet, but the repository has what it takes to build one, and a file for Compose that starts it with a database ([ADR 0084](adr/0084-container-image.md)). In place of all the steps above, on Linux:
+
+```sh
+cd apps/duydas-server
+mkdir secrets
+openssl rand -hex 32 > secrets/database-password
+sudo cp /etc/letsencrypt/live/chat.example.org/fullchain.pem secrets/
+sudo cp /etc/letsencrypt/live/chat.example.org/privkey.pem secrets/
+sudo chown 10001 secrets/* && sudo chmod 400 secrets/*
+docker compose up --detach
+```
+
+It takes Docker Engine 27 or newer, for IPv6. In the container the server is user 10001, so that is who has to be able to read the files. With SELinux or with Docker that does not run as root this may take more, which was not tried.
+
+The commands of the next section are then, for example, `docker compose exec server duydas-server user add ada`.
+
+For a certificate that Certbot renews, put this into `/etc/letsencrypt/renewal-hooks/deploy/` as an executable file, with the path of your copy of the repository. It writes into the files that are there. `cp` may do that too, but `mv` and `install` make new ones, and the container keeps the ones it was started with. The server notices within a minute.
+
+```sh
+#!/bin/sh
+[ "$RENEWED_LINEAGE" = /etc/letsencrypt/live/chat.example.org ] || exit 0
+cd /srv/duydas/apps/duydas-server/secrets || exit 1
+cat "$RENEWED_LINEAGE/fullchain.pem" > fullchain.pem
+cat "$RENEWED_LINEAGE/privkey.pem" > privkey.pem
+```
+
+Other settings go into `compose.override.yaml` beside `compose.yaml`, which Compose reads as well, and Git leaves alone. For a reverse proxy on the same machine in place of the certificate it is:
+
+```yaml
+services:
+  server:
+    environment:
+      DUYDAS_TLS_CERTIFICATE: !reset null
+      DUYDAS_TLS_KEY: !reset null
+      DUYDAS_BEHIND_PROXY: "yes"
+    secrets: !override [database-password]
+    ports: !override ["127.0.0.1:8080:8080"]
+```
+
+To upgrade, stop the server, make a backup, get the new source, and start it again:
+
+```sh
+docker compose stop server
+# Only you may read the backup.
+(umask 077; docker compose exec -T database pg_dump --username=duydas --format=custom duydas > ~/duydas.dump)
+git pull
+docker compose up --detach --build --pull always
+```
+
+Do that now and then even if you do not need anything new: fixes of Debian, which the image has parts of, come with the source, and `--pull always` gets those of PostgreSQL.
+
+And this restores such a backup. What that means is [below](#upgrades-and-backups). The second line deletes what is in the database now:
+
+```sh
+docker compose stop server
+docker compose exec database dropdb --username=duydas duydas
+docker compose exec database createdb --username=duydas --encoding=UTF8 --template=template0 duydas
+docker compose exec -T database pg_restore --username=duydas --exit-on-error --dbname=duydas < ~/duydas.dump
+docker compose up --detach
+```
+
+If the volume of the database was put back as it was instead, run `docker compose run --rm server restored` before the last line.
+
+`docker compose down --volumes` deletes the database.
+
 ## Users and channels
 
 These commands need the same settings as the server, so run them as its user. It can be running meanwhile, and has to have been started once.
@@ -188,6 +255,6 @@ After any restored backup ([ADR 0083](adr/0083-restored-backups.md)):
 
 ## Not there yet
 
-- Releases, packages and container images.
+- Releases, packages and container images to download.
 - An address to ask whether the server is well, and figures on how it does.
 - Invites, roles, and deleting users or channels.

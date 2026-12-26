@@ -335,6 +335,15 @@ jobs:
             cargo run -p duydas-client --example mouth_to_ear --locked -- --calls 5 --limit 250
         timeout-minutes: 10
 
+  image:
+    name: container image
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: bash .github/scripts/image.sh
+
   deny:
     name: cargo-deny
     runs-on: ubuntu-latest

@@ -9,6 +9,8 @@
 .env
 .env.*
 *.pem
+/apps/duydas-server/secrets/
+/apps/duydas-server/compose.override.yaml
 *.key
 *.p12
 *.pfx
