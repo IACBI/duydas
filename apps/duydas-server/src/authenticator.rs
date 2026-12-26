@@ -158,7 +158,7 @@ pub fn begin(
 }
 
 /// Has the user need a code from now on, as they have shown one from their app. Gives the recovery
-/// codes, which nobody can see again. Sessions go on. After [`WRONG_AT_ONCE`] wrong codes the secret
+/// codes, which nobody can see again. Sessions go on. After ten wrong codes the secret
 /// is gone: whoever guesses does not have the app, and may not know the password either.
 ///
 /// # Errors
