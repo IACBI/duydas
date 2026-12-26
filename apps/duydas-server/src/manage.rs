@@ -115,6 +115,7 @@ impl From<RoleError> for ManageError {
 pub struct Me {
     pub name: String,
     pub permissions: Permissions,
+    pub has_authenticator: bool,
 }
 
 /// The user's name, and what they may do.
@@ -124,12 +125,17 @@ pub struct Me {
 /// If the database fails.
 pub fn me(connection: &mut Connection, user: i64) -> Result<Me, ManageError> {
     let mut transaction = connection.begin(Isolation::ReadCommitted)?;
-    let sql = "SELECT name FROM users WHERE id = $1";
-    let name = transaction.query_optional(sql, &[user.into()], |row| row.get(0))?;
+    let sql = "SELECT name, EXISTS (
+             SELECT 1 FROM authenticators WHERE user_id = users.id AND is_on
+         ) FROM users WHERE id = $1";
+    let read = |row: duydas_postgres::Row<'_>| Ok((row.get(0)?, row.get(1)?));
+    let found = transaction.query_optional(sql, &[user.into()], read)?;
+    let (name, has_authenticator) = found.ok_or(Error::Count)?;
     let permissions = role::of_user(&mut transaction, user)?;
     Ok(Me {
-        name: name.ok_or(Error::Count)?,
+        name,
         permissions,
+        has_authenticator,
     })
 }
 

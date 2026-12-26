@@ -221,7 +221,7 @@ sudo -u duydas /usr/local/bin/duydas-server --settings /etc/duydas/server.conf c
 sudo -u duydas /usr/local/bin/duydas-server --settings /etc/duydas/server.conf channel join 1 bob
 ```
 
-`user add` asks for the password. It has at least 15 characters. `channel add` says the channel's number, which the other commands want, and `channel list` shows all of them. `user password` sets another one and signs the user out everywhere. `channel leave` takes someone out of a channel, which a running server notices within a second or two. `duydas-server help` lists all commands.
+`user add` asks for the password. It has at least 15 characters. `channel add` says the channel's number, which the other commands want, and `channel list` shows all of them. `user password` sets another one and signs the user out everywhere. If a user has turned on codes from an authenticator app and lost both the app and their recovery codes, `user drop-authenticator` lets them sign in without. Be sure that it is really them who asks. It leaves their password and sessions as they are, and `user password` leaves the codes on. The codes go by the clock of the machine with the database. If it is more than half a minute off, they are refused, so have it set by NTP. `channel leave` takes someone out of a channel, which a running server notices within a second or two. `duydas-server help` lists all commands.
 
 ## Invites
 
@@ -308,7 +308,9 @@ After any restored backup ([ADR 0083](adr/0083-restored-backups.md)):
 
 - Messages from after the backup are gone, on the apps' side too.
 - Whoever used the app for a while since the backup has to sign in again, and loses messages that were not sent yet.
-- Passwords, members of channels, roles, sessions and invites are as they were then. If you changed a password because someone else knew it, took someone out of a channel, banned someone, or took a role or an invite back, do it again before you start the server for everyone. Messages that were deleted since the backup are there again too, with their text and for everyone, and have to be deleted again. Look at `role list` too. After a backup from before there were roles, everyone may write.
+- Passwords, members of channels, roles, sessions and invites are as they were then. If you changed a password because someone else knew it, took someone out of a channel, banned someone, or took a role or an invite back, do it again before you start the server for everyone. Messages that were deleted since the backup are there again too, with their text and for everyone, and have to be deleted again.
+- Codes from authenticator apps are as they were then too. Whoever turned them on since needs none, and has to turn them on again. For whoever turned them off, or set them up on another phone, the old app is asked for again; `user drop-authenticator` helps. Recovery codes that were used since are good again.
+- Look at `role list` too. After a backup from before there were roles, everyone may write.
 
 ## Not there yet
 

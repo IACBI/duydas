@@ -491,6 +491,7 @@ fn manage(
                 user_id: USER,
                 name: data.name.clone(),
                 permissions: data.permissions,
+                ..Me::default()
             },
         )),
         ("POST", ["v1", "channels"]) => needs(data, MANAGE_CHANNELS).map(|()| {

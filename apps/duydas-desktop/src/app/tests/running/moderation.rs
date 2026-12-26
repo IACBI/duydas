@@ -190,6 +190,7 @@ fn a_question_about_a_message_goes_with_it() {
             user_id: 1,
             name: "ada".to_owned(),
             permissions: permissions.bits(),
+            has_authenticator: false,
         })
     };
     for (event, stays) in [

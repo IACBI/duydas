@@ -14,6 +14,7 @@
 //! The SDK does not know the user interface, so it is testable without a window.
 
 pub mod address;
+mod authenticator;
 pub mod cache;
 pub mod gateway;
 pub mod keychain;

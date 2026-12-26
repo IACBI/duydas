@@ -10,6 +10,7 @@ use duydas_core::permissions::Permissions;
 use duydas_postgres::{Connection, Isolation};
 use duydas_proto::requests::Act;
 use duydas_server::account::{self, AccountError, Attempt};
+use duydas_server::authenticator::Given;
 use duydas_server::ban;
 use duydas_server::invite;
 use duydas_server::manage::{self, ManageError, roles, users};
@@ -40,7 +41,14 @@ fn make<const N: usize>(connection: &mut Connection, all: [(&str, Permissions); 
 }
 
 fn sign_in(connection: &mut Connection, user: i64) -> Result<account::Begun, AccountError> {
-    account::sign_in(connection, user, &password(), None, "telefon")
+    account::sign_in(
+        connection,
+        user,
+        &password(),
+        None,
+        &Given::none(),
+        "telefon",
+    )
 }
 
 fn may(connection: &mut Connection, user: i64) -> Permissions {
@@ -177,8 +185,15 @@ fn whoever_is_banned_gets_in_no_more() {
             sign_in(connection, bob).map(drop),
             account::user_of(connection, &begun.access).map(drop),
             account::refresh(connection, &begun.refresh, &Attempt::new([1; 16])).map(drop),
-            account::change_password(connection, bob, &password(), &password(), "telefon")
-                .map(drop),
+            account::change_password(
+                connection,
+                bob,
+                &password(),
+                &password(),
+                &Given::none(),
+                "telefon",
+            )
+            .map(drop),
         ]
         .iter()
         .zip([
@@ -194,7 +209,8 @@ fn whoever_is_banned_gets_in_no_more() {
         account::user_of(connection, &others.access).expect("only that one");
         // Someone who does not have the password learns nothing.
         let wrong = Stored::new("two".to_owned());
-        let wrong = account::sign_in(connection, bob, &wrong, None, "telefon").map(drop);
+        let wrong =
+            account::sign_in(connection, bob, &wrong, None, &Given::none(), "telefon").map(drop);
         assert!(matches!(wrong, Err(AccountError::Changed)), "{wrong:?}");
 
         // Nobody gives them anything, the operator neither.
@@ -359,8 +375,14 @@ fn nothing_slips_past_a_ban() {
             Err(error) => panic!("{error:?}"),
         };
         let change = |database: &mut Connection| {
-            let changed =
-                account::change_password(database, bob, &password(), &password(), "telefon");
+            let changed = account::change_password(
+                database,
+                bob,
+                &password(),
+                &password(),
+                &Given::none(),
+                "telefon",
+            );
             match changed {
                 Ok(_) => true,
                 Err(AccountError::Changed) => false,

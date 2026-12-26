@@ -14,6 +14,7 @@ use duydas_core::{DeviceNameError, NameError, check_device_name, check_user_name
 use duydas_postgres::{Connection, Error, Isolation, Row, Transaction};
 use duydas_sys::crypto::{self, HmacSha256};
 
+use crate::authenticator::{self, Given, Refusal};
 use crate::invite::{self, Code, InviteError};
 use crate::password::Stored;
 use crate::store::note_change;
@@ -85,6 +86,10 @@ pub enum AccountError {
     Reused(SessionId),
     /// The user is banned (ADR 0092).
     Banned,
+    /// The password was right, but the code for the second step was not (ADR 0094).
+    Code(Refusal),
+    /// The user has an authenticator already, and has to turn it off before there can be another.
+    HasAuthenticator,
     /// There is no randomness, or the hash function failed.
     Crypto(crypto::Error),
     /// The database did not do it, or the connection broke. If it broke while a change was being
@@ -102,6 +107,8 @@ impl fmt::Display for AccountError {
             Self::Refused => f.write_str("the token does not hold"),
             Self::Changed => f.write_str("the password was changed meanwhile"),
             Self::Banned => f.write_str("the user is banned"),
+            Self::Code(refusal) => refusal.fmt(f),
+            Self::HasAuthenticator => f.write_str("there is an authenticator already"),
             Self::Reused(_) => f.write_str("the refresh token is not the present one"),
             Self::Crypto(error) => error.fmt(f),
             Self::Database(error) => error.fmt(f),
@@ -121,6 +128,8 @@ impl std::error::Error for AccountError {
             | Self::Refused
             | Self::Changed
             | Self::Banned
+            | Self::Code(_)
+            | Self::HasAuthenticator
             | Self::Reused(_) => None,
         }
     }
@@ -370,19 +379,22 @@ pub fn password_of_user(connection: &mut Connection, user: i64) -> Result<Stored
 /// Begins a session for a user whose password was right.
 ///
 /// `checked` is what the password was checked against, and `renewed` what the check gave to store
-/// from now on. `device` is what the user knows the session by.
+/// from now on. `code` is for the second step, if the user has one. `device` is what the user knows
+/// the session by.
 ///
 /// # Errors
 ///
 /// - [`AccountError::Device`] if the device's name cannot be one.
 /// - [`AccountError::Changed`] if something else is stored by now.
 /// - [`AccountError::Banned`] if the user is.
+/// - [`AccountError::Code`] if the user needs a code and this is not one.
 /// - [`AccountError::Crypto`] or [`AccountError::Database`] if those fail.
 pub fn sign_in(
     connection: &mut Connection,
     user: i64,
     checked: &Stored,
     renewed: Option<&Stored>,
+    code: &Given,
     device: &str,
 ) -> Result<Begun, AccountError> {
     check_device_name(device).map_err(AccountError::Device)?;
@@ -397,6 +409,7 @@ pub fn sign_in(
     if is_banned.ok_or(AccountError::Changed)? {
         return Err(AccountError::Banned);
     }
+    let mut transaction = authenticator::passed(transaction, user, code)?;
     if let Some(renewed) = renewed {
         let sql = "UPDATE users SET password = $2 WHERE id = $1";
         transaction.execute(sql, &[user.into(), renewed.as_str().into()])?;
@@ -409,29 +422,37 @@ pub fn sign_in(
 /// Stores a new password, ends all sessions of the user, and begins a new one for the device that
 /// the password was changed on.
 ///
-/// `checked` is what the old password was checked against.
+/// `checked` is what the old password was checked against, and `code` is for the second step, if the
+/// user has one.
 ///
 /// # Errors
 ///
 /// - [`AccountError::Device`] if the device's name cannot be one.
 /// - [`AccountError::Changed`] if something else is stored by now, or the user is banned.
+/// - [`AccountError::Code`] if the user needs a code and this is not one.
 /// - [`AccountError::Crypto`] or [`AccountError::Database`] if those fail.
 pub fn change_password(
     connection: &mut Connection,
     user: i64,
     checked: &Stored,
     new: &Stored,
+    code: &Given,
     device: &str,
 ) -> Result<Begun, AccountError> {
     check_device_name(device).map_err(AccountError::Device)?;
     let mut transaction = connection.begin(Isolation::ReadCommitted)?;
     // Someone who was banned since the old one was checked gets no session here.
-    let sql = "UPDATE users SET password = $3
-         WHERE id = $1 AND password = $2 AND banned_at IS NULL";
-    let values = [user.into(), checked.as_str().into(), new.as_str().into()];
-    if transaction.execute(sql, &values)? == 0 {
+    let sql = "SELECT 1 FROM users WHERE id = $1 AND password = $2 AND banned_at IS NULL
+         FOR NO KEY UPDATE";
+    let rows = transaction.query(sql, &[user.into(), checked.as_str().into()])?;
+    if rows.is_empty() {
         return Err(AccountError::Changed);
     }
+    drop(rows);
+    let mut transaction = authenticator::passed(transaction, user, code)?;
+    let sql = "UPDATE users SET password = $2 WHERE id = $1";
+    transaction.execute(sql, &[user.into(), new.as_str().into()])?;
+    authenticator::drop_unshown(&mut transaction, user)?;
     let begun = begin(&mut transaction, user, device, 0)?;
     transaction.commit()?;
     Ok(begun)
@@ -479,6 +500,7 @@ pub fn set_password(
     // The user's row is locked by now, so no session begins until this is done.
     let sql = "DELETE FROM sessions WHERE user_id = $1";
     transaction.execute(sql, &[user.into()])?;
+    authenticator::drop_unshown(&mut transaction, user)?;
     note_change(&mut transaction, user)?;
     transaction.commit()?;
     Ok(())

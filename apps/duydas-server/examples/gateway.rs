@@ -22,6 +22,7 @@ use std::time::{Duration, Instant};
 use duydas_net::tls::{ClientConfig, ServerConfig};
 use duydas_postgres::{Config, Connection, Host, Options, Password, Pool, migrate};
 use duydas_proto::v1::{ClientFrameKind, SendMessage, ServerFrameKind};
+use duydas_server::authenticator::Given;
 use duydas_server::password::{Passwords, Stored};
 use duydas_server::serve::{Rules, server};
 use duydas_server::{account, store};
@@ -126,7 +127,14 @@ fn main() -> Result<(), Failure> {
                 store::add_member(&mut connection, channel, user)?;
             }
         }
-        let begun = account::sign_in(&mut connection, user, &nobody, None, "example")?;
+        let begun = account::sign_in(
+            &mut connection,
+            user,
+            &nobody,
+            None,
+            &Given::none(),
+            "example",
+        )?;
         tokens.push(format!("Bearer {}", begun.tokens.access.text()));
     }
     let channel = channel.ok_or("no channel")?;

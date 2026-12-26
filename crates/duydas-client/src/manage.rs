@@ -20,7 +20,7 @@ use crate::server::{Again, Error};
 use crate::session::Session;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 /// No code of an invite is longer, by far.
 const LONGEST_CODE: usize = 512;

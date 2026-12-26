@@ -137,7 +137,7 @@ fn signed_in(chat: &Chat, vault: Kept) -> Session {
         Interrupt::new(),
     );
     let password = Secret::new("correct horse battery".to_owned());
-    Session::sign_in(server, Box::new(vault), "ada", &password, "test").expect("signed in")
+    Session::sign_in(server, Box::new(vault), "ada", &password, None, "test").expect("signed in")
 }
 
 /// What is not there yet, as the interface was told last.

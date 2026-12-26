@@ -7,6 +7,7 @@
     reason = "each test program uses a part"
 )]
 
+pub(crate) mod codes;
 pub(crate) mod wire;
 
 use std::sync::atomic::{AtomicU32, Ordering};

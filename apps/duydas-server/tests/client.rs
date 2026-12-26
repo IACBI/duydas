@@ -3,6 +3,8 @@
 
 mod common;
 
+use common::codes::code;
+
 use std::collections::BTreeMap;
 use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::{Arc, Mutex, mpsc};
@@ -151,6 +153,7 @@ impl Site {
             vault,
             "ada",
             &password,
+            None,
             "Dizüstü",
         )
     }
@@ -159,7 +162,14 @@ impl Site {
     fn sign_in_first(&self, vault: &Shared, name: &str) -> Result<Session, Error> {
         let vault = Box::new(vault.clone());
         let password = Secret::new(FIRST.to_owned());
-        Session::sign_in(self.server(&interrupt()), vault, name, &password, "Tablet")
+        Session::sign_in(
+            self.server(&interrupt()),
+            vault,
+            name,
+            &password,
+            None,
+            "Tablet",
+        )
     }
 
     fn sign_up(&self, vault: &Shared) -> Result<Session, Error> {
@@ -379,6 +389,35 @@ fn a_server_is_run_from_the_client() {
 }
 
 #[test]
+fn an_authenticator_is_used_from_the_client() {
+    in_database!("duydas_k_codes", |config| {
+        let site = Site::new(config);
+        let database = &mut open(config);
+        let mut ada = site.sign_up(&Shared::default()).expect("a user");
+        let text = |text: &str| Secret::new(text.to_owned());
+        let first = text(FIRST);
+        let secret = ada.new_authenticator(&first).expect("a secret");
+        let now = text(&code(database, secret.text(), 0));
+        let codes = ada.confirm_authenticator(&now).expect("codes");
+        assert!(ada.me().expect("me").has_authenticator);
+        let no = site.sign_in(&Shared::default(), FIRST).expect_err("a code");
+        assert_eq!(refused(&no), Some(ErrorCode::CODE_NEEDED));
+        let next = text(&code(database, secret.text(), 1));
+        let vault = Box::new(Shared::default());
+        let server = site.server(&interrupt());
+        let there = Session::sign_in(server, vault, "ada", &first, Some(&next), "Tablet");
+        drop(there.expect("signed in"));
+        let second = text(SECOND);
+        ada.change_password(&first, &second, Some(&codes[0]), "Dizüstü")
+            .expect("changed");
+        ada.remove_authenticator(&second, &codes[1])
+            .expect("removed");
+        site.sign_in(&Shared::default(), SECOND)
+            .expect("without a code");
+    });
+}
+
+#[test]
 fn a_session_lasts_until_it_is_ended() {
     in_database!("duydas_client_ends", |config| {
         let site = Site::new(config);
@@ -408,11 +447,11 @@ fn a_session_lasts_until_it_is_ended() {
             Secret::new(FIRST.to_owned()),
             Secret::new(SECOND.to_owned()),
         );
-        let wrong = desk_session.change_password(&second, &second, "Masaüstü");
+        let wrong = desk_session.change_password(&second, &second, None, "Masaüstü");
         let wrong = wrong.expect_err("the old one is wrong");
         assert_eq!(refused(&wrong), Some(ErrorCode::NOT_ALLOWED));
         desk_session
-            .change_password(&first, &second, "Masaüstü")
+            .change_password(&first, &second, None, "Masaüstü")
             .expect("the right one");
         desk_session.channels().expect("this one goes on");
         let over = lap_session.channels().expect_err("the other one ended");
@@ -439,7 +478,7 @@ fn a_wait_for_the_server_can_be_ended() {
         let client = thread::spawn(move || {
             let vault = Box::new(Shared::default());
             let password = Secret::new(FIRST.to_owned());
-            Session::sign_in(server, vault, "ada", &password, "Dizüstü").map(drop)
+            Session::sign_in(server, vault, "ada", &password, None, "Dizüstü").map(drop)
         });
         let locked = "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock'
              AND datname = current_database()";

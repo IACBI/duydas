@@ -25,6 +25,7 @@ use duydas_sys::stop;
 use duydas_sys::terminal::Hidden;
 
 use crate::account;
+use crate::authenticator;
 use crate::ban;
 use crate::invite;
 use crate::keeper::{self, BeginError, Begun, Keeper};
@@ -41,6 +42,9 @@ Usage: duydas-server [--settings FILE] COMMAND
   serve                     serve until asked to stop
   user add NAME             make a user, and ask for the password
   user password NAME        set a user's password, and end all their sessions
+  user drop-authenticator NAME
+                            let a user sign in without a code from their authenticator app, if they
+                            lost it and their recovery codes
   user list                 the users' names
   user remove NAME          take a user out of all channels, and take their roles and invites. They
                             can still sign in
@@ -142,6 +146,7 @@ enum Command {
 enum Change {
     AddUser(String),
     SetPassword(String),
+    DropAuthenticator(String),
     Users,
     RemoveUser(String),
     Ban(String),
@@ -214,6 +219,7 @@ impl Command {
             ["serve"] => return Ok(Self::Serve(file)),
             ["user", "add", name] => Change::AddUser(name.to_owned()),
             ["user", "password", name] => Change::SetPassword(name.to_owned()),
+            ["user", "drop-authenticator", name] => Change::DropAuthenticator(name.to_owned()),
             ["user", "list"] => Change::Users,
             ["user", "remove", name] => Change::RemoveUser(name.to_owned()),
             ["user", "ban", name] => Change::Ban(name.to_owned()),
@@ -346,6 +352,14 @@ impl Change {
                 *connection = Connection::open(&settings.database)?;
                 account::set_password(connection, user, &password)?;
                 print(&format!("{name} has to sign in again everywhere\n"))
+            }
+            Self::DropAuthenticator(name) => {
+                let user = named(connection, &name)?;
+                print(if authenticator::drop_for(connection, user)? {
+                    "done\n"
+                } else {
+                    "the user needs no code to sign in\n"
+                })
             }
             Self::Users => {
                 let mut text = account::user_names(connection)?.join("\n");

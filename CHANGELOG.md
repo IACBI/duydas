@@ -164,6 +164,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - The server lets users delete their own messages, and those with a role for it the messages of those who may do less than they may (ADR 0091). They disappear from everyone's app.
 - The server lets those with a role for it remove users from all channels, ban them, and let them back. `duydas-server user remove`, `user ban` and `user unban` do the same. What someone does to someone else is in a record that administrators can read, and the operator with `duydas-server record` (ADR 0092).
 - The app can delete messages, remove people from the server, ban them and let them back, and shows administrators the record (ADR 0093). Everyone sees only what they may do.
+- Users can have the server ask for a code from an authenticator app when they sign in, and get codes for recovery. The operator can turn it off for someone who lost both, with `duydas-server user drop-authenticator` (ADR 0094).
 
 ### Changed
 

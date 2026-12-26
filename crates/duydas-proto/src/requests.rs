@@ -87,12 +87,16 @@ impl fmt::Debug for SignUp {
 }
 
 /// POST /v1/sessions: begins a session. The answer is Tokens, or UNAUTHORIZED if the name or the
-/// password is wrong; the server does not say which. If both are right, it can be BANNED.
+/// password is wrong; the server does not say which. If both are right, it can be BANNED,
+/// or if the user has an authenticator, CODE_NEEDED, CODE_WRONG or CODES_PAUSED.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct SignIn {
     pub name: String,
     pub password: String,
     pub device: String,
+    /// From the user's authenticator app, or one of their recovery codes. Empty until the server asks
+    /// for one.
+    pub code: String,
 }
 
 impl Message for SignIn {
@@ -107,6 +111,9 @@ impl Message for SignIn {
         if !self.device.is_empty() {
             len += wire::bytes_len(3, self.device.len());
         }
+        if !self.code.is_empty() {
+            len += wire::bytes_len(4, self.code.len());
+        }
         len
     }
 
@@ -120,6 +127,9 @@ impl Message for SignIn {
         if !self.device.is_empty() {
             wire::put_bytes(out, 3, self.device.as_bytes());
         }
+        if !self.code.is_empty() {
+            wire::put_bytes(out, 4, self.code.as_bytes());
+        }
     }
 
     fn merge_field(&mut self, number: u32, value: Value<'_>) -> Result<(), DecodeError> {
@@ -127,6 +137,7 @@ impl Message for SignIn {
             (1, Value::Bytes(value)) => self.name = wire::text(value)?,
             (2, Value::Bytes(value)) => self.password = wire::text(value)?,
             (3, Value::Bytes(value)) => self.device = wire::text(value)?,
+            (4, Value::Bytes(value)) => self.code = wire::text(value)?,
             _ => {}
         }
         Ok(())
@@ -139,6 +150,7 @@ impl fmt::Debug for SignIn {
             .field("name", &self.name)
             .field("password", &wire::Redacted(self.password.len()))
             .field("device", &self.device)
+            .field("code", &wire::Redacted(self.code.len()))
             .finish()
     }
 }
@@ -196,12 +208,14 @@ impl fmt::Debug for Refresh {
 /// POST /v1/password, with an access token: changes the user's password. All sessions of the user
 /// end, also this one, and a new one begins. The answer is its Tokens, or NOT_ALLOWED if the old
 /// password is wrong. If it is not known whether it was done, and the token does not hold any more,
-/// the client signs in with the new password.
+/// the client signs in with the new password. A user with an authenticator needs a code as for
+/// SignIn.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct ChangePassword {
     pub old_password: String,
     pub new_password: String,
     pub device: String,
+    pub code: String,
 }
 
 impl Message for ChangePassword {
@@ -216,6 +230,9 @@ impl Message for ChangePassword {
         if !self.device.is_empty() {
             len += wire::bytes_len(3, self.device.len());
         }
+        if !self.code.is_empty() {
+            len += wire::bytes_len(4, self.code.len());
+        }
         len
     }
 
@@ -229,6 +246,9 @@ impl Message for ChangePassword {
         if !self.device.is_empty() {
             wire::put_bytes(out, 3, self.device.as_bytes());
         }
+        if !self.code.is_empty() {
+            wire::put_bytes(out, 4, self.code.as_bytes());
+        }
     }
 
     fn merge_field(&mut self, number: u32, value: Value<'_>) -> Result<(), DecodeError> {
@@ -236,6 +256,7 @@ impl Message for ChangePassword {
             (1, Value::Bytes(value)) => self.old_password = wire::text(value)?,
             (2, Value::Bytes(value)) => self.new_password = wire::text(value)?,
             (3, Value::Bytes(value)) => self.device = wire::text(value)?,
+            (4, Value::Bytes(value)) => self.code = wire::text(value)?,
             _ => {}
         }
         Ok(())
@@ -248,6 +269,242 @@ impl fmt::Debug for ChangePassword {
             .field("old_password", &wire::Redacted(self.old_password.len()))
             .field("new_password", &wire::Redacted(self.new_password.len()))
             .field("device", &self.device)
+            .field("code", &wire::Redacted(self.code.len()))
+            .finish()
+    }
+}
+
+/// POST /v1/authenticator, with an access token: makes a secret for an authenticator app (RFC 6238,
+/// with SHA-1, six digits and 30 seconds). Nothing is asked for until it is confirmed, and until then
+/// the client may ask for another one. The answer is Authenticator, NOT_ALLOWED if the password is
+/// wrong, or HAS_AUTHENTICATOR.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct NewAuthenticator {
+    pub password: String,
+}
+
+impl Message for NewAuthenticator {
+    fn encoded_len(&self) -> usize {
+        let mut len = 0;
+        if !self.password.is_empty() {
+            len += wire::bytes_len(1, self.password.len());
+        }
+        len
+    }
+
+    fn encode_to(&self, out: &mut Vec<u8>) {
+        if !self.password.is_empty() {
+            wire::put_bytes(out, 1, self.password.as_bytes());
+        }
+    }
+
+    fn merge_field(&mut self, number: u32, value: Value<'_>) -> Result<(), DecodeError> {
+        match (number, value) {
+            (1, Value::Bytes(value)) => self.password = wire::text(value)?,
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+impl fmt::Debug for NewAuthenticator {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("NewAuthenticator")
+            .field("password", &wire::Redacted(self.password.len()))
+            .finish()
+    }
+}
+
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Authenticator {
+    /// In base32 (RFC 4648), as the apps take it.
+    pub secret: String,
+}
+
+impl Message for Authenticator {
+    fn encoded_len(&self) -> usize {
+        let mut len = 0;
+        if !self.secret.is_empty() {
+            len += wire::bytes_len(1, self.secret.len());
+        }
+        len
+    }
+
+    fn encode_to(&self, out: &mut Vec<u8>) {
+        if !self.secret.is_empty() {
+            wire::put_bytes(out, 1, self.secret.as_bytes());
+        }
+    }
+
+    fn merge_field(&mut self, number: u32, value: Value<'_>) -> Result<(), DecodeError> {
+        match (number, value) {
+            (1, Value::Bytes(value)) => self.secret = wire::text(value)?,
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+impl fmt::Debug for Authenticator {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Authenticator")
+            .field("secret", &wire::Redacted(self.secret.len()))
+            .finish()
+    }
+}
+
+/// POST /v1/authenticator/confirm, with an access token: from now on the user needs a code to sign
+/// in. The answer is RecoveryCodes, CODE_WRONG, or NOT_ALLOWED if there is nothing to confirm. If no
+/// answer comes, Me says whether it was done, and then the user has no recovery codes and should turn
+/// it off and on again.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct ConfirmAuthenticator {
+    pub code: String,
+}
+
+impl Message for ConfirmAuthenticator {
+    fn encoded_len(&self) -> usize {
+        let mut len = 0;
+        if !self.code.is_empty() {
+            len += wire::bytes_len(1, self.code.len());
+        }
+        len
+    }
+
+    fn encode_to(&self, out: &mut Vec<u8>) {
+        if !self.code.is_empty() {
+            wire::put_bytes(out, 1, self.code.as_bytes());
+        }
+    }
+
+    fn merge_field(&mut self, number: u32, value: Value<'_>) -> Result<(), DecodeError> {
+        match (number, value) {
+            (1, Value::Bytes(value)) => self.code = wire::text(value)?,
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+impl fmt::Debug for ConfirmAuthenticator {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ConfirmAuthenticator")
+            .field("code", &wire::Redacted(self.code.len()))
+            .finish()
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RecoveryCodes {
+    pub codes: Vec<RecoveryCode>,
+}
+
+impl Message for RecoveryCodes {
+    fn encoded_len(&self) -> usize {
+        let mut len = 0;
+        for value in &self.codes {
+            len += wire::message_len(1, value);
+        }
+        len
+    }
+
+    fn encode_to(&self, out: &mut Vec<u8>) {
+        for value in &self.codes {
+            wire::put_message(out, 1, value);
+        }
+    }
+
+    fn merge_field(&mut self, number: u32, value: Value<'_>) -> Result<(), DecodeError> {
+        match (number, value) {
+            (1, Value::Bytes(value)) => self.codes.push(RecoveryCode::decode(value)?),
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+/// It takes the place of a code once. Nobody can see it again.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct RecoveryCode {
+    pub code: String,
+}
+
+impl Message for RecoveryCode {
+    fn encoded_len(&self) -> usize {
+        let mut len = 0;
+        if !self.code.is_empty() {
+            len += wire::bytes_len(1, self.code.len());
+        }
+        len
+    }
+
+    fn encode_to(&self, out: &mut Vec<u8>) {
+        if !self.code.is_empty() {
+            wire::put_bytes(out, 1, self.code.as_bytes());
+        }
+    }
+
+    fn merge_field(&mut self, number: u32, value: Value<'_>) -> Result<(), DecodeError> {
+        match (number, value) {
+            (1, Value::Bytes(value)) => self.code = wire::text(value)?,
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+impl fmt::Debug for RecoveryCode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RecoveryCode")
+            .field("code", &wire::Redacted(self.code.len()))
+            .finish()
+    }
+}
+
+/// POST /v1/authenticator/remove, with an access token: the user needs no code any more. The answer
+/// is empty, NOT_ALLOWED if the password is wrong, or about the code as for SignIn.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct RemoveAuthenticator {
+    pub password: String,
+    pub code: String,
+}
+
+impl Message for RemoveAuthenticator {
+    fn encoded_len(&self) -> usize {
+        let mut len = 0;
+        if !self.password.is_empty() {
+            len += wire::bytes_len(1, self.password.len());
+        }
+        if !self.code.is_empty() {
+            len += wire::bytes_len(2, self.code.len());
+        }
+        len
+    }
+
+    fn encode_to(&self, out: &mut Vec<u8>) {
+        if !self.password.is_empty() {
+            wire::put_bytes(out, 1, self.password.as_bytes());
+        }
+        if !self.code.is_empty() {
+            wire::put_bytes(out, 2, self.code.as_bytes());
+        }
+    }
+
+    fn merge_field(&mut self, number: u32, value: Value<'_>) -> Result<(), DecodeError> {
+        match (number, value) {
+            (1, Value::Bytes(value)) => self.password = wire::text(value)?,
+            (2, Value::Bytes(value)) => self.code = wire::text(value)?,
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+impl fmt::Debug for RemoveAuthenticator {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RemoveAuthenticator")
+            .field("password", &wire::Redacted(self.password.len()))
+            .field("code", &wire::Redacted(self.code.len()))
             .finish()
     }
 }
@@ -514,6 +771,8 @@ pub struct Me {
     /// What the user's roles allow, as the bits of duydas-core. A client leaves out those that it does
     /// not know. They may change at any time, and the server looks at each request itself.
     pub permissions: u64,
+    /// Whether the user needs a code to sign in.
+    pub has_authenticator: bool,
 }
 
 impl Message for Me {
@@ -528,6 +787,9 @@ impl Message for Me {
         if self.permissions != 0 {
             len += wire::number_len(3, self.permissions);
         }
+        if self.has_authenticator {
+            len += wire::number_len(4, u64::from(self.has_authenticator));
+        }
         len
     }
 
@@ -541,6 +803,9 @@ impl Message for Me {
         if self.permissions != 0 {
             wire::put_number(out, 3, self.permissions);
         }
+        if self.has_authenticator {
+            wire::put_number(out, 4, u64::from(self.has_authenticator));
+        }
     }
 
     fn merge_field(&mut self, number: u32, value: Value<'_>) -> Result<(), DecodeError> {
@@ -548,6 +813,7 @@ impl Message for Me {
             (1, Value::Varint(value)) => self.user_id = value,
             (2, Value::Bytes(value)) => self.name = wire::text(value)?,
             (3, Value::Varint(value)) => self.permissions = value,
+            (4, Value::Varint(value)) => self.has_authenticator = value != 0,
             _ => {}
         }
         Ok(())

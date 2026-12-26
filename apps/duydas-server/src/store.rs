@@ -57,6 +57,10 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "bans and the record of moderation",
         sql: include_str!("store/009_moderation.sql"),
     },
+    Migration {
+        name: "authenticators",
+        sql: include_str!("store/010_authenticators.sql"),
+    },
 ];
 
 /// The name of the server's event logs. Positions in them mean something only together with it.

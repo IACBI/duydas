@@ -127,7 +127,7 @@ impl Client {
     fn start(stand_in: &StandIn, positions: &[(u64, u64)], pace: Pace) -> Self {
         let password = Secret::new("correct horse battery".to_owned());
         let vault = Box::new(Memory::default());
-        let session = Session::sign_in(stand_in.server(), vault, "ada", &password, "laptop");
+        let session = Session::sign_in(stand_in.server(), vault, "ada", &password, None, "laptop");
         let session = Arc::new(Mutex::new(session.expect("a session")));
         let mut gateway = Gateway::new(Some(LOG), positions.iter().copied());
         gateway.pace = pace;

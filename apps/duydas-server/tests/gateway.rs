@@ -20,6 +20,7 @@ use duydas_proto::v1::{
     ServerFrameKind,
 };
 use duydas_server::account::{self, Attempt, Token, Tokens};
+use duydas_server::authenticator::Given;
 use duydas_server::password::Stored;
 use duydas_server::serve::{GATEWAY, News, Rules};
 use duydas_server::store;
@@ -76,7 +77,8 @@ fn fill(connection: &mut Connection, channel: i64, author: i64, count: i64, cont
 
 fn sign_in(connection: &mut Connection, user: i64) -> Tokens {
     let none = Stored::new("none".to_owned());
-    let begun = account::sign_in(connection, user, &none, None, "test").expect("signed in");
+    let begun =
+        account::sign_in(connection, user, &none, None, &Given::none(), "test").expect("signed in");
     begun.tokens
 }
 

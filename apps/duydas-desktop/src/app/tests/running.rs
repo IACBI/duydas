@@ -25,6 +25,7 @@ fn permit(ui: &mut Ui, permissions: Permissions) {
         user_id: 1,
         name: "ada".to_owned(),
         permissions: permissions.bits(),
+        ..Me::default()
     };
     hear(ui, Event::Me(me));
 }

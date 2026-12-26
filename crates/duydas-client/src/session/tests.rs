@@ -87,7 +87,8 @@ fn password() -> Secret {
 
 fn signed_in(stand_in: &StandIn, vault: &Glass) -> Session {
     let vault = Box::new(vault.clone());
-    Session::sign_in(stand_in.server(), vault, "ada", &password(), "laptop").expect("a session")
+    Session::sign_in(stand_in.server(), vault, "ada", &password(), None, "laptop")
+        .expect("a session")
 }
 
 fn resumed(stand_in: &StandIn, vault: &Glass) -> Session {
@@ -328,14 +329,14 @@ fn a_new_password_brings_new_tokens() {
     });
     let mut session = signed_in(&stand_in, &vault);
     let new = Secret::new("a longer one than before".to_owned());
-    let refused = session.change_password(&new, &new, "laptop");
+    let refused = session.change_password(&new, &new, None, "laptop");
     let code = ErrorCode::NOT_ALLOWED;
     assert!(
         matches!(refused, Err(Error::Refused { code: got, .. }) if got == code),
         "{refused:?}"
     );
     assert!(vault.text().expect("saved").contains("\nduydas_r_1\n"));
-    let changed = session.change_password(&password(), &new, "laptop");
+    let changed = session.change_password(&password(), &new, None, "laptop");
     changed.expect("the right one");
     assert!(vault.text().expect("saved").contains("\nduydas_r_2\n"));
     session.channels().expect("an answer");
@@ -422,7 +423,7 @@ fn a_session_does_not_end_with_the_wait_for_it() {
     let interrupt = Interrupt::new();
     let server = Server::new(stand_in.address(), stand_in.trust(), interrupt.clone());
     let vault = Box::new(Glass::default());
-    let session = Session::sign_in(server, vault, "ada", &password(), "laptop");
+    let session = Session::sign_in(server, vault, "ada", &password(), None, "laptop");
     let mut session = session.expect("a session");
     session.use_interrupt(&Interrupt::new());
     interrupt.stop();

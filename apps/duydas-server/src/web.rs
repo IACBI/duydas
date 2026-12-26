@@ -12,15 +12,17 @@ use duydas_core::{check_device_name, check_user_name};
 use duydas_net::http::{Fields, Request, Status};
 use duydas_postgres::Connection;
 use duydas_proto::requests::{
-    Ban, Bans, ChangePassword, Channel, ChannelId, Channels, Entry, HistoryMessage, Invite,
-    Invites, MadeInvite, Me, Member, Members, Messages, NewChannel, NewInvite, NewMember, NewRole,
-    Record, Refresh, Role, Roles, SignIn, SignUp,
+    Authenticator, Ban, Bans, ChangePassword, Channel, ChannelId, Channels, ConfirmAuthenticator,
+    Entry, HistoryMessage, Invite, Invites, MadeInvite, Me, Member, Members, Messages,
+    NewAuthenticator, NewChannel, NewInvite, NewMember, NewRole, Record, RecoveryCode,
+    RecoveryCodes, Refresh, RemoveAuthenticator, Role, Roles, SignIn, SignUp,
 };
 use duydas_proto::v1::{Error, ErrorCode, MessageCreated};
 use duydas_proto::{Message, requests};
 use duydas_sys::crypto;
 
 use crate::account::{self, ACCESS_FOR, AccountError, Attempt, Kind, SessionId, Token, Tokens};
+use crate::authenticator::{self, Given, Refusal};
 use crate::invite::{self, Code, InviteError};
 use crate::limit::Limit;
 use crate::manage::{self, ManageError, roles, users};
@@ -106,6 +108,9 @@ enum Route {
     Refresh,
     SignOut,
     ChangePassword,
+    NewAuthenticator,
+    ConfirmAuthenticator,
+    RemoveAuthenticator,
     Channels,
     Messages {
         channel: i64,
@@ -183,6 +188,9 @@ impl Asked {
             | Route::SignIn
             | Route::Refresh
             | Route::ChangePassword
+            | Route::NewAuthenticator
+            | Route::ConfirmAuthenticator
+            | Route::RemoveAuthenticator
             | Route::NewChannel
             | Route::NewMember { .. }
             | Route::NewInvite
@@ -273,8 +281,17 @@ pub(crate) enum Step {
 
 /// What a right password is for.
 pub(crate) enum Then {
-    Begin { device: String },
-    Change { new: Chosen, device: String },
+    Begin {
+        code: Given,
+        device: String,
+    },
+    Change {
+        new: Chosen,
+        code: Given,
+        device: String,
+    },
+    NewAuthenticator,
+    RemoveAuthenticator(Given),
 }
 
 /// What the hash of a new password is for.
@@ -287,6 +304,7 @@ pub(crate) enum Store {
     Change {
         user: i64,
         checked: Stored,
+        code: Given,
         device: String,
     },
 }
@@ -301,12 +319,14 @@ pub(crate) enum Query {
     PasswordOf {
         name: String,
         password: Typed,
+        code: Given,
         device: String,
     },
     Begin {
         user: i64,
         checked: Stored,
         renewed: Option<Stored>,
+        code: Given,
         device: String,
     },
     Create {
@@ -320,16 +340,30 @@ pub(crate) enum Query {
         attempt: Attempt,
     },
     SignOut(Token),
+    /// The password of whoever is signed in, before something that takes it once more.
     OldPassword {
         token: Token,
         old: Typed,
-        new: Chosen,
-        device: String,
+        then: Then,
+    },
+    NewAuthenticator {
+        user: i64,
+        checked: Stored,
+    },
+    ConfirmAuthenticator {
+        token: Token,
+        code: Given,
+    },
+    RemoveAuthenticator {
+        user: i64,
+        checked: Stored,
+        code: Given,
     },
     Change {
         user: i64,
         checked: Stored,
         new: Stored,
+        code: Given,
         device: String,
     },
     Channels(Token),
@@ -667,7 +701,11 @@ impl<C> Web<C> {
     /// the server do nothing else. It counts like a wrong one then.
     pub(crate) fn limit(&mut self, ticket: &mut Ticket, step: Step, now: Instant) -> Step {
         let user = match &step {
-            Step::Database(Query::Begin { user, .. })
+            Step::Database(
+                Query::Begin { user, .. }
+                | Query::NewAuthenticator { user, .. }
+                | Query::RemoveAuthenticator { user, .. },
+            )
             | Step::Hash {
                 then: Store::Change { user, .. },
                 ..
@@ -840,8 +878,9 @@ impl<C> Web<C> {
                     name,
                     password,
                     device,
+                    code,
                 } = read(&asked.body)?;
-                let password = Typed::new(password);
+                let (password, code) = (Typed::new(password), Given::new(code));
                 if check_user_name(&name).is_err() || check_device_name(&device).is_err() {
                     return Err(Answer::invalid());
                 }
@@ -856,6 +895,7 @@ impl<C> Web<C> {
                 Step::Database(Query::PasswordOf {
                     name,
                     password,
+                    code,
                     device,
                 })
             }
@@ -881,23 +921,36 @@ impl<C> Web<C> {
                 let change: ChangePassword = read(&asked.body)?;
                 let old = Typed::new(change.old_password);
                 let new = Chosen::new(change.new_password);
+                let code = Given::new(change.code);
                 let (Ok(old), Ok(new)) = (old, new) else {
                     return Err(Answer::invalid());
                 };
                 if check_device_name(&change.device).is_err() {
                     return Err(Answer::invalid());
                 }
-                let session = token.session();
-                if let Some(wait) = self.old_passwords.take(session, now) {
-                    return Err(Answer::wait(wait));
-                }
-                ticket.session = Some(session);
-                Step::Database(Query::OldPassword {
-                    token,
-                    old,
+                let then = Then::Change {
                     new,
+                    code,
                     device: change.device,
-                })
+                };
+                self.with_old_password(&mut ticket, token, old, then, now)?
+            }
+            (Route::NewAuthenticator, Some(token)) => {
+                let new: NewAuthenticator = read(&asked.body)?;
+                let old = Typed::new(new.password).map_err(|_| Answer::invalid())?;
+                self.with_old_password(&mut ticket, token, old, Then::NewAuthenticator, now)?
+            }
+            (Route::ConfirmAuthenticator, Some(token)) => {
+                let confirm: ConfirmAuthenticator = read(&asked.body)?;
+                let code = Given::new(confirm.code);
+                Step::Database(Query::ConfirmAuthenticator { token, code })
+            }
+            (Route::RemoveAuthenticator, Some(token)) => {
+                let remove: RemoveAuthenticator = read(&asked.body)?;
+                let (old, code) = (Typed::new(remove.password), Given::new(remove.code));
+                let old = old.map_err(|_| Answer::invalid())?;
+                let then = Then::RemoveAuthenticator(code);
+                self.with_old_password(&mut ticket, token, old, then, now)?
             }
             (Route::Channels, Some(token)) => Step::Database(Query::Channels(token)),
             (
@@ -997,6 +1050,22 @@ impl<C> Web<C> {
         Ok((ticket, step))
     }
 
+    fn with_old_password(
+        &mut self,
+        ticket: &mut Ticket,
+        token: Token,
+        old: Typed,
+        then: Then,
+        now: Instant,
+    ) -> Result<Step, Answer> {
+        let session = token.session();
+        if let Some(wait) = self.old_passwords.take(session, now) {
+            return Err(Answer::wait(wait));
+        }
+        ticket.session = Some(session);
+        Ok(Step::Database(Query::OldPassword { token, old, then }))
+    }
+
     /// Lines a request up for the database. It is given back if too many wait.
     pub(crate) fn wait_for_database(
         &mut self,
@@ -1068,6 +1137,9 @@ fn route(request: &Request<'_>) -> Result<(Route, &'static str), Answer> {
         ["sessions", "refresh"] => (Route::Refresh, "POST"),
         ["sessions", "current"] => (Route::SignOut, "DELETE"),
         ["password"] => (Route::ChangePassword, "POST"),
+        ["authenticator"] => (Route::NewAuthenticator, "POST"),
+        ["authenticator", "confirm"] => (Route::ConfirmAuthenticator, "POST"),
+        ["authenticator", "remove"] => (Route::RemoveAuthenticator, "POST"),
         ["me"] => (Route::Me, "GET"),
         ["channels"] if posts => (Route::NewChannel, "GET, POST"),
         ["channels"] => (Route::Channels, "GET, POST"),
@@ -1206,7 +1278,7 @@ pub(crate) fn checked(
             return Step::Answer(match then {
                 Then::Begin { .. } => Answer::unauthorized(),
                 // The token is good, so the client is not to throw it away.
-                Then::Change { .. } => {
+                Then::Change { .. } | Then::NewAuthenticator | Then::RemoveAuthenticator(_) => {
                     Answer::error(Status::FORBIDDEN, ErrorCode::NOT_ALLOWED, None)
                 }
             });
@@ -1214,20 +1286,31 @@ pub(crate) fn checked(
         (Err(_), _) => return Step::Answer(Answer::failed()),
     };
     match then {
-        Then::Begin { device } => Step::Database(Query::Begin {
+        Then::Begin { code, device } => Step::Database(Query::Begin {
             user,
             checked: stored,
             renewed,
+            code,
             device,
         }),
-        Then::Change { new, device } => Step::Hash {
+        Then::Change { new, code, device } => Step::Hash {
             password: new,
             then: Store::Change {
                 user,
                 checked: stored,
+                code,
                 device,
             },
         },
+        Then::NewAuthenticator => Step::Database(Query::NewAuthenticator {
+            user,
+            checked: stored,
+        }),
+        Then::RemoveAuthenticator(code) => Step::Database(Query::RemoveAuthenticator {
+            user,
+            checked: stored,
+            code,
+        }),
     }
 }
 
@@ -1250,11 +1333,13 @@ pub(crate) fn hashed(then: Store, result: Result<Stored, crypto::Error>) -> Step
         Store::Change {
             user,
             checked,
+            code,
             device,
         } => Query::Change {
             user,
             checked,
             new,
+            code,
             device,
         },
     })
@@ -1289,39 +1374,85 @@ fn step(query: Query, database: &mut Connection) -> Result<Step, Answer> {
         Query::PasswordOf {
             name,
             password,
+            code,
             device,
         } => {
             let user = account::password_of(database, &name).map_err(|_| Answer::failed())?;
             return Ok(Step::Check {
                 user,
                 password,
-                then: Then::Begin { device },
+                then: Then::Begin { code, device },
             });
         }
-        Query::OldPassword {
-            token,
-            old,
-            new,
-            device,
-        } => {
+        Query::OldPassword { token, old, then } => {
             let user = user_of(database, &token)?;
             let stored = account::password_of_user(database, user);
             let stored = stored.map_err(|_| Answer::failed())?;
             return Ok(Step::Check {
                 user: Some((user, stored)),
                 password: old,
-                then: Then::Change { new, device },
+                then,
             });
         }
         Query::Begin {
             user,
             checked,
             renewed,
+            code,
             device,
         } => {
-            let begun = account::sign_in(database, user, &checked, renewed.as_ref(), &device);
+            let renewed = renewed.as_ref();
+            let begun = account::sign_in(database, user, &checked, renewed, &code, &device);
             begun_or_not(user, begun)
         }
+        Query::NewAuthenticator { user, checked } => {
+            match authenticator::begin(database, user, &checked) {
+                Ok(secret) => {
+                    let secret = secret.text().to_owned();
+                    let made = Authenticator { secret };
+                    let body = made.encode();
+                    drop(Secret(made.secret.into_bytes()));
+                    Answer {
+                        right: true,
+                        ..Answer::new(Status::OK, body)
+                    }
+                }
+                Err(error) => not_let_in(&error).unwrap_or_else(Answer::failed),
+            }
+        }
+        Query::ConfirmAuthenticator { token, code } => {
+            let user = user_of(database, &token)?;
+            match authenticator::turn_on(database, user, &code) {
+                Ok(codes) => {
+                    let codes = codes.iter().map(|code| RecoveryCode {
+                        code: code.text().to_owned(),
+                    });
+                    let made = RecoveryCodes {
+                        codes: codes.collect(),
+                    };
+                    let body = made.encode();
+                    for code in made.codes {
+                        drop(Secret(code.code.into_bytes()));
+                    }
+                    Answer::new(Status::OK, body)
+                }
+                Err(AccountError::Refused) => {
+                    Answer::error(Status::FORBIDDEN, ErrorCode::NOT_ALLOWED, None)
+                }
+                Err(error) => not_let_in(&error).unwrap_or_else(Answer::failed),
+            }
+        }
+        Query::RemoveAuthenticator {
+            user,
+            checked,
+            code,
+        } => match authenticator::turn_off(database, user, &checked, &code) {
+            Ok(()) => Answer {
+                right: true,
+                ..Answer::done()
+            },
+            Err(error) => not_let_in(&error).unwrap_or_else(Answer::failed),
+        },
         Query::Create {
             name,
             password,
@@ -1340,9 +1471,10 @@ fn step(query: Query, database: &mut Connection) -> Result<Step, Answer> {
             user,
             checked,
             new,
+            code,
             device,
         } => {
-            let begun = account::change_password(database, user, &checked, &new, &device);
+            let begun = account::change_password(database, user, &checked, &new, &code, &device);
             begun_or_not(user, begun)
         }
         Query::Refresh { token, attempt } => {
@@ -1417,6 +1549,7 @@ fn run(database: &mut Connection, user: i64, what: Manage) -> Answer {
                 user_id: user.cast_unsigned(),
                 name: me.name,
                 permissions: me.permissions.bits(),
+                has_authenticator: me.has_authenticator,
             };
             Answer::new(Status::OK, me.encode())
         }),
@@ -1568,15 +1701,27 @@ fn begun_or_not(user: i64, begun: Result<account::Begun, AccountError>) -> Answe
             right: true,
             ..Answer::tokens(&begun.tokens)
         },
-        // The password was right, so they may know.
-        Err(AccountError::Banned) => Answer {
-            right: true,
-            ..Answer::error(Status::FORBIDDEN, ErrorCode::BANNED, None)
-        },
         // Someone was faster. The client tries again, with what is stored now.
         Err(AccountError::Changed) => Answer::failed(),
-        Err(_) => Answer::failed_for(user),
+        Err(error) => not_let_in(&error).unwrap_or_else(|| Answer::failed_for(user)),
     }
+}
+
+/// What someone hears whose password was right, if that is not enough. A wrong code counts like a
+/// wrong password.
+fn not_let_in(error: &AccountError) -> Option<Answer> {
+    let (code, right) = match error {
+        AccountError::Banned => (ErrorCode::BANNED, true),
+        AccountError::HasAuthenticator => (ErrorCode::HAS_AUTHENTICATOR, true),
+        AccountError::Code(Refusal::Needed) => (ErrorCode::CODE_NEEDED, true),
+        AccountError::Code(Refusal::Wrong) => (ErrorCode::CODE_WRONG, false),
+        AccountError::Code(Refusal::Paused) => (ErrorCode::CODES_PAUSED, false),
+        _ => return None,
+    };
+    Some(Answer {
+        right,
+        ..Answer::error(Status::FORBIDDEN, code, None)
+    })
 }
 
 fn record(mut entries: Vec<record::Entry>, most: u32) -> Record {
@@ -1676,6 +1821,7 @@ mod tests {
             name: name.to_owned(),
             password: "gizli".to_owned(),
             device: "x".to_owned(),
+            ..SignIn::default()
         }
     }
 
@@ -1962,6 +2108,7 @@ mod tests {
             old_password: "eski".to_owned(),
             new_password: "uzun bir parola işte".to_owned(),
             device: "x".to_owned(),
+            code: String::new(),
         };
         for _ in 0..5 {
             assert_eq!(body(&mut web, Route::ChangePassword, &change, now), 0);
@@ -2159,6 +2306,7 @@ mod tests {
                 user,
                 checked: Stored::new(String::new()),
                 renewed: None,
+                code: Given::none(),
                 device: String::new(),
             })
         };
@@ -2177,10 +2325,23 @@ mod tests {
             then: Store::Change {
                 user,
                 checked: Stored::new(String::new()),
+                code: Given::none(),
                 device: String::new(),
             },
         };
         assert_eq!(status(web.limit(ticket, change(1), now)), 429);
+        let new = Query::NewAuthenticator {
+            user: 1,
+            checked: Stored::new(String::new()),
+        };
+        let remove = Query::RemoveAuthenticator {
+            user: 1,
+            checked: Stored::new(String::new()),
+            code: Given::none(),
+        };
+        for query in [new, remove] {
+            assert_eq!(status(web.limit(ticket, Step::Database(query), now)), 429);
+        }
         web.finish(ticket, &Answer::new(Status::OK, Vec::new()));
         assert!(web.right.wait(&1, now).is_some());
         web.finish(ticket, &Answer::failed());
@@ -2211,6 +2372,7 @@ mod tests {
                 user: None,
                 password: Typed::new("gizli".to_owned()).expect("one"),
                 then: Then::Begin {
+                    code: Given::none(),
                     device: String::new(),
                 },
             };

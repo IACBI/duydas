@@ -100,6 +100,7 @@ fn whoever_may_makes_channels_and_takes_people_in() {
         let me = |name: &str, permissions| Me {
             name: name.to_owned(),
             permissions: Permissions::SEND_MESSAGES | permissions,
+            has_authenticator: false,
         };
         assert_eq!(
             manage::me(connection, ada).expect("read"),

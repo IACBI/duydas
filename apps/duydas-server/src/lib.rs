@@ -3,6 +3,7 @@
 //! clients, and [`program`], which is what the operator starts.
 
 pub mod account;
+pub mod authenticator;
 pub mod ban;
 mod gateway;
 pub mod invite;
