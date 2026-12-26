@@ -11,7 +11,7 @@ use std::sync::{Barrier, mpsc};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use common::{PATIENCE, in_database, open, user, waiting};
+use common::{PATIENCE, in_database, name_of, open, user, waiting};
 use duydas_core::ContentError;
 use duydas_postgres::{Connection, Isolation, migrate};
 use duydas_proto::v1::{Event, EventKind};
@@ -56,6 +56,7 @@ fn a_message_is_written_and_read_again() {
         let sent =
             store::send_message(connection, ada, channel, [7; 16], content, LONGEST).expect("sent");
         assert_eq!((sent.channel, sent.sequence, sent.new), (channel, 1, true));
+        assert_eq!(sent.author_name, name_of(connection, ada));
         // The database's clock, which here is the same computer's, or a container's on it.
         let before = before
             .duration_since(UNIX_EPOCH)
@@ -81,6 +82,7 @@ fn a_message_is_written_and_read_again() {
         assert_eq!(message.created_at_ms, sent.created_at_ms);
         assert_eq!(message.content, content);
         assert_eq!(message.send_id, [7; 16]);
+        assert_eq!(message.author_name, sent.author_name);
         let history = store::messages_before(connection, ada, channel, i64::MAX, ALL);
         let history = history.expect("messages");
         assert_eq!((history.len(), history[0].0, history[1].0), (2, 2, 1));
@@ -230,6 +232,32 @@ fn only_members_read_and_write() {
     });
 }
 
+/// Whoever reads gets the author's name, not their own, also after the author has left.
+#[test]
+fn a_message_has_its_authors_name() {
+    in_database!("duydas_s_names", |config| {
+        let connection = &mut open(config);
+        let [ada, bora] = [user(connection), user(connection)];
+        let channel = store::create_channel(connection, ada, "genel").expect("a channel");
+        store::add_member(connection, channel, bora).expect("in");
+        for (author, id) in [(ada, 1), (bora, 2)] {
+            store::send_message(connection, author, channel, [id; 16], "x", LONGEST).expect("sent");
+        }
+        assert!(store::remove_member(connection, channel, ada).expect("out"));
+        let names = [ada, bora].map(|user| name_of(connection, user));
+        let events = store::events_after(connection, bora, channel, 0, ALL).expect("events");
+        let of_events = events.iter().map(|event| match &event.kind {
+            Some(EventKind::MessageCreated(message)) => message.author_name.as_str(),
+            None => panic!("no message"),
+        });
+        assert_eq!(of_events.collect::<Vec<_>>(), names);
+        let history = store::messages_before(connection, bora, channel, i64::MAX, ALL);
+        let history = history.expect("messages");
+        let of_history = history.iter().rev().map(|(_, m)| m.author_name.as_str());
+        assert_eq!(of_history.collect::<Vec<_>>(), names);
+    });
+}
+
 #[test]
 fn a_message_sent_again_is_written_once() {
     in_database!("duydas_s_again", |config| {
@@ -250,6 +278,7 @@ fn a_message_sent_again_is_written_once() {
             let again = store::send_message(connection, ada, place, [1; 16], content, LONGEST);
             let again = again.expect("sent");
             assert!(!again.new);
+            assert_eq!(again.author_name, first.author_name);
             assert_eq!(
                 (again.channel, again.sequence, again.created_at_ms),
                 (first.channel, first.sequence, first.created_at_ms)

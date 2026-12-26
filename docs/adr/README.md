@@ -83,3 +83,4 @@ Each ADR records one decision: context, decision, consequences. Copy [`template.
 | [0077](0077-the-cache.md) | The cache on the device: encrypted, and gone when the session ends | Accepted |
 | [0078](0078-fields-for-secrets.md) | Fields for secrets: dots, and nothing that leaves the field | Accepted |
 | [0079](0079-signing-in.md) | Signing in: a form, and one thread that has the session | Accepted |
+| [0080](0080-names-of-authors.md) | A message says what its author is called | Accepted |

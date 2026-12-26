@@ -110,9 +110,11 @@ fn the_bytes_are_those_of_protobuf() {
                 created_at_ms: 1_797_926_400_123,
                 content: "selam".into(),
                 send_id: (0..16).collect(),
+                author_name: "ada".into(),
             })),
         })),
-        "1229080710ad021a22082a10fbe08ee6a9341a0573656c616d2210000102030405060708090a0b0c0d0e0f",
+        "122e080710ad021a27082a10fbe08ee6a9341a0573656c616d2210000102030405060708090a0b0c0d0e0f\
+         2a03616461",
     );
     // An optional field is there even with the value that would otherwise be left out.
     check(

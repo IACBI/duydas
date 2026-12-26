@@ -385,6 +385,7 @@ impl Cache {
                     created_at_ms: message.created_at_ms,
                     content: message.content.clone(),
                     send_id: message.send_id.clone(),
+                    author_name: message.author_name.clone(),
                 };
                 self.event(*channel_id, *sequence, Some(message));
             }
@@ -611,6 +612,7 @@ impl Cache {
                     created_at_ms: message.created_at_ms,
                     content: message.content,
                     send_id: message.send_id,
+                    author_name: message.author_name,
                 });
                 let first = timeline.messages.front().map(|message| message.sequence);
                 let is_older =
@@ -770,6 +772,7 @@ fn kept(message: &HistoryMessage) -> KeptMessage {
         created_at_ms: message.created_at_ms,
         content: message.content.clone(),
         send_id: message.send_id.clone(),
+        author_name: message.author_name.clone(),
     }
 }
 

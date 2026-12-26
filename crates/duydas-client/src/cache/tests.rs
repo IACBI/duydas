@@ -75,6 +75,7 @@ fn event(channel_id: u64, sequence: u64) -> Update {
             created_at_ms: message.created_at_ms,
             content: message.content,
             send_id: message.send_id,
+            author_name: message.author_name,
         },
     }
 }
@@ -86,6 +87,7 @@ fn message(sequence: u64) -> HistoryMessage {
         created_at_ms: 1_000_000 + sequence,
         content: format!("text {sequence}"),
         send_id: vec![7; 16],
+        author_name: format!("ğ{}", sequence % 3 + 1),
     }
 }
 

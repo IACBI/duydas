@@ -46,6 +46,8 @@ message KeptMessage {
   uint64 created_at_ms = 3;
   string content = 4 [debug_redact = true];
   bytes send_id = 5;
+  // The author's name when the message came.
+  string author_name = 6;
 }
 
 // The user does not read the channel any more. It is not in the list either.
