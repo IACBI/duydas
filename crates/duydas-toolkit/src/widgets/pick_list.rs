@@ -168,6 +168,8 @@ where
         Node::with_children(size, vec![text]).interest(Interest {
             hover: true,
             focusable: true,
+            in_row: false,
+            in_current_row: false,
             ime: false,
             secret: false,
             cursor: Some(Cursor::Pointer),
@@ -767,7 +769,9 @@ impl<M> Widget<M> for Menu<'_, M> {
                     cx.state::<MenuState>(node).drag = None;
                 } else if armed && let Some(index) = self.row_at(cx, node, &state) {
                     // A release over an option picks it, also at the end of a drag from the pick
-                    // list that opened the menu.
+                    // list that opened the menu. What was under the menu is no part of a double
+                    // click on the option.
+                    cx.note_click(node);
                     self.choose(cx, index);
                 }
                 Status::Captured

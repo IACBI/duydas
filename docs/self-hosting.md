@@ -260,7 +260,7 @@ These are the permissions so far:
 | `manage-roles` | Give roles to users who may still do less than oneself with them, and take roles from such users |
 | `administrator` | All of these, also those that later versions bring, seeing everyone's invites and the [record](#removing-and-banning), and making, changing and removing roles, except for those with `administrator` |
 
-The app has pages for channels, invites and roles. Give `administrator` to few; everyone cannot have it, and only these commands can give and take it. It does not let anyone read channels that they are not in. `role take` takes a role from a user, and `role remove` removes it altogether.
+The app has pages for channels, invites, roles, banned people and the record. Give `administrator` to few; everyone cannot have it, and only these commands can give and take it. It does not let anyone read channels that they are not in. `role take` takes a role from a user, and `role remove` removes it altogether.
 
 If you take a role from someone whom you no longer trust, the invites that they made no longer hold, but **the roles that they gave to others stay**. The same goes for roles that an administrator made. So look at `role list` and at `role members` for each role, and take back what should not be there. The [record](#removing-and-banning) says who gave which role to whom.
 
@@ -272,11 +272,11 @@ This takes someone out of all channels, and takes their roles and the invites th
 sudo -u duydas /usr/local/bin/duydas-server --settings /etc/duydas/server.conf user remove bob
 ```
 
-`user ban` does the same, ends their sessions within a second or two, and lets them sign in no more. `user banned` shows who is banned, and `user unban` lets someone back. They are in no channel then. Those with a role for it can do the same to users who may do less than they may; the app has no pages for it yet. Anyone with `ban-members` can also let back someone whom you banned.
+`user ban` does the same, ends their sessions within a second or two, and lets them sign in no more. `user banned` shows who is banned, and `user unban` lets someone back. They are in no channel then. Those with a role for it can do the same in the app to users who may do less than they may, if they are in a channel together. Anyone with `ban-members` can also let back someone whom you banned.
 
 **A ban is for an account.** On a server that is open to everyone the same person can make another one, and otherwise anyone who may invite can let them in. Their messages stay.
 
-`record` shows what users and these commands did to others, the newest first: messages of others that were deleted, who was taken into a channel or out of one, roles that were given and taken, and who was removed, banned and let back. `-` in place of a name is a command. Everything in it is deleted after a year.
+`record`, and in the app the page that administrators have for it, shows what users and these commands did to others, the newest first: messages of others that were deleted, who was taken into a channel or out of one, roles that were given and taken, and who was removed, banned and let back. `-` in place of a name is a command; the app says so in words. Everything in it is deleted after a year.
 
 ## Upgrades and backups
 

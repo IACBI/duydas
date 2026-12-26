@@ -3,7 +3,7 @@
 use std::fmt;
 use std::hash::Hash;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use duydas_render::{Color, IRect, Radii, Scene, ScrollLayer};
 
@@ -15,6 +15,11 @@ use crate::layout::{Limits, Node, Sizing};
 use crate::store::Store;
 use crate::text::{Paragraph, TextStyle, TextSystem};
 use crate::theme::Theme;
+
+/// The longest gap between the clicks of a double click (Windows' default).
+pub(crate) const DOUBLE_CLICK: Duration = Duration::from_millis(500);
+/// How far apart, in logical pixels, the clicks of a double click may be.
+pub(crate) const DOUBLE_CLICK_SLOP: f32 = 4.0;
 
 /// A piece of the interface: something that lays out, draws and handles events.
 ///
@@ -135,6 +140,15 @@ impl<M> fmt::Debug for Element<'_, M> {
     }
 }
 
+/// A click that pressed a button.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Clicked {
+    at: Instant,
+    /// In physical pixels of the window.
+    pointer: (i32, i32),
+    button: Option<Id>,
+}
+
 /// What the toolkit knows about the pointer and the keyboard between passes.
 #[derive(Debug, Default)]
 pub(crate) struct Interaction {
@@ -162,6 +176,10 @@ pub(crate) struct Interaction {
     /// The action from assistive technology being handled is for the node around its target
     /// widget, not the widget itself (see `AccessCx::add_around`).
     pub(crate) around: bool,
+    /// The last click on a button, to know the second one of a double click.
+    pub(crate) clicked: Option<Clicked>,
+    /// The press that is being handled does not count, so the focus stays where it was.
+    pub(crate) is_press_refused: bool,
 }
 
 /// Lays widgets out.
@@ -537,6 +555,35 @@ impl<M> EventCx<'_, M> {
     /// When the event is handled, to tell a double click from two clicks.
     pub fn now(&self) -> Instant {
         self.now
+    }
+
+    /// A click pressed this button, or chose something in a menu.
+    pub(crate) fn note_click(&mut self, node: &Node) {
+        self.interaction.clicked = self.pointer.map(|pointer| Clicked {
+            at: self.now,
+            pointer,
+            button: node.id,
+        });
+    }
+
+    /// Whether the press that is being handled belongs to a double click that began on another
+    /// button, which was in this place until its first click.
+    pub(crate) fn is_second_click_of_another(&mut self, node: &Node) -> bool {
+        let (Some(last), Some((x, y))) = (&mut self.interaction.clicked, self.pointer) else {
+            return false;
+        };
+        let slop = DOUBLE_CLICK_SLOP * self.scale;
+        let is_near = |a: i32, b: i32| a.abs_diff(b) as f32 <= slop;
+        let is_second = last.button != node.id
+            && self.now.saturating_duration_since(last.at) <= DOUBLE_CLICK
+            && is_near(x, last.pointer.0)
+            && is_near(y, last.pointer.1);
+        if is_second {
+            // There may be a third one.
+            last.at = self.now;
+            self.interaction.is_press_refused = true;
+        }
+        is_second
     }
 
     /// Puts text on the clipboard once the event is handled.

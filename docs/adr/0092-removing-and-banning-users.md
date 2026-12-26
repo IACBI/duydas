@@ -44,7 +44,7 @@ One server is one community (ADR 0059), so there is one place to be removed from
 - **An administrator who does harm** can be removed only by the operator, who takes the role from them first or uses the commands. What they did is in the record.
 - **Whoever has the database can change the record.** It is there against helpers who go too far, and not against the one who runs the server.
 - **A restored backup brings back who was banned and who was not** (ADR 0083).
-- **The app has no pages for this yet.** Someone who is banned is signed out there, and learns the reason when they sign in.
+- **Someone who is banned is signed out in the app**, and learns the reason only when they sign in.
 
 ## Alternatives considered
 

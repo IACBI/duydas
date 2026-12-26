@@ -8,8 +8,8 @@ use duydas_sys::window::{self, ImeEvent, Key};
 use super::{Harness, Msg, fonts, key, label, log};
 use crate::editor::{Action, Content, Position, Selection};
 use crate::widgets::{
-    button, checkbox, column, container, pick_list, row, scrollable, text, text_editor,
-    virtual_list,
+    ButtonStyle, button, checkbox, column, container, pick_list, row, scrollable, text,
+    text_editor, virtual_list,
 };
 use crate::*;
 
@@ -406,6 +406,64 @@ fn the_keys_move_from_row_to_row_in_a_browsable_list() {
         .expect("a row out of view");
     ask(&mut ui, hidden, AccessAction::Reveal);
     assert!(!self::tree(&mut ui).get(hidden).expect("the row").offscreen);
+}
+
+#[test]
+fn tab_stops_at_a_button_in_a_row_only_from_that_row() {
+    const ROWS: [u32; 4] = [0, 1, 2, 3];
+    const ROWS_OF: [&str; 4] = ["zero", "one", "two", "three"];
+    let view = |_: &()| {
+        let rows = virtual_list(
+            &ROWS,
+            |number| *number,
+            |number| {
+                let delete = button(label("Delete"))
+                    .style(ButtonStyle::Quiet)
+                    .label(format!("Delete {number}"))
+                    .on_press(Msg::Press(*number))
+                    .in_row(true);
+                row([label(ROWS_OF[*number as usize]), delete.into()]).into()
+            },
+        );
+        let last = button(label("Last")).on_press(Msg::Press(9));
+        column([rows.browsable(true).label("History").into(), last.into()]).into()
+    };
+    let mut ui = super::ui((), view);
+    ui.event(window::Event::Access(AccessEvent::Activated));
+    let focused = move |ui: &mut UserInterface<Harness<()>>, pressed: Key, shift: bool| {
+        key(ui, pressed, shift);
+        let tree = tree(ui);
+        let node = tree.focus().and_then(|id| tree.get(id));
+        node.map(|node| (node.role, node.name.clone()))
+            .expect("the focus")
+    };
+    let is = |role, name: &str| (role, name.to_owned());
+    // No row has the keys yet, so none of the buttons is on the way.
+    assert_eq!(focused(&mut ui, Key::Tab, false), is(Role::List, "History"));
+    assert_eq!(focused(&mut ui, Key::Tab, false), is(Role::Button, "Last"));
+    assert_eq!(focused(&mut ui, Key::Tab, true), is(Role::List, "History"));
+    // From a row there is only its own.
+    focused(&mut ui, Key::Home, false);
+    let row = focused(&mut ui, Key::ArrowDown, false);
+    // What it is called does not say that it can be deleted, as all of them can.
+    assert_eq!(row, is(Role::ListItem, "one"));
+    assert_eq!(
+        focused(&mut ui, Key::Tab, false),
+        is(Role::Button, "Delete 1")
+    );
+    assert_eq!(focused(&mut ui, Key::Tab, false), is(Role::Button, "Last"));
+    assert_eq!(
+        focused(&mut ui, Key::Tab, true),
+        is(Role::Button, "Delete 1")
+    );
+    // One that has the focus otherwise is where Tab goes on.
+    let there = self::tree(&mut ui);
+    ask(
+        &mut ui,
+        find(&there, Role::Button, "Delete 2"),
+        AccessAction::Focus,
+    );
+    assert_eq!(focused(&mut ui, Key::Tab, false), is(Role::Button, "Last"));
 }
 
 #[test]

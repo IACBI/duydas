@@ -8,15 +8,15 @@ use duydas_i18n::{Key, LocalTime, Localizer, args, local_time};
 use duydas_proto::requests::{Channel, HistoryMessage};
 use duydas_toolkit::editor::{Action, Content};
 use duydas_toolkit::widgets::{
-    ButtonStyle, ContainerStyle, Jump, button, column, container, row, text, text_editor,
-    virtual_list,
+    ButtonStyle, ContainerStyle, Jump, button, column, container, horizontal_space, row, text,
+    text_editor, virtual_list,
 };
 use duydas_toolkit::{Alignment, Element, Length, Theme, Weight};
 use duydas_ui::tokens::{radius, space, text as type_scale};
 
 use super::Message as AppMessage;
 use super::manage::{self, Page, Pages, Place};
-use crate::backend::{Account, Command, Draft, Event, Offline, Pending, Refusal, State};
+use crate::backend::{Account, Command, Draft, Event, Manage, Offline, Pending, Refusal, State};
 
 /// Upper bound for the composer before it scrolls internally, so a large paste cannot squeeze
 /// the history pane away.
@@ -201,6 +201,7 @@ impl Conversation {
             }
             Message::Edit(action) => {
                 self.not_taken = None;
+                self.pages.keep_keys();
                 if let Some(channel_id) = self.shown {
                     self.drafts.entry(channel_id).or_default().perform(action);
                 }
@@ -281,6 +282,35 @@ impl Conversation {
 
     /// What the thread with the session has to do about it.
     pub(crate) fn hear(&mut self, event: Event) -> Option<Command> {
+        let asked = self.pages.asked_message();
+        let command = self.take(event);
+        if let Some(asked) = asked {
+            self.settle_question(asked);
+        }
+        command
+    }
+
+    /// The question about a message, which had the keys, goes with it, and with the permission to
+    /// delete it.
+    fn settle_question(&mut self, asked: u64) {
+        let still = self.pages.asked_message() == Some(asked);
+        let can_delete = self.rows.iter().any(|row| match row {
+            Row::Written(Written { message, .. }) => {
+                message.sequence == asked && self.pages.may_delete(message.author_id)
+            }
+            Row::Day { .. } | Row::Pending(_) => false,
+        });
+        // Unless it did not work, or the answer came to another page.
+        let is_gone = !can_delete && self.pages.page == Page::Messages;
+        if still && !can_delete {
+            self.pages.stop_asking();
+        }
+        if is_gone {
+            self.visits += 1;
+        }
+    }
+
+    fn take(&mut self, event: Event) -> Option<Command> {
         match event {
             Event::Online { longest } => {
                 self.status = Status::Online;
@@ -347,11 +377,7 @@ impl Conversation {
             Event::Deleted {
                 channel_id,
                 sequence,
-            } if self.shown == Some(channel_id) => {
-                let mut all = self.take_written();
-                all.retain(|written| written.message.sequence != sequence);
-                self.set_written(all);
-            }
+            } => self.take_away(channel_id, sequence),
             Event::Pending(pending) => {
                 self.set_pending(pending);
                 self.drop_pending_rows();
@@ -374,6 +400,17 @@ impl Conversation {
             }
             Event::Me(me) => self.pages.know(me),
             Event::Managed(what, answer) => {
+                // The live connection tells of it too, but it may be a moment later, or gone.
+                if let (
+                    Manage::DeleteMessage {
+                        channel_id,
+                        sequence,
+                    },
+                    Ok(_),
+                ) = (&what, &answer)
+                {
+                    self.take_away(*channel_id, *sequence);
+                }
                 let place = Place {
                     shown: self.shown,
                     channels: &self.channels,
@@ -384,6 +421,15 @@ impl Conversation {
             _ => {}
         }
         None
+    }
+
+    /// A message is deleted.
+    fn take_away(&mut self, channel_id: u64, sequence: u64) {
+        if self.shown == Some(channel_id) {
+            let mut all = self.take_written();
+            all.retain(|written| written.message.sequence != sequence);
+            self.set_written(all);
+        }
     }
 
     fn set_messages(&mut self, messages: Vec<HistoryMessage>, has_older: bool) {
@@ -687,13 +733,31 @@ impl Conversation {
             };
             let time = time.and_then(|time| l.format_time(time.hour, time.minute));
             let time = time.map(|time| quiet(time).into());
-            let head = duydas_toolkit::widgets::row([author.into()].into_iter().chain(time))
-                .spacing(space::SM);
+            let written = match row {
+                Row::Written(Written { message, .. }) => Some(message),
+                Row::Day { .. } | Row::Pending(_) => None,
+            };
+            let written = written.filter(|message| self.pages.may_delete(message.author_id));
+            let asked = self.pages.asked_message();
+            let (asked, offered): (Option<&HistoryMessage>, _) = match written {
+                Some(message) if asked == Some(message.sequence) => (written, None),
+                _ => (None, written),
+            };
+            let delete = offered.map(|message| {
+                let delete = self.pages.delete_button(l, message).key("delete");
+                [horizontal_space().into(), delete]
+            });
+            let head = [author.into()].into_iter().chain(time);
+            let head = duydas_toolkit::widgets::row(head.chain(delete.into_iter().flatten()))
+                .spacing(space::SM)
+                .align_items(Alignment::Center);
             let body = text(body.as_str()).size(type_scale::BODY);
+            let question = asked.map(|message| self.pages.delete_question(l, message.sequence));
             let state =
                 state.map(|(key, color)| text(l.tr(key)).size(type_scale::CAPTION).color(color));
             let parts = [head.into(), body.into()];
-            container(column(parts.into_iter().chain(state.map(Element::from))))
+            let parts = parts.into_iter().chain(state.map(Element::from));
+            container(column(parts.chain(question)))
                 .padding(space::SM)
                 .width(Length::Fill)
                 .style(style)
@@ -759,7 +823,8 @@ impl Conversation {
         ])
         .spacing(space::XS)
         .width(Length::Fill);
-        Some(Element::from(parts).key("refused"))
+        // Each has buttons of its own: a double click on one does not discard the next message too.
+        Some(Element::from(parts).key(format!("refused {:?}", message.send_id)))
     }
 
     fn composer(&self, l: &Localizer) -> Element<'_, AppMessage> {

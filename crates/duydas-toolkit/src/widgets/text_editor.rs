@@ -5,7 +5,7 @@ use std::fmt;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use duydas_render::Color;
 use duydas_sys::access::{Action as AccessAction, Node as AccessNode, Role, Text};
@@ -26,13 +26,9 @@ use crate::keymap::{Command, Extent, Keymap, Motion, Scroll};
 use crate::layout::{Interest, Length, Limits, Node, Sizing};
 use crate::text::{Paragraph, TextStyle};
 use crate::theme::mix;
-use crate::widget::{DrawCx, EventCx, LayoutCx, Widget};
+use crate::widget::{DOUBLE_CLICK, DOUBLE_CLICK_SLOP, DrawCx, EventCx, LayoutCx, Widget};
 
 const RADIUS: f32 = 6.0;
-/// The longest gap between the clicks of a double click (Windows' default).
-const DOUBLE_CLICK: Duration = Duration::from_millis(500);
-/// How far apart, in logical pixels, the clicks of a double click may be.
-const DOUBLE_CLICK_SLOP: f32 = 4.0;
 
 /// An editor for the app's [`Content`]: multi-line ([`text_editor`]) or single-line
 /// ([`text_input`]).
@@ -480,6 +476,8 @@ impl<M: Clone> Widget<M> for TextEditor<'_, M> {
             .interest(Interest {
                 hover: enabled,
                 focusable: enabled,
+                in_row: false,
+                in_current_row: false,
                 ime: enabled && !self.content.is_secret(),
                 secret: enabled && self.content.is_secret(),
                 cursor: enabled.then_some(Cursor::Text),

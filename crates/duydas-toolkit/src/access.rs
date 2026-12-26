@@ -196,7 +196,12 @@ pub(crate) fn label(node: &Node) -> String {
             }
             label.push_str(text);
         }
-        for child in node.children() {
+        // Each row of a list would be called after what is the same in all of them.
+        for child in node
+            .children()
+            .iter()
+            .filter(|child| !child.interest.in_row)
+        {
             collect(child, label);
         }
     }

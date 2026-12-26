@@ -21,9 +21,12 @@ role-users =
 # What a role allows. They stand one below the other next to boxes to check, and in a list with
 # dots between them.
 permission-send-messages = Write messages
+permission-manage-messages = Delete what others wrote
 permission-manage-channels = Make channels, add people to them, and take people out
 permission-create-invites = Invite people to the server
 permission-manage-roles = Give and take roles
+permission-kick-members = Remove people from the server
+permission-ban-members = Ban people, and let them back
 permission-administrator = Administrator: everything
 # In that list, for what this version of the app does not know.
 permission-others = more that this app does not know

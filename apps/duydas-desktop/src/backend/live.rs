@@ -24,6 +24,8 @@ use super::{Draft, Event, Manage, Managed, Problem, Unmanaged, Work};
 
 /// How many messages are asked for at once.
 const PAGE: u32 = 50;
+/// The same for entries of the record.
+const ENTRIES: u32 = 50;
 /// What is asked for again after it did not work waits so long, and twice as long each time.
 const AGAIN: Duration = Duration::from_secs(2);
 const LONGEST_AGAIN: Duration = Duration::from_secs(60);
@@ -251,7 +253,12 @@ impl Live {
     pub(super) fn manage(&mut self, what: Manage) {
         let is_list = matches!(
             what,
-            Manage::Members(_) | Manage::Invites | Manage::Roles | Manage::RoleMembers(_)
+            Manage::Members(_)
+                | Manage::Invites
+                | Manage::Roles
+                | Manage::RoleMembers(_)
+                | Manage::Bans
+                | Manage::Record(_)
         );
         if is_list {
             // Whoever opens a page again and again does not hold up all that comes after.
@@ -733,6 +740,17 @@ fn manage(session: &mut Session, what: &Manage) -> Result<Managed, Error> {
         } => session
             .take_role(*role_id, *user_id)
             .map(|()| Managed::Done),
+        Manage::DeleteMessage {
+            channel_id,
+            sequence,
+        } => session
+            .delete_message(*channel_id, *sequence)
+            .map(|()| Managed::Done),
+        Manage::RemoveUser { user_id, .. } => session.remove_user(*user_id).map(|()| Managed::Done),
+        Manage::Ban { user_id, .. } => session.ban(*user_id).map(|()| Managed::Done),
+        Manage::LetBack { user_id, .. } => session.let_back(*user_id).map(|()| Managed::Done),
+        Manage::Bans => session.bans().map(Managed::Bans),
+        Manage::Record(before) => session.record(*before, ENTRIES).map(Managed::Record),
     }
 }
 
