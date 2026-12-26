@@ -87,3 +87,4 @@ Each ADR records one decision: context, decision, consequences. Copy [`template.
 | [0081](0081-channels-in-the-app.md) | Channels in the app: what is shown is a copy, and one thread has the rest | Accepted |
 | [0082](0082-when-a-message-was-written.md) | When a message was written: the system's clock rules, and our own words | Accepted |
 | [0083](0083-restored-backups.md) | After a backup is restored: the logs get another name | Accepted |
+| [0084](0084-container-image.md) | A container image that anyone can build, and none that is published yet | Accepted |

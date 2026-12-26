@@ -1,0 +1,69 @@
+# A server with its database. docs/self-hosting.md says what has to be in the folder `secrets`.
+
+name: duydas
+
+services:
+  server:
+    image: ${DUYDAS_IMAGE:-duydas-server}
+    build:
+      context: ../..
+      dockerfile: apps/duydas-server/Dockerfile
+    depends_on:
+      database:
+        condition: service_healthy
+    environment:
+      # IPv4 too. Over an address of the wrong kind, all clients would come from one address.
+      DUYDAS_LISTEN: "[::]:8080"
+      DUYDAS_TLS_CERTIFICATE: /run/secrets/fullchain.pem
+      DUYDAS_TLS_KEY: /run/secrets/privkey.pem
+      DUYDAS_DATABASE_HOST: database
+      DUYDAS_DATABASE_PASSWORD_FILE: /run/secrets/database-password
+      # Nobody else is on the network between the two.
+      DUYDAS_DATABASE_TLS: "no"
+    secrets: [fullchain.pem, privkey.pem, database-password]
+    ports: ["${DUYDAS_PORT:-443}:8080"]
+    networks: [outside, database]
+    restart: unless-stopped
+    # It lets clients finish what they are doing.
+    stop_grace_period: 30s
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+  database:
+    image: postgres:19-alpine
+    environment:
+      POSTGRES_USER: duydas
+      POSTGRES_PASSWORD_FILE: /run/secrets/database-password
+      POSTGRES_INITDB_ARGS: --encoding=UTF8
+    secrets: [database-password]
+    volumes: ["database:/var/lib/postgresql"]
+    networks: [database]
+    restart: unless-stopped
+    # It writes down what it has in memory.
+    stop_grace_period: 1m
+    healthcheck:
+      # Only over TCP, where it does not listen yet while it is set up.
+      test: [CMD, pg_isready, --quiet, --host=localhost, --username=duydas]
+      interval: 5s
+      retries: 12
+      # The first start makes the database.
+      start_period: 1m
+
+networks:
+  outside:
+    enable_ipv6: true
+  # Without a way out, or in from other machines.
+  database:
+    internal: true
+
+volumes:
+  database:
+
+secrets:
+  fullchain.pem:
+    file: secrets/fullchain.pem
+  privkey.pem:
+    file: secrets/privkey.pem
+  database-password:
+    file: secrets/database-password

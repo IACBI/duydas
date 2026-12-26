@@ -1,0 +1,20 @@
+# Only what the server is built from.
+*
+!.cargo
+!Cargo.lock
+!Cargo.toml
+!LICENSE
+!NOTICE
+!apps
+!crates
+!locales
+!proto
+!xtask
+**/target
+**/secrets
+# What an operator may have put beside the server.
+**/.env*
+**/*.conf
+**/*.dump
+**/*.key
+**/*.pem
