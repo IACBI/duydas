@@ -128,6 +128,7 @@ impl<M: Clone> Widget<M> for Button<'_, M> {
             hover: enabled,
             focusable: enabled,
             ime: false,
+            secret: false,
             cursor: enabled.then_some(Cursor::Pointer),
         })
     }

@@ -12,6 +12,7 @@ mod com;
 pub mod crypto;
 #[cfg(target_os = "linux")]
 mod dbus;
+pub mod files;
 pub mod fonts;
 pub mod keychain;
 pub mod locale;

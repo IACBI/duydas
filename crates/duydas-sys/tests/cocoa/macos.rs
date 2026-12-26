@@ -16,6 +16,7 @@ use duydas_sys::window::{
 use crate::objc::*;
 
 mod access;
+mod keyboard;
 
 const TESTS: &[(&str, fn())] = &[
     ("startup_reports_scale_then_size", startup),
@@ -30,6 +31,11 @@ const TESTS: &[(&str, fn())] = &[
     ("command_keys_do_what_menus_would", command_keys),
     ("input_methods_compose_and_commit", composing),
     ("disallowing_input_methods_commits", disallowing),
+    (
+        "dead_keys_compose_without_an_input_method",
+        keyboard::dead_keys,
+    ),
+    ("secrets_are_typed_in_private", keyboard::secure_input),
     ("the_candidate_window_follows_the_cursor", candidate_window),
     ("the_pointer_moves_clicks_and_scrolls", pointing),
     ("the_color_scheme_is_followed", color_scheme),
@@ -185,9 +191,15 @@ methods!(NSArray {
     window = c"objectAtIndex:"(index: usize) -> NSWindow;
 });
 
+methods!(NSObject {
+    became_key = c"windowDidBecomeKey:"(notification: Option<&NSObject>) -> ();
+    resigned_key = c"windowDidResignKey:"(notification: Option<&NSObject>) -> ();
+});
+
 methods!(NSWindow {
     content_view = c"contentView"() -> Option<NSObject>;
     is_visible = c"isVisible"() -> bool;
+    delegate = c"delegate"() -> Option<NSObject>;
     appearance = c"appearance"() -> Option<NSAppearance>;
     number = c"windowNumber"() -> isize;
     set_content_size = c"setContentSize:"(size: NSSize) -> ();
@@ -241,6 +253,7 @@ class_methods!(NSEvent {
     ) -> NSEvent;
 });
 
+const CAPS_LOCK: usize = 1 << 16;
 const SHIFT: usize = 1 << 17;
 const CONTROL: usize = 1 << 18;
 const COMMAND: usize = 1 << 20;
@@ -274,11 +287,20 @@ fn view() -> View {
 
 fn key(code: u16, flags: usize, text: &str, pressed: bool) -> NSEvent {
     let kind = if pressed { 10 } else { 11 };
+    press_or_release(kind, code, flags, text, false)
+}
+
+/// The key is held down.
+fn repeated(code: u16, text: &str) -> NSEvent {
+    press_or_release(10, code, 0, text, true)
+}
+
+fn press_or_release(kind: usize, code: u16, flags: usize, text: &str, repeat: bool) -> NSEvent {
     let number = window_and_view().0.number();
     let text = string(text);
     let origin = NSPoint::default();
     NSEvent::key(
-        kind, origin, flags, 0.0, number, None, &text, &text, false, code,
+        kind, origin, flags, 0.0, number, None, &text, &text, repeat, code,
     )
 }
 

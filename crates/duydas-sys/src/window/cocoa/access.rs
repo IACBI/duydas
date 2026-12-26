@@ -343,6 +343,7 @@ impl Inner {
                 _ => false,
             };
         if !refused {
+            self.type_accent();
             self.push(Event::Access(access::Event::Action(id, action)));
         }
         !refused
