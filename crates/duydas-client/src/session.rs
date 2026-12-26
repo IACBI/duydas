@@ -489,7 +489,7 @@ impl Session {
     }
 
     /// Asks something with an access token that holds.
-    fn with_token<T>(
+    pub(crate) fn with_token<T>(
         &mut self,
         mut ask: impl FnMut(&mut Server, &Secret) -> Result<T, Error>,
     ) -> Result<T, Error> {
