@@ -8,7 +8,8 @@ use duydas_sys::window::{self, ImeEvent, Key};
 use super::{Harness, Msg, fonts, key, label, log};
 use crate::editor::{Action, Content, Position, Selection};
 use crate::widgets::{
-    button, column, container, pick_list, row, scrollable, text, text_editor, virtual_list,
+    button, checkbox, column, container, pick_list, row, scrollable, text, text_editor,
+    virtual_list,
 };
 use crate::*;
 
@@ -618,4 +619,54 @@ fn a_secret_in_place_of_a_field_that_composes_takes_keys() {
     tree(&mut ui);
     ui.event(window::Event::Char('a'));
     assert_eq!(ui.app().state.content.text(), "a");
+}
+
+#[test]
+fn a_check_box_says_whether_it_is_on_and_turns_with_a_click_a_key_and_when_asked() {
+    fn toggled(on: &mut bool, message: &Msg) {
+        if let Msg::Toggle("write") = message {
+            *on = !*on;
+        }
+    }
+    let app = Harness {
+        state: false,
+        view: |&on: &bool| {
+            column([
+                checkbox("May write", on)
+                    .on_toggle_maybe(Some(Msg::Toggle("write")))
+                    .into(),
+                checkbox("Reads", true).into(),
+            ])
+            .into()
+        },
+        update: toggled,
+        log: Vec::new(),
+    };
+    let mut ui = UserInterface::new(app, fonts(), (400, 300), 1.0);
+    ui.event(window::Event::Access(AccessEvent::Activated));
+    let is_on = |ui: &mut UserInterface<Harness<bool>>| {
+        let node = node(&tree(ui), Role::CheckBox, "May write");
+        assert!(node.focusable && !node.disabled);
+        node.checked
+    };
+    assert_eq!(is_on(&mut ui), Some(false));
+    let id = find(&tree(&mut ui), Role::CheckBox, "May write");
+    ask(&mut ui, id, AccessAction::Press);
+    assert_eq!(is_on(&mut ui), Some(true));
+    // On the box, and on its label.
+    for x in [12, 60] {
+        let before = is_on(&mut ui);
+        super::click(&mut ui, x, 15);
+        assert_eq!(is_on(&mut ui), before.map(|on| !on), "at {x}");
+    }
+    key(&mut ui, Key::Space, false);
+    assert_eq!(is_on(&mut ui), Some(false));
+
+    // One that cannot be turned says so, and does not react.
+    let fixed = node(&tree(&mut ui), Role::CheckBox, "Reads");
+    assert!(fixed.disabled && !fixed.focusable);
+    assert_eq!(fixed.checked, Some(true));
+    let turns = log(&ui).len();
+    super::click(&mut ui, 12, 60);
+    assert_eq!(log(&ui).len(), turns);
 }

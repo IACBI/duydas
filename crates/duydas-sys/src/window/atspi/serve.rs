@@ -36,6 +36,7 @@ const INVALID_ARGS: &str = "org.freedesktop.DBus.Error.InvalidArgs";
 
 /// `AtspiRole`, as `atspi-constants.h` numbers them.
 mod role {
+    pub(super) const CHECK_BOX: u32 = 7;
     pub(super) const COMBO_BOX: u32 = 11;
     pub(super) const FRAME: u32 = 23;
     pub(super) const LABEL: u32 = 29;
@@ -53,6 +54,7 @@ mod role {
 /// `AtspiStateType`, as `atspi-constants.h` numbers them: bits of a set.
 mod state {
     pub(super) const ACTIVE: u32 = 1;
+    pub(super) const CHECKED: u32 = 4;
     pub(super) const COLLAPSED: u32 = 5;
     pub(super) const EDITABLE: u32 = 7;
     pub(super) const ENABLED: u32 = 8;
@@ -66,18 +68,21 @@ mod state {
     pub(super) const SHOWING: u32 = 25;
     pub(super) const VISIBLE: u32 = 30;
     pub(super) const SELECTABLE_TEXT: u32 = 38;
+    pub(super) const CHECKABLE: u32 = 41;
     pub(super) const HAS_POPUP: u32 = 42;
 }
 
 /// The states whose changes are told, by the names clients know them by. Focus is told on its
 /// own, last.
-const TOLD: [(u32, &str); 10] = [
+const TOLD: [(u32, &str); 12] = [
     (state::ENABLED, "enabled"),
     (state::SENSITIVE, "sensitive"),
     (state::SHOWING, "showing"),
     (state::FOCUSABLE, "focusable"),
     (state::SELECTABLE, "selectable"),
     (state::SELECTED, "selected"),
+    (state::CHECKABLE, "checkable"),
+    (state::CHECKED, "checked"),
     (state::EXPANDABLE, "expandable"),
     (state::EXPANDED, "expanded"),
     (state::COLLAPSED, "collapsed"),
@@ -245,6 +250,7 @@ fn role_of(tree: &Tree, target: &Target<'_>) -> (u32, &'static str) {
         Role::Text => (role::LABEL, "label"),
         Role::Heading(_) => (role::HEADING, "heading"),
         Role::Button => (role::BUTTON, "push button"),
+        Role::CheckBox => (role::CHECK_BOX, "check box"),
         Role::TextInput if target.node.protected => (role::PASSWORD_TEXT, "password text"),
         Role::TextInput => (role::ENTRY, "entry"),
         Role::ComboBox => (role::COMBO_BOX, "combo box"),
@@ -287,6 +293,12 @@ fn states(view: &View, tree: &Tree, id: NodeId, node: &Node) -> u64 {
             add(state::SELECTED);
         }
     }
+    if let Some(checked) = node.checked {
+        add(state::CHECKABLE);
+        if checked {
+            add(state::CHECKED);
+        }
+    }
     if let Some(expanded) = node.expanded {
         add(state::EXPANDABLE);
         add(if expanded {
@@ -311,6 +323,7 @@ fn states(view: &View, tree: &Tree, id: NodeId, node: &Node) -> u64 {
 fn actions(tree: &Tree, id: NodeId, node: &Node) -> Vec<(&'static str, Action)> {
     match node.role {
         Role::Button => vec![("click", Action::Press)],
+        Role::CheckBox => vec![("toggle", Action::Press)],
         Role::ComboBox if node.expanded == Some(true) => vec![("press", Action::Collapse)],
         Role::ComboBox => vec![("press", Action::Expand)],
         // An option is pressed by choosing it; an item stands for its row.
@@ -1238,7 +1251,7 @@ pub(super) fn changes(view: &View, old: &Tree, new: &Tree) -> Vec<Signal> {
                 }
             }
             // Told below, as states.
-            Change::Enabled(_) | Change::Expanded(_) | Change::Focus(_) => {}
+            Change::Enabled(_) | Change::Expanded(_) | Change::Checked(_) | Change::Focus(_) => {}
         }
     }
     signals.extend(moved(view, old, new));

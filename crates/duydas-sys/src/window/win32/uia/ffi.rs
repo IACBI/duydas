@@ -33,6 +33,7 @@ pub(super) const IID_VALUE: Guid = guid(0xc7935180_6fb3_4201_b174_7df73adbf64a);
 pub(super) const IID_EXPAND: Guid = guid(0xd847d3a5_cab0_4a98_8c32_ecb45c59ad24);
 pub(super) const IID_SELECTION: Guid = guid(0xfb8b03af_3bdf_48d4_bd36_1a65793be168);
 pub(super) const IID_SELECTION_ITEM: Guid = guid(0x2acad808_b2d4_452d_a407_91ff1ad167b2);
+pub(super) const IID_TOGGLE: Guid = guid(0x56d00bd0_c4f4_433c_a836_1a52a57e0892);
 pub(super) const IID_SCROLL_ITEM: Guid = guid(0x2360c714_4bf1_4b26_ba65_9b21316127eb);
 pub(super) const IID_TEXT: Guid = guid(0x3589c92c_63f3_4367_99bb_ada653b77cf2);
 pub(super) const IID_RANGE: Guid = guid(0x5347ad7b_c355_46f8_aff5_909033582f63);
@@ -117,6 +118,14 @@ pub(super) struct SelectionItem {
     pub(super) remove: Do,
     pub(super) selected: Get<i32>,
     pub(super) container: Get<This>,
+}
+
+/// IToggleProvider.
+#[repr(C)]
+pub(super) struct Toggle {
+    pub(super) unknown: Unknown,
+    pub(super) toggle: Do,
+    pub(super) state: Get<i32>,
 }
 
 /// IScrollItemProvider.
@@ -256,6 +265,7 @@ pub(super) const IS_OFFSCREEN: i32 = 30022;
 pub(super) const FRAMEWORK_ID: i32 = 30024;
 pub(super) const VALUE_VALUE: i32 = 30045;
 pub(super) const EXPAND_STATE: i32 = 30070;
+pub(super) const TOGGLE_STATE: i32 = 30086;
 pub(super) const POSITION_IN_SET: i32 = 30152;
 pub(super) const SIZE_OF_SET: i32 = 30153;
 pub(super) const HEADING_LEVEL: i32 = 30173;
@@ -266,6 +276,7 @@ pub(super) const IS_READ_ONLY: i32 = 40015;
 
 // Control types.
 pub(super) const BUTTON: i32 = 50000;
+pub(super) const CHECK_BOX: i32 = 50002;
 pub(super) const COMBO_BOX: i32 = 50003;
 pub(super) const EDIT: i32 = 50004;
 pub(super) const LIST_ITEM: i32 = 50007;
@@ -280,6 +291,7 @@ pub(super) const VALUE_PATTERN: i32 = 10002;
 pub(super) const EXPAND_PATTERN: i32 = 10005;
 pub(super) const SELECTION_ITEM_PATTERN: i32 = 10010;
 pub(super) const TEXT_PATTERN: i32 = 10014;
+pub(super) const TOGGLE_PATTERN: i32 = 10015;
 pub(super) const SCROLL_ITEM_PATTERN: i32 = 10017;
 
 // Events.

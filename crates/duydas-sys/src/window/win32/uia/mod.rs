@@ -132,6 +132,7 @@ impl Bridge {
         | Change::Enabled(id)
         | Change::Expanded(id)
         | Change::Selected(id)
+        | Change::Checked(id)
         | Change::Text(id)
         | Change::Selection(id)
         | Change::Focus(id)) = change;
@@ -165,6 +166,10 @@ impl Bridge {
                 self.tell_property(&element, ffi::EXPAND_STATE, now);
             }
             Change::Selected(_) => raise(ffi::ELEMENT_SELECTED),
+            Change::Checked(_) => {
+                let now = Variant::int(i32::from(node.checked == Some(true)));
+                self.tell_property(&element, ffi::TOGGLE_STATE, now);
+            }
             Change::Text(_) => {
                 raise(ffi::TEXT_CHANGED);
                 // A text input's value is its text.
@@ -233,6 +238,7 @@ impl Bridge {
             selection_item: &SELECTION_ITEM_METHODS,
             scroll_item: &SCROLL_ITEM_METHODS,
             text: &TEXT_METHODS,
+            toggle: &TOGGLE_METHODS,
             bridge: Arc::clone(self),
             id,
         })
@@ -305,6 +311,7 @@ struct Element {
     selection_item: &'static ffi::SelectionItem,
     scroll_item: &'static ffi::ScrollItem,
     text: &'static ffi::Text,
+    toggle: &'static ffi::Toggle,
     bridge: Arc<Bridge>,
     id: NodeId,
 }
@@ -319,6 +326,7 @@ const SELECTION: usize = 6;
 const SELECTION_ITEM: usize = 7;
 const SCROLL_ITEM: usize = 8;
 const TEXT: usize = 9;
+const TOGGLE: usize = 10;
 
 // SAFETY: #[repr(C)], starting with a table for each slot, each made for its own slot below.
 unsafe impl Object for Element {
@@ -334,6 +342,7 @@ unsafe impl Object for Element {
             ffi::IID_SELECTION_ITEM => Some(SELECTION_ITEM),
             ffi::IID_SCROLL_ITEM => Some(SCROLL_ITEM),
             ffi::IID_TEXT => Some(TEXT),
+            ffi::IID_TOGGLE => Some(TOGGLE),
             _ => None,
         }
     }
@@ -405,6 +414,7 @@ impl Element {
             SELECTION_ITEM => node.selected.is_some(),
             SCROLL_ITEM => node.role == Role::ListItem,
             TEXT => node.text.is_some(),
+            TOGGLE => node.role == Role::CheckBox,
             _ => false,
         }
     }
@@ -425,6 +435,7 @@ impl Element {
                 Role::Window => ffi::WINDOW,
                 Role::Text | Role::Heading(_) => ffi::TEXT,
                 Role::Button => ffi::BUTTON,
+                Role::CheckBox => ffi::CHECK_BOX,
                 Role::TextInput => ffi::EDIT,
                 Role::ComboBox => ffi::COMBO_BOX,
                 Role::List => ffi::LIST,
@@ -487,6 +498,7 @@ methods! { Element, SIMPLE;
             ffi::SELECTION_ITEM_PATTERN => SELECTION_ITEM,
             ffi::SCROLL_ITEM_PATTERN => SCROLL_ITEM,
             ffi::TEXT_PATTERN => TEXT,
+            ffi::TOGGLE_PATTERN => TOGGLE,
             _ => return Ok(ptr::null_mut()),
         };
         let tree = this.bridge.tree()?;
@@ -725,6 +737,23 @@ methods! { Element, SELECTION_ITEM;
     }
     get item_container(this) -> This {
         Ok(this.give(this.bridge.tree()?.parent(this.id), SIMPLE))
+    }
+}
+
+// IToggleProvider.
+
+static TOGGLE_METHODS: ffi::Toggle = ffi::Toggle {
+    unknown: unknown::<Element, TOGGLE>(),
+    toggle,
+    state: toggle_state,
+};
+
+methods! { Element, TOGGLE;
+    act toggle(this) {
+        this.ask(Action::Press)
+    }
+    get toggle_state(this) -> i32 {
+        this.node(|node| i32::from(node.checked == Some(true)))
     }
 }
 

@@ -1,6 +1,7 @@
 //! The built-in widgets.
 
 mod button;
+mod checkbox;
 mod container;
 mod flex;
 mod pick_list;
@@ -12,6 +13,7 @@ mod text_editor;
 mod virtual_list;
 
 pub use button::{Button, ButtonStyle, button};
+pub use checkbox::{Checkbox, checkbox};
 pub use container::{Container, ContainerStyle, container};
 pub use flex::{Flex, column, row};
 pub use pick_list::{PickList, pick_list};

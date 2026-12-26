@@ -27,8 +27,8 @@ pub enum ButtonStyle {
 /// has focus. Without a message it is disabled: it cannot be focused and does not react.
 #[derive(Debug)]
 pub struct Button<'a, M> {
-    content: Element<'a, M>,
-    on_press: Option<M>,
+    pub(super) content: Element<'a, M>,
+    pub(super) on_press: Option<M>,
     padding: Padding,
     width: Length,
     height: Length,

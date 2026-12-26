@@ -203,7 +203,9 @@ impl Inner {
         let (target, name) = match change {
             Change::Children(id) => (made(id), "AXLayoutChanged"),
             Change::Name(id) => (made(id), "AXTitleChanged"),
-            Change::Value(id) | Change::Text(id) => (made(id), "AXValueChanged"),
+            Change::Value(id) | Change::Text(id) | Change::Checked(id) => {
+                (made(id), "AXValueChanged")
+            }
             Change::Selection(id) => (made(id), "AXSelectedTextChanged"),
             Change::Selected(id) => {
                 let parent = self.access.tree.borrow().parent(id);
@@ -411,6 +413,7 @@ fn role_name(tree: &Tree, id: NodeId, node: &Node) -> &'static str {
         Role::Text => "AXStaticText",
         Role::Heading(_) => "AXHeading",
         Role::Button => "AXButton",
+        Role::CheckBox => "AXCheckBox",
         Role::TextInput if node.protected => "AXTextField",
         Role::TextInput => "AXTextArea",
         Role::ComboBox => "AXPopUpButton",
@@ -498,7 +501,7 @@ extern "C" fn is_allowed(this: RawId, _: RawSel, selector: RawSel) -> RawBool {
         let tree = inner.access.tree.borrow();
         let node = tree.get(id)?;
         let pressable = match node.role {
-            Role::Button | Role::ComboBox => true,
+            Role::Button | Role::CheckBox | Role::ComboBox => true,
             Role::ListItem => in_menu(&tree, id),
             _ => false,
         };
@@ -554,6 +557,10 @@ extern "C" fn value(this: RawId, _: RawSel) -> RawId {
     with_node(this, |_, _, node| match node.role {
         Role::Text => Some(string(&node.name)),
         Role::Heading(level) => Some(give(NSNumber::from_usize(usize::from(level)))),
+        Role::CheckBox => {
+            let is_on = node.checked == Some(true);
+            Some(give(NSNumber::from_usize(usize::from(is_on))))
+        }
         Role::TextInput => node.text.as_ref().map(|text| string(text.layout.text())),
         Role::ComboBox => node.value.as_deref().map(string),
         _ => None,
