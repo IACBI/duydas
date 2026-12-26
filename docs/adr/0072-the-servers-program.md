@@ -39,7 +39,7 @@ If that connection breaks, the lock is gone too. The server connects anew and ta
 
 ### Commands
 
-`user add`, `user password`, `user list`, `channel add`, `channel list`, `channel members`, `channel join` and `channel leave` **work on the database directly**, with the server's settings. So whoever has the database's password may use them, and nobody else. There is no network port for operators, and no user with special rights yet. (Since 2026-12-26 there are also `invite add`, `invite list` and `invite remove`, see [ADR 0085](0085-invites.md).)
+`user add`, `user password`, `user list`, `channel add`, `channel list`, `channel members`, `channel join` and `channel leave` **work on the database directly**, with the server's settings. So whoever has the database's password may use them, and nobody else. There is no network port for operators, and no user with special rights yet. (Since 2026-12-26 there are also `invite add`, `invite list` and `invite remove`, see [ADR 0085](0085-invites.md), and the commands `role …`, see [ADR 0086](0086-roles.md).)
 
 **Changes leave a note in the table `changed_users`, in the same transaction.** The server looks there every second, tells the gateway, and then takes the note away. The note has a count, so that one which changed again meanwhile stays. A server without the lock leaves the notes for the one that has it. A command that ran while no server was there leaves its note for the next one, which does no harm.
 

@@ -14,3 +14,5 @@ Authorization bugs (IDOR, stale permissions) are the most likely serious server 
 ## Consequences
 
 Property tests and IDOR tests target a single code path.
+
+Since 2026-12-26, [ADR 0086](0086-roles.md) says how this is done: what a user's roles allow is read in one place, within the transaction, and who is in a channel is asked beside it. There is no function `authorize` in front.

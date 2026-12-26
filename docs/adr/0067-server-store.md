@@ -17,7 +17,7 @@ ADR 0005 wants each message and its entry in the event log in one transaction, n
 |---|---|
 | `users` | An id and when it was made. ADR 0069 adds the name and the password |
 | `channels` | The id, the name, when it was made, and the number of the last event |
-| `channel_members` | Who may read and write in a channel. Roles will refine it (ADR 0012) |
+| `channel_members` | Who may read in a channel, and write there if a role lets them (ADR 0086) |
 | `events` | The log: channel, number and kind |
 | `messages` | Under the number of the event that made it: the author, the `send_id`, the time and the content |
 
@@ -27,7 +27,7 @@ ADR 0005 wants each message and its entry in the event log in one transaction, n
 
 1. If the author has a message with this `send_id`, that one is the answer, whatever else has changed since. Nothing is written.
 2. The content is looked at: not empty, not too long, and without U+0000, which PostgreSQL cannot store. This comes after step 1, so that a lower limit does not refuse what is written already.
-3. The author's row in `channel_members` is read and locked. If there is none, the message may have been written and the author taken out in between, so step 1 is done once more. If that finds nothing either, the answer is "not allowed".
+3. The author's row in `channel_members` is read and locked. If there is none, or if no role of the author lets them write (ADR 0086), the message may have been written and the author taken out in between, so step 1 is done once more. If that finds nothing either, the answer is "not allowed".
 4. One statement raises the number of the channel's last event, and writes the event and the message with it.
 5. Commit.
 
@@ -43,7 +43,7 @@ ADR 0005 wants each message and its entry in the event log in one transaction, n
 
 ### Reading
 
-Events are read forward from a number, and the history backward, at most 200 at once. Both look for the reader's membership in the same statement, so there is no moment between the question and the reading. This is the check within the statement or transaction that ADR 0012 asks for; `authorize` comes with the roles. A channel that is not there and one that the reader is not in give the same answer.
+Events are read forward from a number, and the history backward, at most 200 at once. Both look for the reader's membership in the same statement, so there is no moment between the question and the reading. This is the check within the statement or transaction that ADR 0012 asks for. A channel that is not there and one that the reader is not in give the same answer.
 
 **The database is made to read only what is asked for.** The first statements gave the right answers, but read a whole channel for 50 events, always or as long as the database knew nothing about its tables, as after a restored backup. Now the page of events ends at a number, as there are no gaps, and each message is looked up by itself. For the history, where there will be gaps, the statement hides the limit from the planner, which then follows the index. A test counts what the database reads: 200 entries of the log with their messages, or 200 messages, out of 30,000, with and without statistics, and with both ways in which PostgreSQL plans a prepared statement.
 
@@ -56,7 +56,7 @@ An event of a kind that this version of the server does not know, because a newe
 - **A `send_id` is kept as long as its message.** If a message is deleted one day, something has to remember the `send_id`, or a client that sends it again brings it back.
 - **A client that is ahead of the log gets no events**, like one that has them all. The gateway tells them apart with `channels`, which gives the last number of each.
 - **An empty page of events means that these numbers are empty**, which is the end of the log only while it has no gaps. If old events are cut off one day, a client from before the cut has to get a `Resync`.
-- **Who may add or remove a member is not decided here**, as there are no roles yet.
+- **Who may add or remove a member is not decided here.** Only the operator does it so far.
 
 ## How it was tested
 

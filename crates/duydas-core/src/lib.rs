@@ -5,6 +5,7 @@ mod account;
 mod channel;
 mod content;
 pub mod permissions;
+mod role;
 
 pub use account::{
     DeviceNameError, LONGEST_PASSWORD, NameError, PasswordError, SHORTEST_PASSWORD,
@@ -12,3 +13,4 @@ pub use account::{
 };
 pub use channel::{ChannelNameError, check_channel_name};
 pub use content::{ContentError, check_content};
+pub use role::{RoleNameError, check_role_name};

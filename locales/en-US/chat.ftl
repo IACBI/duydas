@@ -51,7 +51,7 @@ message-not-sent = Not sent
 # Above the start of a message that the server refused, and two buttons. The message may be for
 # another channel than the one on the screen.
 refused-too-long = The server does not take this message, because it is too long:
-refused-not-allowed = This message was not sent, because you may not write in its channel any more:
+refused-not-allowed = This message was not sent, because you may not write in its channel:
 refused-other = The server did not take this message:
 # Buttons below that.
 message-retry = Send again

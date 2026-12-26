@@ -24,11 +24,17 @@ impl std::error::Error for ChannelNameError {}
 ///
 /// If it cannot.
 pub fn check_channel_name(name: &str) -> Result<(), ChannelNameError> {
-    let fits = !name.is_empty()
+    is_line(name, LONGEST_CHANNEL_NAME)
+        .then_some(())
+        .ok_or(ChannelNameError)
+}
+
+/// Whether `name` is one line of at most `longest` characters, without spaces around it.
+pub(crate) fn is_line(name: &str, longest: usize) -> bool {
+    !name.is_empty()
         && name.trim() == name
-        && name.chars().count() <= LONGEST_CHANNEL_NAME
-        && !name.chars().any(char::is_control);
-    fits.then_some(()).ok_or(ChannelNameError)
+        && name.chars().count() <= longest
+        && !name.chars().any(char::is_control)
 }
 
 #[cfg(test)]

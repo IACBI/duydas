@@ -156,6 +156,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - The app shows the server's channels and their history, gets new messages as they are written, and sends the user's own (ADR 0081). It opens with what is on the device, also without a network, and sends later what was written meanwhile.
 - Each message shows when it was written, and there is a date above the first of each day, by the clock and the time zone of the user's system (ADR 0082).
 - Invites (ADR 0085). `duydas-server invite add` makes a code with which people create their accounts themselves in the app, also on a server that is not open to everyone, and are in the channels it names at once. It is good for so many accounts and days as the operator says.
+- Roles (ADR 0086). They say who may write in the channels they are in, and `duydas-server role` makes, changes, gives and takes them. As before, everyone may write until the operator decides otherwise.
 
 ### Changed
 

@@ -15,7 +15,7 @@ use duydas_postgres::{Config, Connection, Host};
 use duydas_proto::Message;
 use duydas_proto::requests::{SignIn, SignUp, Tokens};
 use duydas_proto::v1::{
-    ChannelPosition, ClientFrameKind, EventKind, Hello, SendMessage, ServerFrameKind,
+    ChannelPosition, ClientFrameKind, ErrorCode, EventKind, Hello, SendMessage, ServerFrameKind,
 };
 use duydas_server::account::{self, AccountError, Attempt, Token};
 use duydas_server::serve::GATEWAY;
@@ -384,6 +384,64 @@ fn an_operator_invites_people() {
         assert!(begun.elapsed() < PATIENCE, "it is still there");
         thread::sleep(Duration::from_millis(50));
     }
+}
+
+#[test]
+fn an_operator_decides_who_writes() {
+    let Some(config) = &empty_database!("duydas_p_roles") else {
+        return;
+    };
+    let server = Serving::new(&mut program(config));
+    for name in ["ada", "bob"] {
+        done(config, &["user", "add", name], &format!("{PASSWORD}\n"));
+    }
+    let channel = done(config, &["channel", "add", "Duyurular", "ada"], "");
+    done(config, &["channel", "join", channel.trim(), "bob"], "");
+    let role = |rest: &[&str]| done(config, &[&["role"], rest].concat(), "");
+    assert_eq!(role(&["list"]), "2\tsend-messages\teveryone\n");
+    assert_eq!(role(&["set", "everyone", "none"]), "done\n");
+    assert_eq!(role(&["add", "Çay ekibi", "send-messages"]), "done\n");
+    assert_eq!(role(&["give", "Çay ekibi", "ada"]), "done\n");
+    assert!(role(&["give", "Çay ekibi", "ada"]).contains("already"));
+    assert_eq!(
+        role(&["list"]),
+        "2\tnone\teveryone\n1\tsend-messages\tÇay ekibi\n"
+    );
+
+    // The server that runs already goes by it.
+    let channel_id = channel.trim().parse().expect("a number");
+    let say = |wire: &mut Wire, id: u8| {
+        wire.send(ClientFrameKind::SendMessage(SendMessage {
+            channel_id,
+            send_id: vec![id; 16],
+            content: "çay hazır".to_owned(),
+        }))
+        .expect("sent");
+        loop {
+            match wire.next().expect("a frame") {
+                ServerFrameKind::MessageSent(_) => return None,
+                ServerFrameKind::Error(error) => return Some(error.code),
+                _ => {}
+            }
+        }
+    };
+    let (ada, bob) = &mut (
+        connect(server.address, "ada"),
+        connect(server.address, "bob"),
+    );
+    assert_eq!(say(ada, 1), None);
+    assert_eq!(say(bob, 2), Some(ErrorCode::NOT_ALLOWED));
+    assert_eq!(role(&["take", "Çay ekibi", "ada"]), "done\n");
+    assert_eq!(say(ada, 3), Some(ErrorCode::NOT_ALLOWED));
+
+    let no = |rest: &[&str]| refused(config, &[&["role"], rest].concat(), "");
+    assert!(no(&["add", "Çay ekibi", "none"]).contains("already"));
+    assert!(no(&["add", "a", "kick-members"]).contains("cannot have kick-members"));
+    assert!(no(&["set", "everyone", "administrator"]).contains("not everyone can be"));
+    assert!(no(&["give", "everyone", "ada"]).contains("everyone has this role"));
+    assert!(no(&["give", "Çay ekibi", "cem"]).contains("no user cem"));
+    assert_eq!(role(&["remove", "Çay ekibi"]), "done\n");
+    assert!(no(&["remove", "Çay ekibi"]).contains("no role Çay ekibi"));
 }
 
 #[test]
@@ -870,7 +928,7 @@ fn a_backup_that_is_restored_has_other_logs() {
     // One from before an upgrade: no server may serve it with its old name.
     open(config)
         .batch(
-            "DROP TABLE logs, invites, invite_channels;
+            "DROP TABLE logs, invites, invite_channels, roles, user_roles;
              DELETE FROM public.duydas_migrations WHERE version >= 4",
         )
         .expect("older");

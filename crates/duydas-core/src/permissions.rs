@@ -1,8 +1,8 @@
 //! Channel and community permissions.
 //!
 //! Resolution is deny-by-default: a member has exactly the union of their roles' grants, and
-//! [`Permissions::ADMINISTRATOR`] implies every permission. Channel-level overwrites arrive in
-//! Phase 2 (see `docs/architecture.md`).
+//! [`Permissions::ADMINISTRATOR`] implies every permission. Which channels someone reads is not
+//! decided by roles but by being in them (ADR 0086).
 
 use std::fmt;
 use std::ops::{BitAnd, BitOr, BitOrAssign, Not, Sub};
@@ -23,7 +23,7 @@ macro_rules! flags {
 }
 
 flags! {
-    /// See a channel and read its history.
+    /// See a channel and read its history. It comes with being in the channel, not with a role.
     VIEW_CHANNEL = 0;
     /// Post messages in text channels.
     SEND_MESSAGES = 1;
@@ -35,7 +35,7 @@ flags! {
     SPEAK = 4;
     /// Create, edit and delete channels.
     MANAGE_CHANNELS = 5;
-    /// Create and assign roles below one's own highest role.
+    /// Create roles, and give and take them.
     MANAGE_ROLES = 6;
     /// Remove members from the community.
     KICK_MEMBERS = 7;
@@ -111,6 +111,28 @@ impl Permissions {
         self.0 & other.0 != 0
     }
 
+    /// The permission with this name, such as `send-messages`.
+    pub fn from_name(name: &str) -> Option<Self> {
+        let is_it = |known: &str| {
+            known.len() == name.len()
+                && (known.bytes().zip(name.bytes())).all(|(known, given)| spelled(known) == given)
+        };
+        Self::NAMED
+            .iter()
+            .find(|(known, _)| is_it(known))
+            .map(|&(_, flag)| flag)
+    }
+
+    /// The names of those that are set and that this version knows, as [`from_name`] takes them.
+    ///
+    /// [`from_name`]: Self::from_name
+    pub fn names(self) -> impl Iterator<Item = String> {
+        Self::NAMED
+            .iter()
+            .filter(move |(_, flag)| self.contains(*flag))
+            .map(|(name, _)| name.bytes().map(|byte| char::from(spelled(byte))).collect())
+    }
+
     /// Effective permissions for a member holding `roles`.
     pub fn effective<'a>(roles: impl IntoIterator<Item = &'a Permissions>) -> Permissions {
         let granted = roles
@@ -126,6 +148,14 @@ impl Permissions {
     /// Whether every permission in `required` is granted.
     pub fn allows(self, required: Permissions) -> bool {
         self.contains(required)
+    }
+}
+
+/// A letter of a constant's name as people type it.
+fn spelled(byte: u8) -> u8 {
+    match byte {
+        b'_' => b'-',
+        _ => byte.to_ascii_lowercase(),
     }
 }
 
@@ -228,6 +258,25 @@ mod tests {
         p.insert(P::SPEAK);
         p.remove(P::VIEW_CHANNEL);
         assert_eq!(p, P::SPEAK);
+    }
+
+    #[test]
+    fn names_go_both_ways() {
+        assert_eq!(P::from_name("send-messages"), Some(P::SEND_MESSAGES));
+        for wrong in [
+            "",
+            "send_messages",
+            "SEND-MESSAGES",
+            "send-message",
+            "send-messages-",
+        ] {
+            assert_eq!(P::from_name(wrong), None, "{wrong}");
+        }
+        let all: Vec<_> = P::all().names().collect();
+        assert_eq!(all.len(), 10);
+        let read = all.iter().map(|name| P::from_name(name).expect(name));
+        assert_eq!(read.fold(P::empty(), |all, one| all | one), P::all());
+        assert_eq!(P::from_bits_retain(1 << 20).names().count(), 0);
     }
 
     #[test]

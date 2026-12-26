@@ -235,6 +235,20 @@ It prints a code that begins with `duydas_i_`. Give it to those you invite, toge
 
 `invite list` shows the invites that still hold: the number of each, how many accounts are left, until when, and the channels. `invite remove` with that number takes one back. Those who used it before keep their accounts.
 
+## Roles
+
+Someone reads the channels that they are in. What they may do there is said by roles. Everyone has the role `everyone`, which at first lets them write. To have only some people write, take that from everyone and give it to a role of its own:
+
+```sh
+sudo -u duydas /usr/local/bin/duydas-server --settings /etc/duydas/server.conf role set everyone none
+sudo -u duydas /usr/local/bin/duydas-server --settings /etc/duydas/server.conf role add Writers send-messages
+sudo -u duydas /usr/local/bin/duydas-server --settings /etc/duydas/server.conf role give Writers ada
+```
+
+This holds for all channels, from the next message on. One that was on its way may still arrive. `role set` replaces all permissions of a role, so `role set everyone send-messages` puts it back. `role list` shows how many users have each role, and its permissions.
+
+There are two permissions so far: `send-messages`, and `administrator`, which is all of them, also those that later versions bring. So give it to few; everyone cannot have it. It does not let anyone read channels that they are not in. `role take` takes a role from a user, and `role remove` removes it altogether.
+
 ## Upgrades and backups
 
 There is no way to undo a change to the tables, and an older server does not start on a newer database. So stop the server and make a backup before each upgrade. To go back, restore that backup and start the older version.
@@ -265,10 +279,10 @@ After any restored backup ([ADR 0083](adr/0083-restored-backups.md)):
 
 - Messages from after the backup are gone, on the apps' side too.
 - Whoever used the app for a while since the backup has to sign in again, and loses messages that were not sent yet.
-- Passwords, members of channels, sessions and invites are as they were then. If you changed a password because someone else knew it, took someone out of a channel or took an invite back, do it again before you start the server for everyone.
+- Passwords, members of channels, roles, sessions and invites are as they were then. If you changed a password because someone else knew it, took someone out of a channel, or took a role or an invite back, do it again before you start the server for everyone. Look at `role list` too. After a backup from before there were roles, everyone may write.
 
 ## Not there yet
 
 - Releases, packages and container images to download.
 - An address to ask whether the server is well, and figures on how it does.
-- Roles, and deleting users or channels.
+- Rights that differ from channel to channel, and deleting users or channels.
