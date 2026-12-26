@@ -11,6 +11,7 @@ use duydas_postgres::{Connection, Error, Isolation, Transaction};
 pub const IN_USE: Permissions = Permissions::from_bits_retain(
     Permissions::SEND_MESSAGES.bits()
         | Permissions::MANAGE_CHANNELS.bits()
+        | Permissions::MANAGE_ROLES.bits()
         | Permissions::CREATE_INVITES.bits()
         | Permissions::ADMINISTRATOR.bits(),
 );
@@ -40,6 +41,25 @@ pub(crate) fn of_user(transaction: &mut Transaction<'_>, user: i64) -> Result<Pe
     let sql = permissions_of!("$1");
     let bits = transaction.query_optional(sql, &[user.into()], |row| row.get(0))?;
     Ok(of_bits(bits.ok_or(Error::Count)?))
+}
+
+/// What each of two users may do at the same moment, as [`of_user`].
+pub(crate) fn of_both(
+    transaction: &mut Transaction<'_>,
+    one: i64,
+    other: i64,
+) -> Result<[Permissions; 2], Error> {
+    let sql = concat!(
+        "SELECT (",
+        permissions_of!("$1"),
+        "), (",
+        permissions_of!("$2"),
+        ")"
+    );
+    let bits = transaction.query_optional(sql, &[one.into(), other.into()], |row| {
+        Ok([row.get(0)?, row.get(1)?])
+    })?;
+    Ok(bits.ok_or(Error::Count)?.map(of_bits))
 }
 
 /// Why a role was not changed.
@@ -110,13 +130,24 @@ pub struct Role {
     pub users: i64,
 }
 
-fn stored(permissions: Permissions) -> Result<i64, RoleError> {
+/// The bits to store, if a role can have them.
+pub(crate) fn stored(permissions: Permissions) -> Result<i64, RoleError> {
     let unused = permissions - IN_USE;
     if unused.is_empty() {
         Ok(permissions.bits().cast_signed())
     } else {
         Err(RoleError::NotInUse(unused))
     }
+}
+
+/// Whether a role can have this name, apart from whether another one has it.
+pub(crate) fn check_name(name: &str) -> Result<(), RoleError> {
+    check_role_name(name).map_err(RoleError::Name)?;
+    // One that differs from that of everyone only in case would be taken for it.
+    if name.to_lowercase() == "everyone" {
+        return Err(RoleError::NameTaken);
+    }
+    Ok(())
 }
 
 /// Makes a role that nobody has yet. Who may ask for this and what follows is not looked at here.
@@ -130,11 +161,7 @@ pub fn create(
     name: &str,
     permissions: Permissions,
 ) -> Result<(), RoleError> {
-    check_role_name(name).map_err(RoleError::Name)?;
-    // One that only looks like that of everyone would be taken for it.
-    if name.to_lowercase() == "everyone" {
-        return Err(RoleError::NameTaken);
-    }
+    check_name(name)?;
     let sql = "INSERT INTO roles (name, permissions) VALUES ($1, $2) ON CONFLICT DO NOTHING";
     let made = connection.execute(sql, &[name.into(), stored(permissions)?.into()])?;
     (made > 0).then_some(()).ok_or(RoleError::NameTaken)
@@ -214,6 +241,24 @@ pub fn take(connection: &mut Connection, name: &str, user: i64) -> Result<bool, 
     let taken = transaction.execute(sql, &[user.into(), id.into()])?;
     transaction.commit()?;
     Ok(taken > 0)
+}
+
+/// The names of those who have a role.
+///
+/// # Errors
+///
+/// - [`RoleError::None`] or [`RoleError::Everyone`] if that cannot be.
+/// - [`RoleError::Database`] if the database fails.
+pub fn members(connection: &mut Connection, name: &str) -> Result<Vec<String>, RoleError> {
+    let mut transaction = connection.begin(Isolation::ReadCommitted)?;
+    let id = lookup(&mut transaction, name)?;
+    let sql = "SELECT name FROM users JOIN user_roles ON user_id = id
+         WHERE role_id = $1 ORDER BY name";
+    let rows = transaction.query(sql, &[id.into()])?;
+    Ok(rows
+        .iter()
+        .map(|row| row.get(0))
+        .collect::<Result<_, Error>>()?)
 }
 
 /// The number of a role that not everyone has. It stays there until the transaction ends.

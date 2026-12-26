@@ -168,12 +168,13 @@ enum ErrorCode {
   ERROR_CODE_SERVER_TOO_OLD = 7;
   // The name or the password is wrong, or the token does not hold. Only in answers over HTTPS.
   ERROR_CODE_UNAUTHORIZED = 8;
-  // Someone has the name already. Only in answers over HTTPS.
+  // Someone or something has the name already. Only in answers over HTTPS.
   ERROR_CODE_NAME_TAKEN = 9;
   // The invite is not one of this server's, ran out, was used up or was taken back: the server does
   // not say which. Only in answers over HTTPS.
   ERROR_CODE_INVITE_NOT_VALID = 10;
-  // Nobody has the name. Only in answers over HTTPS, to those who may take people into a channel.
+  // Nobody has the name. Only in answers over HTTPS, to those who may take people into a channel
+  // or give roles.
   ERROR_CODE_NO_SUCH_USER = 11;
   // There are as many as there may be. Only in answers over HTTPS.
   ERROR_CODE_TOO_MANY = 12;

@@ -252,11 +252,14 @@ These are the permissions so far:
 | | |
 |---|---|
 | `send-messages` | Write in the channels that one is in |
-| `manage-channels` | Make channels, and take users into and out of those that one is in |
+| `manage-channels` | Make channels, take users into those that one is in, and take those who may do less than oneself out of them |
 | `create-invites` | Make invites into the channels that one is in |
-| `administrator` | All of these, also those that later versions bring, and seeing everyone's invites |
+| `manage-roles` | Give roles to users who may still do less than oneself with them, and take roles from such users |
+| `administrator` | All of these, also those that later versions bring, seeing everyone's invites, and making, changing and removing roles, except for those with `administrator` |
 
-The app has no pages yet for making channels and invites, so for now only `send-messages` makes a difference there. Give `administrator` to few; everyone cannot have it. It does not let anyone read channels that they are not in. `role take` takes a role from a user, and `role remove` removes it altogether.
+The app has no pages yet for making channels and invites, so for now only `send-messages` makes a difference there. Give `administrator` to few; everyone cannot have it, and only these commands can give and take it. It does not let anyone read channels that they are not in. `role take` takes a role from a user, and `role remove` removes it altogether.
+
+If you take a role from someone whom you no longer trust, the invites that they made no longer hold, but **the roles that they gave to others stay**. The same goes for roles that an administrator made. So look at `role list` and at `role members` for each role, and take back what should not be there.
 
 ## Upgrades and backups
 

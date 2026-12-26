@@ -9,11 +9,13 @@ use duydas_core::permissions::Permissions;
 use duydas_postgres::{Connection, Isolation};
 use duydas_server::account::{self, AccountError};
 use duydas_server::invite::{self, InviteError};
+use duydas_server::manage::roles::{self, MOST_ROLES};
 use duydas_server::manage::{
     self, MOST_CHANNELS, MOST_IN_INVITE, MOST_INVITES, MOST_MADE, ManageError, Me,
 };
 use duydas_server::password::Stored;
-use duydas_server::{role, store};
+use duydas_server::role::{self, RoleError};
+use duydas_server::store;
 
 const MANAGE: Permissions = Permissions::MANAGE_CHANNELS;
 const INVITE: Permissions = Permissions::CREATE_INVITES;
@@ -154,11 +156,19 @@ fn whoever_may_makes_channels_and_takes_people_in() {
         );
         assert!(remove_member(connection, bob, channel, bob).expect("left"));
         assert_eq!(noted(connection), [bob]);
-        add_member(connection, ada, channel, "cem").expect("added");
+        for name in ["cem", "root"] {
+            add_member(connection, ada, channel, name).expect("added");
+        }
         assert!(!remove_member(connection, cem, channel, bob).expect("was out"));
-        assert!(remove_member(connection, cem, channel, ada).expect("removed"));
-        assert_eq!(names(manage::members(connection, cem, channel)), ["cem"]);
-        assert_eq!(noted(connection), [ada, cem]);
+        // Nobody takes out someone who may do as much or more.
+        for above in [ada, root] {
+            let no = remove_member(connection, cem, channel, above);
+            assert!(matches!(no, Err(ManageError::NoRole)), "{no:?}");
+        }
+        assert!(remove_member(connection, root, channel, ada).expect("removed"));
+        let left = manage::members(connection, cem, channel);
+        assert_eq!(names(left), ["cem", "root"]);
+        assert_eq!(noted(connection), [ada, cem, root]);
 
         // Once the role is gone, so is what it allowed.
         role::take(connection, "cem", cem).expect("taken");
@@ -290,7 +300,7 @@ fn whoever_may_invites_into_their_channels() {
 fn an_invite_is_worth_what_its_maker_may() {
     in_database!("duydas_m_makers", |config| {
         let connection = &mut open(config);
-        let [ada, bob] = users(connection, [("ada", MANAGE), ("bob", INVITE)]);
+        let [ada, bob] = users(connection, [("ada", MANAGE | INVITE), ("bob", INVITE)]);
         let [first, second] = ["Genel", "Gizli"]
             .map(|name| create_channel(connection, ada, name).expect("a channel"));
         for channel in [first, second] {
@@ -331,14 +341,13 @@ fn whoever_is_being_taken_out_changes_nothing_more() {
     in_database!("duydas_m_late", |config| {
         let connection = &mut open(config);
         let all = Permissions::ADMINISTRATOR;
-        let [ada, bob, _] = users(connection, [("ada", all), ("bob", all), ("cem", all)]);
+        let [ada, bob, _] = users(connection, [("ada", all), ("bob", MANAGE), ("cem", all)]);
         let channel = create_channel(connection, ada, "Genel").expect("made");
         add_member(connection, ada, channel, "bob").expect("added");
         let (_, code) = manage::create_invite(connection, ada, 1, 1, &[channel]).expect("made");
         type Late = fn(&mut Connection, i64, i64, i64) -> Result<(), ManageError>;
         let late: [Late; 2] = [
             |database, ada, _, channel| add_member(database, ada, channel, "cem").map(drop),
-            // The two take each other out.
             |database, ada, bob, channel| remove_member(database, ada, channel, bob).map(drop),
         ];
         let out = "DELETE FROM channel_members WHERE user_id = $1";
@@ -477,5 +486,349 @@ fn a_change_of_which_nobody_knows_is_told() {
         assert_eq!(changed.take(), Some(ada));
         failed(manage::create_channel(connection, bob, "Bob", &mut changed).map(drop));
         assert_eq!(changed, Some(bob));
+    });
+}
+
+#[test]
+fn nobody_gives_more_than_they_have() {
+    in_database!("duydas_m_roles", |config| {
+        let connection = &mut open(config);
+        let none = Permissions::empty();
+        let give = Permissions::MANAGE_ROLES;
+        let [root, ada, bob, cem] = users(
+            connection,
+            [
+                ("root", Permissions::ADMINISTRATOR),
+                ("ada", give | INVITE),
+                ("bob", none),
+                ("cem", give | INVITE),
+            ],
+        );
+        let everyone = &roles::list(connection, ada).expect("read")[0];
+        assert!(everyone.is_everyone && everyone.users == 4, "{everyone:?}");
+        let everyone = everyone.id;
+        let mut id = |name: &str| {
+            let all = roles::list(connection, root).expect("read");
+            let role = all.iter().find(|role| role.name == name);
+            role.expect("the role").id
+        };
+        let (administrators, managers) = (id("root"), id("ada"));
+
+        // Only an administrator makes roles, and none of administrators.
+        let make = roles::create;
+        let no = make(connection, ada, "Davetçi", INVITE);
+        assert!(matches!(no, Err(ManageError::NoRole)), "{no:?}");
+        let no = make(
+            connection,
+            root,
+            "Kral",
+            INVITE | Permissions::ADMINISTRATOR,
+        );
+        assert!(matches!(no, Err(ManageError::NoRole)), "{no:?}");
+        let inviters = make(connection, root, "Davetçi", INVITE).expect("made");
+        let channels = make(connection, root, "Kanal", MANAGE).expect("made");
+        for taken in ["Davetçi", "Everyone"] {
+            let no = make(connection, root, taken, none);
+            assert!(matches!(no, Err(ManageError::NameTaken)), "{no:?}");
+        }
+        for (name, permissions) in [(" a", none), ("a", Permissions::KICK_MEMBERS)] {
+            let no = make(connection, root, name, permissions);
+            assert!(matches!(no, Err(ManageError::Role(_))), "{no:?}");
+        }
+
+        // Whoever gets a role may still do less than the one who gives it, with all that they have.
+        assert!(roles::give(connection, ada, inviters, "bob").expect("given"));
+        assert!(!roles::give(connection, ada, inviters, "bob").expect("had it"));
+        let givers = make(connection, root, "Rolcü", give).expect("made");
+        for role in [administrators, managers, channels, givers] {
+            let no = roles::give(connection, ada, role, "bob");
+            assert!(matches!(no, Err(ManageError::NoRole)), "{no:?}");
+        }
+        for name in ["root", "cem", "ada"] {
+            let no = roles::give(connection, ada, inviters, name);
+            assert!(matches!(no, Err(ManageError::NoRole)), "{no:?}");
+        }
+        for role in [inviters, channels] {
+            let no = roles::give(connection, bob, role, "bob");
+            assert!(matches!(no, Err(ManageError::NoRole)), "{no:?}");
+        }
+        let no = roles::give(connection, root, administrators, "ada");
+        assert!(matches!(no, Err(ManageError::NoRole)), "{no:?}");
+        let no = roles::give(connection, ada, inviters, "efe");
+        assert!(matches!(no, Err(ManageError::NoUser)), "{no:?}");
+        let no = roles::give(connection, ada, 99, "bob");
+        assert!(matches!(no, Err(ManageError::NotThere)), "{no:?}");
+
+        // Whoever may do as much or more keeps what they have, and everyone can lay down their own.
+        role::give(connection, "Davetçi", root).expect("given");
+        for name in ["ada", "cem"] {
+            roles::give(connection, root, inviters, name).expect("given");
+        }
+        for above in [root, cem] {
+            let no = roles::take(connection, ada, inviters, above);
+            assert!(matches!(no, Err(ManageError::NoRole)), "{no:?}");
+        }
+        let no = roles::take(connection, bob, inviters, bob);
+        assert!(matches!(no, Err(ManageError::NoRole)), "{no:?}");
+        // To be above someone is not enough: that is not what bob's role is for.
+        user(connection, "derya");
+        let nothing = make(connection, root, "Boş", none).expect("made");
+        let no = roles::give(connection, bob, nothing, "derya");
+        assert!(matches!(no, Err(ManageError::NoRole)), "{no:?}");
+        assert!(roles::take(connection, ada, inviters, ada).expect("laid down"));
+        assert!(roles::take(connection, ada, inviters, bob).expect("taken"));
+        assert!(!roles::take(connection, ada, inviters, bob).expect("had it not"));
+        let have = names(roles::members(connection, ada, inviters));
+        assert_eq!(have, ["cem", "root"]);
+        for no in [
+            roles::members(connection, bob, inviters).map(drop),
+            roles::list(connection, bob).map(drop),
+            roles::change(connection, ada, inviters, "Davetçi", none),
+            roles::remove(connection, ada, inviters),
+            // Not even an administrator, as others could not undo it.
+            roles::change(connection, root, administrators, "root", none),
+            roles::change(connection, root, inviters, "a", Permissions::ADMINISTRATOR),
+            roles::remove(connection, root, administrators),
+            roles::take(connection, root, administrators, root).map(drop),
+        ] {
+            assert!(matches!(no, Err(ManageError::NoRole)), "{no:?}");
+        }
+
+        // That of everyone has other permissions if an administrator says so, and nothing else.
+        for no in [
+            roles::members(connection, ada, everyone).map(drop),
+            roles::give(connection, ada, everyone, "bob").map(drop),
+            roles::take(connection, ada, everyone, bob).map(drop),
+            roles::remove(connection, root, everyone),
+            roles::change(connection, root, everyone, "herkes", none),
+        ] {
+            let is_everyones = matches!(no, Err(ManageError::Role(RoleError::Everyone)));
+            assert!(is_everyones, "{no:?}");
+        }
+        roles::change(connection, root, everyone, "everyone", none).expect("changed");
+        let bobs = manage::me(connection, bob).expect("read").permissions;
+        assert_eq!(bobs, none);
+
+        for taken in ["Kanal", "Everyone"] {
+            let no = roles::change(connection, root, inviters, taken, INVITE);
+            assert!(matches!(no, Err(ManageError::NameTaken)), "{no:?}");
+        }
+        for name in ["", " a"] {
+            let no = roles::change(connection, root, inviters, name, INVITE);
+            assert!(matches!(no, Err(ManageError::Role(_))), "{no:?}");
+        }
+        roles::change(connection, root, inviters, "Kapıcı", MANAGE).expect("changed");
+        let all = roles::list(connection, cem).expect("read");
+        let changed = all.iter().find(|role| role.id == inviters);
+        assert_eq!(
+            changed,
+            Some(&roles::Role {
+                id: inviters,
+                name: "Kapıcı".to_owned(),
+                permissions: MANAGE,
+                is_everyone: false,
+                users: 2,
+            })
+        );
+        roles::remove(connection, root, inviters).expect("removed");
+        let no = roles::remove(connection, root, inviters);
+        assert!(matches!(no, Err(ManageError::NotThere)), "{no:?}");
+        let no = roles::change(connection, root, inviters, "Kapıcı", none);
+        assert!(matches!(no, Err(ManageError::NotThere)), "{no:?}");
+        let cems = manage::me(connection, cem).expect("read").permissions;
+        assert_eq!(cems, give | INVITE, "what it allowed is gone");
+
+        let there = roles::list(connection, root).expect("read").len() as i64;
+        for n in there..MOST_ROLES {
+            make(connection, root, &format!("rol {n}"), none).expect("made");
+        }
+        let no = make(connection, root, "bir daha", none);
+        assert!(matches!(no, Err(ManageError::TooMany)), "{no:?}");
+    });
+}
+
+/// What was looked at holds until it is done: a role that is being made stronger is not given by
+/// someone who may not give it any more.
+#[test]
+fn roles_change_one_after_another() {
+    in_database!("duydas_m_order", |config| {
+        let connection = &mut open(config);
+        let [ada, _] = users(
+            connection,
+            [
+                ("ada", Permissions::MANAGE_ROLES | INVITE),
+                ("bob", Permissions::empty()),
+            ],
+        );
+        role::create(connection, "rol", INVITE).expect("made");
+        let all = roles::list(connection, ada).expect("read");
+        let role = all.iter().find(|role| role.name == "rol").expect("it").id;
+        let mut other = connection.begin(Isolation::ReadCommitted).expect("begun");
+        let lock = "SELECT 1 FROM roles WHERE is_everyone FOR UPDATE";
+        other.query(lock, &[]).expect("locked");
+        let stronger = "UPDATE roles SET permissions = $2 WHERE id = $1";
+        let values = [role.into(), MANAGE.bits().cast_signed().into()];
+        other.execute(stronger, &values).expect("changed");
+        thread::scope(|scope| {
+            let given = scope.spawn(|| roles::give(&mut open(config), ada, role, "bob"));
+            waiting(config, LOCKED);
+            other.commit().expect("done");
+            let no = given.join().expect("no panic");
+            assert!(matches!(no, Err(ManageError::NoRole)), "{no:?}");
+        });
+    });
+}
+
+/// While others change roles, each request waits, and then goes by what is there. Those who may not
+/// ask do not wait, so they do not hold up anyone either.
+#[test]
+fn each_change_of_roles_waits_for_the_one_before() {
+    in_database!("duydas_m_wait", |config| {
+        let connection = &mut open(config);
+        let [root, ada, bob] = users(
+            connection,
+            [
+                ("root", Permissions::ADMINISTRATOR),
+                ("ada", Permissions::ADMINISTRATOR),
+                ("bob", Permissions::empty()),
+            ],
+        );
+        let role = roles::create(connection, root, "rol", INVITE).expect("made");
+        roles::give(connection, root, role, "bob").expect("given");
+        type Late = fn(&mut Connection, i64, i64, i64) -> Result<(), ManageError>;
+        let late: [Late; 5] = [
+            |database, user, _, _| roles::create(database, user, "a", INVITE).map(drop),
+            |database, user, role, _| roles::change(database, user, role, "a", INVITE),
+            |database, user, role, _| roles::remove(database, user, role),
+            |database, user, role, _| roles::give(database, user, role, "bob").map(drop),
+            |database, user, role, bob| roles::take(database, user, role, bob).map(drop),
+        ];
+        let before = roles::list(connection, root).expect("read");
+        for late in late {
+            role::give(connection, "ada", ada).expect("given");
+            let mut other = connection.begin(Isolation::ReadCommitted).expect("begun");
+            let lock = "SELECT 1 FROM roles WHERE is_everyone FOR UPDATE";
+            other.query(lock, &[]).expect("locked");
+            let out = "DELETE FROM user_roles WHERE user_id = $1";
+            other.execute(out, &[ada.into()]).expect("taken");
+            thread::scope(|scope| {
+                let asked = scope.spawn(move || late(&mut open(config), ada, role, bob));
+                waiting(config, LOCKED);
+                let database = &mut open(config);
+                let short = "SET lock_timeout = '1s'";
+                database.batch(short).expect("set");
+                let at_once = late(database, bob, role, bob);
+                other.commit().expect("done");
+                for no in [at_once, asked.join().expect("no panic")] {
+                    assert!(matches!(no, Err(ManageError::NoRole)), "{no:?}");
+                }
+            });
+        }
+        role::give(connection, "ada", ada).expect("given");
+        assert_eq!(roles::list(connection, root).expect("read"), before);
+    });
+}
+
+/// The operator's commands do not wait for the app's, nor the other way around, but for the same
+/// role or the same name.
+#[test]
+fn the_operator_may_change_roles_at_the_same_time() {
+    in_database!("duydas_m_both", |config| {
+        let connection = &mut open(config);
+        let [root, bob] = users(
+            connection,
+            [
+                ("root", Permissions::ADMINISTRATOR),
+                ("bob", Permissions::empty()),
+            ],
+        );
+        let role = roles::create(connection, root, "rol", INVITE).expect("made");
+        type Ask = fn(&mut Connection, i64, i64, i64) -> Result<(), ManageError>;
+        let mut meanwhile = |sql: &'static str, ask: Ask| {
+            let mut other = connection.begin(Isolation::ReadCommitted).expect("begun");
+            other.batch(sql).expect("done");
+            thread::scope(|scope| {
+                let asked = scope.spawn(move || ask(&mut open(config), root, role, bob));
+                waiting(config, LOCKED);
+                other.commit().expect("done");
+                asked.join().expect("no panic")
+            })
+        };
+        let new = "INSERT INTO roles (name, permissions) VALUES ('a', 0)";
+        let made = meanwhile(new, |database, root, _, _| {
+            roles::create(database, root, "a", INVITE).map(drop)
+        });
+        assert!(matches!(made, Err(ManageError::NameTaken)), "{made:?}");
+        let new = "INSERT INTO roles (name, permissions) VALUES ('b', 0)";
+        let renamed = meanwhile(new, |database, root, role, _| {
+            roles::change(database, root, role, "b", INVITE)
+        });
+        assert!(
+            matches!(renamed, Err(ManageError::NameTaken)),
+            "{renamed:?}"
+        );
+        let stronger = "UPDATE roles SET permissions = -9223372036854775808 WHERE name = 'rol'";
+        let given = meanwhile(stronger, |database, root, role, _| {
+            roles::give(database, root, role, "bob").map(drop)
+        });
+        assert!(matches!(given, Err(ManageError::NoRole)), "{given:?}");
+        let gone = "DELETE FROM roles WHERE name = 'rol'";
+        let given = meanwhile(gone, |database, root, role, _| {
+            roles::give(database, root, role, "bob").map(drop)
+        });
+        assert!(matches!(given, Err(ManageError::NotThere)), "{given:?}");
+    });
+}
+
+#[test]
+fn a_role_that_only_a_newer_server_knows_stays_as_it_is() {
+    in_database!("duydas_m_newer", |config| {
+        let connection = &mut open(config);
+        let [root, ada, bob] = users(
+            connection,
+            [
+                ("root", Permissions::ADMINISTRATOR),
+                ("ada", Permissions::MANAGE_ROLES | INVITE),
+                ("bob", Permissions::empty()),
+            ],
+        );
+        let role = roles::create(connection, root, "yeni", INVITE).expect("made");
+        roles::give(connection, root, role, "bob").expect("given");
+        let newer = "UPDATE roles SET permissions = 1024 WHERE name = 'yeni'";
+        assert_eq!(connection.execute(newer, &[]).expect("changed"), 1);
+        for no in [
+            roles::give(connection, ada, role, "bob").map(drop),
+            roles::give(connection, root, role, "ada").map(drop),
+            roles::take(connection, root, role, bob).map(drop),
+            roles::change(connection, root, role, "eski", INVITE),
+            roles::remove(connection, root, role),
+        ] {
+            assert!(matches!(no, Err(ManageError::NoRole)), "{no:?}");
+        }
+        let have = names(roles::members(connection, root, role));
+        assert_eq!(have, ["bob"]);
+    });
+}
+
+/// Neither is above the other, but the roles that are not for administrators are for both.
+#[test]
+fn two_administrators_can_only_change_what_is_for_all() {
+    in_database!("duydas_m_equals", |config| {
+        let connection = &mut open(config);
+        let all = Permissions::ADMINISTRATOR;
+        let [ada, bob] = users(connection, [("ada", all), ("bob", all)]);
+        let channel = create_channel(connection, ada, "Genel").expect("made");
+        add_member(connection, ada, channel, "bob").expect("added");
+        let role = roles::create(connection, ada, "rol", INVITE).expect("made");
+        role::give(connection, "rol", bob).expect("given");
+        let (invite, _) = manage::create_invite(connection, bob, 1, 1, &[]).expect("made");
+        for no in [
+            roles::take(connection, ada, role, bob).map(drop),
+            remove_member(connection, ada, channel, bob).map(drop),
+        ] {
+            assert!(matches!(no, Err(ManageError::NoRole)), "{no:?}");
+        }
+        roles::remove(connection, ada, role).expect("removed");
+        manage::remove_invite(connection, ada, invite).expect("taken back");
     });
 }

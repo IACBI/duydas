@@ -33,9 +33,10 @@ flags! {
     CONNECT = 3;
     /// Transmit audio in voice channels.
     SPEAK = 4;
-    /// Create channels, and take users into and out of those that one is in.
+    /// Create channels, take users into those that one is in, and those who may do less out of them.
     MANAGE_CHANNELS = 5;
-    /// Create roles, and give and take them.
+    /// Give roles to those who may still do less than oneself with them, and take roles from such
+    /// users. To create roles takes an administrator.
     MANAGE_ROLES = 6;
     /// Remove members from the community.
     KICK_MEMBERS = 7;
@@ -147,6 +148,13 @@ impl Permissions {
         }
     }
 
+    /// Whether this is all that `other` is, and more. Of two that each have something of their own,
+    /// neither is above the other.
+    #[must_use]
+    pub fn is_above(self, other: Permissions) -> bool {
+        self != other && self.contains(other)
+    }
+
     /// Whether every permission in `required` is granted.
     pub fn allows(self, required: Permissions) -> bool {
         self.contains(required)
@@ -240,6 +248,14 @@ mod tests {
     #[test]
     fn administrator_implies_all() {
         assert_eq!(P::effective(&[P::ADMINISTRATOR]), P::all());
+    }
+
+    #[test]
+    fn one_is_above_another_with_all_of_it_and_more() {
+        let both = P::SPEAK | P::CONNECT;
+        assert!(both.is_above(P::SPEAK) && both.is_above(P::empty()));
+        assert!(!both.is_above(both) && !P::SPEAK.is_above(both));
+        assert!(!both.is_above(P::SEND_MESSAGES) && !P::SEND_MESSAGES.is_above(both));
     }
 
     #[test]
