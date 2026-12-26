@@ -91,6 +91,8 @@ PrivateTmp=yes
 WantedBy=multi-user.target
 ```
 
+Each connection is an open file for the system. The server takes as many as it needs, up to what systemd lets it have (`LimitNOFILE`), which is enough by default in current versions. If it is not, the server says when it starts how many clients can be connected.
+
 `server.conf`, the password's file and the key should be readable for that user only. `systemctl stop` and Ctrl+C let the server finish what it is doing. That takes up to about 10 seconds, or longer if the database is slow.
 
 ## With its own certificate
