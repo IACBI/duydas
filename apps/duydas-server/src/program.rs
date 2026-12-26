@@ -19,14 +19,17 @@ use duydas_core::permissions::Permissions;
 use duydas_net::server::Handle;
 use duydas_net::tls::ServerConfig;
 use duydas_postgres::{self as postgres, Connection, Pool, missing};
+use duydas_proto::requests::Act;
 use duydas_sys::crypto::{sha256, wipe};
 use duydas_sys::stop;
 use duydas_sys::terminal::Hidden;
 
 use crate::account;
+use crate::ban;
 use crate::invite;
 use crate::keeper::{self, BeginError, Begun, Keeper};
 use crate::password::{Chosen, Passwords, Stored, Typed};
+use crate::record::{self, Entry};
 use crate::role;
 use crate::serve::{News, Notice, server};
 use crate::settings::{IdentityFiles, Settings};
@@ -39,6 +42,11 @@ Usage: duydas-server [--settings FILE] COMMAND
   user add NAME             make a user, and ask for the password
   user password NAME        set a user's password, and end all their sessions
   user list                 the users' names
+  user remove NAME          take a user out of all channels, and take their roles and invites. They
+                            can still sign in
+  user ban NAME             the same, and end their sessions and let them sign in no more
+  user unban NAME           let a banned user sign in again. They are in no channel then
+  user banned               who is banned, since when, and by whom, if not by a command
   channel add NAME USER     make a channel with this user in it
   channel list              the channels' numbers, how many users each has, and their names
   channel members NUMBER    who is in a channel
@@ -55,10 +63,12 @@ Usage: duydas-server [--settings FILE] COMMAND
                             manage-messages, to delete the messages of those who may do less than
                             oneself; manage-channels, to make channels, to take users into those that
                             one is in, and those who may do less than oneself out of them;
-                            create-invites, to invite into those; manage-roles, to give roles to
-                            users who may still do less than oneself with them, and to take roles
-                            from such users; and administrator, which is all of them, also later
-                            ones
+                            create-invites, to invite into those; kick-members, to do as `user
+                            remove` to those who may do less than oneself; ban-members, for `user
+                            ban`, `user banned` and `user unban` in the same way; manage-roles, to
+                            give roles to users who may still do less than oneself with them, and
+                            to take roles from such users; and administrator, which is all of them,
+                            also later ones
   role list                 how many users have each role, its permissions, and its name
   role set NAME PERMISSION ...
                             give a role these permissions, or none, in place of those it has. The
@@ -67,6 +77,9 @@ Usage: duydas-server [--settings FILE] COMMAND
   role give NAME USER       give a user a role
   role take NAME USER       take a role from a user
   role remove NAME          remove a role, also from those who have it
+  record [HOW-MANY]         what users and these commands did to others, the newest first: when,
+                            who, what, to whom, and in which channel or with which role. Without a
+                            number it is 100 lines at most
   restored                  after the database's files were put back from a copy: have all
                             clients load their channels anew. The server must not be running
   help                      this
@@ -130,6 +143,11 @@ enum Change {
     AddUser(String),
     SetPassword(String),
     Users,
+    RemoveUser(String),
+    Ban(String),
+    LetBack(String),
+    Banned,
+    Record(u32),
     AddChannel(String, String),
     Channels,
     Members(i64),
@@ -197,6 +215,18 @@ impl Command {
             ["user", "add", name] => Change::AddUser(name.to_owned()),
             ["user", "password", name] => Change::SetPassword(name.to_owned()),
             ["user", "list"] => Change::Users,
+            ["user", "remove", name] => Change::RemoveUser(name.to_owned()),
+            ["user", "ban", name] => Change::Ban(name.to_owned()),
+            ["user", "unban", name] => Change::LetBack(name.to_owned()),
+            ["user", "banned"] => Change::Banned,
+            ["record"] => Change::Record(100),
+            ["record", most] => {
+                let most = most
+                    .parse()
+                    .ok()
+                    .filter(|most| (1..=100_000).contains(most));
+                Change::Record(most.ok_or("record takes a number from 1 to 100000")?)
+            }
             ["channel", "add", name, user] => Change::AddChannel(name.to_owned(), user.to_owned()),
             ["channel", "list"] => Change::Channels,
             ["channel", "members", channel] => Change::Members(number(channel)?),
@@ -264,6 +294,30 @@ fn print(text: &str) -> Result<(), Failure> {
     Ok(())
 }
 
+/// What the command `record` says of one thing.
+fn line_of(entry: &Entry) -> String {
+    let what = match entry.act {
+        Act::DELETED_MESSAGE => "deleted a message of",
+        Act::TOOK_IN => "took into a channel",
+        Act::TOOK_OUT => "took out of a channel",
+        Act::GAVE_ROLE => "gave a role to",
+        Act::TOOK_ROLE => "took a role from",
+        Act::REMOVED => "removed",
+        Act::BANNED => "banned",
+        Act::LET_BACK => "let back",
+        _ => "did something that this version does not know to",
+    };
+    let by = entry.by.as_deref().unwrap_or("-");
+    let mut line = format!("{} UTC\t{by}\t{what}\t{}\t", entry.at, entry.name);
+    if let Some((id, name)) = &entry.channel {
+        line += &format!("{id} {name}");
+    }
+    if let Some(message) = entry.message {
+        line += &format!(", message {message}");
+    }
+    line + entry.role.as_deref().unwrap_or_default() + "\n"
+}
+
 impl Change {
     fn make(self, settings: &Settings) -> Result<(), Failure> {
         let connection = &mut Connection::open(&settings.database)?;
@@ -297,6 +351,45 @@ impl Change {
                 let mut text = account::user_names(connection)?.join("\n");
                 if !text.is_empty() {
                     text.push('\n');
+                }
+                print(&text)
+            }
+            Self::RemoveUser(name) => {
+                let user = named(connection, &name)?;
+                print(if ban::remove(connection, user)? {
+                    "done\n"
+                } else {
+                    "there was nothing to take away\n"
+                })
+            }
+            Self::Ban(name) => {
+                let user = named(connection, &name)?;
+                print(if ban::ban(connection, user)? {
+                    "done\n"
+                } else {
+                    "the user was banned already\n"
+                })
+            }
+            Self::LetBack(name) => {
+                let user = named(connection, &name)?;
+                print(if ban::let_back(connection, user)? {
+                    "done\n"
+                } else {
+                    "the user was not banned\n"
+                })
+            }
+            Self::Banned => {
+                let mut text = String::new();
+                for ban in ban::list(connection)? {
+                    let by = ban.by.as_deref().unwrap_or("-");
+                    text += &format!("{}\t{} UTC\t{by}\n", ban.name, ban.at);
+                }
+                print(&text)
+            }
+            Self::Record(most) => {
+                let mut text = String::new();
+                for entry in record::list(connection, i64::MAX, most)? {
+                    text += &line_of(&entry);
                 }
                 print(&text)
             }
@@ -644,7 +737,9 @@ fn look_after(
         if !trouble.is_there() && cleared.is_none_or(|at| at.elapsed() >= CLEAR_EVERY) {
             cleared = Some(Instant::now());
             if let Err(error) = keeper.clear() {
-                say(&format!("cannot clear old sessions and invites: {error}"));
+                say(&format!(
+                    "cannot clear old sessions, invites and entries of the record: {error}"
+                ));
             }
         }
         if let Some(identity) = &mut identity

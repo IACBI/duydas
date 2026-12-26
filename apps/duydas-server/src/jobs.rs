@@ -103,6 +103,8 @@ fn send<C>(
         StoreError::Content(_) | StoreError::ChannelName(_) => {
             Unwritten::Refused(ErrorCode::INVALID)
         }
+        // Whoever is banned is in no channel, so that is what it says.
+        StoreError::Banned => Unwritten::Refused(ErrorCode::NOT_ALLOWED),
         StoreError::Database(_) => Unwritten::Failed(Failure::Unknown),
     })?;
     let event = sent.new.then(|| Event {

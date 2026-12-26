@@ -402,6 +402,109 @@ fn an_operator_invites_people() {
 }
 
 #[test]
+fn what_is_too_old_goes_once_the_server_runs() {
+    let Some(config) = &empty_database!("duydas_p_old") else {
+        return;
+    };
+    // It makes the tables.
+    drop(Serving::new(&mut program(config)));
+    done(config, &["user", "add", "ada"], &format!("{PASSWORD}\n"));
+    let connection = &mut open(config);
+    let some = "INSERT INTO moderation (at, act, user_id)
+         SELECT now() - n * interval '1 day', 6, id FROM users, unnest(ARRAY[1, 400]) n";
+    connection.batch(some).expect("written down");
+    let _server = Serving::new(&mut program(config));
+    let start = Instant::now();
+    while done(config, &["record"], "").lines().count() != 1 {
+        assert!(start.elapsed() < PATIENCE, "it is still there");
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn an_operator_removes_and_bans_people() {
+    let Some(config) = &empty_database!("duydas_p_bans") else {
+        return;
+    };
+    let server = Serving::new(&mut program(config));
+    for name in ["ada", "bob"] {
+        done(config, &["user", "add", name], &format!("{PASSWORD}\n"));
+    }
+    let channel = done(config, &["channel", "add", "Genel", "ada"], "");
+    let channel = channel.trim();
+    let join = ["channel", "join", channel, "bob"];
+    done(config, &join, "");
+    let user = |rest: &[&str]| done(config, &[&["user"], rest].concat(), "");
+    assert_eq!(user(&["remove", "bob"]), "done\n");
+    done(config, &join, "");
+    let mut bob = connect(server.address, "bob");
+    assert_eq!(user(&["banned"]), "");
+    assert_eq!(user(&["ban", "bob"]), "done\n");
+    // The server that runs ends the connection.
+    while bob.next().is_ok() {}
+    assert!(user(&["ban", "bob"]).contains("already"));
+    assert!(user(&["remove", "bob"]).contains("nothing"));
+    assert_eq!(sign_in(server.address, "bob", PASSWORD).status, 403);
+    let banned = user(&["banned"]);
+    assert!(
+        banned.starts_with("bob\t20") && banned.ends_with(" UTC\t-\n"),
+        "{banned}"
+    );
+    assert!(refused(config, &join, "").contains("banned"));
+    assert!(refused(config, &["channel", "add", "Oyun", "bob"], "").contains("banned"));
+    done(
+        config,
+        &["role", "add", "Kapı", "ban-members", "kick-members"],
+        "",
+    );
+    let give = ["role", "give", "Kapı", "bob"];
+    assert!(refused(config, &give, "").contains("banned"));
+    assert_eq!(user(&["unban", "bob"]), "done\n");
+    assert!(user(&["unban", "bob"]).contains("not banned"));
+    assert_eq!(sign_in(server.address, "bob", PASSWORD).status, 200);
+    done(config, &give, "");
+    assert!(refused(config, &["user", "ban", "cem"], "").contains("no user cem"));
+
+    let said = done(config, &["record"], "");
+    let said: Vec<Vec<&str>> = said
+        .lines()
+        .map(|line| line.split('\t').collect())
+        .collect();
+    let of_channel = format!("{channel} Genel");
+    let expected = [
+        ["gave a role to", "Kapı"],
+        ["let back", ""],
+        ["banned", ""],
+        ["took into a channel", &of_channel],
+        ["removed", ""],
+        ["took into a channel", &of_channel],
+    ];
+    let Some((first, said)) = said.split_last() else {
+        panic!("no record");
+    };
+    // Whoever makes a channel is in it.
+    assert_eq!(first[1..], ["-", "took into a channel", "ada", &of_channel]);
+    assert_eq!(said.len(), expected.len(), "{said:?}");
+    for (line, [what, about]) in said.iter().zip(expected) {
+        assert!(line[0].starts_with("20") && line[0].ends_with(" UTC"));
+        assert_eq!(line[1..], ["-", what, "bob", about]);
+    }
+    let one = done(config, &["record", "1"], "");
+    assert_eq!(one.lines().count(), 1);
+    let deleted = "INSERT INTO moderation (act, user_id, channel_id, message)
+         SELECT 1, user_id, channel_id, 7 FROM channel_members LIMIT 1";
+    open(config).batch(deleted).expect("written down");
+    let one = done(config, &["record", "1"], "");
+    assert!(
+        one.ends_with(&format!("\t{of_channel}, message 7\n")),
+        "{one}"
+    );
+    let wrong = run(config, &["record", "0"], "");
+    assert_eq!(wrong.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&wrong.stderr).contains("from 1 to"));
+}
+
+#[test]
 fn an_operator_decides_who_writes() {
     let Some(config) = &empty_database!("duydas_p_roles") else {
         return;
@@ -452,7 +555,7 @@ fn an_operator_decides_who_writes() {
 
     let no = |rest: &[&str]| refused(config, &[&["role"], rest].concat(), "");
     assert!(no(&["add", "Çay ekibi", "none"]).contains("already"));
-    assert!(no(&["add", "a", "kick-members"]).contains("cannot have kick-members"));
+    assert!(no(&["add", "a", "speak"]).contains("cannot have speak"));
     assert!(no(&["set", "everyone", "administrator"]).contains("not everyone can be"));
     assert!(no(&["give", "everyone", "ada"]).contains("everyone has this role"));
     assert!(no(&["members", "everyone"]).contains("everyone has this role"));
@@ -946,7 +1049,9 @@ fn a_backup_that_is_restored_has_other_logs() {
     // One from before an upgrade: no server may serve it with its old name.
     open(config)
         .batch(
-            "DROP TABLE logs, invites, invite_channels, roles, user_roles, deletions;
+            "DROP TABLE logs, invites, invite_channels, roles, user_roles, deletions,
+                 moderation;
+             ALTER TABLE users DROP COLUMN banned_at, DROP COLUMN banned_by;
              ALTER TABLE channels DROP COLUMN made_by;
              ALTER TABLE messages DROP COLUMN deleted_at, DROP COLUMN deleted_by,
                  ALTER COLUMN content SET NOT NULL;

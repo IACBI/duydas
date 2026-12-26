@@ -5,13 +5,14 @@
 //!
 //! After [`Error::NoAnswer`], or [`Error::Refused`] with `INTERNAL`, nobody knows whether something
 //! was done. What goes out again after a broken connection may even be refused, for example because
-//! there were too many requests, although it was done the first time. To take someone in or out, or to give or take a role, can be asked for again. Before a
-//! channel, an invite or a role is made again, the list says whether it is there.
+//! there were too many requests, although it was done the first time. To take someone in or out, to
+//! give or take a role, and to ban someone can be asked for again. Before a channel, an invite or a
+//! role is made again, the list says whether it is there.
 
 use duydas_core::permissions::Permissions;
 use duydas_proto::requests::{
-    Channel, ChannelId, Invite, Invites, MadeInvite, Me, Member, Members, NewChannel, NewInvite,
-    NewMember, NewRole, Role, Roles,
+    Bans, Channel, ChannelId, Invite, Invites, MadeInvite, Me, Member, Members, NewChannel,
+    NewInvite, NewMember, NewRole, Record, Role, Roles,
 };
 
 use crate::secret::{Secret, wipe_text};
@@ -90,6 +91,53 @@ impl Session {
     /// See [`Error`].
     pub fn delete_message(&mut self, channel: u64, message: u64) -> Result<(), Error> {
         self.remove(&format!("/v1/channels/{channel}/messages/{message}"))
+    }
+
+    /// Takes a user out of all channels, and takes their roles and invites. They can still sign in.
+    ///
+    /// # Errors
+    ///
+    /// See [`Error`].
+    pub fn remove_user(&mut self, user: u64) -> Result<(), Error> {
+        self.remove(&format!("/v1/users/{user}"))
+    }
+
+    /// The same, and the user cannot sign in any more. It is no error if they are banned already.
+    ///
+    /// # Errors
+    ///
+    /// See [`Error`].
+    pub fn ban(&mut self, user: u64) -> Result<(), Error> {
+        let path = format!("/v1/bans/{user}");
+        self.with_token(|server, token| server.put(token, &path))
+    }
+
+    /// Lets a banned user sign in again. It is no error if they are not banned.
+    ///
+    /// # Errors
+    ///
+    /// See [`Error`].
+    pub fn let_back(&mut self, user: u64) -> Result<(), Error> {
+        self.remove(&format!("/v1/bans/{user}"))
+    }
+
+    /// Those who are banned, the last one first, and whether there are more. For those who may ban.
+    ///
+    /// # Errors
+    ///
+    /// See [`Error`].
+    pub fn bans(&mut self) -> Result<Bans, Error> {
+        self.with_token(|server, token| server.get(token, "/v1/bans"))
+    }
+
+    /// What users and the operator did to others, the newest first: at most `most` before the one
+    /// with this number, if there is one. For administrators.
+    ///
+    /// # Errors
+    ///
+    /// See [`Error`].
+    pub fn record(&mut self, before: Option<u64>, most: u32) -> Result<Record, Error> {
+        self.with_token(|server, token| server.record(token, before, most))
     }
 
     /// The invites that did not run out and are not used up, the oldest first: those of the user,

@@ -6,6 +6,9 @@ use duydas_core::permissions::Permissions;
 use duydas_core::{RoleNameError, check_role_name};
 use duydas_postgres::{Connection, Error, Isolation, Transaction};
 
+use crate::ban;
+use crate::record::{self, What};
+
 /// The permissions that this version of the server looks at. A role cannot have others, as whoever
 /// gave them would think that they do something.
 pub const IN_USE: Permissions = Permissions::from_bits_retain(
@@ -13,16 +16,22 @@ pub const IN_USE: Permissions = Permissions::from_bits_retain(
         | Permissions::MANAGE_MESSAGES.bits()
         | Permissions::MANAGE_CHANNELS.bits()
         | Permissions::MANAGE_ROLES.bits()
+        | Permissions::KICK_MEMBERS.bits()
+        | Permissions::BAN_MEMBERS.bits()
         | Permissions::CREATE_INVITES.bits()
         | Permissions::ADMINISTRATOR.bits(),
 );
 
-/// The query for the bits of what a user may do, with the text for their number.
+/// The query for the bits of what a user may do, with the text for their number. For someone who is
+/// banned that is nothing, not even what everyone may.
 macro_rules! permissions_of {
     ($user:literal) => {
         concat!(
             "SELECT coalesce(bit_or(permissions), 0) FROM roles
-             WHERE is_everyone OR id IN (SELECT role_id FROM user_roles WHERE user_id = ",
+             WHERE (is_everyone OR id IN (SELECT role_id FROM user_roles WHERE user_id = ",
+            $user,
+            ")) AND NOT EXISTS (
+                 SELECT 1 FROM users AS banned WHERE banned_at IS NOT NULL AND banned.id = ",
             $user,
             ")"
         )
@@ -78,6 +87,8 @@ pub enum RoleError {
     AllAdministrators,
     /// This version of the server does not ask roles for these permissions.
     NotInUse(Permissions),
+    /// The user is banned, and has no role until they are let back.
+    Banned,
     /// The database failed.
     Database(Error),
 }
@@ -98,6 +109,7 @@ impl fmt::Display for RoleError {
                     "a role cannot have {names} in this version of the server"
                 )
             }
+            Self::Banned => f.write_str("the user is banned"),
             Self::Database(error) => write!(f, "the database: {error}"),
         }
     }
@@ -112,6 +124,7 @@ impl std::error::Error for RoleError {
             | Self::None(_)
             | Self::Everyone
             | Self::AllAdministrators
+            | Self::Banned
             | Self::NotInUse(_) => None,
         }
     }
@@ -219,13 +232,19 @@ pub fn remove(connection: &mut Connection, name: &str) -> Result<(), RoleError> 
 ///
 /// # Errors
 ///
-/// - [`RoleError::None`] or [`RoleError::Everyone`] if that cannot be.
+/// - [`RoleError::None`], [`RoleError::Everyone`] or [`RoleError::Banned`] if that cannot be.
 /// - [`RoleError::Database`] if the database fails, also because there is no such user.
 pub fn give(connection: &mut Connection, name: &str, user: i64) -> Result<bool, RoleError> {
     let mut transaction = connection.begin(Isolation::ReadCommitted)?;
     let id = lookup(&mut transaction, name)?;
+    if ban::lock(&mut transaction, user)? == Some(true) {
+        return Err(RoleError::Banned);
+    }
     let sql = "INSERT INTO user_roles (user_id, role_id) VALUES ($1, $2) ON CONFLICT DO NOTHING";
     let given = transaction.execute(sql, &[user.into(), id.into()])?;
+    if given > 0 {
+        record::note(&mut transaction, None, user, What::GaveRole(name))?;
+    }
     transaction.commit()?;
     Ok(given > 0)
 }
@@ -240,6 +259,9 @@ pub fn take(connection: &mut Connection, name: &str, user: i64) -> Result<bool, 
     let id = lookup(&mut transaction, name)?;
     let sql = "DELETE FROM user_roles WHERE user_id = $1 AND role_id = $2";
     let taken = transaction.execute(sql, &[user.into(), id.into()])?;
+    if taken > 0 {
+        record::note(&mut transaction, None, user, What::TookRole(name))?;
+    }
     transaction.commit()?;
     Ok(taken > 0)
 }
@@ -278,7 +300,8 @@ fn lookup(transaction: &mut Transaction<'_>, name: &str) -> Result<i64, RoleErro
 ///
 /// If the database fails.
 pub fn list(connection: &mut Connection) -> Result<Vec<Role>, RoleError> {
-    let sql = "SELECT name, permissions, CASE WHEN is_everyone THEN (SELECT count(*) FROM users)
+    let sql = "SELECT name, permissions, CASE WHEN is_everyone THEN (
+                 SELECT count(*) FROM users WHERE banned_at IS NULL)
              ELSE (SELECT count(*) FROM user_roles WHERE role_id = id) END
          FROM roles ORDER BY is_everyone DESC, id";
     let rows = connection.query(sql, &[])?;

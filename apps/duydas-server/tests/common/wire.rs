@@ -195,7 +195,10 @@ impl Wire {
 
     /// The next frame, or how the WebSocket was closed. `None` if the connection broke.
     pub(crate) fn next(&mut self) -> Result<ServerFrameKind, Option<Code>> {
+        let start = Instant::now();
         loop {
+            // The server's pings alone would go on for ever.
+            assert!(start.elapsed() < PATIENCE, "nothing came");
             let (mut message, mut out) = (Vec::new(), Vec::new());
             let input = self.stream.input();
             let received = self.websocket.receive(input, Instant::now(), &mut message);

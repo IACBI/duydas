@@ -33,7 +33,7 @@ message SignUp {
 }
 
 // POST /v1/sessions: begins a session. The answer is Tokens, or UNAUTHORIZED if the name or the
-// password is wrong; the server does not say which.
+// password is wrong; the server does not say which. If both are right, it can be BANNED.
 message SignIn {
   string name = 1;
   string password = 2 [debug_redact = true];
@@ -226,4 +226,71 @@ message NewRole {
   // 1 to 100 characters, without control characters, and without spaces around it.
   string name = 1;
   uint64 permissions = 2;
+}
+
+// DELETE /v1/users/{id}, with an access token, for those who may remove users: takes a user out of
+// all channels, and takes their roles and invites. The account stays. The answer is empty, or
+// NOT_ALLOWED. Whoever does it has to be allowed all that the other one may do, and more.
+//
+// PUT /v1/bans/{user_id}, with an empty body, for those who may ban: the same, and the user cannot
+// sign in any more. DELETE /v1/bans/{user_id} lets them back. The answer is empty, also if they were
+// banned already or were not, or NOT_ALLOWED.
+//
+// The answer to GET /v1/bans, for those who may ban: those who are banned, the last one
+// first. There are at most 1000 of them.
+message Bans {
+  repeated Ban bans = 1;
+  // Whether there are more.
+  bool more = 2;
+}
+
+message Ban {
+  uint64 user_id = 1;
+  string name = 2;
+  // In milliseconds since 1970.
+  uint64 at_ms = 3;
+  // By whom. Empty if it was the operator.
+  string by = 4;
+}
+
+// The answer to GET /v1/record?before={id}&limit={limit}, with the access token of an administrator:
+// what users and the operator did to others, the newest first. Both numbers can be left out, and
+// then it begins with the newest. There are at most 100 at once, and 50 without `limit`.
+message Record {
+  repeated Entry entries = 1;
+  // Whether there are older ones.
+  bool more = 2;
+}
+
+message Entry {
+  uint64 id = 1;
+  // In milliseconds since 1970.
+  uint64 at_ms = 2;
+  // Who did it. Empty if it was the operator.
+  string by = 3;
+  Act act = 4;
+  // To whom.
+  uint64 user_id = 5;
+  string name = 6;
+  // In which channel, for the first three.
+  uint64 channel_id = 7;
+  string channel_name = 8;
+  // The number of the message that was deleted.
+  uint64 message = 9;
+  // What the role was called then.
+  string role_name = 10;
+}
+
+// What someone did to someone else.
+enum Act {
+  // Also one that this version does not know.
+  ACT_UNSPECIFIED = 0;
+  ACT_DELETED_MESSAGE = 1;
+  ACT_TOOK_IN = 2;
+  ACT_TOOK_OUT = 3;
+  ACT_GAVE_ROLE = 4;
+  ACT_TOOK_ROLE = 5;
+  ACT_REMOVED = 6;
+  ACT_BANNED = 7;
+  ACT_LET_BACK = 8;
 }

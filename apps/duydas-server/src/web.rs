@@ -12,9 +12,9 @@ use duydas_core::{check_device_name, check_user_name};
 use duydas_net::http::{Fields, Request, Status};
 use duydas_postgres::Connection;
 use duydas_proto::requests::{
-    ChangePassword, Channel, ChannelId, Channels, HistoryMessage, Invite, Invites, MadeInvite, Me,
-    Member, Members, Messages, NewChannel, NewInvite, NewMember, NewRole, Refresh, Role, Roles,
-    SignIn, SignUp,
+    Ban, Bans, ChangePassword, Channel, ChannelId, Channels, Entry, HistoryMessage, Invite,
+    Invites, MadeInvite, Me, Member, Members, Messages, NewChannel, NewInvite, NewMember, NewRole,
+    Record, Refresh, Role, Roles, SignIn, SignUp,
 };
 use duydas_proto::v1::{Error, ErrorCode, MessageCreated};
 use duydas_proto::{Message, requests};
@@ -23,8 +23,9 @@ use duydas_sys::crypto;
 use crate::account::{self, ACCESS_FOR, AccountError, Attempt, Kind, SessionId, Token, Tokens};
 use crate::invite::{self, Code, InviteError};
 use crate::limit::Limit;
-use crate::manage::{self, ManageError, roles};
+use crate::manage::{self, ManageError, roles, users};
 use crate::password::{Checked, Chosen, Stored, Typed};
+use crate::record;
 use crate::serve::Notice;
 use crate::store::{self, StoreError};
 
@@ -150,6 +151,20 @@ enum Route {
         role: i64,
         member: i64,
     },
+    RemoveUser {
+        user: i64,
+    },
+    Bans,
+    Ban {
+        user: i64,
+    },
+    LetBack {
+        user: i64,
+    },
+    Record {
+        before: i64,
+        most: u32,
+    },
 }
 
 /// A request whose body is still to come.
@@ -186,7 +201,12 @@ impl Asked {
             | Route::Roles
             | Route::RemoveRole { .. }
             | Route::RoleMembers { .. }
-            | Route::TakeRole { .. } => 0,
+            | Route::TakeRole { .. }
+            | Route::RemoveUser { .. }
+            | Route::Bans
+            | Route::Ban { .. }
+            | Route::LetBack { .. }
+            | Route::Record { .. } => 0,
         }
     }
 
@@ -367,6 +387,14 @@ pub(crate) enum Manage {
     TakeRole {
         role: i64,
         member: i64,
+    },
+    RemoveUser(i64),
+    Bans,
+    Ban(i64),
+    LetBack(i64),
+    Record {
+        before: i64,
+        most: u32,
     },
 }
 
@@ -905,6 +933,19 @@ impl<C> Web<C> {
                 let delete = Manage::DeleteMessage { channel, message };
                 Step::Database(Query::Manage(token, delete))
             }
+            (Route::RemoveUser { user }, Some(token)) => {
+                Step::Database(Query::Manage(token, Manage::RemoveUser(user)))
+            }
+            (Route::Bans, Some(token)) => Step::Database(Query::Manage(token, Manage::Bans)),
+            (Route::Ban { user }, Some(token)) => {
+                Step::Database(Query::Manage(token, Manage::Ban(user)))
+            }
+            (Route::LetBack { user }, Some(token)) => {
+                Step::Database(Query::Manage(token, Manage::LetBack(user)))
+            }
+            (Route::Record { before, most }, Some(token)) => {
+                Step::Database(Query::Manage(token, Manage::Record { before, most }))
+            }
             (Route::Invites, Some(token)) => Step::Database(Query::Manage(token, Manage::Invites)),
             (Route::NewInvite, Some(token)) => {
                 let new: NewInvite = read(&asked.body)?;
@@ -1030,10 +1071,33 @@ fn route(request: &Request<'_>) -> Result<(Route, &'static str), Answer> {
         ["me"] => (Route::Me, "GET"),
         ["channels"] if posts => (Route::NewChannel, "GET, POST"),
         ["channels"] => (Route::Channels, "GET, POST"),
-        ["channels", channel, "messages"] => (page(id(channel)?, request.query)?, "GET"),
+        ["channels", channel, "messages"] => {
+            let (channel, (before, most)) = (id(channel)?, page(request.query)?);
+            let route = Route::Messages {
+                channel,
+                before,
+                most,
+            };
+            (route, "GET")
+        }
         ["channels", channel, "messages", message] => {
             let (channel, message) = (id(channel)?, id(message)?);
             (Route::DeleteMessage { channel, message }, "DELETE")
+        }
+        ["users", user] => (Route::RemoveUser { user: id(user)? }, "DELETE"),
+        ["bans"] => (Route::Bans, "GET"),
+        ["bans", user] => {
+            let user = id(user)?;
+            let route = if request.method == "PUT" {
+                Route::Ban { user }
+            } else {
+                Route::LetBack { user }
+            };
+            (route, "PUT, DELETE")
+        }
+        ["record"] => {
+            let (before, most) = page(request.query)?;
+            (Route::Record { before, most }, "GET")
         }
         ["channels", channel, "members"] => {
             let channel = id(channel)?;
@@ -1087,7 +1151,7 @@ fn member_name(body: &[u8]) -> Result<String, Answer> {
 }
 
 /// Which page of a channel's history is asked for.
-fn page(channel: i64, query: Option<&str>) -> Result<Route, Answer> {
+fn page(query: Option<&str>) -> Result<(i64, u32), Answer> {
     let (mut before, mut most) = (i64::MAX, PAGE);
     for pair in query.unwrap_or("").split('&') {
         // Others are for a newer server.
@@ -1102,11 +1166,7 @@ fn page(channel: i64, query: Option<&str>) -> Result<Route, Answer> {
             _ => {}
         }
     }
-    Ok(Route::Messages {
-        channel,
-        before,
-        most,
-    })
+    Ok((before, most))
 }
 
 /// A number with nothing but digits.
@@ -1385,6 +1445,28 @@ fn run(database: &mut Connection, user: i64, what: Manage) -> Answer {
             logged = deletion.map(|deletion| Logged { channel, deletion });
             done.map(|_| Answer::done())
         }
+        Manage::RemoveUser(member) => {
+            users::remove(database, user, member, &mut changed).map(|()| Answer::done())
+        }
+        Manage::Bans => users::bans(database, user).map(|(bans, more)| {
+            let bans = bans.into_iter().map(|ban| Ban {
+                user_id: ban.user.cast_unsigned(),
+                name: ban.name,
+                at_ms: ban.at_ms,
+                by: ban.by.unwrap_or_default(),
+            });
+            let bans = bans.collect();
+            Answer::new(Status::OK, Bans { bans, more }.encode())
+        }),
+        Manage::Ban(member) => {
+            users::ban(database, user, member, &mut changed).map(|_| Answer::done())
+        }
+        Manage::LetBack(member) => users::let_back(database, user, member).map(|_| Answer::done()),
+        Manage::Record { before, most } => {
+            // One more than asked for tells whether there are older ones.
+            users::record(database, user, before, most + 1)
+                .map(|entries| Answer::new(Status::OK, record(entries, most).encode()))
+        }
         Manage::Invites => manage::invites(database, user).map(|invites| {
             let invites = invites.into_iter().map(|invite| Invite {
                 id: invite.id.cast_unsigned(),
@@ -1486,9 +1568,38 @@ fn begun_or_not(user: i64, begun: Result<account::Begun, AccountError>) -> Answe
             right: true,
             ..Answer::tokens(&begun.tokens)
         },
+        // The password was right, so they may know.
+        Err(AccountError::Banned) => Answer {
+            right: true,
+            ..Answer::error(Status::FORBIDDEN, ErrorCode::BANNED, None)
+        },
         // Someone was faster. The client tries again, with what is stored now.
         Err(AccountError::Changed) => Answer::failed(),
         Err(_) => Answer::failed_for(user),
+    }
+}
+
+fn record(mut entries: Vec<record::Entry>, most: u32) -> Record {
+    let more = entries.len() > most as usize;
+    entries.truncate(most as usize);
+    let entries = entries.into_iter().map(|entry| {
+        let (channel, channel_name) = entry.channel.unwrap_or_default();
+        Entry {
+            id: entry.id.cast_unsigned(),
+            at_ms: entry.at_ms,
+            by: entry.by.unwrap_or_default(),
+            act: entry.act,
+            user_id: entry.user.cast_unsigned(),
+            name: entry.name,
+            channel_id: channel.cast_unsigned(),
+            channel_name,
+            message: entry.message.unwrap_or_default().cast_unsigned(),
+            role_name: entry.role.unwrap_or_default(),
+        }
+    });
+    Record {
+        entries: entries.collect(),
+        more,
     }
 }
 

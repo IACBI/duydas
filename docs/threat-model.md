@@ -44,8 +44,9 @@ On the device, the last messages of each channel and those that were not sent ye
 - What a user may do is read from their roles in the transaction that does it (ADR 0086), so a role that was taken no longer counts. An administrator reads only the channels that they are in, and nobody can take themselves into another one (ADR 0087).
 - In the app nobody can give anyone a role that allows as much as they may themselves, or take a role from someone who may do as much. Administrators can change and remove roles that are not for administrators. Only the operator decides who is one. What someone gave to others stays when their own role is taken, so the operator has to look at that too (ADR 0088).
 - Nobody can delete a message of someone else who may do as much as they may. The text of a deleted message is overwritten in the database, but stays in backups and for a while in the files of the database and of the apps' encrypted caches (ADR 0091).
+- Whoever is banned loses their sessions, channels, roles and invites at once, and cannot sign in (ADR 0092). They can come back with another account if someone invites them or the server is open to everyone. What users do to others is in a record for administrators, which is kept for a year.
 - An invite that a user made holds only as long as they may invite, and leads only into channels that they are still in (ADR 0087).
-- A restored backup brings back old passwords, members, roles, sessions, invites, and messages that were deleted since (ADR 0083). The operator has to take back again what was taken back since.
+- A restored backup brings back old passwords, members, roles, sessions, invites, messages that were deleted since, and users who were banned since (ADR 0083). The operator has to take back again what was taken back since.
 - No arbitrary URL fetching on the server until SSRF controls (egress allowlist, redirect limits, decode budgets) exist.
 - Updates are accepted only with signed metadata binding version, channel, platform, architecture, digest and size, with expiry and downgrade protection (see ADR 0010).
 - No telemetry. Crash reports are opt-in and shown to the user before sending.

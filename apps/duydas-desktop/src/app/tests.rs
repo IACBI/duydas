@@ -1167,6 +1167,7 @@ fn what_is_wrong_is_in_view() {
         Problem::NotTrusted,
         Problem::NameTaken,
         Problem::Unauthorized,
+        Problem::Banned,
         Problem::SignUpClosed,
         Problem::InviteNotValid,
         Problem::ServerFailed,
@@ -1307,6 +1308,7 @@ fn every_problem_has_words() {
     let problems = [
         (Problem::Unauthorized, Some(Field::Password)),
         (Problem::NameTaken, Some(Field::Name)),
+        (Problem::Banned, None),
         (Problem::SignUpClosed, Some(Field::Invite)),
         (Problem::InviteNotValid, Some(Field::Invite)),
         (Problem::TooMany(None), None),

@@ -162,6 +162,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - Roles (ADR 0086). They say who may write in the channels they are in, and `duydas-server role` makes, changes, gives and takes them. As before, everyone may write until the operator decides otherwise.
 - The server lets those with a role for it make channels and invites, take users into and out of channels, and give roles (ADRs 0087 and 0088).
 - The server lets users delete their own messages, and those with a role for it the messages of those who may do less than they may (ADR 0091). They disappear from everyone's app. The app has no button for it yet.
+- The server lets those with a role for it remove users from all channels, ban them, and let them back. `duydas-server user remove`, `user ban` and `user unban` do the same. What someone does to someone else is in a record that administrators can read, and the operator with `duydas-server record` (ADR 0092). The app has no pages for it yet.
 
 ### Changed
 

@@ -1,6 +1,6 @@
 use super::*;
 use crate::stand_in::{Reply, StandIn, answer, refuse, written};
-use duydas_proto::requests::{Channel, HistoryMessage};
+use duydas_proto::requests::{Channel, Entry, HistoryMessage};
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, TcpListener};
 use std::thread;
@@ -37,6 +37,50 @@ fn page(sequences: &[u64], more: bool) -> Messages {
         messages: sequences.iter().map(message).collect(),
         more,
     }
+}
+
+/// Whoever pages back would do so for ever with some of these.
+#[test]
+fn a_page_of_the_record_goes_back() {
+    let record = |ids: &[u64], more| Record {
+        entries: ids
+            .iter()
+            .map(|&id| Entry {
+                id,
+                ..Entry::default()
+            })
+            .collect(),
+        more,
+    };
+    for (page, before, fits) in [
+        (record(&[], false), None, true),
+        (record(&[9, 7], true), None, true),
+        (record(&[9, 7], true), Some(10), true),
+        (record(&[9, 7], true), Some(9), false),
+        (record(&[7, 9], true), None, false),
+        (record(&[7, 7], true), None, false),
+        (record(&[], true), Some(9), false),
+        (record(&[9, 8, 7, 6], false), None, false),
+    ] {
+        let sent = page.clone();
+        let stand_in = StandIn::new(move |_, _| answer(200, &sent));
+        let got = stand_in.server().record(&token(), before, 3);
+        match got {
+            Ok(got) => assert!(fits && got == page, "{page:?}"),
+            Err(error) => assert!(
+                !fits && matches!(error, Error::NotDuydas(200)),
+                "{page:?} {error:?}"
+            ),
+        }
+    }
+    let stand_in = StandIn::new(move |_, _| answer(200, &record(&[], false)));
+    for most in [0, 1000] {
+        let page = stand_in.server().record(&token(), None, most);
+        page.expect("an answer");
+    }
+    let lines: Vec<_> = stand_in.lines().into_iter().map(|(_, line)| line).collect();
+    let wanted = ["GET /v1/record?limit=1", "GET /v1/record?limit=100"];
+    assert_eq!(lines, wanted);
 }
 
 #[test]

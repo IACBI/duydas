@@ -9,7 +9,9 @@ use duydas_net::http::{Misuse, Status};
 use duydas_net::tls::ClientConfig;
 use duydas_net::websocket::Offer;
 use duydas_proto::Message;
-use duydas_proto::requests::{ChangePassword, Channels, Messages, Refresh, SignIn, SignUp, Tokens};
+use duydas_proto::requests::{
+    ChangePassword, Channels, Messages, Record, Refresh, SignIn, SignUp, Tokens,
+};
 use duydas_proto::v1::{self, ErrorCode};
 use duydas_sys::crypto::{self, wipe};
 
@@ -288,6 +290,34 @@ impl Server {
         }
     }
 
+    pub(crate) fn record(
+        &mut self,
+        token: &Secret,
+        before: Option<u64>,
+        most: u32,
+    ) -> Result<Record, Error> {
+        let most = most.clamp(1, LONGEST_PAGE);
+        let mut path = format!("/v1/record?limit={most}");
+        if let Some(before) = before {
+            path.push_str(&format!("&before={before}"));
+        }
+        let answer = self.ask("GET", &path, Some(token), None, LIST, Again::Harmless)?;
+        let page: Record = read(&answer)?;
+        // As for the messages: whoever pages back does not go round in circles.
+        let entries = &page.entries;
+        let fits = entries.len() <= most as usize
+            && entries.is_sorted_by(|a, b| a.id > b.id)
+            && entries
+                .first()
+                .is_none_or(|first| before.is_none_or(|before| first.id < before))
+            && !(page.more && entries.is_empty());
+        if fits {
+            Ok(page)
+        } else {
+            Err(Error::NotDuydas(answer.status.0))
+        }
+    }
+
     /// Reads something that is a list, or as short as a list may be.
     pub(crate) fn get<M: Message>(&mut self, token: &Secret, path: &str) -> Result<M, Error> {
         read(&self.ask("GET", path, Some(token), None, LIST, Again::Harmless)?)
@@ -315,6 +345,11 @@ impl Server {
     ) -> Result<(), Error> {
         let body = body.encode();
         done(&self.ask(method, path, Some(token), Some(&body), SHORT, again)?)
+    }
+
+    /// Has something be so, which may be so already.
+    pub(crate) fn put(&mut self, token: &Secret, path: &str) -> Result<(), Error> {
+        done(&self.ask("PUT", path, Some(token), Some(&[]), SHORT, Again::Harmless)?)
     }
 
     pub(crate) fn remove(&mut self, token: &Secret, path: &str) -> Result<(), Error> {

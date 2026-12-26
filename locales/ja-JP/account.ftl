@@ -34,6 +34,7 @@ password-too-short = パスワードは { $count } 文字以上にしてくだ�
 password-too-long = パスワードが長すぎます。
 error-unauthorized = ユーザー名またはパスワードが違います。
 error-name-taken = このユーザー名はすでに使われています。
+error-banned = このサーバーから追放されています。
 error-sign-up-closed = このサーバーでアカウントを作成するには招待が必要です。サーバーの運営者に問い合わせてください。
 error-invite-not-valid = この招待は使えません。期限が切れたか、使用回数の上限に達した可能性があります。新しい招待を依頼してください。
 error-too-many = 試行回数が多すぎます。しばらく待ってからもう一度お試しください。

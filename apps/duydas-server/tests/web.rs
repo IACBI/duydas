@@ -15,8 +15,9 @@ use duydas_core::permissions::Permissions;
 use duydas_net::tls::{ClientConfig, ServerConfig};
 use duydas_postgres::{Config, Isolation};
 use duydas_proto::requests::{
-    ChangePassword, Channel, ChannelId, Channels, Invites, MadeInvite, Me, Members, Messages,
-    NewChannel, NewInvite, NewMember, NewRole, Refresh, Role, Roles, SignIn, SignUp, Tokens,
+    Act, Bans, ChangePassword, Channel, ChannelId, Channels, Invites, MadeInvite, Me, Members,
+    Messages, NewChannel, NewInvite, NewMember, NewRole, Record, Refresh, Role, Roles, SignIn,
+    SignUp, Tokens,
 };
 use duydas_proto::v1::{ClientFrameKind, Error, ErrorCode, EventKind, Hello, ServerFrameKind};
 use duydas_proto::{Message, close};
@@ -41,6 +42,13 @@ fn post(browser: &mut Browser, path: &str, token: Option<&str>, body: &impl Mess
     let mut fields = vec![PROTOBUF];
     fields.extend(bearer.iter().map(|value| ("Authorization", &**value)));
     browser.say("POST", path, &fields, &body.encode());
+    browser.hear().expect("an answer")
+}
+
+/// With an empty message.
+fn put(browser: &mut Browser, path: &str, token: &str) -> Reply {
+    let bearer = format!("Bearer {token}");
+    browser.say("PUT", path, &[PROTOBUF, ("Authorization", &bearer)], b"");
     browser.hear().expect("an answer")
 }
 
@@ -110,7 +118,7 @@ fn roles_are_given_over_https() {
             browser.hear().expect("an answer")
         };
         assert_eq!(put(Permissions::MANAGE_CHANNELS).status, 204);
-        refused(&put(Permissions::BAN_MEMBERS), 400, ErrorCode::INVALID);
+        refused(&put(Permissions::SPEAK), 400, ErrorCode::INVALID);
         refused(
             &put(Permissions::ADMINISTRATOR),
             403,
@@ -1281,6 +1289,125 @@ fn channels_and_invites_are_made_over_https() {
             (other.status, other.field("allow")),
             (405, Some("GET, POST"))
         );
+    });
+}
+
+/// Whoever is removed stays connected without channels, and whoever is banned goes at once.
+#[test]
+fn users_are_removed_and_banned_over_https() {
+    in_database!("duydas_w_bans", |config| {
+        let server = Running::with(config, None, OPEN);
+        let (channel, [ada, bob], [_, mut bobs]) = a_channel(config, &server);
+        let browser = &mut Browser::new(server.address);
+        let [ada_id, bob_id] = ["ada", "bob"].map(|name| user_of(config, name));
+        let user = |id: i64| format!("/v1/users/{id}");
+        let ban = |id: i64| format!("/v1/bans/{id}");
+        for (method, path) in [
+            ("DELETE", user(bob_id)),
+            ("DELETE", ban(bob_id)),
+            ("GET", "/v1/bans".to_owned()),
+            ("GET", "/v1/record".to_owned()),
+        ] {
+            refused(
+                &ask(browser, method, &path, &ada),
+                403,
+                ErrorCode::NOT_ALLOWED,
+            );
+        }
+        let no = put(browser, &ban(bob_id), &ada);
+        refused(&no, 403, ErrorCode::NOT_ALLOWED);
+        let database = &mut open(config);
+        role::create(database, "yönetici", Permissions::ADMINISTRATOR).expect("a role");
+        role::give(database, "yönetici", ada_id).expect("given");
+        let gone = ask(browser, "DELETE", &user(bob_id), &ada);
+        assert_eq!((gone.status, gone.body.len()), (204, 0));
+        let left = bobs.next();
+        assert!(
+            matches!(&left, Ok(ServerFrameKind::ChannelGone(gone))
+                if gone.channel_id == channel.cast_unsigned()),
+            "{left:?}"
+        );
+        assert_eq!(ask(browser, "GET", "/v1/channels", &bob).status, 200);
+        for _ in 0..2 {
+            assert_eq!(put(browser, &ban(bob_id), &ada).status, 204);
+        }
+        assert_eq!(bobs.closed(), Some(close::UNAUTHORIZED));
+        let no = ask(browser, "GET", "/v1/channels", &bob);
+        refused(&no, 401, ErrorCode::UNAUTHORIZED);
+        // Only whoever has the password learns why.
+        let no = sign_in(browser, "bob", SECOND);
+        refused(&no, 401, ErrorCode::UNAUTHORIZED);
+        // The password is right, so it does not count as a guess.
+        for _ in 0..12 {
+            let no = sign_in(browser, "bob", FIRST);
+            refused(&no, 403, ErrorCode::BANNED);
+        }
+
+        let bans = ask(browser, "GET", "/v1/bans", &ada);
+        let bans = Bans::decode(&bans.body).expect("bans").bans;
+        assert_eq!(bans.len(), 1);
+        assert_eq!(
+            (bans[0].user_id, &*bans[0].name, &*bans[0].by),
+            (bob_id.cast_unsigned(), "bob", "ada")
+        );
+        assert!(bans[0].at_ms > 1_700_000_000_000);
+        for _ in 0..2 {
+            assert_eq!(ask(browser, "DELETE", &ban(bob_id), &ada).status, 204);
+        }
+        assert_eq!(sign_in(browser, "bob", FIRST).status, 200);
+
+        let mut record = |query: &str| {
+            let reply = ask(browser, "GET", &format!("/v1/record{query}"), &ada);
+            assert_eq!(reply.status, 200);
+            Record::decode(&reply.body).expect("a record")
+        };
+        let all = record("");
+        assert!(!all.more);
+        let acts: Vec<_> = all
+            .entries
+            .iter()
+            .map(|entry| (&*entry.by, entry.act))
+            .collect();
+        assert_eq!(
+            acts,
+            [
+                ("ada", Act::LET_BACK),
+                ("ada", Act::BANNED),
+                ("ada", Act::REMOVED),
+                ("", Act::GAVE_ROLE),
+                ("", Act::TOOK_IN),
+                // When it was made.
+                ("", Act::TOOK_IN),
+            ]
+        );
+        let role = &all.entries[3];
+        assert_eq!((&*role.name, &*role.role_name), ("ada", "yönetici"));
+        let taken_in = &all.entries[4];
+        assert_eq!(
+            (
+                taken_in.user_id,
+                taken_in.channel_id,
+                &*taken_in.channel_name
+            ),
+            (bob_id.cast_unsigned(), channel.cast_unsigned(), "genel")
+        );
+        let page = record("?limit=2");
+        assert!(page.more);
+        assert_eq!(page.entries, all.entries[..2]);
+        let page = record(&format!("?before={}&limit=4", page.entries[1].id));
+        assert!(!page.more);
+        assert_eq!(page.entries, all.entries[2..]);
+
+        refused(
+            &ask(browser, "DELETE", &user(999), &ada),
+            404,
+            ErrorCode::NOT_ALLOWED,
+        );
+        assert_eq!(ask(browser, "GET", &user(bob_id), &ada).status, 405);
+        assert_eq!(ask(browser, "GET", &ban(bob_id), &ada).status, 405);
+        assert_eq!(put(browser, "/v1/bans/x", &ada).status, 404);
+        let wrong = ask(browser, "GET", "/v1/record?before=-1", &ada);
+        refused(&wrong, 400, ErrorCode::INVALID);
     });
 }
 
