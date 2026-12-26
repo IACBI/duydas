@@ -40,12 +40,13 @@ export POSTGRES_PASSWORD="$DUYDAS_TEST_POSTGRES_PASSWORD"
 for version in 15 19; do
     socket="$folder/socket$version"
     mkdir -m 777 "$socket"
+    # Many servers are tested at a time, and each may have about 20 connections.
     docker run -d --name "$name" -p 127.0.0.1:15432:5432 \
         -e POSTGRES_PASSWORD -e POSTGRES_USER=duydas \
         -e POSTGRES_INITDB_ARGS=--auth-local=scram-sha-256 \
         -v "$folder:/made:ro" -v "$folder/tls.sh:/docker-entrypoint-initdb.d/tls.sh:ro" \
         -v "$socket:/var/run/postgresql" \
-        "postgres:$version-alpine" > /dev/null
+        "postgres:$version-alpine" -c max_connections=500 > /dev/null
     # Only over TCP, where it does not listen yet while it is set up.
     tries=0
     until docker exec "$name" pg_isready -q -h localhost; do
