@@ -108,6 +108,7 @@ fn typing_goes_in_at_the_caret_and_backspace_takes_it_back() {
     // Clicking focuses the editor; it takes input-method text while it has focus.
     click(&mut ui, 100, 20);
     assert!(ui.ime_allowed());
+    assert!(!ui.is_secret_focused());
     typed(&mut ui, "merhaba");
     assert_eq!(content(&ui).text(), "merhaba");
     key(&mut ui, Key::Backspace, false);
@@ -1508,6 +1509,7 @@ fn an_input_method_takes_no_part_in_a_secret() {
     let mut ui = password_ui("a");
     assert!(ui.focused().is_some());
     assert!(!ui.ime_allowed());
+    assert!(ui.is_secret_focused());
     ime(&mut ui, ImeEvent::Start);
     ime(
         &mut ui,
@@ -1521,6 +1523,7 @@ fn an_input_method_takes_no_part_in_a_secret() {
     assert_eq!(content(&ui).text(), "ab", "keys are the field's");
     ui.update(Msg::Edit(1, Action::Insert("x".into())));
     assert!(!ui.ime_allowed(), "nor while it is shown");
+    assert!(ui.is_secret_focused(), "it still is one");
 }
 
 #[test]

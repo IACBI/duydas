@@ -5,8 +5,8 @@ Budgets are **provisional** until every Phase 0 baseline is in. After that they 
 ## Measurement markers
 
 - `launch`: `cargo xtask perf` starts its clock just before spawning the app, and stops it when it reads the first-frame marker on the app's stdout.
-- `first_present`: when `DUYDAS_PERF` is set (the runner sets it to `1`), the app prints `duydas-perf first_present_ms=…` once its window shows the first frame.
-- `interactive`: cached channel visible and composer focusable (Phase 1, once there is real content).
+- `first_present`: when `DUYDAS_PERF` is set (the runner sets it to `1`), the app prints `duydas-perf first_present_ms=…` once its window has the first frame. On Wayland the system may still be about to show it.
+- `interactive`: the app has a session and a channel from the last time, the channel's messages are on the screen, and one can write. The app then prints `duydas-perf interactive_ms=…`. The network is not needed for it. The test `interactive` of `duydas-desktop` makes such a session and measures; how to run it is written there.
 - Memory: the runner reports Windows private bytes and working set, Linux PSS, and macOS RSS. Measure macOS `phys_footprint` separately with `footprint`.
 
 ## Budgets
@@ -47,6 +47,17 @@ Iced's time is to the start of its first frame, the in-house one until the windo
 The same window and machine, with the client, its TLS and the form for signing in ([ADR 0079](adr/0079-signing-in.md)): **6.8 MB** private bytes, 17 MB working set, an executable of **1.7 MB**. The first frame did not come later in a way that could be told from chance. The computer was busy with other programs, so only the comparison counts: 77 ms (57–106) from spawn, against 72 ms (56–162) for the last build without it, 11 starts each, in turns.
 
 With channels, their history and the live connection ([ADR 0081](adr/0081-channels-in-the-app.md)), before anyone signs in: **7.0 MB** private bytes, 19 MB working set, an executable of **1.9 MB**. The first frame came after 50 ms (28–101) in 11 starts on a busy computer, which cannot be compared with the numbers above.
+
+### With a channel from the last time (2026-12-26)
+
+A session in the system's store for secrets and a channel of 200 messages, of which the encrypted cache has the newest 50. The server does not answer, so all that is there comes from the device. Release build on the same machine, which was busy with other programs, 11 starts one after another:
+
+| | p50 (range) | Budget, p50 |
+|---|---|---|
+| Spawn → first frame | 129 ms (78–551) | 300 ms |
+| Spawn → `interactive` | **150 ms** (92–566) | 500 ms |
+
+So the store, the cache and the messages take about 20 ms more than the empty window. The app then has 7.5 MB private bytes and 18 MB working set. On Linux only the debug build was tried, and macOS was not measured.
 
 ## Iced baseline: Phase 0 shell (2026-11-21)
 
@@ -326,6 +337,30 @@ Through a pool of 16 connections, in two runs on Windows and three on Linux:
 
 Three earlier runs were slower, with a p99 of up to 460 ms, and the cause is not known. Details: [ADR 0065](adr/0065-pool-and-migrations.md).
 
+## Baseline: a small server (2026-12-26)
+
+10,000 clients that only stay connected, 1,000 more that read one channel, and 200 messages to it, 5 a second. The server and its PostgreSQL 19 shared two hardware threads of one core and 4 GB, in Linux containers on the computer above; the clients ran on others. The server began with room for 1,024 open files, as under systemd. `examples/load.rs` measures it.
+
+The budget counts from the commit to the last receipt. The commit is after the message was sent and before its author has the answer. So the true time is longer than the one from the answer, and shorter than the one from sending. Each line is one run:
+
+| p99 (p50) | From the answer | From sending |
+|---|---|---|
+| With TLS | 24 ms (16) | 33 ms (24) |
+| With TLS | not measured | 38 ms (24) |
+| With TLS | not measured | 61 ms (24) |
+| Without TLS | 22 ms (14) | 47 ms (20) |
+| Without TLS | not measured | 48 ms (21) |
+| Without TLS | 27 ms (14) | 75 ms (20) |
+| With TLS, while other programs took all the rest of the processor | 65 ms (31) | 91 ms (43) |
+
+So **four of the six runs on a computer that was not busy are within the budget of 50 ms**, even from sending. The two with 61 and 75 ms do not tell, and the one on a busy computer is not within it. The slow messages were probably those whose commit took long: the database's log has some of 25 to 100 ms in these runs, on a disk in a virtual machine that other programs used too. Two more runs with TLS were cut off by their time limit before the first message, as the disk took too long to make 11,000 sessions. A rented small server was not tried.
+
+| | Without TLS | With TLS |
+|---|---|---|
+| The server's memory | 26 MB | 330 MB |
+| The database's memory | 100 MB | 100 MB |
+| Until 10,000 clients are connected | 3–4 s | 14–35 s |
+
 ## Baseline: gateway (2026-12-22)
 
 `cargo run --release -p duydas-server --example gateway` connects 1,000 clients that read one channel, and sends 100 messages to it, 5 a second. The times go from sending a message to the last of its receipts, so they are longer than the budget counts, which begins with the commit. Database, server and clients shared one computer that was nearly idle otherwise. Two runs each:
@@ -337,4 +372,4 @@ Three earlier runs were slower, with a p99 of up to 460 ms, and the cause is not
 | With TLS, p50 | 28–30 ms | 16 ms |
 | With TLS, p99 | 32–38 ms | 23 ms |
 
-The budget is less than 50 ms at p99. With other programs in use, the p99 went up to 51 ms on Linux and 96 ms on Windows. A machine with 2 processors and 4 GB, as in the budget, was not measured. Details: [ADR 0070](adr/0070-gateway.md).
+The budget is less than 50 ms at p99. With other programs in use, the p99 went up to 51 ms on Linux and 96 ms on Windows. Details: [ADR 0070](adr/0070-gateway.md).

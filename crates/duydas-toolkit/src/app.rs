@@ -40,8 +40,9 @@ pub trait App {
         None
     }
 
-    /// Called once, after the window has shown its first frame.
-    fn first_frame_shown(&self) {}
+    /// Called after each frame that was given to the window without an error. After the first one,
+    /// other events may come before this. It has to return quickly.
+    fn frame_shown(&self) {}
 }
 
 /// What an update can ask of the toolkit.
@@ -290,6 +291,7 @@ pub fn run<A: App + 'static>(settings: Settings, app: A) -> Result<A, Error> {
         dark,
         cursor: Cursor::Default,
         ime_allowed: None,
+        secret_input: false,
         ime_area: None,
         pending_wake: false,
         proxied: false,
@@ -316,13 +318,15 @@ struct Runner<A: App> {
     shown: bool,
     /// A frame reached the window.
     presented: bool,
-    /// The app knows about it.
+    /// The app knows about the first one.
     announced: bool,
     /// The title bar is dark.
     dark: bool,
     cursor: Cursor,
     /// What the window was last told; none yet, so the first frame tells it either way.
     ime_allowed: Option<bool>,
+    /// The window knows that a secret is typed.
+    secret_input: bool,
     /// Where the window was last told the input method's caret is.
     ime_area: Option<window::Rect>,
     /// A batch of messages ran: once its frame is up, settle the queue and wake again if more
@@ -371,7 +375,10 @@ impl<A: App> Runner<A> {
         if !presented {
             // The screen missed this frame: the next one goes up in full.
             self.renderer.invalidate();
-        } else if !std::mem::replace(&mut self.presented, true) && !cx.proxy().wake() {
+        } else if std::mem::replace(&mut self.presented, true) {
+            self.announced = true;
+            self.ui.app().frame_shown();
+        } else if !cx.proxy().wake() {
             // The window appears once this event is handled: the app hears on the next wake.
             self.announce();
         }
@@ -380,7 +387,7 @@ impl<A: App> Runner<A> {
 
     fn announce(&mut self) {
         if self.presented && !std::mem::replace(&mut self.announced, true) {
-            self.ui.app().first_frame_shown();
+            self.ui.app().frame_shown();
         }
     }
 
@@ -438,6 +445,11 @@ impl<A: App> Runner<A> {
         if self.ime_allowed != Some(ime) {
             self.ime_allowed = Some(ime);
             cx.set_ime_allowed(ime);
+        }
+        let secret = self.ui.is_secret_focused();
+        if secret != self.secret_input {
+            self.secret_input = secret;
+            cx.set_secret_input(secret);
         }
         if let Some(area) = self.ui.ime_cursor_area()
             && self.ime_area != Some(area)

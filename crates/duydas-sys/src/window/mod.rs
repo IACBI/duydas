@@ -191,6 +191,16 @@ impl Context {
         self.imp.set_ime_allowed(allowed);
     }
 
+    /// Says whether what is typed now is a secret, such as a password. While it is, and the window
+    /// has the focus, macOS keeps other programs from reading the keys. The other systems have
+    /// nothing like it.
+    pub fn set_secret_input(&mut self, secret: bool) {
+        #[cfg(target_os = "macos")]
+        self.imp.set_secret_input(secret);
+        #[cfg(not(target_os = "macos"))]
+        let _ = secret;
+    }
+
     /// Tells the input method where the text cursor is, so its candidate window opens next to
     /// it instead of covering it.
     pub fn set_ime_cursor_area(&mut self, area: Rect) {

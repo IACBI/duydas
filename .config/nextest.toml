@@ -31,9 +31,9 @@ test-group = 'macos-session'
 filter = 'package(duydas-sys) & test(/^audio::/)'
 test-group = 'audio-devices'
 
-# The app's own window runs alone.
+# The app's own window runs alone, and one of these times it.
 [[profile.default.overrides]]
-filter = 'package(duydas-desktop) & binary(start)'
+filter = 'package(duydas-desktop) & (binary(start) | binary(interactive))'
 threads-required = 'num-test-threads'
 
 # It times a whole call: other tests at the same time make the runner late, and the call with it.

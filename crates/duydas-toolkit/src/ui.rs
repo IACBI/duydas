@@ -228,11 +228,19 @@ impl<A: App> UserInterface<A> {
 
     /// Whether the focused widget takes input-method text.
     pub fn ime_allowed(&self) -> bool {
-        let focused = self.core.interaction.focused;
-        self.core
-            .hits
-            .iter()
-            .any(|hit| Some(hit.id) == focused && hit.interest.ime)
+        self.focused_interest().is_some_and(|interest| interest.ime)
+    }
+
+    /// Whether what is typed into the focused widget is a secret.
+    pub fn is_secret_focused(&self) -> bool {
+        self.focused_interest()
+            .is_some_and(|interest| interest.secret)
+    }
+
+    fn focused_interest(&self) -> Option<Interest> {
+        let focused = self.core.interaction.focused?;
+        let hit = self.core.hits.iter().find(|hit| hit.id == focused)?;
+        Some(hit.interest)
     }
 
     /// If a widget copied or cut text, puts it on the clipboard with `write`, which says

@@ -481,6 +481,7 @@ impl<M: Clone> Widget<M> for TextEditor<'_, M> {
                 hover: enabled,
                 focusable: enabled,
                 ime: enabled && !self.content.is_secret(),
+                secret: enabled && self.content.is_secret(),
                 cursor: enabled.then_some(Cursor::Text),
             })
     }

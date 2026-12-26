@@ -28,6 +28,9 @@ mod live;
 /// Set to anything, the app keeps nothing on this device: the session ends with it, and it runs
 /// beside others.
 const TEMPORARY: &str = "DUYDAS_TEMPORARY";
+/// The name of a session with a cache of its own, beside the usual one and beside others. It is for
+/// trying and measuring.
+const PROFILE: &str = "DUYDAS_PROFILE";
 
 #[derive(Debug)]
 pub(crate) enum Command {
@@ -216,25 +219,66 @@ impl From<&Error> for Problem {
 }
 
 /// Where the session is kept between two starts.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Keeping {
     InTheSystem,
+    /// There too, under this name.
+    Profile(String),
     /// Nowhere.
     Nothing,
 }
 
+/// The name of a profile is part of a folder's name.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct NoProfile;
+
+impl fmt::Display for NoProfile {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{PROFILE} is not 1 to 32 of a-z, 0-9 and -, or Windows has a device of that name"
+        )
+    }
+}
+
 impl Keeping {
-    pub(crate) fn from_env() -> Self {
+    /// A name that cannot be one is an error, as the usual session is the last thing that whoever
+    /// gave it wants to open.
+    pub(crate) fn from_env() -> Result<Self, NoProfile> {
         if std::env::var_os(TEMPORARY).is_some() {
-            Self::Nothing
-        } else {
-            Self::InTheSystem
+            return Ok(Self::Nothing);
+        }
+        std::env::var_os(PROFILE).map_or(Ok(Self::InTheSystem), |name| {
+            Self::profile(&name.into_string().map_err(|_| NoProfile)?)
+        })
+    }
+
+    fn profile(name: &str) -> Result<Self, NoProfile> {
+        let fits = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-';
+        // Windows makes no folders with these names. Without one there would be no cache.
+        let is_device = matches!(name, "con" | "prn" | "aux" | "nul")
+            || matches!(
+                name.as_bytes(),
+                [b'c', b'o', b'm', b'0'..=b'9'] | [b'l', b'p', b't', b'0'..=b'9']
+            );
+        if name.is_empty() || name.len() > 32 || !name.chars().all(fits) || is_device {
+            return Err(NoProfile);
+        }
+        Ok(Self::Profile(name.to_owned()))
+    }
+
+    fn folder(&self) -> Option<PathBuf> {
+        match self {
+            Self::InTheSystem => cache::folder(),
+            Self::Profile(name) => Some(cache::folder()?.join("profiles").join(name)),
+            Self::Nothing => None,
         }
     }
 
-    fn vault(self) -> Box<dyn Vault> {
+    fn vault(&self) -> Box<dyn Vault> {
         match self {
             Self::InTheSystem => Box::<Keychain>::default(),
+            Self::Profile(name) => Box::new(Keychain::of_profile(name)),
             Self::Nothing => Box::<Memory>::default(),
         }
     }
@@ -245,11 +289,7 @@ pub(crate) fn start(
     keeping: Keeping,
     tell: impl Fn(Event) + Send + 'static,
 ) -> io::Result<Commands> {
-    let folder = match keeping {
-        Keeping::InTheSystem => cache::folder(),
-        Keeping::Nothing => None,
-    };
-    start_in(folder, keeping, tell)
+    start_in(keeping.folder(), keeping, tell)
 }
 
 fn start_in(
@@ -323,12 +363,12 @@ impl<T: Fn(Event)> Worker<'_, T> {
     fn run(&mut self, command: Command) {
         let tell = self.tell;
         match command {
-            Command::Resume => match resume(self.keeping) {
+            Command::Resume => match resume(&self.keeping) {
                 Ok(Some(session)) => self.begin(session),
                 Ok(None) => tell(Event::SignedOut(None)),
                 Err(problem) => tell(Event::SignedOut(Some(problem))),
             },
-            Command::SignIn(wanted) => match sign_in(self.keeping, *wanted) {
+            Command::SignIn(wanted) => match sign_in(&self.keeping, *wanted) {
                 Ok(session) => self.begin(session),
                 Err(problem) => tell(Event::SignedOut(problem)),
             },
@@ -387,7 +427,7 @@ fn trust() -> Result<Arc<ClientConfig>, Problem> {
     Ok(Arc::new(system))
 }
 
-fn resume(keeping: Keeping) -> Result<Option<Session>, Problem> {
+fn resume(keeping: &Keeping) -> Result<Option<Session>, Problem> {
     match Session::resume(keeping.vault(), trust()?, Interrupt::new()) {
         Ok(session) => Ok(session),
         Err(VaultError::Missing) => Ok(None),
@@ -396,7 +436,7 @@ fn resume(keeping: Keeping) -> Result<Option<Session>, Problem> {
 }
 
 /// If there is no problem, the user did not want to wait any longer.
-fn sign_in(keeping: Keeping, wanted: SignIn) -> Result<Session, Option<Problem>> {
+fn sign_in(keeping: &Keeping, wanted: SignIn) -> Result<Session, Option<Problem>> {
     let SignIn {
         address,
         name,
@@ -460,6 +500,33 @@ mod tests {
     use crate::chat::Chat;
 
     const PATIENCE: Duration = Duration::from_secs(30);
+
+    #[test]
+    fn a_profile_has_a_name_that_is_safe_in_a_path() {
+        let long = "a".repeat(32);
+        for name in ["test-1", "a", "com10", "null", &long] {
+            let profile = Keeping::profile(name).expect("a name");
+            assert_eq!(profile, Keeping::Profile(name.to_owned()));
+            let folder = profile.folder().expect("a folder");
+            assert_ne!(Some(&*folder), cache::folder().as_deref());
+            assert!(folder.ends_with(name));
+        }
+        for name in [
+            "",
+            "..",
+            "a/b",
+            "a\\b",
+            "A",
+            "ğ",
+            "a b",
+            "nul",
+            "com1",
+            "lpt9",
+            &(long.clone() + "a"),
+        ] {
+            assert_eq!(Keeping::profile(name), Err(NoProfile), "{name}");
+        }
+    }
 
     /// The thread, and what it tells.
     fn backend() -> (Commands, Receiver<Event>) {

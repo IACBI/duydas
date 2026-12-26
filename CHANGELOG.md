@@ -168,6 +168,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Fixed
 
+- `duydas-server`: it raises its own limit on open files. Under systemd it was full at about 1,000 clients before, and could then not connect to its database again either.
 - `duydas-toolkit`: a key's release reaches the widget that got its press even when the input method consumed a quick second tap of the key first, and that second tap's repeats stay the input method's.
 - Plain Enter sends only while the composer is focused and no IME composition is under way. Testing with real input methods is still pending.
 - Messages missing a value or failing to resolve now fall back to English instead of showing partial text.
@@ -181,6 +182,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Security
 
+- On macOS, programs that listen to the keyboard do not get what is typed into a password field, and dead keys work in it (ADR 0078).
 - CI runs clippy on Windows and macOS too, so platform-specific `unsafe` code is linted where it compiles.
 - nextest stops a hung test after 2 minutes.
 - CI installs typos and cargo-deny through `taiki-e/install-action`, which verifies SHA256 checksums of downloaded binaries.

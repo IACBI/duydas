@@ -33,7 +33,9 @@ The client can sign in, keep the session and go on with it (ADR 0073, ADR 0074).
 
 **The session is named after the system,** as "Windows". The computer's own name often has the name of its owner in it, which the server need not know.
 
-**`DUYDAS_TEMPORARY`** has the app keep nothing: the session ends with it, and it runs beside others. The tests that start the real app use it, so they never see the session of whoever runs them.
+**`DUYDAS_TEMPORARY`** has the app keep nothing: the session ends with it, and it runs beside others. The tests that start the real app use it, or a profile, so they never see the session of whoever runs them.
+
+**`DUYDAS_PROFILE`** gives the app a session and a cache of their own under that name, beside the usual ones. It is for trying with two users on one machine, and for measuring how long a start takes with a channel from the last time. A name that is not 1 to 32 of `a-z`, `0-9` and `-`, or that Windows keeps for a device, ends the app: it is part of a folder's name, and the usual session is not what was asked for. The app says why on the standard error, which nobody sees of a release build on Windows. (Added on 2026-12-26.)
 
 **The toolkit** got three things for this: an app is told when it starts, which is when it can get a sender for its threads (`App::started`), and it can send the keys to a field (`TextEditor::focus`). A container can also ask to be shown whole when something in it takes the keys (`Container::whole`).
 

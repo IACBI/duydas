@@ -60,6 +60,7 @@ jobs:
       # The runner's clipboard is disposable, and a window bothers nobody; locally these tests
       # are skipped.
       DUYDAS_TEST_CLIPBOARD: "1"
+      DUYDAS_TEST_KEYBOARD: "1"
       DUYDAS_TEST_START: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -121,7 +122,9 @@ jobs:
           OLD_HOME="$HOME" HOME="$(mktemp -d)" dbus-run-session -- bash -ec '
             echo -n test | gnome-keyring-daemon --unlock --components=secrets > /dev/null
             CARGO_HOME="$OLD_HOME/.cargo" RUSTUP_HOME="$OLD_HOME/.rustup" \
-              cargo nextest run -p duydas-sys -p duydas-client --locked -E "test(keychain::)"'
+              cargo nextest run -p duydas-sys -p duydas-client --locked -E "test(keychain::)"
+            CARGO_HOME="$OLD_HOME/.cargo" RUSTUP_HOME="$OLD_HOME/.rustup" \
+              xvfb-run -a -s "-screen 0 1280x1024x24 -noreset" cargo nextest run -p duydas-desktop --locked -E "binary(interactive)"'
         env:
           DUYDAS_REQUIRE_DBUS: "1"
           DUYDAS_TEST_KEYCHAIN: "1"
@@ -278,6 +281,7 @@ jobs:
     runs-on: macos-15-intel
     env:
       DUYDAS_TEST_CLIPBOARD: "1"
+      DUYDAS_TEST_KEYBOARD: "1"
       DUYDAS_TEST_KEYCHAIN: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

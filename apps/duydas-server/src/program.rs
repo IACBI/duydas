@@ -420,6 +420,11 @@ fn notices() -> impl FnMut(Notice<'_>) + Send + 'static {
                 say(&format!("a connection was not accepted: {error}"));
             }
         }
+        Notice::FewClients(most) => say(&format!(
+            "only {most} clients can be connected at a time, as the system limits the files that \
+             this program may have open. Raise LimitNOFILE in the systemd service, or the hard limit \
+             (ulimit -Hn) of whoever starts it"
+        )),
     }
 }
 

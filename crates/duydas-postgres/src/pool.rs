@@ -120,6 +120,12 @@ pub struct Pool {
 }
 
 impl Pool {
+    /// How many connections it has when all are there ([`Options::connections`]).
+    #[must_use]
+    pub fn connections(&self) -> usize {
+        self.shared.options.connections.max(1)
+    }
+
     /// Starts the threads, which connect by themselves, and again whenever a connection is lost.
     /// Jobs can be given at once. Whether the database can be reached is told to `tell`, on one of
     /// the threads. It has to return quickly, as threads that connect wait for it, and must not

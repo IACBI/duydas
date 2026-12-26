@@ -16,6 +16,7 @@ use duydas_net::server::{self, Closed, Connections, Handle, Id, Link, Server, Se
 use duydas_net::tls::{ServerConfig, Stream};
 use duydas_net::websocket::{self, Accept, Code, Limits};
 use duydas_postgres::Pool;
+use duydas_sys::files;
 
 use crate::account::{SessionId, Token};
 use crate::gateway::{Act, Done, Failure, Frame, Gateway, Job};
@@ -110,7 +111,14 @@ pub enum Notice<'a> {
     UnknownProxy,
     /// The system did not let the server accept a connection, or wait on it.
     NotAccepted(&'a io::Error),
+    /// Only so many clients can be connected at a time, as the system does not let the server have
+    /// more files open.
+    FewClients(usize),
 }
+
+/// Files that the server may have open besides the sockets of its clients, of the pool and those
+/// it listens on. It needs far fewer.
+const OWN_FILES: usize = 64;
 
 type Tell = Box<dyn FnMut(Notice<'_>) + Send>;
 
@@ -124,6 +132,10 @@ type Tell = Box<dyn FnMut(Notice<'_>) + Send>;
 /// The gateway and the requests use up to 18 of the pool's connections at once. With fewer, they
 /// wait for each other.
 ///
+/// The process may have more files open after this, if the system lets it: each client is one. A
+/// part of them is kept for the pool, or a server with many clients could not reach the database
+/// any more after a connection to it breaks.
+///
 /// `tell` is called in the event loop's thread, so it has to return quickly.
 ///
 /// # Errors
@@ -136,8 +148,22 @@ pub fn server(
     passwords: Passwords,
     tls: Option<Arc<ServerConfig>>,
     rules: Rules,
-    tell: impl FnMut(Notice<'_>) + Send + 'static,
+    mut tell: impl FnMut(Notice<'_>) + Send + 'static,
 ) -> io::Result<Server<Site>> {
+    let mut options = server::Options {
+        unsent: UNSENT,
+        finish_within: LEAVE_WITHIN,
+        ..server::Options::default()
+    };
+    let own = pool.connections() + listeners.len() + OWN_FILES;
+    // If the system does not say, it will when there are too many.
+    if let Ok(Some(files)) = files::allow_open((options.connections + own) as u64) {
+        let clients = usize::try_from(files).map_or(usize::MAX, |files| files.saturating_sub(own));
+        if clients < options.connections {
+            options.connections = clients.max(1);
+            tell(Notice::FewClients(options.connections));
+        }
+    }
     let handle = Arc::new(OnceLock::new());
     let site = Site {
         gateway: Gateway::new(log),
@@ -147,11 +173,6 @@ pub fn server(
         tls,
         handle: Arc::clone(&handle),
         tell: Box::new(tell),
-    };
-    let options = server::Options {
-        unsent: UNSENT,
-        finish_within: LEAVE_WITHIN,
-        ..server::Options::default()
     };
     let server = Server::new(listeners, site, options)?;
     let _ = handle.set(server.handle());
