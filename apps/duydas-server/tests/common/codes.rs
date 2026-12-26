@@ -11,7 +11,7 @@ pub(crate) fn code(connection: &mut Connection, secret: &str, steps: i64) -> Str
         let value = match letter {
             b'A'..=b'Z' => letter - b'A',
             b'2'..=b'7' => letter - b'2' + 26,
-            _ => panic!("not base32: {secret}"),
+            _ => panic!("not base32"),
         };
         bits += &format!("{value:05b}");
     }
