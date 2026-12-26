@@ -422,6 +422,7 @@ fn an_operator_decides_who_writes() {
         role(&["list"]),
         "2\tnone\teveryone\n1\tsend-messages\tÇay ekibi\n"
     );
+    assert_eq!(role(&["members", "Çay ekibi"]), "ada\n");
 
     // The server that runs already goes by it.
     let channel_id = channel.trim().parse().expect("a number");
@@ -454,6 +455,8 @@ fn an_operator_decides_who_writes() {
     assert!(no(&["add", "a", "kick-members"]).contains("cannot have kick-members"));
     assert!(no(&["set", "everyone", "administrator"]).contains("not everyone can be"));
     assert!(no(&["give", "everyone", "ada"]).contains("everyone has this role"));
+    assert!(no(&["members", "everyone"]).contains("everyone has this role"));
+    assert!(no(&["members", "Kahve"]).contains("no role Kahve"));
     assert!(no(&["give", "Çay ekibi", "cem"]).contains("no user cem"));
     assert_eq!(role(&["remove", "Çay ekibi"]), "done\n");
     assert!(no(&["remove", "Çay ekibi"]).contains("no role Çay ekibi"));

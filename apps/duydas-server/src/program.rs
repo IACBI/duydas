@@ -52,13 +52,17 @@ Usage: duydas-server [--settings FILE] COMMAND
   invite remove NUMBER      take an invite back. Whoever used it before stays
   role add NAME PERMISSION ...
                             make a role with these permissions, or none: send-messages;
-                            manage-channels, to make channels, and to take users into and out
-                            of those that one is in; create-invites, to invite into those; and
-                            administrator, which is all of them, also later ones
+                            manage-channels, to make channels, to take users into those that
+                            one is in, and those who may do less than oneself out of them;
+                            create-invites, to invite into those; manage-roles, to give roles to
+                            users who may still do less than oneself with them, and to take roles
+                            from such users; and administrator, which is all of them, also later
+                            ones
   role list                 how many users have each role, its permissions, and its name
   role set NAME PERMISSION ...
                             give a role these permissions, or none, in place of those it has. The
                             role \"everyone\" is that of all users
+  role members NAME         who has a role
   role give NAME USER       give a user a role
   role take NAME USER       take a role from a user
   role remove NAME          remove a role, also from those who have it
@@ -139,6 +143,7 @@ enum Change {
     RemoveInvite(i64),
     AddRole(String, Permissions),
     Roles,
+    RoleMembers(String),
     SetRole(String, Permissions),
     GiveRole(String, String),
     TakeRole(String, String),
@@ -215,6 +220,7 @@ impl Command {
                 Change::AddRole(name.to_owned(), permissions(given)?)
             }
             ["role", "list"] => Change::Roles,
+            ["role", "members", name] => Change::RoleMembers(name.to_owned()),
             ["role", "set", name, ref given @ ..] => {
                 Change::SetRole(name.to_owned(), permissions(given)?)
             }
@@ -377,6 +383,13 @@ impl Change {
                         "none".clone_into(&mut permissions);
                     }
                     text += &format!("{}\t{permissions}\t{}\n", role.users, role.name);
+                }
+                print(&text)
+            }
+            Self::RoleMembers(name) => {
+                let mut text = String::new();
+                for user in role::members(connection, &name)? {
+                    text += &format!("{user}\n");
                 }
                 print(&text)
             }

@@ -16,7 +16,7 @@ use duydas_net::tls::{ClientConfig, ServerConfig};
 use duydas_postgres::{Config, Isolation};
 use duydas_proto::requests::{
     ChangePassword, Channel, ChannelId, Channels, Invites, MadeInvite, Me, Members, Messages,
-    NewChannel, NewInvite, NewMember, Refresh, SignIn, SignUp, Tokens,
+    NewChannel, NewInvite, NewMember, NewRole, Refresh, Role, Roles, SignIn, SignUp, Tokens,
 };
 use duydas_proto::v1::{ClientFrameKind, Error, ErrorCode, Hello, ServerFrameKind};
 use duydas_proto::{Message, close};
@@ -48,6 +48,101 @@ fn ask(browser: &mut Browser, method: &str, path: &str, token: &str) -> Reply {
     let bearer = format!("Bearer {token}");
     browser.say(method, path, &[("Authorization", &bearer)], b"");
     browser.hear().expect("an answer")
+}
+
+#[test]
+fn roles_are_given_over_https() {
+    in_database!("duydas_w_roles", |config| {
+        let server = Running::with(config, None, OPEN);
+        let browser = &mut Browser::new(server.address);
+        let ada = tokens(&sign_up(browser, "ada")).access_token;
+        let bob = tokens(&sign_up(browser, "bob")).access_token;
+        let (ada_id, bob_id) = (user_of(config, "ada"), user_of(config, "bob"));
+        let database = &mut open(config);
+        role::create(database, "yönetici", Permissions::ADMINISTRATOR).expect("a role");
+        role::give(database, "yönetici", ada_id).expect("given");
+
+        let new = |permissions: Permissions| NewRole {
+            name: "Kapıcı".to_owned(),
+            permissions: permissions.bits(),
+        };
+        let invite = Permissions::CREATE_INVITES;
+        let made = post(browser, "/v1/roles", Some(&ada), &new(invite));
+        assert_eq!(made.status, 200);
+        let made = Role::decode(&made.body).expect("a role");
+        assert_eq!((&*made.name, made.permissions), ("Kapıcı", invite.bits()));
+        let again = post(browser, "/v1/roles", Some(&ada), &new(invite));
+        refused(&again, 409, ErrorCode::NAME_TAKEN);
+        let no = post(browser, "/v1/roles", Some(&bob), &new(invite));
+        refused(&no, 403, ErrorCode::NOT_ALLOWED);
+        refused(
+            &ask(browser, "GET", "/v1/roles", &bob),
+            403,
+            ErrorCode::NOT_ALLOWED,
+        );
+
+        let path = format!("/v1/roles/{}", made.id);
+        let members = format!("{path}/members");
+        let member = |name: &str| NewMember {
+            name: name.to_owned(),
+        };
+        let given = post(browser, &members, Some(&ada), &member("bob"));
+        assert_eq!((given.status, given.body.len()), (204, 0));
+        let wrong = post(browser, &members, Some(&ada), &member("Bob!"));
+        refused(&wrong, 400, ErrorCode::INVALID);
+        let nobody = post(browser, &members, Some(&ada), &member("cem"));
+        refused(&nobody, 404, ErrorCode::NO_SUCH_USER);
+        let list = ask(browser, "GET", &members, &ada);
+        let list = Members::decode(&list.body).expect("a list").members;
+        assert_eq!(list.len(), 1);
+        assert_eq!(
+            (list[0].user_id, &*list[0].name),
+            (bob_id.cast_unsigned(), "bob")
+        );
+        let me = Me::decode(&ask(browser, "GET", "/v1/me", &bob).body).expect("me");
+        let may = invite | Permissions::SEND_MESSAGES;
+        assert_eq!(me.permissions, may.bits());
+
+        let bearer = format!("Bearer {ada}");
+        let mut put = |permissions: Permissions| {
+            let fields = [PROTOBUF, ("Authorization", &*bearer)];
+            browser.say("PUT", &path, &fields, &new(permissions).encode());
+            browser.hear().expect("an answer")
+        };
+        assert_eq!(put(Permissions::MANAGE_CHANNELS).status, 204);
+        refused(&put(Permissions::BAN_MEMBERS), 400, ErrorCode::INVALID);
+        refused(
+            &put(Permissions::ADMINISTRATOR),
+            403,
+            ErrorCode::NOT_ALLOWED,
+        );
+        let list = ask(browser, "GET", "/v1/roles", &ada);
+        let list = Roles::decode(&list.body).expect("a list").roles;
+        let of = |role: &Role| (role.is_everyone, role.users, role.permissions);
+        assert_eq!(
+            list.iter().map(of).collect::<Vec<_>>(),
+            [
+                (true, 2, Permissions::SEND_MESSAGES.bits()),
+                (false, 1, Permissions::ADMINISTRATOR.bits()),
+                (false, 1, Permissions::MANAGE_CHANNELS.bits()),
+            ]
+        );
+        let bobs = format!("{members}/{bob_id}");
+        assert_eq!(ask(browser, "DELETE", &bobs, &ada).status, 204);
+        let list = ask(browser, "GET", &members, &ada);
+        assert_eq!(Members::decode(&list.body).expect("a list").members, []);
+        assert_eq!(ask(browser, "DELETE", &path, &ada).status, 204);
+        refused(
+            &ask(browser, "DELETE", &path, &ada),
+            404,
+            ErrorCode::NOT_ALLOWED,
+        );
+        let other = ask(browser, "GET", &path, &ada);
+        assert_eq!(
+            (other.status, other.field("allow")),
+            (405, Some("PUT, DELETE"))
+        );
+    });
 }
 
 fn sign_up(browser: &mut Browser, name: &str) -> Reply {

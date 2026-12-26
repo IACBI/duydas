@@ -1,10 +1,13 @@
-//! What users do to run the server from the app (ADR 0087): channels, who is in them, and invites.
+//! What users do to run the server from the app (ADR 0087): channels, who is in them, invites, and
+//! in [`roles`] who may do what.
 //!
 //! Each function looks itself whether the user may, in the transaction that does it. Whoever's
 //! channels change gets a note for the gateway in the same one, as with the operator's commands.
 //!
 //! Those that change them set `changed` to whose they are, so that the gateway can be told at once.
 //! That is before the commit, so also if nobody knows whether it went through.
+
+pub mod roles;
 
 use std::fmt;
 
@@ -13,7 +16,7 @@ use duydas_core::{ChannelNameError, check_channel_name};
 use duydas_postgres::{Connection, Error, Isolation, Transaction};
 
 use crate::invite::{self, Code, Ids, Invite, InviteError};
-use crate::role;
+use crate::role::{self, RoleError};
 use crate::store::note_change;
 
 /// The most channels that there are for one to be made in the app. The gateway looks at so many of
@@ -37,10 +40,14 @@ pub enum ManageError {
     NoUser,
     /// There are too many already.
     TooMany,
+    /// There is one with this name already.
+    NameTaken,
     /// The channel's name cannot be one.
     ChannelName(ChannelNameError),
     /// The invite cannot be so, or was not made.
     Invite(InviteError),
+    /// The role cannot be so.
+    Role(RoleError),
     /// The database failed. If that was while a change was being committed, nobody knows whether it
     /// was made.
     Database(Error),
@@ -53,8 +60,10 @@ impl fmt::Display for ManageError {
             Self::NotThere => f.write_str("there is no such thing for this user"),
             Self::NoUser => f.write_str("nobody has this name"),
             Self::TooMany => f.write_str("there are too many already"),
+            Self::NameTaken => f.write_str("there is one with this name already"),
             Self::ChannelName(error) => error.fmt(f),
             Self::Invite(error) => error.fmt(f),
+            Self::Role(error) => error.fmt(f),
             Self::Database(error) => write!(f, "the database: {error}"),
         }
     }
@@ -63,9 +72,10 @@ impl fmt::Display for ManageError {
 impl std::error::Error for ManageError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::NoRole | Self::NotThere | Self::NoUser | Self::TooMany => None,
+            Self::NoRole | Self::NotThere | Self::NoUser | Self::TooMany | Self::NameTaken => None,
             Self::ChannelName(error) => Some(error),
             Self::Invite(error) => Some(error),
+            Self::Role(error) => Some(error),
             Self::Database(error) => Some(error),
         }
     }
@@ -82,6 +92,16 @@ impl From<InviteError> for ManageError {
         match error {
             InviteError::Database(error) => Self::Database(error),
             error => Self::Invite(error),
+        }
+    }
+}
+
+impl From<RoleError> for ManageError {
+    fn from(error: RoleError) -> Self {
+        match error {
+            RoleError::Database(error) => Self::Database(error),
+            RoleError::NameTaken => Self::NameTaken,
+            error => Self::Role(error),
         }
     }
 }
@@ -190,16 +210,15 @@ pub fn add_member(
         return Err(ManageError::NotThere);
     }
     needs(&mut transaction, user, Permissions::MANAGE_CHANNELS)?;
-    let sql = "SELECT id FROM users WHERE name = $1";
-    let new: Option<i64> = transaction.query_optional(sql, &[name.into()], |row| row.get(0))?;
-    let new = new.ok_or(ManageError::NoUser)?;
+    let new = user_named(&mut transaction, name)?;
     let joined = join(&mut transaction, channel, new, changed)?;
     transaction.commit()?;
     Ok(joined)
 }
 
-/// Takes `member` out of a channel that `user` is in, and says whether they were in it. Anyone may
-/// leave by themselves. Once this returns, whoever is out can write nothing more there.
+/// Takes `member` out of a channel that `user` is in, and says whether they were in it. They have to
+/// be allowed less than `user` is. Anyone may leave by themselves. Once this returns, whoever is out
+/// can write nothing more there.
 ///
 /// # Errors
 ///
@@ -215,8 +234,8 @@ pub fn remove_member(
     let mut transaction = connection.begin(Isolation::ReadCommitted)?;
     // Without a lock first, or those who may not do this could hold up the member's messages.
     may_take_out(&mut transaction, user, channel, member)?;
-    // Two who take each other out at once would both be gone. In this order, neither waits for the
-    // other for ever.
+    // Whoever is being taken out at the same time takes nobody else out. In this order, neither
+    // waits for the other for ever.
     let sql = "SELECT user_id FROM channel_members WHERE channel_id = $1 AND user_id IN ($2, $3)
          ORDER BY user_id FOR UPDATE";
     let rows = transaction.query(sql, &[channel.into(), user.into(), member.into()])?;
@@ -248,7 +267,9 @@ fn may_take_out(
     if member == user {
         return Ok(());
     }
-    needs(transaction, user, Permissions::MANAGE_CHANNELS)
+    let [own, theirs] = role::of_both(transaction, user, member)?;
+    let may = own.allows(Permissions::MANAGE_CHANNELS) && own.is_above(theirs);
+    may.then_some(()).ok_or(ManageError::NoRole)
 }
 
 /// Makes an invite to channels that `user` is in, and gives its number and code.
@@ -322,6 +343,12 @@ pub fn remove_invite(connection: &mut Connection, user: i64, id: i64) -> Result<
 fn whose(transaction: &mut Transaction<'_>, user: i64) -> Result<Option<i64>, Error> {
     let permissions = role::of_user(transaction, user)?;
     Ok((!permissions.allows(Permissions::ADMINISTRATOR)).then_some(user))
+}
+
+fn user_named(transaction: &mut Transaction<'_>, name: &str) -> Result<i64, ManageError> {
+    let sql = "SELECT id FROM users WHERE name = $1";
+    let id = transaction.query_optional(sql, &[name.into()], |row| row.get(0))?;
+    id.ok_or(ManageError::NoUser)
 }
 
 fn needs(

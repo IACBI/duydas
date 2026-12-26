@@ -17,7 +17,7 @@ Until now, whoever is in a channel may read and write there, and everything else
 
 **`administrator` is all permissions, also those that come later.** It does not open channels: an administrator reads only those that they are in. Whoever runs the database can read everything anyway, but someone with a role should not do so without the others seeing that they are there.
 
-**A role can only have permissions that something asks roles for.** Today these are `send-messages`, `manage-channels`, `create-invites` ([ADR 0087](0087-running-the-server-from-the-app.md)) and `administrator`. The others are refused by name. An operator who took someone's right to write in a call, or gave them the right to remove others, would think that it works.
+**A role can only have permissions that something asks roles for.** Today these are `send-messages`, `manage-channels`, `create-invites` ([ADR 0087](0087-running-the-server-from-the-app.md)), `manage-roles` ([ADR 0088](0088-giving-roles-in-the-app.md)) and `administrator`. The others are refused by name. An operator who took someone's right to write in a call, or gave them the right to remove others, would think that it works.
 
 **It is looked at where the thing is done.** `store::send_message` reads the author's roles in the transaction that writes the message, after it got the lock on their membership. It is a statement of its own, because one that waits for a lock goes on with what it saw of other tables before the wait. Nothing is kept in the server's memory, so a change by a command holds from the next message on, and there is nobody to tell. A message that is written already is still confirmed when it is sent again (ADR 0066).
 
@@ -32,7 +32,7 @@ In the app nothing changes yet. A message that someone may not write stays with 
 - **The app does not know beforehand who may write.** The field for a message is there, and the server's refusal comes after sending.
 - **Roles are the same in every channel.** "Only the team writes in announcements, and everyone in the others" cannot be said yet: a user without `send-messages` writes nowhere.
 - **A message that is being written while a role is taken may still arrive,** also just after the command has ended. To take someone out of the channel is stricter: once that is done, nothing more of theirs is written there.
-- **No role is above another.** That is needed once someone other than the operator gives roles, so that they cannot give themselves more than they have.
+- **No role is above another by a number.** Who may do something to whom in the app follows from what they may do ([ADR 0088](0088-giving-roles-in-the-app.md)).
 - **After a backup is restored,** roles are as they were then, and who has them (ADR 0083). If it is from before there were roles, everyone may write.
 
 ## Alternatives considered

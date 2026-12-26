@@ -91,3 +91,4 @@ Each ADR records one decision: context, decision, consequences. Copy [`template.
 | [0085](0085-invites.md) | Invites: a code that makes an account, good for a few and for a while | Accepted |
 | [0086](0086-roles.md) | Roles: what someone may do, beside which channels they are in | Accepted |
 | [0087](0087-running-the-server-from-the-app.md) | Running the server from the app: channels, who is in them, and invites | Accepted |
+| [0088](0088-giving-roles-in-the-app.md) | Giving roles in the app: nobody gives more than they have | Accepted |
