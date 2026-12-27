@@ -41,7 +41,7 @@ Whoever sends a picture decides what is in it. It can be made to take as much me
 - **There is no larger view.** Whoever wants to see all of it saves it.
 - **The picture is got whole,** also when a small copy would do. In a channel that somebody fills with files of 16 MB, everyone who looks at it gets those on the screen.
 - **What is below a picture that appears within the view moves down,** unless the view is at the end. The list knows the sizes of pictures only once they are here.
-- **A picture that cannot be got holds up the others for some seconds,** as each piece is tried three times, and for longer if the server does not answer at all.
+- **A picture that cannot be got holds up the others for some seconds,** as each piece is tried three times, and for up to some minutes if the server does not answer at all, or asks to wait.
 - **Now and then a picture is got twice,** if the user scrolls just as it comes.
 - **One's own message shows its pictures only once it is sent.**
 - **Pictures are got again after each start,** as they are not kept on the disk.

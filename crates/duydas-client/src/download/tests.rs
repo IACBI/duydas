@@ -452,3 +452,18 @@ fn a_file_is_read_without_saving_it() {
     });
     assert!(matches!(got, Err(SaveError::Stopped)), "{got:?}");
 }
+
+/// Others wait behind it.
+#[test]
+fn what_is_only_read_is_given_up_earlier() {
+    for (breaks, is_read) in [(2, true), (3, false)] {
+        let came = AtomicU64::new(0);
+        let stand_in = server(10, move |_, _| {
+            let is_break = came.fetch_add(1, Ordering::Relaxed) < breaks;
+            is_break.then(|| refuse(500, ErrorCode::INTERNAL, None))
+        });
+        let (session, interrupt) = (session(&stand_in), Interrupt::new());
+        let got = read(&session, &interrupt, &file("a", 10), &mut |_| true);
+        assert_eq!(got.is_ok(), is_read, "{got:?}");
+    }
+}

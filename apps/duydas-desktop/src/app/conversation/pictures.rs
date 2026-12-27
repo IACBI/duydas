@@ -31,8 +31,6 @@ pub(super) struct Pictures {
     is_at_end: Cell<bool>,
     /// What was asked for last and is not here.
     asked: RefCell<Vec<u64>>,
-    /// Some of that may come, although nobody waits for it any more.
-    is_asked_anew: Cell<bool>,
     /// Counts the frames.
     frames: Cell<u64>,
 }
@@ -108,7 +106,7 @@ impl Conversation {
             wanted.reverse();
         }
         let ids: Vec<u64> = wanted.iter().map(|file| file.id).collect();
-        if !its.is_asked_anew.take() && *its.asked.borrow() == ids {
+        if *its.asked.borrow() == ids {
             return None;
         }
         *its.asked.borrow_mut() = ids;
@@ -143,11 +141,7 @@ impl Conversation {
 
     /// The server is there again, or the user is in a channel again. What did not come may come now.
     pub(super) fn try_pictures_again(&mut self) {
-        let its = &mut self.pictures;
-        its.looks.retain(|_, look| look.is_final);
-        if !its.asked.get_mut().is_empty() {
-            its.is_asked_anew.set(true);
-        }
+        self.pictures.looks.retain(|_, look| look.is_final);
     }
 
     /// The files with the numbers from before may be others now.

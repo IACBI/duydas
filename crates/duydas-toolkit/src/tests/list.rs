@@ -90,7 +90,11 @@ fn apply(chat: &mut Chat, message: &Msg) {
         "grow first" => chat.rows[0].1 = 1000.0,
         "shrink first" => chat.rows[0].1 = 20.0,
         "grow 1080" => chat.rows[80].1 = 290.0,
-        "shrink 1080" => chat.rows[80].1 = 10.0,
+        "grow 1080, jump nowhere" => {
+            chat.rows[80].1 = 290.0;
+            chat.jump = Some((2, Jump::to(&7u32)));
+        }
+        "shrink 1080" => chat.rows[80].1 = 15.0,
         "remove 1010" => chat.rows.retain(|row| row.0 != 1010),
         "keep ten" => chat.rows.truncate(10),
         "ask" => chat.ask = true,
@@ -254,13 +258,7 @@ fn what_is_at_the_views_top_stays_when_its_row_grows() {
     ] {
         let mut state = chat(100, 15.0, true);
         state.ask = is_above;
-        let app = Harness {
-            state,
-            view,
-            update: apply,
-            log: Vec::new(),
-        };
-        let mut ui = UserInterface::new(app, fonts(), (400, 300), 1.0);
+        let mut ui = twice_ui(state, view);
         ui.layout_tree();
         // The row is 1000 px above the content's end, the view 300 px high, and a notch 48.
         wheel(&mut ui, 10, 150, (1000.0 - 300.0 - cut) / 48.0);
@@ -275,7 +273,76 @@ fn what_is_at_the_views_top_stays_when_its_row_grows() {
             ui.update(Msg::Toggle(change));
             assert_eq!(top(&mut ui), before, "{cut} {is_above} {change}");
         }
+        // Also if it does so between the wheel's turn and the next layout.
+        wheel(&mut ui, 10, 150, 0.25);
+        let further = top(&mut ui);
+        wheel(&mut ui, 10, 150, -0.25);
+        ui.update(Msg::Toggle("grow 1080"));
+        assert_eq!(top(&mut ui), before, "{cut} {is_above} at once");
+        ui.update(Msg::Toggle("shrink 1080"));
+        wheel(&mut ui, 10, 150, 0.25);
+        assert_eq!(top(&mut ui), further, "{cut} {is_above} back");
     }
+}
+
+/// Rows with two parts, of which the first one of 1080 grows. Once the app jumped, the list is laid
+/// out twice.
+fn two_parts(chat: &Chat) -> Element<'_, Msg> {
+    let list = virtual_list(
+        &chat.rows,
+        |row| row.0,
+        |&(id, height)| {
+            let part = |height| {
+                let part = button(Space::new(200.0, height)).padding(0.0);
+                part.on_press(Msg::Press(id)).into()
+            };
+            column([part(if id == 1080 { height } else { 15.0 }), part(35.0)]).into()
+        },
+    );
+    let list = list.estimate(50.0).follow_end(true);
+    match chat.jump {
+        Some((revision, jump)) => Element::new(Twice {
+            child: list.jump(revision, jump).into(),
+            first: 300.0,
+            second: 300.0,
+            keep_first: false,
+        }),
+        None => list.into(),
+    }
+}
+
+/// Where the row begins in the view.
+fn first(ui: &mut UserInterface<Harness<Chat>>, id: u32) -> i32 {
+    let first = (0..300).find(|y| row_at(ui, *y) == Some(id));
+    first.expect("in view")
+}
+
+#[test]
+fn a_row_that_the_view_does_not_cut_grows_below_its_top() {
+    let mut ui = twice_ui(chat(100, 15.0, true), two_parts);
+    ui.layout_tree();
+    // It is cut, and then it is not.
+    wheel(&mut ui, 10, 150, (1000.0 - 300.0 - 30.0) / 48.0);
+    ui.layout_tree();
+    wheel(&mut ui, 10, 150, 30.0 / 48.0);
+    ui.layout_tree();
+    assert_eq!(first(&mut ui, 1081), 50);
+    ui.update(Msg::Toggle("grow 1080"));
+    // The next one is out of view.
+    assert_eq!([0, 299].map(|y| row_at(&mut ui, y)), [Some(1080); 2]);
+}
+
+#[test]
+fn a_parent_that_lays_a_list_out_twice_does_not_move_what_is_read() {
+    let mut chat = chat(100, 15.0, true);
+    chat.jump = Some((1, Jump::end()));
+    let mut ui = twice_ui(chat, two_parts);
+    ui.layout_tree();
+    wheel(&mut ui, 10, 150, (1000.0 - 300.0 - 30.0) / 48.0);
+    ui.layout_tree();
+    assert_eq!(first(&mut ui, 1081), 20);
+    ui.update(Msg::Toggle("grow 1080, jump nowhere"));
+    assert_eq!(first(&mut ui, 1081), 20);
 }
 
 /// Pictures are taller the more room they have.
