@@ -113,7 +113,8 @@ fn whoever_is_removed_has_nothing_left_but_the_account() {
 
         remove(connection, ada, bob).expect("removed");
         assert_eq!(store::channels(connection, bob).expect("read"), []);
-        assert_eq!(may(connection, bob), Permissions::SEND_MESSAGES);
+        let everyone = Permissions::SEND_MESSAGES | Permissions::ATTACH_FILES;
+        assert_eq!(may(connection, bob), everyone);
         assert!(!invite::holds(connection, &code).expect("looked"));
         assert_eq!(invite::list(connection).expect("read"), []);
         // Others keep what they have, and the gateway looks at the one who was removed.

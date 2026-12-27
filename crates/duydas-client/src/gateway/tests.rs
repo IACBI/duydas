@@ -62,6 +62,7 @@ fn ready() -> Frame {
         user_id: 7,
         max_content_bytes: 4000,
         log_id: LOG.to_vec(),
+        max_file_bytes: 0,
     })
 }
 
@@ -73,6 +74,7 @@ fn message(content: &str) -> MessageCreated {
         send_id: vec![1; 16],
         author_name: "ada".to_owned(),
         reply_to: 0,
+        files: Vec::new(),
     }
 }
 
@@ -534,6 +536,7 @@ fn back(message: &SendMessage, author_id: u64, sequence: u64) -> Frame {
             send_id: message.send_id.clone(),
             author_name: "ada".to_owned(),
             reply_to: 0,
+            files: Vec::new(),
         })),
     })
 }

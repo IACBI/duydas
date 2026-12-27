@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use duydas_postgres::{Config, Connection, Error, MigrationError, migrate};
 
 use crate::account::{self, AccountError};
+use crate::file;
 use crate::invite;
 use crate::record;
 use crate::store::{self, LogId, MIGRATIONS, StoreError};
@@ -233,6 +234,16 @@ impl Keeper {
                 store::forget_change(connection, user, changes)?;
             }
         }
+        Ok(())
+    }
+
+    /// Deletes files that nobody gets any more, a few at a time, and ends uploads that are old or
+    /// longer than `longest`. Without the lock another server does it.
+    pub(crate) fn sweep(&mut self, longest: u64) -> Result<(), Error> {
+        if !self.alone {
+            return Ok(());
+        }
+        file::sweep(self.connect()?, file::UPLOAD_WITHIN, longest)?;
         Ok(())
     }
 

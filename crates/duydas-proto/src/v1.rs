@@ -193,6 +193,10 @@ pub struct SendMessage {
     /// The sequence of the message in the same channel that this one answers, or 0. It may be deleted
     /// by now. If there never was one with this number, the answer is INVALID.
     pub reply_to: u64,
+    /// Files that the user uploaded for this message, at most 10, in the order in which they are
+    /// shown. With them the content may be empty. If one of them is not there, or not as a whole, or in
+    /// a message already, the answer is FILE_GONE.
+    pub files: Vec<FileId>,
 }
 
 impl Message for SendMessage {
@@ -210,6 +214,9 @@ impl Message for SendMessage {
         if self.reply_to != 0 {
             len += wire::number_len(4, self.reply_to);
         }
+        for value in &self.files {
+            len += wire::message_len(5, value);
+        }
         len
     }
 
@@ -226,6 +233,9 @@ impl Message for SendMessage {
         if self.reply_to != 0 {
             wire::put_number(out, 4, self.reply_to);
         }
+        for value in &self.files {
+            wire::put_message(out, 5, value);
+        }
     }
 
     fn merge_field(&mut self, number: u32, value: Value<'_>) -> Result<(), DecodeError> {
@@ -234,6 +244,7 @@ impl Message for SendMessage {
             (2, Value::Bytes(value)) => self.send_id = value.to_vec(),
             (3, Value::Bytes(value)) => self.content = wire::text(value)?,
             (4, Value::Varint(value)) => self.reply_to = value,
+            (5, Value::Bytes(value)) => self.files.push(FileId::decode(value)?),
             _ => {}
         }
         Ok(())
@@ -247,7 +258,37 @@ impl fmt::Debug for SendMessage {
             .field("send_id", &self.send_id)
             .field("content", &wire::Redacted(self.content.len()))
             .field("reply_to", &self.reply_to)
+            .field("files", &self.files)
             .finish()
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FileId {
+    pub id: u64,
+}
+
+impl Message for FileId {
+    fn encoded_len(&self) -> usize {
+        let mut len = 0;
+        if self.id != 0 {
+            len += wire::number_len(1, self.id);
+        }
+        len
+    }
+
+    fn encode_to(&self, out: &mut Vec<u8>) {
+        if self.id != 0 {
+            wire::put_number(out, 1, self.id);
+        }
+    }
+
+    fn merge_field(&mut self, number: u32, value: Value<'_>) -> Result<(), DecodeError> {
+        match (number, value) {
+            (1, Value::Varint(value)) => self.id = value,
+            _ => {}
+        }
+        Ok(())
     }
 }
 
@@ -380,6 +421,8 @@ pub struct Ready {
     /// restored: the same sequence may be another event since then. So the client drops all events
     /// and positions that it has from before.
     pub log_id: Vec<u8>,
+    /// The longest file that the server takes, or 0 if it takes none.
+    pub max_file_bytes: u64,
 }
 
 impl Message for Ready {
@@ -400,6 +443,9 @@ impl Message for Ready {
         if !self.log_id.is_empty() {
             len += wire::bytes_len(5, self.log_id.len());
         }
+        if self.max_file_bytes != 0 {
+            len += wire::number_len(6, self.max_file_bytes);
+        }
         len
     }
 
@@ -419,6 +465,9 @@ impl Message for Ready {
         if !self.log_id.is_empty() {
             wire::put_bytes(out, 5, &self.log_id);
         }
+        if self.max_file_bytes != 0 {
+            wire::put_number(out, 6, self.max_file_bytes);
+        }
     }
 
     fn merge_field(&mut self, number: u32, value: Value<'_>) -> Result<(), DecodeError> {
@@ -428,6 +477,7 @@ impl Message for Ready {
             (3, Value::Varint(value)) => self.user_id = value,
             (4, Value::Varint(value)) => self.max_content_bytes = value as u32,
             (5, Value::Bytes(value)) => self.log_id = value.to_vec(),
+            (6, Value::Varint(value)) => self.max_file_bytes = value,
             _ => {}
         }
         Ok(())
@@ -623,6 +673,8 @@ pub struct MessageCreated {
     /// too old for the client to have it. The page of one message before reply_to + 1 has it then, or
     /// not if it is deleted.
     pub reply_to: u64,
+    /// In the order in which they are shown. The content may be empty then.
+    pub files: Vec<File>,
 }
 
 impl Message for MessageCreated {
@@ -646,6 +698,9 @@ impl Message for MessageCreated {
         if self.reply_to != 0 {
             len += wire::number_len(6, self.reply_to);
         }
+        for value in &self.files {
+            len += wire::message_len(7, value);
+        }
         len
     }
 
@@ -668,6 +723,9 @@ impl Message for MessageCreated {
         if self.reply_to != 0 {
             wire::put_number(out, 6, self.reply_to);
         }
+        for value in &self.files {
+            wire::put_message(out, 7, value);
+        }
     }
 
     fn merge_field(&mut self, number: u32, value: Value<'_>) -> Result<(), DecodeError> {
@@ -678,6 +736,7 @@ impl Message for MessageCreated {
             (4, Value::Bytes(value)) => self.send_id = value.to_vec(),
             (5, Value::Bytes(value)) => self.author_name = wire::text(value)?,
             (6, Value::Varint(value)) => self.reply_to = value,
+            (7, Value::Bytes(value)) => self.files.push(File::decode(value)?),
             _ => {}
         }
         Ok(())
@@ -693,6 +752,67 @@ impl fmt::Debug for MessageCreated {
             .field("send_id", &self.send_id)
             .field("author_name", &self.author_name)
             .field("reply_to", &self.reply_to)
+            .field("files", &self.files)
+            .finish()
+    }
+}
+
+/// A file in a message.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct File {
+    /// For GET /v1/files/{id}/pieces/{number}.
+    pub id: u64,
+    /// What its author called it. It says nothing about what is in it. It has no slashes, control
+    /// characters or anything that changes the direction of text, but it can be a name that the
+    /// client's system does not take.
+    pub name: String,
+    pub bytes: u64,
+}
+
+impl Message for File {
+    fn encoded_len(&self) -> usize {
+        let mut len = 0;
+        if self.id != 0 {
+            len += wire::number_len(1, self.id);
+        }
+        if !self.name.is_empty() {
+            len += wire::bytes_len(2, self.name.len());
+        }
+        if self.bytes != 0 {
+            len += wire::number_len(3, self.bytes);
+        }
+        len
+    }
+
+    fn encode_to(&self, out: &mut Vec<u8>) {
+        if self.id != 0 {
+            wire::put_number(out, 1, self.id);
+        }
+        if !self.name.is_empty() {
+            wire::put_bytes(out, 2, self.name.as_bytes());
+        }
+        if self.bytes != 0 {
+            wire::put_number(out, 3, self.bytes);
+        }
+    }
+
+    fn merge_field(&mut self, number: u32, value: Value<'_>) -> Result<(), DecodeError> {
+        match (number, value) {
+            (1, Value::Varint(value)) => self.id = value,
+            (2, Value::Bytes(value)) => self.name = wire::text(value)?,
+            (3, Value::Varint(value)) => self.bytes = value,
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+impl fmt::Debug for File {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("File")
+            .field("id", &self.id)
+            .field("name", &wire::Redacted(self.name.len()))
+            .field("bytes", &self.bytes)
             .finish()
     }
 }
@@ -920,6 +1040,10 @@ impl ErrorCode {
     pub const CODES_PAUSED: Self = Self(16);
     /// The user has an authenticator already.
     pub const HAS_AUTHENTICATOR: Self = Self(17);
+    /// A file is not there any more, or not as a whole. The client uploads it anew.
+    pub const FILE_GONE: Self = Self(18);
+    /// The server has no room for the file. Only in answers over HTTPS.
+    pub const NO_ROOM: Self = Self(19);
 }
 
 impl fmt::Debug for ErrorCode {
@@ -943,6 +1067,8 @@ impl fmt::Debug for ErrorCode {
             Self::CODE_WRONG => f.write_str("CODE_WRONG"),
             Self::CODES_PAUSED => f.write_str("CODES_PAUSED"),
             Self::HAS_AUTHENTICATOR => f.write_str("HAS_AUTHENTICATOR"),
+            Self::FILE_GONE => f.write_str("FILE_GONE"),
+            Self::NO_ROOM => f.write_str("NO_ROOM"),
             Self(number) => write!(f, "ErrorCode({number})"),
         }
     }

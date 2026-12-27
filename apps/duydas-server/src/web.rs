@@ -5,17 +5,18 @@
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::net::{IpAddr, SocketAddr};
+use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use duydas_core::permissions::Permissions;
-use duydas_core::{Emoji, check_device_name, check_user_name};
+use duydas_core::{Emoji, PIECE_BYTES, check_device_name, check_user_name};
 use duydas_net::http::{Fields, Request, Status};
 use duydas_postgres::Connection;
 use duydas_proto::requests::{
     Authenticator, Ban, Bans, ChangePassword, Channel, ChannelId, Channels, ConfirmAuthenticator,
     Entry, HistoryMessage, Invite, Invites, MadeInvite, Me, Member, Members, Messages,
-    NewAuthenticator, NewChannel, NewInvite, NewMember, NewRole, Record, RecoveryCode,
-    RecoveryCodes, Refresh, RemoveAuthenticator, Role, Roles, SignIn, SignUp,
+    NewAuthenticator, NewChannel, NewFile, NewInvite, NewMember, NewRole, Record, RecoveryCode,
+    RecoveryCodes, Refresh, RemoveAuthenticator, Role, Roles, SignIn, SignUp, Upload,
 };
 use duydas_proto::v1::{Error, ErrorCode, Event, MessageCreated};
 use duydas_proto::{Message, requests};
@@ -23,6 +24,7 @@ use duydas_sys::crypto;
 
 use crate::account::{self, ACCESS_FOR, AccountError, Attempt, Kind, SessionId, Token, Tokens};
 use crate::authenticator::{self, Given, Refusal};
+use crate::file::{self, FileError, Room};
 use crate::invite::{self, Code, InviteError};
 use crate::limit::Limit;
 use crate::manage::{self, ManageError, roles, users};
@@ -31,9 +33,15 @@ use crate::record;
 use crate::serve::Notice;
 use crate::store::{self, StoreError};
 
-/// The type of every body.
+/// The type of every body but those of pieces of files.
 const PROTOBUF: &str = "application/x-protobuf";
-/// The longest body of a request: twice a password, as long as it may be, and names.
+/// It says nothing about what is in a file, so no browser shows it.
+const BYTES: &str = "application/octet-stream";
+/// Pieces of files that are in memory on their way to the database, in all and from one address.
+/// Anyone can begin to send one, as the token is looked at after that.
+const PIECES: usize = 64;
+const PIECES_FOR_PLACE: usize = 8;
+/// The longest body of any other request: twice a password, as long as it may be, and names.
 pub(crate) const LONGEST_BODY: usize = 4096;
 /// Requests that are with the database at once, and those that may wait for it. The gateway has
 /// connections of its own.
@@ -98,6 +106,8 @@ pub struct Rules {
     /// each request is from. If that is not so, clients can make up where they are, and no limit
     /// for addresses holds.
     pub behind_proxy: bool,
+    /// How much of files the server takes.
+    pub room: Room,
 }
 
 /// What a request is for.
@@ -176,6 +186,18 @@ enum Route {
         before: i64,
         most: u32,
     },
+    NewFile,
+    GiveUpFile {
+        file: i64,
+    },
+    AddPiece {
+        file: i64,
+        number: i64,
+    },
+    Piece {
+        file: i64,
+        number: i64,
+    },
 }
 
 /// A request whose body is still to come.
@@ -184,6 +206,8 @@ pub(crate) struct Asked {
     place: Place,
     token: Option<Token>,
     body: Vec<u8>,
+    /// For the piece of a file: that it is one of [`PIECES`], for as long as this is there.
+    counted: Option<Arc<()>>,
 }
 
 impl Asked {
@@ -202,7 +226,9 @@ impl Asked {
             | Route::NewInvite
             | Route::NewRole
             | Route::ChangeRole { .. }
-            | Route::GiveRole { .. } => LONGEST_BODY,
+            | Route::GiveRole { .. }
+            | Route::NewFile => LONGEST_BODY,
+            Route::AddPiece { .. } => PIECE_BYTES as usize,
             Route::SignOut
             | Route::Channels
             | Route::Messages { .. }
@@ -221,14 +247,16 @@ impl Asked {
             | Route::Bans
             | Route::Ban { .. }
             | Route::LetBack { .. }
-            | Route::Record { .. } => 0,
+            | Route::Record { .. }
+            | Route::GiveUpFile { .. }
+            | Route::Piece { .. } => 0,
         }
     }
 
     pub(crate) fn body(&mut self, piece: &[u8]) {
         if self.body.is_empty() {
             // It may have a password, which would stay behind each time it had to grow.
-            self.body.reserve_exact(LONGEST_BODY);
+            self.body.reserve_exact(self.longest_body());
         }
         self.body.extend_from_slice(piece);
     }
@@ -325,6 +353,12 @@ pub(crate) enum Store {
     },
 }
 
+/// The piece of a file, which counts as one of [`PIECES`] until it is dropped.
+pub(crate) struct Content {
+    bytes: Vec<u8>,
+    _counted: Option<Arc<()>>,
+}
+
 /// What the database is to do.
 pub(crate) enum Query {
     /// Whether the invite of a new user holds.
@@ -395,6 +429,26 @@ pub(crate) enum Query {
         channel: i64,
         before: i64,
         most: u32,
+    },
+    NewFile {
+        token: Token,
+        new: NewFile,
+        room: Room,
+    },
+    GiveUpFile {
+        token: Token,
+        file: i64,
+    },
+    AddPiece {
+        token: Token,
+        file: i64,
+        number: i64,
+        content: Content,
+    },
+    Piece {
+        token: Token,
+        file: i64,
+        number: i64,
     },
     Manage(Token, Manage),
 }
@@ -504,6 +558,8 @@ pub(crate) struct Logged {
 pub(crate) struct Answer {
     status: Status,
     body: Secret,
+    /// The body is a piece of a file, and no message.
+    is_piece: bool,
     retry_after: Option<Duration>,
     allow: Option<&'static str>,
     pub(crate) ended: Vec<SessionId>,
@@ -523,6 +579,7 @@ impl Answer {
         Self {
             status,
             body: Secret(body),
+            is_piece: false,
             retry_after: None,
             allow: None,
             ended: Vec::new(),
@@ -626,7 +683,11 @@ impl Answer {
         let mut fields = vec![("Cache-Control", "no-store")];
         // Also with an empty body, which is a message without anything in it, such as no channels.
         if self.status != Status::NO_CONTENT {
-            fields.push(("Content-Type", PROTOBUF));
+            let kind = if self.is_piece { BYTES } else { PROTOBUF };
+            fields.push(("Content-Type", kind));
+        }
+        if self.is_piece {
+            fields.push(("X-Content-Type-Options", "nosniff"));
         }
         if self.status == Status::UNAUTHORIZED {
             fields.push(("WWW-Authenticate", "Bearer"));
@@ -670,6 +731,8 @@ pub(crate) struct Web<C> {
     reactions: Limit<i64>,
     /// Requests that are being done, and connections for which much waits.
     busy: HashMap<Place, u32>,
+    /// The pieces of files that are in memory, or were not long ago.
+    pieces: Vec<(Place, Weak<()>)>,
     waiting: VecDeque<(C, Ticket, Query)>,
     running: usize,
 }
@@ -690,6 +753,7 @@ impl<C> Web<C> {
             // As the gateway has it for messages. Each is an event like them.
             reactions: Limit::new(20, second / 5, REMEMBERED),
             busy: HashMap::new(),
+            pieces: Vec::new(),
             waiting: VecDeque::new(),
             running: 0,
         }
@@ -806,7 +870,12 @@ impl<C> Web<C> {
             });
         }
         // A browser asks before it sends this type for a page of another site, and is not answered.
-        if matches!(method, "POST" | "PUT") && !is_protobuf(&request.fields) {
+        let kind = if matches!(route, Route::AddPiece { .. }) {
+            BYTES
+        } else {
+            PROTOBUF
+        };
+        if matches!(method, "POST" | "PUT") && !is_of_type(&request.fields, kind) {
             let status = Status::UNSUPPORTED_MEDIA_TYPE;
             return Err(Answer::error(status, ErrorCode::INVALID, None));
         }
@@ -828,12 +897,30 @@ impl<C> Web<C> {
                 token = Some(bearer);
             }
         }
+        let counted = match route {
+            Route::AddPiece { .. } => Some(self.count_piece(place)?),
+            _ => None,
+        };
         Ok(Asked {
             route,
             place,
             token,
             body: Vec::new(),
+            counted,
         })
+    }
+
+    /// Whether another piece of a file may come from this address. It counts until what this gives
+    /// is dropped.
+    fn count_piece(&mut self, place: Place) -> Result<Arc<()>, Answer> {
+        self.pieces.retain(|(_, piece)| piece.strong_count() > 0);
+        let from_there = self.pieces.iter().filter(|(from, _)| *from == place);
+        if self.pieces.len() >= PIECES || from_there.count() >= PIECES_FOR_PLACE {
+            return Err(Answer::wait(RETRY));
+        }
+        let counted = Arc::new(());
+        self.pieces.push((place, Arc::downgrade(&counted)));
+        Ok(counted)
     }
 
     /// The request is there with its body. Gives the first step of doing it.
@@ -1098,6 +1185,31 @@ impl<C> Web<C> {
             (Route::TakeRole { role, member }, Some(token)) => {
                 Step::Database(Query::Manage(token, Manage::TakeRole { role, member }))
             }
+            (Route::NewFile, Some(token)) => {
+                let new = read(&asked.body)?;
+                let room = self.rules.room;
+                Step::Database(Query::NewFile { token, new, room })
+            }
+            (Route::GiveUpFile { file }, Some(token)) => {
+                Step::Database(Query::GiveUpFile { token, file })
+            }
+            (Route::AddPiece { file, number }, Some(token)) => {
+                let content = Content {
+                    bytes: std::mem::take(&mut asked.body),
+                    _counted: asked.counted.take(),
+                };
+                Step::Database(Query::AddPiece {
+                    token,
+                    file,
+                    number,
+                    content,
+                })
+            }
+            (Route::Piece { file, number }, Some(token)) => Step::Database(Query::Piece {
+                token,
+                file,
+                number,
+            }),
             // They were not let in without one.
             (_, None) => return Err(Answer::unauthorized()),
         };
@@ -1233,6 +1345,17 @@ fn route(request: &Request<'_>) -> Result<(Route, &'static str), Answer> {
             };
             (route, "PUT, DELETE")
         }
+        ["files"] => (Route::NewFile, "POST"),
+        ["files", file] => (Route::GiveUpFile { file: id(file)? }, "DELETE"),
+        ["files", file, "pieces", piece] => {
+            let (file, number) = (id(file)?, id(piece)?);
+            let route = if request.method == "PUT" {
+                Route::AddPiece { file, number }
+            } else {
+                Route::Piece { file, number }
+            };
+            (route, "GET, PUT")
+        }
         ["record"] => {
             let (before, most) = page(request.query)?;
             (Route::Record { before, most }, "GET")
@@ -1313,10 +1436,10 @@ fn number(text: &str) -> Option<i64> {
     plain.then(|| text.parse().ok()).flatten()
 }
 
-fn is_protobuf(fields: &Fields<'_>) -> bool {
+fn is_of_type(fields: &Fields<'_>, wanted: &str) -> bool {
     let kind = fields.get("content-type").unwrap_or("");
     let kind = kind.split(';').next().unwrap_or("");
-    kind.trim().eq_ignore_ascii_case(PROTOBUF)
+    kind.trim().eq_ignore_ascii_case(wanted)
 }
 
 /// The access token of a request (RFC 6750 §2.1).
@@ -1606,6 +1729,54 @@ fn step(query: Query, database: &mut Connection) -> Result<Step, Answer> {
             let user = user_of(database, &token)?;
             run(database, user, what)
         }
+        Query::NewFile { token, new, room } => {
+            let user = user_of(database, &token)?;
+            let upload_id = <[u8; 16]>::try_from(&new.upload_id[..]);
+            let upload_id = upload_id.map_err(|_| Answer::invalid())?;
+            match file::begin(database, user, upload_id, &new.name, new.bytes, room) {
+                Ok(upload) => {
+                    let upload = Upload {
+                        file_id: upload.file.cast_unsigned(),
+                        pieces: upload.pieces.cast_unsigned(),
+                    };
+                    Answer::new(Status::OK, upload.encode())
+                }
+                Err(error) => no_file(&error),
+            }
+        }
+        Query::GiveUpFile { token, file } => {
+            let user = user_of(database, &token)?;
+            match file::give_up(database, user, file) {
+                Ok(()) => Answer::done(),
+                Err(error) => no_file(&error),
+            }
+        }
+        Query::AddPiece {
+            token,
+            file,
+            number,
+            content,
+        } => {
+            let user = user_of(database, &token)?;
+            match file::add_piece(database, user, file, number, &content.bytes) {
+                Ok(()) => Answer::done(),
+                Err(error) => no_file(&error),
+            }
+        }
+        Query::Piece {
+            token,
+            file,
+            number,
+        } => {
+            let user = user_of(database, &token)?;
+            match file::piece(database, user, file, number) {
+                Ok(content) => Answer {
+                    is_piece: true,
+                    ..Answer::new(Status::OK, content)
+                },
+                Err(error) => no_file(&error),
+            }
+        }
         Query::React { token, user, react } => {
             let is_counted = user.is_some();
             // The token may have ended since.
@@ -1776,6 +1947,19 @@ fn run(database: &mut Connection, user: i64, what: Manage) -> Answer {
     }
 }
 
+fn no_file(error: &FileError) -> Answer {
+    let (status, code) = match error {
+        FileError::NotAllowed => (Status::NOT_FOUND, ErrorCode::NOT_ALLOWED),
+        FileError::NoRole => (Status::FORBIDDEN, ErrorCode::NOT_ALLOWED),
+        FileError::TooLong => (Status::CONTENT_TOO_LARGE, ErrorCode::TOO_LONG),
+        FileError::TooMany => (Status::CONFLICT, ErrorCode::TOO_MANY),
+        FileError::NoRoom => (Status::CONFLICT, ErrorCode::NO_ROOM),
+        FileError::Invalid => return Answer::invalid(),
+        FileError::Database(_) => return Answer::failed(),
+    };
+    Answer::error(status, code, None)
+}
+
 fn not_managed(error: &ManageError) -> Answer {
     let (status, code) = match error {
         ManageError::NoRole => (Status::FORBIDDEN, ErrorCode::NOT_ALLOWED),
@@ -1856,6 +2040,11 @@ fn history(mut messages: Vec<(i64, MessageCreated)>, most: u32) -> Messages {
         .take_while(|(_, message)| {
             let first = bytes == 0;
             bytes += message.content.len();
+            bytes += message
+                .files
+                .iter()
+                .map(|file| file.name.len())
+                .sum::<usize>();
             first || bytes <= PAGE_BYTES
         });
     let fit = fit.count();
@@ -1872,6 +2061,7 @@ fn history(mut messages: Vec<(i64, MessageCreated)>, most: u32) -> Messages {
             author_name: message.author_name,
             reply_to: message.reply_to,
             reactions: Vec::new(),
+            files: message.files,
         });
     Messages {
         messages: messages.collect(),
@@ -1906,6 +2096,7 @@ fn add_reactions(
 mod tests {
     use super::*;
     use duydas_net::http::{self, Event};
+    use duydas_proto::v1::File;
 
     const PEER: &str = "198.51.100.7:4000";
 
@@ -1935,6 +2126,7 @@ mod tests {
             token: (route == Route::ChangePassword)
                 .then(|| Token::parse(Kind::Access, &token('a', 1)).expect("one")),
             body: body.encode(),
+            counted: None,
         };
         web.begin(asked, now)
             .map_or_else(|answer| answer.status.0, |_| 0)
@@ -1986,6 +2178,14 @@ mod tests {
         );
         let member = Route::TakeRole { role: 3, member: 9 };
         assert_eq!(of("/v1/roles/3/members/9"), Ok(member));
+        assert_eq!(of("/v1/files/4"), Ok(Route::GiveUpFile { file: 4 }));
+        let piece = "/v1/files/4/pieces/0";
+        assert_eq!(of(piece), Ok(Route::Piece { file: 4, number: 0 }));
+        let put = with(&format!("PUT {piece} HTTP/1.1"), |request| {
+            route(request).map_err(|answer| answer.status.0)
+        });
+        let piece = Route::AddPiece { file: 4, number: 0 };
+        assert_eq!(put, Ok((piece, "GET, PUT")));
         for (path, wants, methods) in [
             ("/v1/channels", Route::NewChannel, "GET, POST"),
             (
@@ -2028,6 +2228,10 @@ mod tests {
             "/v1/channels/7/members/-1",
             "/v1/invites/x",
             "/v1/invites/3/4",
+            "/v1/files/x",
+            "/v1/files/4/pieces",
+            "/v1/files/4/pieces/-1",
+            "/v1/files/x/pieces/1",
         ] {
             assert_eq!(of(path), Err(404), "{path}");
         }
@@ -2276,6 +2480,7 @@ mod tests {
                 place: Place::V4(1),
                 token: None,
                 body: sign_in("ada").encode(),
+                counted: None,
             };
             let (ticket, _) = web.begin(asked, now).expect("room");
             // A server that fails costs the client nothing either.
@@ -2300,6 +2505,7 @@ mod tests {
                 place: Place::V4(1),
                 token: Token::parse(Kind::Access, &token('a', n)),
                 body: Vec::new(),
+                counted: None,
             };
             let begun = web.begin(asked, now);
             begun.map(|(ticket, _)| ticket).map_err(|a| a.status.0)
@@ -2382,6 +2588,7 @@ mod tests {
                 place: Place::V4(place),
                 token: None,
                 body: sign_in(name).encode(),
+                counted: None,
             };
             web.begin(asked, now)
                 .map_or_else(|answer| answer.status.0, |_| 0)
@@ -2403,6 +2610,7 @@ mod tests {
             place: Place::V4(place),
             token: Token::parse(Kind::Access, &token('a', n)),
             body: Vec::new(),
+            counted: None,
         };
         let mut tickets = Vec::new();
         for n in 0..FOR_PLACE {
@@ -2421,6 +2629,43 @@ mod tests {
     }
 
     /// They cost as much as wrong ones.
+    /// Whoever has no token that is worth anything can begin to send one too.
+    #[test]
+    fn only_so_many_pieces_are_in_memory() {
+        let mut web = Web::<u8>::new(Rules::default());
+        let now = Instant::now();
+        let mut ask = |place: u32, n: u8, kind: &str| {
+            let head = format!(
+                "PUT /v1/files/1/pieces/0 HTTP/1.1\nContent-Type: {kind}\nAuthorization: Bearer {}",
+                token('a', n)
+            );
+            with(&head, |request| {
+                let asked = web.ask(request, Place::V4(place), now);
+                asked.map_err(|answer| answer.status.0)
+            })
+        };
+        assert_eq!(ask(1, 1, PROTOBUF).err(), Some(415));
+        let mut asked: Vec<_> = (0..PIECES_FOR_PLACE)
+            .map(|_| ask(1, 1, BYTES).expect("room"))
+            .collect();
+        assert_eq!(asked[0].longest_body(), 256 * 1024);
+        assert_eq!(ask(1, 1, BYTES).err(), Some(429));
+        for n in PIECES_FOR_PLACE..PIECES {
+            let place = 1 + (n / PIECES_FOR_PLACE) as u32;
+            asked.push(ask(place, 2, BYTES).expect("room"));
+        }
+        assert_eq!(ask(200, 3, BYTES).err(), Some(429));
+        // As long as it waits for the database, it counts too.
+        let first = asked.remove(0);
+        let mut web = Web::<u8>::new(Rules::default());
+        let (_, step) = web.begin(first, now).expect("begun");
+        let Step::Database(Query::AddPiece { content, .. }) = step else {
+            panic!("another step");
+        };
+        let counted = content._counted.as_ref().expect("it counts");
+        assert_eq!(Arc::strong_count(counted), 1);
+    }
+
     #[test]
     fn right_passwords_are_limited_too() {
         let now = Instant::now();
@@ -2526,6 +2771,17 @@ mod tests {
         assert_eq!(page(&[PAGE_BYTES / 2, PAGE_BYTES / 2, 1], 50), (2, true));
         // One comes in any case, or the client could not go on.
         assert_eq!(page(&[PAGE_BYTES + 1, 1], 50), (1, true));
+        // The names of files count too.
+        let of_files = |bytes: usize| MessageCreated {
+            files: vec![File {
+                name: "x".repeat(bytes),
+                ..File::default()
+            }],
+            ..MessageCreated::default()
+        };
+        let messages = vec![(2, of_files(PAGE_BYTES)), (1, of_files(1))];
+        let page = history(messages, 50);
+        assert_eq!((page.messages.len(), page.more), (1, true));
     }
 
     /// The database gets a few at a time, in their order, and only so many wait for it.
@@ -2556,6 +2812,7 @@ mod tests {
             place: Place::V4(1),
             token: Token::parse(Kind::Access, &token('a', 1)),
             body: sign_in("ada").encode(),
+            counted: None,
         };
         assert_eq!(format!("{asked:?}"), "Asked(SignIn, ..)");
         let (_, step) = web.begin(asked, Instant::now()).expect("room");

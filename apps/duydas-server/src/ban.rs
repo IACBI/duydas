@@ -6,6 +6,7 @@
 
 use duydas_postgres::{Connection, Error, Isolation, Transaction};
 
+use crate::file;
 use crate::record::{self, What};
 use crate::store::{milliseconds, note_change};
 
@@ -157,5 +158,6 @@ fn take_all(transaction: &mut Transaction<'_>, user: i64) -> Result<bool, Error>
     ] {
         took += transaction.execute(sql, &[user.into()])?;
     }
+    file::give_up_all(transaction, user)?;
     Ok(took > 0)
 }

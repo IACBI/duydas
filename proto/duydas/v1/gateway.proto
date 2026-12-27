@@ -58,6 +58,14 @@ message SendMessage {
   // The sequence of the message in the same channel that this one answers, or 0. It may be deleted
   // by now. If there never was one with this number, the answer is INVALID.
   uint64 reply_to = 4;
+  // Files that the user uploaded for this message, at most 10, in the order in which they are
+  // shown. With them the content may be empty. If one of them is not there, or not as a whole, or in
+  // a message already, the answer is FILE_GONE.
+  repeated FileId files = 5;
+}
+
+message FileId {
+  uint64 id = 1;
 }
 
 // Lets the connection go on after the access token that opened it has run out. The client sends it
@@ -91,6 +99,8 @@ message Ready {
   // restored: the same sequence may be another event since then. So the client drops all events
   // and positions that it has from before.
   bytes log_id = 5;
+  // The longest file that the server takes, or 0 if it takes none.
+  uint64 max_file_bytes = 6;
 }
 
 // One entry of a channel's event log. The entries of a channel are numbered from 1, without gaps.
@@ -143,6 +153,19 @@ message MessageCreated {
   // too old for the client to have it. The page of one message before reply_to + 1 has it then, or
   // not if it is deleted.
   uint64 reply_to = 6;
+  // In the order in which they are shown. The content may be empty then.
+  repeated File files = 7;
+}
+
+// A file in a message.
+message File {
+  // For GET /v1/files/{id}/pieces/{number}.
+  uint64 id = 1;
+  // What its author called it. It says nothing about what is in it. It has no slashes, control
+  // characters or anything that changes the direction of text, but it can be a name that the
+  // client's system does not take.
+  string name = 2 [debug_redact = true];
+  uint64 bytes = 3;
 }
 
 // The answer to SendMessage: the message is written. The author gets its Event like everyone
@@ -221,4 +244,8 @@ enum ErrorCode {
   ERROR_CODE_CODES_PAUSED = 16;
   // The user has an authenticator already.
   ERROR_CODE_HAS_AUTHENTICATOR = 17;
+  // A file is not there any more, or not as a whole. The client uploads it anew.
+  ERROR_CODE_FILE_GONE = 18;
+  // The server has no room for the file. Only in answers over HTTPS.
+  ERROR_CODE_NO_ROOM = 19;
 }

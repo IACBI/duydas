@@ -46,6 +46,7 @@ fn main() {
                 send_id: vec![0xa5; 16],
                 author_name: "ada".into(),
                 reply_to: 0,
+                files: Vec::new(),
             })),
         })),
     };

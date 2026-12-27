@@ -5,6 +5,7 @@ mod account;
 mod channel;
 mod content;
 mod emoji;
+mod file;
 pub mod permissions;
 mod role;
 
@@ -15,4 +16,5 @@ pub use account::{
 pub use channel::{ChannelNameError, check_channel_name};
 pub use content::{ContentError, check_content};
 pub use emoji::Emoji;
+pub use file::{FileNameError, MOST_FILES, PIECE_BYTES, check_file_name, piece_bytes, pieces};
 pub use role::{RoleNameError, check_role_name};

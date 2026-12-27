@@ -10,21 +10,22 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use common::wire::{Running, Status, Wire};
-use common::{PATIENCE, in_database, name_of, open, user, waiting};
+use common::{PATIENCE, in_database, name_of, open, reply, user, waiting};
 use duydas_net::tls::{ClientConfig, ServerConfig};
 use duydas_net::websocket::Code;
 use duydas_postgres::{Connection, Isolation};
 use duydas_proto::close;
 use duydas_proto::v1::{
-    ChannelPosition, ClientFrameKind, Error, ErrorCode, EventKind, Hello, Renew, SendMessage,
-    ServerFrameKind,
+    ChannelPosition, ClientFrameKind, Error, ErrorCode, EventKind, File, FileId, Hello, Renew,
+    SendMessage, ServerFrameKind,
 };
 use duydas_server::account::{self, Attempt, Token, Tokens};
 use duydas_server::authenticator::Given;
+use duydas_server::file::{self, Room};
 use duydas_server::password::Stored;
 use duydas_server::serve::{GATEWAY, News, Rules};
 use duydas_server::store;
-use duydas_server::store::LogId;
+use duydas_server::store::{Draft, LogId};
 use duydas_sys::crypto::issue::{Request, issue};
 
 fn hello(log: LogId, positions: &[(i64, u64)]) -> ClientFrameKind {
@@ -49,6 +50,7 @@ fn message(channel: i64, send_id: u128, content: &str) -> ClientFrameKind {
         send_id: send_id.to_be_bytes().to_vec(),
         content: content.to_owned(),
         reply_to: 0,
+        files: Vec::new(),
     })
 }
 
@@ -583,7 +585,7 @@ fn a_client_that_was_away_gets_what_it_missed() {
             assert_eq!(event.sequence, *at);
         }
         // The same id again, with other words. What was written counts.
-        store::send_reply(database, ada, channels[0], [5; 16], "ilk", Some(7), 100).expect("sent");
+        reply(database, ada, channels[0], [5; 16], "ilk", Some(7), 100).expect("sent");
         let again = u128::from_be_bytes([5; 16]);
         wire.send(message(channels[0], again, "sonraki"))
             .expect("sent");
@@ -822,4 +824,91 @@ fn write_and_read(
         }
     }
     log
+}
+
+#[test]
+fn a_message_comes_with_its_files() {
+    in_database!("duydas_g_files", |config| {
+        let database = &mut open(config);
+        let (ada, bora) = (user(database), user(database));
+        let channel = store::create_channel(database, ada, "genel").expect("a channel");
+        store::add_member(database, channel, bora).expect("in");
+        // The first server on a database names the logs, and uploads from before that are over.
+        store::log_id(database).expect("a name");
+        let mut upload = |id: u8| {
+            let room = Room::default();
+            let name = format!("{id}.txt");
+            let upload = file::begin(database, ada, [id; 16], &name, 1, room).expect("begun");
+            file::add_piece(database, ada, upload.file, 0, b"x").expect("taken");
+            File {
+                id: upload.file.cast_unsigned(),
+                name,
+                bytes: 1,
+            }
+        };
+        let [first, second, third] = [1, 2, 3].map(&mut upload);
+        let ids = |files: &[&File]| files.iter().map(|file| FileId { id: file.id }).collect();
+        let sends = |id: u8, files: &[&File]| {
+            ClientFrameKind::SendMessage(SendMessage {
+                channel_id: channel.cast_unsigned(),
+                send_id: vec![id; 16],
+                files: ids(files),
+                ..SendMessage::default()
+            })
+        };
+        let rules = Rules {
+            room: Room {
+                longest: 12_345,
+                ..Room::default()
+            },
+            ..Rules::default()
+        };
+        let server = Running::with(config, None, rules);
+        let tokens = [sign_in(database, ada), sign_in(database, bora)];
+        let [mut here, mut there] = tokens.map(|tokens| {
+            let token = tokens.access.text();
+            let mut wire = Wire::open(server.address, None, GATEWAY, Some(&token)).expect("let in");
+            wire.send(hello([0; 16], &[])).expect("sent");
+            match wire.next() {
+                Ok(ServerFrameKind::Ready(ready)) => assert_eq!(ready.max_file_bytes, 12_345),
+                other => panic!("{other:?}"),
+            }
+            assert_eq!(resync(&mut wire), (channel, 0));
+            wire
+        });
+        let files = |wire: &mut Wire| match wire.next() {
+            Ok(ServerFrameKind::Event(event)) => match event.kind {
+                Some(EventKind::MessageCreated(message)) => message.files,
+                other => panic!("{other:?}"),
+            },
+            other => panic!("{other:?}"),
+        };
+        here.send(sends(1, &[&second, &first])).expect("sent");
+        let sent = here.next();
+        assert!(
+            matches!(sent, Ok(ServerFrameKind::MessageSent(_))),
+            "{sent:?}"
+        );
+        for wire in [&mut here, &mut there] {
+            assert_eq!(files(wire), [second.clone(), first.clone()]);
+        }
+        here.send(sends(2, &[&first])).expect("sent");
+        let refused = error(&mut here);
+        assert_eq!(refused.code, ErrorCode::FILE_GONE);
+        assert_eq!(refused.send_id, Some(vec![2; 16]));
+
+        // One that the gateway was not told of is read from the log before the next.
+        let draft = Draft {
+            author: ada,
+            channel,
+            send_id: [3; 16],
+            content: "x",
+            reply_to: None,
+            files: &[third.id.cast_signed()],
+        };
+        store::send(database, draft, 100).expect("sent");
+        there.send(message(channel, 4, "sonraki")).expect("sent");
+        assert_eq!(files(&mut here), [third]);
+        assert_eq!(files(&mut here), []);
+    });
 }

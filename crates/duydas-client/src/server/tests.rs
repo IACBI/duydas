@@ -34,6 +34,7 @@ fn page(sequences: &[u64], more: bool) -> Messages {
         author_name: "ada".to_owned(),
         reply_to: 0,
         reactions: Vec::new(),
+        files: Vec::new(),
     };
     Messages {
         messages: sequences.iter().map(message).collect(),
@@ -470,6 +471,7 @@ fn an_answer_that_is_too_long_is_not_read() {
                 author_name: "x".repeat(32),
                 reply_to: 0,
                 reactions: Vec::new(),
+                files: Vec::new(),
             })
             .collect(),
         more: true,

@@ -11,7 +11,7 @@ use std::sync::{Barrier, mpsc};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use common::{PATIENCE, in_database, name_of, open, user, waiting};
+use common::{PATIENCE, in_database, name_of, open, reply, user, waiting};
 use duydas_core::ContentError;
 use duydas_postgres::{Config, Connection, Isolation, migrate};
 use duydas_proto::v1::{Event, EventKind};
@@ -257,11 +257,11 @@ fn a_message_can_answer_another_one() {
         let other = store::create_channel(connection, ada, "genel").expect("a channel");
         let channel = store::create_channel(connection, ada, "genel").expect("a channel");
         store::add_member(connection, channel, bora).expect("in");
-        let mut reply = |author, channel, id, to| {
-            store::send_reply(connection, author, channel, [id; 16], "x", to, LONGEST)
+        let mut answer = |author, channel, id, to| {
+            reply(connection, author, channel, [id; 16], "x", to, LONGEST)
         };
         for (author, id, to) in [(ada, 1, None), (bora, 2, Some(1)), (ada, 3, Some(2))] {
-            let sent = reply(author, channel, id, to).expect("sent");
+            let sent = answer(author, channel, id, to).expect("sent");
             assert_eq!(sent.sequence, i64::from(id));
         }
         // Neither itself nor one to come, and none of another channel.
@@ -272,16 +272,16 @@ fn a_message_can_answer_another_one() {
             (channel, i64::MAX),
             (other, 1),
         ] {
-            let no = reply(ada, place, 4, Some(to));
+            let no = answer(ada, place, 4, Some(to));
             assert!(matches!(no, Err(StoreError::NothingToAnswer)), "{no:?}");
         }
         // Whoever is not in the channel does not learn what is in it.
         for to in [1, 9] {
-            not_allowed(reply(bora, other, 5, Some(to)));
+            not_allowed(answer(bora, other, 5, Some(to)));
         }
         // What was written counts, whatever it is said to answer now.
         for to in [None, Some(2), Some(9)] {
-            let again = reply(bora, channel, 2, to).expect("sent before");
+            let again = answer(bora, channel, 2, to).expect("sent before");
             assert_eq!((again.sequence, again.new), (2, false));
         }
         is_whole(connection, channel, 3);
@@ -291,10 +291,10 @@ fn a_message_can_answer_another_one() {
         // say any more what it answered itself.
         let deleted = manage::delete_message(connection, bora, channel, 2);
         assert_eq!(deleted.expect("their own"), Some(4));
-        let late = store::send_reply(connection, ada, channel, [6; 16], "x", Some(2), LONGEST);
+        let late = reply(connection, ada, channel, [6; 16], "x", Some(2), LONGEST);
         assert_eq!(late.expect("sent").sequence, 5);
         // An entry of the log that is no message cannot.
-        let no = store::send_reply(connection, ada, channel, [7; 16], "x", Some(4), LONGEST);
+        let no = reply(connection, ada, channel, [7; 16], "x", Some(4), LONGEST);
         assert!(matches!(no, Err(StoreError::NothingToAnswer)), "{no:?}");
         assert_eq!(answers(connection, ada, channel), [(1, 0), (3, 2), (5, 2)]);
         // An app that does not have the message asks for the page that ends with it.
@@ -550,7 +550,7 @@ fn is_written_meanwhile(config: &Config, lock: &'static str, reply_to: Option<i6
     thread::scope(|scope| {
         let writer = scope.spawn(move || {
             let connection = &mut open(config);
-            store::send_reply(connection, ada, channel, [1; 16], "bir", reply_to, LONGEST)
+            reply(connection, ada, channel, [1; 16], "bir", reply_to, LONGEST)
         });
         waiting(
             config,

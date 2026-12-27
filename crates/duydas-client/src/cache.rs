@@ -14,11 +14,11 @@ use std::path::{Path, PathBuf};
 
 use duydas_proto::Message as _;
 use duydas_proto::device::{
-    self, ChannelDropped, ChannelList, KeptMessage, KeptReaction, KnownChannel, NewLog, Record,
-    RecordKind, UnsentChange,
+    self, ChannelDropped, ChannelList, KeptFile, KeptMessage, KeptReaction, KnownChannel, NewLog,
+    Record, RecordKind, UnsentChange,
 };
 use duydas_proto::requests::{Channel, HistoryMessage, Messages, Reaction};
-use duydas_proto::v1::ErrorCode;
+use duydas_proto::v1::{self, ErrorCode};
 use duydas_sys::crypto::{self, HmacSha256, fill_random, wipe};
 
 use crate::gateway::{LogId, Update};
@@ -181,6 +181,11 @@ impl Timeline {
         let mut text = 0;
         let fits = |message: &&HistoryMessage| {
             text += message.content.len();
+            text += message
+                .files
+                .iter()
+                .map(|file| file.name.len())
+                .sum::<usize>();
             text <= most.text
         };
         let last = self.messages.iter().rev().take(most.messages);
@@ -434,6 +439,7 @@ impl Cache {
                     author_name: message.author_name.clone(),
                     reply_to: message.reply_to,
                     reactions: Vec::new(),
+                    files: message.files.clone(),
                 };
                 self.event(*channel_id, *sequence, Some(message));
             }
@@ -514,9 +520,9 @@ impl Cache {
         }
         timeline.floor = if page.more { next - 1 } else { 0 };
         let has_all = before - timeline.floor - 1 == page.messages.len() as u64;
-        // Another version may not know reactions, and would leave them out when it writes the file.
-        let has_reactions = page.messages.iter().any(|m| !m.reactions.is_empty());
-        if !has_all || has_reactions {
+        // Another version may not know them, and would leave them out when it writes the file.
+        let has_new = |m: &HistoryMessage| !m.reactions.is_empty() || !m.files.is_empty();
+        if !has_all || page.messages.iter().any(has_new) {
             VERSION.clone_into(&mut timeline.left_out_by);
         }
         let deleted = &self.deleted;
@@ -764,7 +770,8 @@ impl Cache {
         let Some(timeline) = self.next_event(channel_id, sequence) else {
             return;
         };
-        if message.is_none() {
+        // What a version of the app does not know, it leaves out.
+        if message.as_ref().is_none_or(|m| !m.files.is_empty()) {
             VERSION.clone_into(&mut timeline.left_out_by);
         }
         let messages = message.iter().map(kept).collect();
@@ -803,6 +810,7 @@ impl Cache {
                     author_name: message.author_name,
                     reply_to: message.reply_to,
                     reactions: message.reactions.into_iter().map(reaction).collect(),
+                    files: message.files.into_iter().map(file).collect(),
                 });
                 // Some may be there: the file has more than the memory had, if it could not be
                 // written anew. What is said last about their reactions counts.
@@ -1005,6 +1013,20 @@ fn kept(message: &HistoryMessage) -> KeptMessage {
         author_name: message.author_name.clone(),
         reply_to: message.reply_to,
         reactions: message.reactions.iter().map(kept_reaction).collect(),
+        files: message.files.iter().map(kept_file).collect(),
+    }
+}
+
+fn file(kept: KeptFile) -> v1::File {
+    let KeptFile { id, name, bytes } = kept;
+    v1::File { id, name, bytes }
+}
+
+fn kept_file(file: &v1::File) -> KeptFile {
+    KeptFile {
+        id: file.id,
+        name: file.name.clone(),
+        bytes: file.bytes,
     }
 }
 

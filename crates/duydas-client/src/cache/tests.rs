@@ -78,6 +78,7 @@ fn event(channel_id: u64, sequence: u64) -> Update {
             send_id: message.send_id,
             author_name: message.author_name,
             reply_to: message.reply_to,
+            files: message.files,
         },
     }
 }
@@ -140,6 +141,14 @@ fn message(sequence: u64) -> HistoryMessage {
         author_name: format!("ğ{}", sequence % 3 + 1),
         reply_to: sequence / 2,
         reactions: Vec::new(),
+        // Not the first ones, as that changes how others take the timeline.
+        files: (0..if sequence > 30 { sequence % 3 } else { 0 })
+            .map(|n| duydas_proto::v1::File {
+                id: sequence * 10 + n,
+                name: format!("resim {n}.png"),
+                bytes: sequence,
+            })
+            .collect(),
     }
 }
 
@@ -547,7 +556,7 @@ fn random_steps(rewrites_fail: bool) -> u64 {
     let mut ends: BTreeMap<u64, u64> = BTreeMap::new();
     // A folder in its place keeps the new file from being made.
     let new = folder.file(&key).with_extension("new");
-    for step in 0..6000 {
+    for step in 0..8000 {
         if rewrites_fail && random(40) == 0 {
             let _ = fs::create_dir(&new);
         } else if random(40) == 0 {
@@ -1346,9 +1355,15 @@ fn only_so_much_is_kept() {
 
     let most = |messages, text| Most { messages, text };
     let timeline = &cache.timelines[&4];
-    let text = message(1000).content.len();
+    let text = |of: HistoryMessage| {
+        let names = of.files.iter().map(|file| file.name.len());
+        of.content.len() + names.sum::<usize>()
+    };
+    let last_two = text(message(999)) + text(message(1000));
+    assert!(last_two > text(message(999)) + message(1000).content.len());
     assert_eq!(timeline.too_many(most(10, usize::MAX)), OF_ONE - 10);
-    assert_eq!(timeline.too_many(most(10, text + 8)), OF_ONE - 2);
+    assert_eq!(timeline.too_many(most(10, last_two)), OF_ONE - 2);
+    assert_eq!(timeline.too_many(most(10, last_two - 1)), OF_ONE - 1);
     // The last one stays, however long it is.
     assert_eq!(timeline.too_many(most(0, 0)), OF_ONE - 1);
     assert_eq!(Timeline::default().too_many(most(0, 0)), 0);
@@ -1363,8 +1378,13 @@ fn the_shown_channel_stays_whole_when_the_file_is_written_anew() {
     cache.apply(&resync(4, 0));
     cache.show(Some(4));
     for sequence in 1..=OF_ONE as u64 + 50 {
-        cache.apply(&event(4, sequence));
-        cache.apply(&event(3, sequence));
+        for channel_id in [4, 3] {
+            let mut event = event(channel_id, sequence);
+            if let Update::Message { message, .. } = &mut event {
+                message.files.clear();
+            }
+            cache.apply(&event);
+        }
     }
     assert_eq!(
         sequences(&cache, 3).len(),
@@ -1431,6 +1451,33 @@ fn another_version_loads_anew_what_this_one_left_out() {
     for _ in 0..2 {
         assert!(folder.open(&key(1)).positions().eq([(4, 1)]));
     }
+}
+
+/// A version that does not know files would leave them out when it writes the file anew.
+#[test]
+fn another_version_loads_messages_with_files_anew() {
+    let file = duydas_proto::v1::File {
+        id: 1,
+        name: "a".to_owned(),
+        bytes: 1,
+    };
+    let mut cache = Cache::in_memory();
+    cache.apply(&resync(3, 0));
+    cache.apply(&event(3, 1));
+    assert_eq!(cache.timelines[&3].left_out_by, "");
+    let mut with = event(3, 2);
+    if let Update::Message { message, .. } = &mut with {
+        message.files.push(file.clone());
+    }
+    cache.apply(&with);
+    assert_eq!(cache.timelines[&3].left_out_by, VERSION);
+
+    let mut cache = Cache::in_memory();
+    cache.apply(&resync(3, 5));
+    let mut page = page(6, 5);
+    page.messages[2].files = vec![file];
+    assert_eq!(cache.add_older(3, 6, &page), Added::All);
+    assert_eq!(cache.timelines[&3].left_out_by, VERSION);
 }
 
 /// What goes through the outbox comes back from the disk as it was.

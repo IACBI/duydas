@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 use duydas_postgres::{Config, Connection, Host, Password};
 use duydas_server::account;
 use duydas_server::password::Stored;
+use duydas_server::store::{self, Draft, Sent, StoreError};
 
 /// More than a busy computer needs, so that a test fails and does not hang.
 pub(crate) const PATIENCE: Duration = Duration::from_secs(60);
@@ -98,4 +99,25 @@ pub(crate) fn user(connection: &mut Connection) -> i64 {
     static NEXT: AtomicU32 = AtomicU32::new(0);
     let name = format!("user-{}", NEXT.fetch_add(1, Ordering::Relaxed));
     account::create(connection, &name, &Stored::new("none".to_owned())).expect("a user")
+}
+
+/// Sends a message that may answer another one.
+pub(crate) fn reply(
+    connection: &mut Connection,
+    author: i64,
+    channel: i64,
+    send_id: [u8; 16],
+    content: &str,
+    reply_to: Option<i64>,
+    longest: usize,
+) -> Result<Sent, StoreError> {
+    let draft = Draft {
+        author,
+        channel,
+        send_id,
+        content,
+        reply_to,
+        files: &[],
+    };
+    store::send(connection, draft, longest).map(|(sent, _)| sent)
 }

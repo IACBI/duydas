@@ -44,6 +44,8 @@ flags! {
     BAN_MEMBERS = 8;
     /// Make invites to the channels that one is in.
     CREATE_INVITES = 9;
+    /// Send files with messages, where one may post those.
+    ATTACH_FILES = 10;
     /// Implies every permission.
     ADMINISTRATOR = 63;
 }
@@ -264,7 +266,8 @@ mod tests {
         assert_eq!(P::BAN_MEMBERS.bits(), 1 << 8);
         assert_eq!(P::CREATE_INVITES.bits(), 1 << 9);
         assert_eq!(P::ADMINISTRATOR.bits(), 1 << 63);
-        assert_eq!(P::all().bits(), 0x3ff | 1 << 63);
+        assert_eq!(P::ATTACH_FILES.bits(), 1 << 10);
+        assert_eq!(P::all().bits(), 0x7ff | 1 << 63);
     }
 
     #[test]
@@ -292,7 +295,7 @@ mod tests {
             assert_eq!(P::from_name(wrong), None, "{wrong}");
         }
         let all: Vec<_> = P::all().names().collect();
-        assert_eq!(all.len(), 11);
+        assert_eq!(all.len(), 12);
         let read = all.iter().map(|name| P::from_name(name).expect(name));
         assert_eq!(read.fold(P::empty(), |all, one| all | one), P::all());
         assert_eq!(P::from_bits_retain(1 << 20).names().count(), 0);

@@ -6,7 +6,7 @@ use duydas_proto::v1::{ErrorCode, Event, EventKind, MessageCreated};
 
 use crate::account::{self, Access, AccountError, SessionId, Token};
 use crate::gateway::{Done, Failure, Job, LONGEST_CONTENT, PAGE, Pages, Unwritten, Write};
-use crate::store::{self, Sent, StoreError};
+use crate::store::{self, Draft, Sent, StoreError};
 
 pub(crate) fn perform<C: Copy>(job: Job<C>, database: &mut Connection) -> Done<C> {
     match job {
@@ -88,22 +88,23 @@ fn send<C>(
     database: &mut Connection,
     write: &Write<C>,
 ) -> Result<(Sent, Option<Event>), Unwritten> {
-    let sent = store::send_reply(
-        database,
-        write.user,
-        write.channel,
-        write.send_id,
-        &write.content,
-        write.reply_to,
-        LONGEST_CONTENT,
-    );
-    let sent = sent.map_err(|error| match error {
+    let draft = Draft {
+        author: write.user,
+        channel: write.channel,
+        send_id: write.send_id,
+        content: &write.content,
+        reply_to: write.reply_to,
+        files: &write.files,
+    };
+    let sent = store::send(database, draft, LONGEST_CONTENT);
+    let (sent, files) = sent.map_err(|error| match error {
         StoreError::NotAllowed => Unwritten::Refused(ErrorCode::NOT_ALLOWED),
         StoreError::NoRole => Unwritten::NoRole,
         StoreError::Content(ContentError::TooLong) => Unwritten::Refused(ErrorCode::TOO_LONG),
         StoreError::Content(_) | StoreError::ChannelName(_) | StoreError::NothingToAnswer => {
             Unwritten::Refused(ErrorCode::INVALID)
         }
+        StoreError::NoFile => Unwritten::Refused(ErrorCode::FILE_GONE),
         // Whoever is banned is in no channel, so that is what it says.
         StoreError::Banned => Unwritten::Refused(ErrorCode::NOT_ALLOWED),
         StoreError::Database(_) => Unwritten::Failed(Failure::Unknown),
@@ -118,6 +119,7 @@ fn send<C>(
             send_id: write.send_id.to_vec(),
             author_name: sent.author_name.clone(),
             reply_to: write.reply_to.unwrap_or(0).cast_unsigned(),
+            files,
         })),
     });
     Ok((sent, event))
