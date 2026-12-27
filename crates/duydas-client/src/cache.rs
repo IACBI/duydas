@@ -14,10 +14,10 @@ use std::path::{Path, PathBuf};
 
 use duydas_proto::Message as _;
 use duydas_proto::device::{
-    self, ChannelDropped, ChannelList, KeptMessage, KnownChannel, NewLog, Record, RecordKind,
-    UnsentChange,
+    self, ChannelDropped, ChannelList, KeptMessage, KeptReaction, KnownChannel, NewLog, Record,
+    RecordKind, UnsentChange,
 };
-use duydas_proto::requests::{Channel, HistoryMessage, Messages};
+use duydas_proto::requests::{Channel, HistoryMessage, Messages, Reaction};
 use duydas_proto::v1::ErrorCode;
 use duydas_sys::crypto::{self, HmacSha256, fill_random, wipe};
 
@@ -35,6 +35,8 @@ const OF_ONE: usize = 500;
 const OF_ALL: usize = 50_000;
 /// The most bytes of text of all channels together.
 const TEXT: usize = 64 << 20;
+/// Under how many messages that are not here changes are remembered.
+const MOST_REACTED: usize = if cfg!(test) { 8 } else { 1000 };
 /// Of how many messages a record is made when everything is written anew.
 const IN_A_RECORD: usize = 100;
 /// The file is written anew when it has twice what is needed and this much more.
@@ -216,6 +218,8 @@ impl Timeline {
                 left_out_by: self.left_out_by.clone(),
                 messages,
                 deleted: 0,
+                reacted: 0,
+                reactions: Vec::new(),
             })),
         }
     }
@@ -226,6 +230,18 @@ impl Timeline {
 struct Most {
     messages: usize,
     text: usize,
+}
+
+/// What became of older messages that the server sent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Added {
+    /// They are there now, but for those that were deleted meanwhile.
+    All,
+    /// They do not belong before what is there, such as because the channel began anew meanwhile.
+    DoesNotFit,
+    /// The server may have read them before something of which this does not know any more. The same
+    /// ones can be asked for again.
+    AskAgain,
 }
 
 /// See the [module](self).
@@ -241,6 +257,11 @@ pub struct Cache {
     /// Messages that were deleted before they came here, with their channels. An answer of the
     /// server may still have them, if it was asked before.
     deleted: BTreeSet<(u64, u64)>,
+    /// What happened under messages that are not here, for the same reason.
+    reacted: BTreeMap<(u64, u64), Vec<Change>>,
+    /// Channels in which that was too much. The next page that comes for one of them may have been
+    /// read before something of it, so it is not taken. The one after that was asked for later.
+    distrusted: BTreeSet<u64>,
     unsent: Vec<Unsent>,
     /// The channel that the user looks at.
     shown: Option<u64>,
@@ -412,6 +433,7 @@ impl Cache {
                     send_id: message.send_id.clone(),
                     author_name: message.author_name.clone(),
                     reply_to: message.reply_to,
+                    reactions: Vec::new(),
                 };
                 self.event(*channel_id, *sequence, Some(message));
             }
@@ -420,6 +442,21 @@ impl Cache {
                 sequence,
                 message,
             } => self.delete(*channel_id, *sequence, *message),
+            Update::Reacted {
+                channel_id,
+                sequence,
+                message,
+                emoji,
+                count,
+                mine,
+            } => {
+                let change = Change {
+                    emoji: emoji.clone(),
+                    count: *count,
+                    mine: *mine,
+                };
+                self.react(*channel_id, *sequence, *message, change);
+            }
             Update::Unknown {
                 channel_id,
                 sequence,
@@ -435,6 +472,8 @@ impl Cache {
                 };
                 let record = timeline.record(*channel_id, true, Vec::new());
                 self.timelines.insert(*channel_id, timeline);
+                // There may be something newer that nobody told.
+                self.forget(*channel_id);
                 self.keep(&record, false);
             }
             Update::Gone { channel_id } => {
@@ -450,43 +489,62 @@ impl Cache {
 
     /// Takes in older messages of a channel, the answer to
     /// [`Session::history`](crate::session::Session::history) with `before` from
-    /// [`Timeline::older`]. `false` if they do not belong before what is there, such as because
-    /// the channel began anew meanwhile.
-    pub fn add_older(&mut self, channel_id: u64, before: u64, page: &Messages) -> bool {
+    /// [`Timeline::older`].
+    #[must_use]
+    pub fn add_older(&mut self, channel_id: u64, before: u64, page: &Messages) -> Added {
         let Some(timeline) = self.timelines.get_mut(&channel_id) else {
-            return false;
+            return Added::DoesNotFit;
         };
         if timeline.older() != Some(before) {
-            return false;
+            return Added::DoesNotFit;
         }
         // The newest first, each older than the one before.
         let mut next = before;
         for message in &page.messages {
             if message.sequence >= next || message.sequence == 0 {
-                return false;
+                return Added::DoesNotFit;
             }
             next = message.sequence;
         }
         if page.more && page.messages.is_empty() {
-            return false;
+            return Added::DoesNotFit;
+        }
+        if self.distrusted.remove(&channel_id) {
+            return Added::AskAgain;
         }
         timeline.floor = if page.more { next - 1 } else { 0 };
         let has_all = before - timeline.floor - 1 == page.messages.len() as u64;
-        if !has_all {
+        // Another version may not know reactions, and would leave them out when it writes the file.
+        let has_reactions = page.messages.iter().any(|m| !m.reactions.is_empty());
+        if !has_all || has_reactions {
             VERSION.clone_into(&mut timeline.left_out_by);
         }
         let deleted = &self.deleted;
         let is_there = |m: &&HistoryMessage| !deleted.contains(&(channel_id, m.sequence));
+        let mut messages = Vec::new();
         for message in page.messages.iter().filter(is_there) {
-            timeline.messages.push_front(message.clone());
+            let mut message = message.clone();
+            let changes = self.reacted.get(&(channel_id, message.sequence));
+            for change in changes.into_iter().flatten() {
+                change.apply(&mut message.reactions);
+            }
+            messages.push(kept(&message));
+            timeline.messages.push_front(message);
         }
-        let messages = page.messages.iter().rev().filter(is_there);
-        let messages = messages.map(kept).collect();
+        messages.reverse();
         let record = timeline.record(channel_id, false, messages);
-        // What the server is asked for from now on does not have them.
-        self.deleted.retain(|(channel, _)| *channel != channel_id);
+        // What the server is asked for from now on knows of all this.
+        self.forget(channel_id);
         self.keep(&record, false);
-        true
+        Added::All
+    }
+
+    /// Forgets what was told about messages of this channel that are not here.
+    fn forget(&mut self, channel_id: u64) {
+        self.deleted.retain(|(channel, _)| *channel != channel_id);
+        self.reacted
+            .retain(|(channel, _), _| *channel != channel_id);
+        self.distrusted.remove(&channel_id);
     }
 
     /// Keeps what is in the outbox now. It is to be called after each change there, and before a
@@ -646,6 +704,61 @@ impl Cache {
         self.keep(&record, false);
     }
 
+    /// Remembers what happened under a message that is not here.
+    fn remember(&mut self, message: (u64, u64), mut change: Change) {
+        if self.reacted.len() >= MOST_REACTED && !self.reacted.contains_key(&message) {
+            // The one with the most of them pays for it, and not whichever comes next.
+            let mut counts = BTreeMap::new();
+            for (channel, _) in self.reacted.keys() {
+                *counts.entry(*channel).or_insert(0) += 1;
+            }
+            let largest = counts.into_iter().max_by_key(|(_, count)| *count);
+            if let Some((largest, _)) = largest {
+                self.reacted.retain(|(channel, _), _| *channel != largest);
+                self.distrusted.insert(largest);
+                if largest == message.0 {
+                    return;
+                }
+            }
+        }
+        let changes = self.reacted.entry(message).or_default();
+        if let Some(before) = changes.iter_mut().find(|c| c.emoji == change.emoji) {
+            change.mine = change.mine.or(before.mine);
+            *before = change;
+        } else {
+            changes.push(change);
+        }
+    }
+
+    fn react(&mut self, channel_id: u64, sequence: u64, message: u64, change: Change) {
+        let trims = self.trims_at(channel_id, sequence);
+        let Some(timeline) = self.next_event(channel_id, sequence) else {
+            return;
+        };
+        // A version of the app that does not know this kind of event would leave it out.
+        VERSION.clone_into(&mut timeline.left_out_by);
+        let place = timeline.place(message);
+        let reactions = place.map(|place| {
+            let reactions = &mut timeline.messages[place].reactions;
+            change.apply(reactions);
+            reactions.iter().map(kept_reaction).collect()
+        });
+        let is_older = message <= timeline.floor;
+        if let Some(most) = trims {
+            timeline.trim(most);
+        }
+        let mut record = timeline.record(channel_id, false, Vec::new());
+        if let (Some(RecordKind::Timeline(timeline)), Some(reactions)) =
+            (&mut record.kind, reactions)
+        {
+            (timeline.reacted, timeline.reactions) = (message, reactions);
+        }
+        if is_older && !self.distrusted.contains(&channel_id) {
+            self.remember((channel_id, message), change);
+        }
+        self.keep(&record, false);
+    }
+
     fn event(&mut self, channel_id: u64, sequence: u64, message: Option<HistoryMessage>) {
         let trims = self.trims_at(channel_id, sequence);
         let Some(timeline) = self.next_event(channel_id, sequence) else {
@@ -680,7 +793,8 @@ impl Cache {
                 timeline.position = record.position;
                 timeline.floor = record.floor;
                 timeline.left_out_by = record.left_out_by;
-                let messages = record.messages.into_iter().map(|message| HistoryMessage {
+                let messages = record.messages.into_iter();
+                let messages = messages.map(|message| HistoryMessage {
                     sequence: message.sequence,
                     author_id: message.author_id,
                     created_at_ms: message.created_at_ms,
@@ -688,13 +802,21 @@ impl Cache {
                     send_id: message.send_id,
                     author_name: message.author_name,
                     reply_to: message.reply_to,
+                    reactions: message.reactions.into_iter().map(reaction).collect(),
                 });
+                // Some may be there: the file has more than the memory had, if it could not be
+                // written anew. What is said last about their reactions counts.
+                let mut new = Vec::new();
+                for message in messages {
+                    match timeline.place(message.sequence) {
+                        Some(place) => timeline.messages[place].reactions = message.reactions,
+                        None => new.push(message),
+                    }
+                }
                 let first = timeline.messages.front().map(|message| message.sequence);
                 let is_older =
                     |message: &HistoryMessage| first.is_some_and(|f| message.sequence < f);
-                let (older, newer): (Vec<_>, Vec<_>) = messages.partition(is_older);
-                // Some may be there: the file has more than the memory had, if it could not be
-                // written anew.
+                let (older, newer): (Vec<_>, Vec<_>) = new.into_iter().partition(is_older);
                 let last = timeline.messages.back().map(|message| message.sequence);
                 let newer = newer
                     .into_iter()
@@ -708,6 +830,10 @@ impl Cache {
                 while timeline.messages.pop_front_if(is_dropped).is_some() {}
                 if let Some(place) = timeline.place(record.deleted) {
                     timeline.messages.remove(place);
+                }
+                if let Some(place) = timeline.place(record.reacted) {
+                    let reactions = record.reactions.into_iter().map(reaction);
+                    timeline.messages[place].reactions = reactions.collect();
                 }
             }
             RecordKind::Dropped(ChannelDropped { channel_id }) => {
@@ -779,12 +905,15 @@ impl Cache {
         self.log_id = log_id;
         self.timelines.clear();
         self.deleted.clear();
+        self.reacted.clear();
+        self.distrusted.clear();
     }
 
     /// Says whether it was there.
     fn drop_channel(&mut self, channel_id: u64) -> bool {
         let before = self.channels.len();
         self.channels.retain(|channel| channel.id != channel_id);
+        self.forget(channel_id);
         self.timelines.remove(&channel_id).is_some() || self.channels.len() != before
     }
 
@@ -875,6 +1004,51 @@ fn kept(message: &HistoryMessage) -> KeptMessage {
         send_id: message.send_id.clone(),
         author_name: message.author_name.clone(),
         reply_to: message.reply_to,
+        reactions: message.reactions.iter().map(kept_reaction).collect(),
+    }
+}
+
+fn reaction(kept: KeptReaction) -> Reaction {
+    let KeptReaction { emoji, count, mine } = kept;
+    Reaction { emoji, count, mine }
+}
+
+fn kept_reaction(reaction: &Reaction) -> KeptReaction {
+    KeptReaction {
+        emoji: reaction.emoji.clone(),
+        count: reaction.count,
+        mine: reaction.mine,
+    }
+}
+
+/// What the gateway told of an emoji under a message.
+#[derive(Clone)]
+struct Change {
+    emoji: String,
+    count: u32,
+    /// If it was the user who did it.
+    mine: Option<bool>,
+}
+
+impl Change {
+    fn apply(&self, reactions: &mut Vec<Reaction>) {
+        let place = reactions.iter().position(|r| r.emoji == self.emoji);
+        match place {
+            Some(place) if self.count == 0 => {
+                reactions.remove(place);
+            }
+            Some(place) => {
+                let reaction = &mut reactions[place];
+                reaction.count = self.count;
+                reaction.mine = self.mine.unwrap_or(reaction.mine);
+            }
+            None if self.count == 0 => {}
+            None => reactions.push(Reaction {
+                emoji: self.emoji.clone(),
+                count: self.count,
+                mine: self.mine.unwrap_or(false),
+            }),
+        }
     }
 }
 

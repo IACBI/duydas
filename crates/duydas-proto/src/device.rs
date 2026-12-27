@@ -196,6 +196,9 @@ pub struct Timeline {
     pub messages: Vec<KeptMessage>,
     /// The sequence of a message that was deleted, or 0. It is taken out last.
     pub deleted: u64,
+    /// The sequence of a message whose reactions are now these, or 0.
+    pub reacted: u64,
+    pub reactions: Vec<KeptReaction>,
 }
 
 impl Message for Timeline {
@@ -222,6 +225,12 @@ impl Message for Timeline {
         if self.deleted != 0 {
             len += wire::number_len(7, self.deleted);
         }
+        if self.reacted != 0 {
+            len += wire::number_len(8, self.reacted);
+        }
+        for value in &self.reactions {
+            len += wire::message_len(9, value);
+        }
         len
     }
 
@@ -247,6 +256,12 @@ impl Message for Timeline {
         if self.deleted != 0 {
             wire::put_number(out, 7, self.deleted);
         }
+        if self.reacted != 0 {
+            wire::put_number(out, 8, self.reacted);
+        }
+        for value in &self.reactions {
+            wire::put_message(out, 9, value);
+        }
     }
 
     fn merge_field(&mut self, number: u32, value: Value<'_>) -> Result<(), DecodeError> {
@@ -258,6 +273,54 @@ impl Message for Timeline {
             (5, Value::Bytes(value)) => self.left_out_by = wire::text(value)?,
             (6, Value::Bytes(value)) => self.messages.push(KeptMessage::decode(value)?),
             (7, Value::Varint(value)) => self.deleted = value,
+            (8, Value::Varint(value)) => self.reacted = value,
+            (9, Value::Bytes(value)) => self.reactions.push(KeptReaction::decode(value)?),
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct KeptReaction {
+    pub emoji: String,
+    pub count: u32,
+    /// Whether the user is one of them.
+    pub mine: bool,
+}
+
+impl Message for KeptReaction {
+    fn encoded_len(&self) -> usize {
+        let mut len = 0;
+        if !self.emoji.is_empty() {
+            len += wire::bytes_len(1, self.emoji.len());
+        }
+        if self.count != 0 {
+            len += wire::number_len(2, u64::from(self.count));
+        }
+        if self.mine {
+            len += wire::number_len(3, u64::from(self.mine));
+        }
+        len
+    }
+
+    fn encode_to(&self, out: &mut Vec<u8>) {
+        if !self.emoji.is_empty() {
+            wire::put_bytes(out, 1, self.emoji.as_bytes());
+        }
+        if self.count != 0 {
+            wire::put_number(out, 2, u64::from(self.count));
+        }
+        if self.mine {
+            wire::put_number(out, 3, u64::from(self.mine));
+        }
+    }
+
+    fn merge_field(&mut self, number: u32, value: Value<'_>) -> Result<(), DecodeError> {
+        match (number, value) {
+            (1, Value::Bytes(value)) => self.emoji = wire::text(value)?,
+            (2, Value::Varint(value)) => self.count = value as u32,
+            (3, Value::Varint(value)) => self.mine = value != 0,
             _ => {}
         }
         Ok(())
@@ -275,6 +338,7 @@ pub struct KeptMessage {
     pub author_name: String,
     /// The sequence of the message that it answers, or 0.
     pub reply_to: u64,
+    pub reactions: Vec<KeptReaction>,
 }
 
 impl Message for KeptMessage {
@@ -301,6 +365,9 @@ impl Message for KeptMessage {
         if self.reply_to != 0 {
             len += wire::number_len(7, self.reply_to);
         }
+        for value in &self.reactions {
+            len += wire::message_len(8, value);
+        }
         len
     }
 
@@ -326,6 +393,9 @@ impl Message for KeptMessage {
         if self.reply_to != 0 {
             wire::put_number(out, 7, self.reply_to);
         }
+        for value in &self.reactions {
+            wire::put_message(out, 8, value);
+        }
     }
 
     fn merge_field(&mut self, number: u32, value: Value<'_>) -> Result<(), DecodeError> {
@@ -337,6 +407,7 @@ impl Message for KeptMessage {
             (5, Value::Bytes(value)) => self.send_id = value.to_vec(),
             (6, Value::Bytes(value)) => self.author_name = wire::text(value)?,
             (7, Value::Varint(value)) => self.reply_to = value,
+            (8, Value::Bytes(value)) => self.reactions.push(KeptReaction::decode(value)?),
             _ => {}
         }
         Ok(())
@@ -353,6 +424,7 @@ impl fmt::Debug for KeptMessage {
             .field("send_id", &self.send_id)
             .field("author_name", &self.author_name)
             .field("reply_to", &self.reply_to)
+            .field("reactions", &self.reactions)
             .finish()
     }
 }

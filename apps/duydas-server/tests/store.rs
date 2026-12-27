@@ -732,7 +732,7 @@ fn an_event_whose_message_is_gone_keeps_nobody_from_the_next() {
             .map(|e| match &e.kind {
                 Some(EventKind::MessageDeleted(deleted)) => (e.sequence, Some(deleted.sequence)),
                 Some(EventKind::MessageCreated(_)) => (e.sequence, None),
-                None => panic!("neither"),
+                _ => panic!("neither"),
             })
             .collect();
         assert_eq!(there, [(1, None), (2, Some(2)), (3, None)]);
@@ -749,9 +749,9 @@ fn read(connection: &mut Connection) -> i64 {
         .batch("SELECT pg_stat_force_next_flush()")
         .expect("counted");
     let sql = "SELECT (SELECT sum(idx_tup_read) FROM pg_stat_user_indexes
-                 WHERE relname IN ('events', 'messages', 'deletions'))::bigint
+                 WHERE relname IN ('events', 'messages', 'deletions', 'reaction_events', 'reactions'))::bigint
              + (SELECT sum(seq_tup_read) FROM pg_stat_user_tables
-                 WHERE relname IN ('events', 'messages', 'deletions'))::bigint";
+                 WHERE relname IN ('events', 'messages', 'deletions', 'reaction_events', 'reactions'))::bigint";
     let rows = connection.query(sql, &[]).expect("rows");
     rows.get(0).expect("a row").get(0).expect("a number")
 }
@@ -768,11 +768,18 @@ fn no_more_is_read_than_is_asked_for() {
                 "ALTER TABLE events SET (autovacuum_enabled = false);
                  ALTER TABLE messages SET (autovacuum_enabled = false);
                  UPDATE channels SET last_sequence = 30000;
-                 INSERT INTO events SELECT id, n, CASE WHEN n > 29000 THEN 2 ELSE 1 END
+                 INSERT INTO events
+                     SELECT id, n, CASE WHEN n > 29000 THEN 2 WHEN n > 28000 THEN 3 ELSE 1 END
                  FROM channels, generate_series(1, 30000) AS n;
                  INSERT INTO deletions SELECT id, n, 1 FROM channels, generate_series(29001, 30000) AS n;
                  INSERT INTO messages SELECT channels.id, n, users.id, gen_random_uuid(), now(), 'x'
-                 FROM channels, users, generate_series(1, 29000) AS n",
+                 FROM channels, users, generate_series(1, 29000) AS n;
+                 ALTER TABLE reactions SET (autovacuum_enabled = false);
+                 ALTER TABLE reaction_events SET (autovacuum_enabled = false);
+                 INSERT INTO reactions SELECT channels.id, n, 'a', users.id
+                 FROM channels, users, generate_series(1, 29000) AS n;
+                 INSERT INTO reaction_events SELECT channels.id, n, n - 28000, 'a', users.id
+                 FROM channels, users, generate_series(28001, 29000) AS n",
             )
             .expect("messages");
         // Without knowing anything about the tables, as after a restored backup, and with.
@@ -799,6 +806,16 @@ fn no_more_is_read_than_is_asked_for() {
                     assert_eq!(deletions.expect("events").len() as i64, rows);
                     let last = read(connection);
                     assert_eq!(last - after, 2 * rows, "{what}: with what they are about");
+                    // Whose it is and how many there are is looked up too, each on its own.
+                    let changes = store::events_after(connection, ada, channel, 28_000, most);
+                    assert_eq!(changes.expect("events").len() as i64, rows);
+                    let then = read(connection);
+                    // Such an event has no message of its own, but here there is one.
+                    assert_eq!(then - last, 6 * rows, "{what}: with the reactions");
+                    let between_two = (20_001, 20_000 + rows);
+                    let there = store::reactions(connection, ada, channel, between_two);
+                    assert_eq!(there.expect("reactions").len() as i64, rows);
+                    assert_eq!(read(connection) - then, rows, "{what}: for a page");
                     // An event is read together with its message.
                     assert_eq!(
                         [between - before, after - between],
@@ -808,6 +825,42 @@ fn no_more_is_read_than_is_asked_for() {
                 }
             }
         }
+    });
+}
+
+/// A thousand people put the same emoji under the same message. They are
+/// not counted anew for each event.
+#[test]
+fn reactions_are_counted_once_for_all_events() {
+    in_database!("duydas_s_counted", |config| {
+        let connection = &mut open(config);
+        let ada = user(connection);
+        let channel = store::create_channel(connection, ada, "genel").expect("a channel");
+        store::send_message(connection, ada, channel, [1; 16], "x", LONGEST).expect("sent");
+        connection
+            .batch(
+                "INSERT INTO users (name, password)
+                     SELECT 'u' || n, 'x' FROM generate_series(1, 999) AS n;
+                 INSERT INTO reactions SELECT channels.id, 1, 'a', users.id FROM channels, users;
+                 INSERT INTO events SELECT id, n, 3 FROM channels, generate_series(2, 1001) AS n;
+                 INSERT INTO reaction_events
+                     SELECT channels.id, 1 + row_number() OVER (), 1, 'a', users.id
+                     FROM channels, users;
+                 UPDATE channels SET last_sequence = 1001;
+                 ANALYZE",
+            )
+            .expect("reactions");
+        let before = read(connection);
+        let events = store::events_after(connection, ada, channel, 1, ALL).expect("events");
+        let after = read(connection);
+        assert_eq!(events.len(), ALL as usize);
+        assert!(events.iter().all(|event| matches!(
+            &event.kind,
+            Some(EventKind::ReactionChanged(changed)) if changed.count == 1000 && changed.added
+        )));
+        // Few for each event, and once all who put it there.
+        let most = 1000 + 10 * i64::from(ALL);
+        assert!(after - before <= most, "{}", after - before);
     });
 }
 

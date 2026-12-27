@@ -150,7 +150,24 @@ message HistoryMessage {
   string author_name = 6;
   // As in MessageCreated.
   uint64 reply_to = 7;
+  // Each emoji once, ordered by its bytes.
+  repeated Reaction reactions = 8;
 }
+
+// An emoji under a message.
+message Reaction {
+  string emoji = 1;
+  // How many have put it there.
+  uint32 count = 2;
+  // Whether the user who asks is one of them.
+  bool mine = 3;
+}
+
+// PUT and DELETE /v1/channels/{id}/messages/{sequence}/reactions/{emoji}, with an access token: puts
+// an emoji under a message in a channel that the user is in, or takes it back. The path has it as
+// UTF-8 in percent-encoding. The answer is empty, also if it was so already, or NOT_ALLOWED, or
+// INVALID for an emoji that the server does not take. Whoever may not write in the channel can only
+// take back.
 
 // The answer to GET /v1/me, with an access token.
 message Me {

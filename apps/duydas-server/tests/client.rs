@@ -14,12 +14,13 @@ use std::time::{Duration, Instant};
 use common::wire::Running;
 use common::{in_database, open, waiting};
 use duydas_client::Interrupt;
-use duydas_client::cache::Cache;
+use duydas_client::cache::{Added, Cache};
 use duydas_client::gateway::{End, Gateway, Reason, Update};
 use duydas_client::outbox::Outbox;
 use duydas_client::secret::Secret;
 use duydas_client::server::{Error, Server};
 use duydas_client::session::{Session, Vault, VaultError};
+use duydas_core::Emoji;
 use duydas_core::permissions::Permissions;
 use duydas_net::tls::{ClientConfig, ServerConfig};
 use duydas_postgres::{Config, Connection, Isolation};
@@ -330,9 +331,21 @@ fn a_server_is_run_from_the_client() {
 
         let bob_id = holders[0].user_id.cast_signed();
         write(&site, database, bob_id, channel.id.cast_signed(), "metin");
+        let heart = Emoji::new("❤\u{fe0f}").expect("one of them");
+        for (add, left) in [(true, 1), (false, 0), (true, 1)] {
+            for _ in 0..2 {
+                bob.react(channel.id, 1, heart, add).expect("done");
+            }
+            let page = bob.history(channel.id, None, 50).expect("read");
+            let there = &page.messages[0].reactions;
+            assert_eq!(there.len(), left);
+            assert!(there.iter().all(|r| r.emoji == heart.as_str() && r.mine));
+        }
         for _ in 0..2 {
             ada.delete_message(channel.id, 1).expect("deleted");
         }
+        let gone = bob.react(channel.id, 1, heart, true).expect_err("gone");
+        assert_eq!(refused(&gone), Some(ErrorCode::NOT_ALLOWED));
         let left = bob.history(channel.id, None, 50).expect("read");
         assert_eq!((left.messages, left.more), (Vec::new(), false));
         let none = bob.delete_message(channel.id, 9).expect_err("none");
@@ -725,7 +738,7 @@ fn the_app_goes_on_where_it_was() {
             .expect("no panic")
             .history(id, Some(before), 10);
         let page = page.expect("a page");
-        assert!(cache.add_older(id, before, &page));
+        assert_eq!(cache.add_older(id, before, &page), Added::All);
         let outbox = Outbox::default();
         outbox.add(id, "32".to_owned()).expect("random");
         cache.keep_unsent(&outbox);

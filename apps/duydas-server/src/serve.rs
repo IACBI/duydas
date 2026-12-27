@@ -22,7 +22,7 @@ use crate::account::{SessionId, Token};
 use crate::gateway::{Act, Done, Failure, Frame, Gateway, Job};
 use crate::jobs;
 use crate::password::Passwords;
-use crate::store::{self, LogId};
+use crate::store::LogId;
 pub use crate::web::Rules;
 use crate::web::{self, Answer, Asked, Changed, Place, Step, Ticket, Web, bearer};
 
@@ -446,10 +446,7 @@ impl Site {
         match &answer.changed {
             Some(Changed::User(user)) => self.gateway.changed(*user),
             Some(Changed::Log(logged)) => {
-                let channel = logged.channel;
-                let event = logged.deletion;
-                let event = event.map(|(event, message)| store::deletion(channel, event, message));
-                self.gateway.logged(channel, event);
+                self.gateway.logged(logged.channel, logged.event.clone());
             }
             None => {}
         }

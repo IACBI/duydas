@@ -77,6 +77,7 @@ fn written(sequence: u64) -> HistoryMessage {
         send_id: vec![0; 16],
         author_name: format!("ğ{}", sequence % 3),
         reply_to: 0,
+        reactions: Vec::new(),
     }
 }
 

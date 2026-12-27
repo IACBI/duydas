@@ -1073,7 +1073,7 @@ fn a_backup_that_is_restored_has_other_logs() {
     // One from before an upgrade: no server may serve it with its old name.
     open(config)
         .batch(
-            "DROP TABLE logs, invites, invite_channels, roles, user_roles, deletions,
+            "DROP TABLE reactions, reaction_events, logs, invites, invite_channels, roles, user_roles, deletions,
                  moderation, recovery_codes, authenticators;
              ALTER TABLE users DROP COLUMN banned_at, DROP COLUMN banned_by;
              ALTER TABLE channels DROP COLUMN made_by;

@@ -9,7 +9,8 @@ use crate::stand_in::{Asked, Reply, StandIn, Talk, answer, nobody, refuse, writt
 use duydas_proto::requests::Tokens;
 use duydas_proto::v1::ServerFrameKind as Frame;
 use duydas_proto::v1::{
-    self, ChannelGone, Event, MessageDeleted, MessageSent, Ready, Resync, SendMessage,
+    self, ChannelGone, Event, MessageDeleted, MessageSent, ReactionChanged, Ready, Resync,
+    SendMessage,
 };
 
 const QUARTER: u32 = 15 * 60 * 1000;
@@ -111,6 +112,26 @@ fn deleted(channel_id: u64, sequence: u64, message: u64) -> Frame {
         sequence,
         kind: Some(EventKind::MessageDeleted(MessageDeleted {
             sequence: message,
+        })),
+    })
+}
+
+/// User 7 is the one of [`ONLINE`].
+fn reacted(
+    sequence: u64,
+    message: u64,
+    emoji: &str,
+    (count, user_id, added): (u32, u64, bool),
+) -> Frame {
+    Frame::Event(Event {
+        channel_id: 3,
+        sequence,
+        kind: Some(EventKind::ReactionChanged(ReactionChanged {
+            sequence: message,
+            emoji: emoji.to_owned(),
+            count,
+            user_id,
+            added,
         })),
     })
 }
@@ -299,6 +320,44 @@ fn what_happens_is_told_in_order() {
     assert_eq!(client.stop(), [(3, 13), (4, 4), (5, 41)]);
 }
 
+/// Only what the user did, perhaps on another device, says whether theirs is there.
+#[test]
+fn reactions_are_told_with_whose_they_are() {
+    let longest = "a".repeat(64);
+    let emoji = longest.clone();
+    let stand_in = gateway(move |_, _| {
+        let emoji = emoji.clone();
+        talk(move |talk| {
+            talk.hello();
+            talk.say(ready());
+            talk.say(reacted(12, 11, "a", (2, 8, true)));
+            talk.say(reacted(13, 11, "a", (3, 7, true)));
+            talk.say(reacted(14, 1, "a", (0, 7, false)));
+            talk.say(reacted(15, 1, &emoji, (1, 8, true)));
+            listen(talk);
+        })
+    });
+    let client = Client::start(&stand_in, &[(3, 11)], quick());
+    assert_eq!(client.next(), ONLINE);
+    for (sequence, message, emoji, count, mine) in [
+        (12, 11, "a", 2, None),
+        (13, 11, "a", 3, Some(true)),
+        (14, 1, "a", 0, Some(false)),
+        (15, 1, &*longest, 1, None),
+    ] {
+        let told = Update::Reacted {
+            channel_id: 3,
+            sequence,
+            message,
+            emoji: emoji.to_owned(),
+            count,
+            mine,
+        };
+        assert_eq!(client.next(), told);
+    }
+    assert_eq!(client.stop(), [(3, 15)]);
+}
+
 #[test]
 fn after_a_break_it_goes_on_from_where_it_was() {
     let stand_in = gateway(|came, _| {
@@ -356,7 +415,7 @@ fn it_asks_for_what_it_has_and_nothing_else() {
 #[test]
 fn a_server_that_makes_no_sense_is_left() {
     type Say = fn(&mut Talk<'_>);
-    let cases: [(bool, Say); 18] = [
+    let cases: [(bool, Say); 22] = [
         // Nothing can be deleted before it is there.
         (true, |talk| talk.say(deleted(3, 12, 13))),
         (true, |talk| talk.say(deleted(3, 12, 0))),
@@ -393,6 +452,13 @@ fn a_server_that_makes_no_sense_is_left() {
             }));
         }),
         (true, |talk| talk.say(answers_itself())),
+        // Reactions to what comes later, to nothing, without an emoji, and with a very long one.
+        (true, |talk| talk.say(reacted(12, 12, "a", (1, 8, true)))),
+        (true, |talk| talk.say(reacted(12, 0, "a", (1, 8, true)))),
+        (true, |talk| talk.say(reacted(12, 1, "", (1, 8, true)))),
+        (true, |talk| {
+            talk.say(reacted(12, 1, &"a".repeat(65), (1, 8, true)))
+        }),
         (false, |talk| talk.say(event(3, 12))),
         (false, |talk| talk.say(resync(3, 12))),
         (false, |talk| talk.raw(&[])),
