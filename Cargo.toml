@@ -10,6 +10,7 @@ members = [
     "crates/duydas-postgres",
     "crates/duydas-ui",
     "crates/duydas-sys",
+    "crates/duydas-image",
     "crates/duydas-render",
     "crates/duydas-text",
     "crates/duydas-toolkit",
