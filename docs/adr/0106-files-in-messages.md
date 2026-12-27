@@ -49,7 +49,8 @@ A user can have 20 files that are in no message.
 - **A session sends and gets some 5 MB a second** after the first 100 pieces, as it may ask 20 times a second.
 - **The server looks for nothing in files**, neither viruses nor where a photo was taken.
 - **What was deleted stays in backups**, and for a while in the files of the database, as with text (ADR 0091).
-- An app from before this shows a message that has only files as an empty one.
+- An app from before this shows a message that has only files as an empty one. What such an app stored stays so after its update, until the channel is loaded anew. Nothing has been released yet.
+- **Uploads end whenever the server takes the database for a restored one**, also in the cases in which nothing else is lost by that (ADR 0083). Files that were not sent yet have to be uploaded again.
 
 ## How it was tested
 

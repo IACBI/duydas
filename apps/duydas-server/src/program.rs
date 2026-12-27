@@ -65,9 +65,10 @@ Usage: duydas-server [--settings FILE] COMMAND
   role add NAME PERMISSION ...
                             make a role with these permissions, or none: send-messages;
                             attach-files, to send files with them; manage-messages, to delete the
-                            messages of those who may do less than oneself; manage-channels, to make channels, to take users into those that
-                            one is in, and those who may do less than oneself out of them;
-                            create-invites, to invite into those; kick-members, to do as `user
+                            messages of those who may do less than oneself; manage-channels, to
+                            make channels, to take users into those that one is in, and those who
+                            may do less than oneself out of them; create-invites, to invite into
+                            those; kick-members, to do as `user
                             remove` to those who may do less than oneself; ban-members, for `user
                             ban`, `user banned` and `user unban` in the same way; manage-roles, to
                             give roles to users who may still do less than oneself with them, and

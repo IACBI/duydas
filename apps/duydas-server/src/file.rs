@@ -10,7 +10,7 @@ use duydas_core::{PIECE_BYTES, check_file_name, piece_bytes};
 use duydas_postgres::{Connection, Error, Isolation, Param, Row, Transaction};
 use duydas_proto::v1::{File, MessageCreated};
 
-use crate::role;
+use crate::{ban, role};
 
 /// The most files of one user that are in no message.
 pub const MOST_WAITING: i64 = 20;
@@ -120,6 +120,8 @@ pub fn begin(
 ) -> Result<Upload, FileError> {
     check_file_name(name).map_err(|_| FileError::Invalid)?;
     let mut transaction = connection.begin(Isolation::ReadCommitted)?;
+    // Whoever is just being taken out of everything begins nothing that would stay behind.
+    ban::lock(&mut transaction, user)?;
     may_send(&mut transaction, user)?;
     if room.longest == 0 {
         return Err(FileError::NoRole);

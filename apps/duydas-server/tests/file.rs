@@ -21,6 +21,10 @@ const ROOM: Room = Room {
     all: 1 << 40,
 };
 const LONGEST: usize = 100;
+const LOCKED: &str = "SELECT count(*) FROM pg_stat_activity
+     WHERE datname = current_database() AND wait_event_type = 'Lock'";
+const BOTH_LOCKED: &str = "SELECT count(*) - 1 FROM pg_stat_activity
+     WHERE datname = current_database() AND wait_event_type = 'Lock'";
 
 /// Something that is not the same in any two pieces.
 fn content(bytes: usize) -> Vec<u8> {
@@ -411,11 +415,7 @@ fn a_file_cannot_get_into_two_messages_at_once() {
                     send(connection, ada, channel, channel as u8, "x", &files)
                 })
             });
-            waiting(
-                config,
-                "SELECT count(*) - 1 FROM pg_stat_activity
-                 WHERE datname = current_database() AND wait_event_type = 'Lock'",
-            );
+            waiting(config, BOTH_LOCKED);
             other.commit().expect("released");
             let sent = sends.map(|send| send.join().expect("no panic"));
             assert_eq!(sent.iter().filter(|sent| sent.is_ok()).count(), 1);
@@ -576,6 +576,59 @@ fn whoever_is_taken_out_of_everything_has_no_uploads() {
         let users = "SELECT count(*) FROM files WHERE user_id = (SELECT max(id) FROM users)";
         assert_eq!((count(connection, FILES), count(connection, users)), (2, 1));
         assert_eq!(taken(connection), 2 * 4096);
+    });
+}
+
+/// Someone who is being taken out of everything begins an upload at that moment.
+#[test]
+fn an_upload_does_not_survive_its_user() {
+    in_database!("duydas_f_survive", |config| {
+        let connection = &mut open(config);
+        let ada = user(connection);
+        let mut other = open(config);
+        let mut going = other.begin(Isolation::ReadCommitted).expect("begun");
+        let lock = "SELECT 1 FROM users WHERE id = $1 FOR NO KEY UPDATE";
+        going.execute(lock, &[ada.into()]).expect("locked");
+        thread::scope(|scope| {
+            let begun = scope.spawn(|| begin(&mut open(config), ada, 1, "a", 1));
+            waiting(config, LOCKED);
+            let out = "DELETE FROM channel_members WHERE user_id = $1";
+            going.execute(out, &[ada.into()]).expect("out");
+            going.commit().expect("done");
+            let begun = begun.join().expect("no panic");
+            assert!(matches!(begun, Err(FileError::NoRole)), "{begun:?}");
+        });
+        assert_eq!((count(connection, FILES), taken(connection)), (0, 0));
+    });
+}
+
+/// The room is still right if an upload begins while others are deleted.
+#[test]
+fn deleting_waits_for_an_upload_that_begins() {
+    in_database!("duydas_f_counter", |config| {
+        let connection = &mut open(config);
+        let ada = user(connection);
+        let gone = upload(connection, ada, 1, "a", b"a");
+        upload(connection, ada, 2, "b", &content(5000));
+        file::give_up(connection, ada, gone).expect("given up");
+        assert_eq!(taken(connection), 4096 + 5000);
+        let mut other = open(config);
+        let mut going = other.begin(Isolation::ReadCommitted).expect("begun");
+        let lock = "SELECT 1 FROM file_room FOR UPDATE";
+        going.execute(lock, &[]).expect("locked");
+        thread::scope(|scope| {
+            let sweep = || file::sweep(&mut open(config), UPLOAD_WITHIN, ROOM.longest);
+            let swept = scope.spawn(sweep);
+            waiting(config, LOCKED);
+            let begun = "INSERT INTO files (user_id, upload_id, name, bytes, room, changed_at)
+                 VALUES ($1, gen_random_uuid(), 'c', 7000, 7000, clock_timestamp())";
+            going.execute(begun, &[ada.into()]).expect("there");
+            let more = "UPDATE file_room SET taken = taken + 7000";
+            going.execute(more, &[]).expect("counted");
+            going.commit().expect("done");
+            swept.join().expect("no panic").expect("swept");
+        });
+        assert_eq!((count(connection, FILES), taken(connection)), (2, 12_000));
     });
 }
 
