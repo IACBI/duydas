@@ -19,7 +19,7 @@ ADR 0005 wants each message and its entry in the event log in one transaction, n
 | `channels` | The id, the name, when it was made, and the number of the last event |
 | `channel_members` | Who may read in a channel, and write there if a role lets them (ADR 0086) |
 | `events` | The log: channel, number and kind |
-| `messages` | Under the number of the event that made it: the author, the `send_id`, the time and the content |
+| `messages` | Under the number of the event that made it: the author, the `send_id`, the time and the content. ADR 0098 adds which message it answers |
 
 **The log does not repeat the content.** It says that there is a message, and the reader joins the two. When a message is deleted, the text is gone from one place and not still in another (ADR 0091).
 

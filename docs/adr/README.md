@@ -101,3 +101,4 @@ Each ADR records one decision: context, decision, consequences. Copy [`template.
 | [0095](0095-two-step-sign-in-in-the-app.md) | Two-step sign-in in the app | Accepted |
 | [0096](0096-the-key-as-a-qr-code.md) | The key for the authenticator app as a QR code | Accepted |
 | [0097](0097-changing-the-password-in-the-app.md) | Changing the password in the app | Accepted |
+| [0098](0098-replies.md) | Replies: a message says which one it answers | Accepted |

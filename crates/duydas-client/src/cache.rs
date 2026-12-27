@@ -411,6 +411,7 @@ impl Cache {
                     content: message.content.clone(),
                     send_id: message.send_id.clone(),
                     author_name: message.author_name.clone(),
+                    reply_to: message.reply_to,
                 };
                 self.event(*channel_id, *sequence, Some(message));
             }
@@ -686,6 +687,7 @@ impl Cache {
                     content: message.content,
                     send_id: message.send_id,
                     author_name: message.author_name,
+                    reply_to: message.reply_to,
                 });
                 let first = timeline.messages.front().map(|message| message.sequence);
                 let is_older =
@@ -723,6 +725,7 @@ impl Cache {
                         send_id,
                         channel_id: message.channel_id,
                         content: message.content,
+                        reply_to: message.reply_to,
                         refused: message.refused.map(code),
                     };
                     match self.unsent.iter_mut().find(|m| m.send_id == send_id) {
@@ -765,6 +768,14 @@ impl Cache {
     }
 
     fn begin_log(&mut self, log_id: Option<LogId>) {
+        // The numbers may belong to other messages now. This is done with the name in one step, as
+        // the app may end before it writes down what it still has to send. In a file, what is still
+        // to be sent may be ahead of the first name.
+        if self.log_id.is_some() && self.log_id != log_id {
+            for message in &mut self.unsent {
+                message.reply_to = 0;
+            }
+        }
         self.log_id = log_id;
         self.timelines.clear();
         self.deleted.clear();
@@ -863,6 +874,7 @@ fn kept(message: &HistoryMessage) -> KeptMessage {
         content: message.content.clone(),
         send_id: message.send_id.clone(),
         author_name: message.author_name.clone(),
+        reply_to: message.reply_to,
     }
 }
 
@@ -883,6 +895,7 @@ fn added(message: &Unsent) -> device::Unsent {
         channel_id: message.channel_id,
         content: message.content.clone(),
         refused: message.refused.map(|code| code.0.cast_unsigned()),
+        reply_to: message.reply_to,
     }
 }
 

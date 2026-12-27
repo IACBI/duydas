@@ -71,6 +71,7 @@ fn message(content: &str) -> MessageCreated {
         content: content.to_owned(),
         send_id: vec![1; 16],
         author_name: "ada".to_owned(),
+        reply_to: 0,
     }
 }
 
@@ -355,7 +356,7 @@ fn it_asks_for_what_it_has_and_nothing_else() {
 #[test]
 fn a_server_that_makes_no_sense_is_left() {
     type Say = fn(&mut Talk<'_>);
-    let cases: [(bool, Say); 17] = [
+    let cases: [(bool, Say); 18] = [
         // Nothing can be deleted before it is there.
         (true, |talk| talk.say(deleted(3, 12, 13))),
         (true, |talk| talk.say(deleted(3, 12, 0))),
@@ -391,6 +392,7 @@ fn a_server_that_makes_no_sense_is_left() {
                 ..Ready::default()
             }));
         }),
+        (true, |talk| talk.say(answers_itself())),
         (false, |talk| talk.say(event(3, 12))),
         (false, |talk| talk.say(resync(3, 12))),
         (false, |talk| talk.raw(&[])),
@@ -427,6 +429,17 @@ fn a_server_that_makes_no_sense_is_left() {
     }
 }
 
+/// The twelfth event of a channel, a message that answers the twelfth.
+fn answers_itself() -> Frame {
+    let mut frame = event(3, 12);
+    if let Frame::Event(event) = &mut frame
+        && let Some(EventKind::MessageCreated(message)) = &mut event.kind
+    {
+        message.reply_to = 12;
+    }
+    frame
+}
+
 /// The next thing that the client says, which is a message.
 fn sent(talk: &mut Talk<'_>) -> SendMessage {
     match talk.next() {
@@ -454,6 +467,7 @@ fn back(message: &SendMessage, author_id: u64, sequence: u64) -> Frame {
             content: message.content.clone(),
             send_id: message.send_id.clone(),
             author_name: "ada".to_owned(),
+            reply_to: 0,
         })),
     })
 }
@@ -528,6 +542,43 @@ fn a_message_is_asked_for_until_it_is_answered() {
         assert!(matches!(update, Update::Sent { sequence, .. } if sequence == number));
     }
     assert_eq!(*asked.lock().expect("no panic"), [first; 3]);
+    client.stop();
+}
+
+/// The number may be that of another message by now.
+#[test]
+fn what_is_still_to_be_sent_answers_nothing_in_other_logs() {
+    let (tell, heard) = mpsc::channel();
+    let stand_in = gateway(move |came, _| {
+        let tell = tell.clone();
+        talk(move |talk| {
+            talk.hello();
+            let Frame::Ready(mut ready) = ready() else {
+                unreachable!()
+            };
+            // The third time they are those of the second.
+            if came > 0 {
+                ready.log_id = vec![5; 16];
+            }
+            talk.say(Frame::Ready(ready));
+            let message = sent(talk);
+            let _ = tell.send((message.content, message.reply_to));
+        })
+    });
+    let client = Client::start(&stand_in, &[], quick());
+    let reply = client.outbox.reply(3, "x".to_owned(), 7);
+    reply.expect("random");
+    assert_eq!(client.next(), ONLINE);
+    client.lost();
+    assert_eq!(client.next(), Update::NewLog { log_id: [5; 16] });
+    // It is so before the app hears of it and keeps what waits.
+    assert_eq!(client.outbox.messages()[0].reply_to, 0);
+    assert_eq!(client.next(), ONLINE);
+    client.lost();
+    assert_eq!(client.next(), ONLINE);
+    let sent: Vec<_> = heard.iter().take(3).collect();
+    let x = |reply_to| ("x".to_owned(), reply_to);
+    assert_eq!(sent, [x(7), x(0), x(0)]);
     client.stop();
 }
 

@@ -77,6 +77,7 @@ fn event(channel_id: u64, sequence: u64) -> Update {
             content: message.content,
             send_id: message.send_id,
             author_name: message.author_name,
+            reply_to: message.reply_to,
         },
     }
 }
@@ -97,6 +98,7 @@ fn message(sequence: u64) -> HistoryMessage {
         content: format!("text {sequence}"),
         send_id: vec![7; 16],
         author_name: format!("ğ{}", sequence % 3 + 1),
+        reply_to: sequence / 2,
     }
 }
 
@@ -114,6 +116,7 @@ fn unsent(number: u8, content: &str) -> Unsent {
         send_id: [number; 16],
         channel_id: 3,
         content: content.to_owned(),
+        reply_to: u64::from(number) * 7,
         refused: None,
     }
 }
@@ -435,7 +438,8 @@ fn random_steps(rewrites_fail: bool) -> u64 {
     written
 }
 
-/// What is still to be sent goes to the new ones, and the names are asked for anyway.
+/// What is still to be sent goes to the new ones and answers nothing there, and the names are asked
+/// for anyway.
 #[test]
 fn nothing_stays_of_the_logs_from_before() {
     let folder = Folder::new();
@@ -452,12 +456,19 @@ fn nothing_stays_of_the_logs_from_before() {
     let mut cache = folder.open(&key(1));
     assert_eq!(cache.log_id(), Some([1; 16]));
     assert_eq!(cache.positions().collect::<Vec<_>>(), [(3, 11), (4, 11)]);
+    // The same name once more changes nothing about it.
+    cache.apply(&Update::NewLog { log_id: [1; 16] });
+    assert_eq!(cache.unsent(), [unsent(1, "bekler")]);
     cache.apply(&Update::NewLog { log_id: [2; 16] });
     let check = |cache: &Cache| {
         assert_eq!(cache.log_id(), Some([2; 16]));
         assert_eq!(cache.positions().count(), 0);
         assert_eq!(cache.channels().len(), 2);
-        assert_eq!(cache.unsent(), [unsent(1, "bekler")]);
+        let message = Unsent {
+            reply_to: 0,
+            ..unsent(1, "bekler")
+        };
+        assert_eq!(cache.unsent(), [message]);
     };
     check(&cache);
     drop(cache);

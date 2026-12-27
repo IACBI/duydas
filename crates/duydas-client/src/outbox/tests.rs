@@ -186,6 +186,21 @@ fn what_fits_into_no_frame_is_not_sent() {
     assert_eq!(Outbox::new([long]).next(u32::MAX, now), refused);
 }
 
+#[test]
+fn what_a_message_answers_goes_with_it() {
+    let (outbox, now) = (Outbox::default(), Instant::now());
+    outbox.reply(1, "a".to_owned(), 41).expect("random");
+    add(&outbox, 2, "b");
+    // Also after the app ended before it was sent.
+    let outbox = Outbox::new(outbox.messages());
+    for (content, reply_to) in [("a", 41), ("b", 0)] {
+        let Next::Send(message) = outbox.next(LONGEST, now) else {
+            panic!("it is not sent");
+        };
+        assert_eq!((&*message.content, message.reply_to), (content, reply_to));
+    }
+}
+
 /// The one after it does not overtake it, and other channels go on.
 #[test]
 fn a_server_that_failed_is_asked_again_and_again_later() {

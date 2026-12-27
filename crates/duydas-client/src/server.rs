@@ -284,7 +284,8 @@ impl Server {
         let messages = &page.messages;
         let fits = messages.len() <= limit as usize
             && messages.is_sorted_by(|a, b| a.sequence > b.sequence)
-            && messages.last().is_none_or(|last| last.sequence > 0)
+            // This is also what says that no message has the number 0.
+            && messages.iter().all(|message| message.reply_to < message.sequence)
             && messages
                 .first()
                 .is_none_or(|first| before.is_none_or(|before| first.sequence < before))

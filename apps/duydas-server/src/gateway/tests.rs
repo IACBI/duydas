@@ -120,6 +120,7 @@ impl World {
                 content,
                 send_id: send_id.to_vec(),
                 author_name: format!("user{author}"),
+                reply_to: 0,
             })),
         };
         log.push(event.clone());
@@ -525,6 +526,7 @@ impl World {
             channel_id: channel.cast_unsigned(),
             send_id: send_id.to_vec(),
             content: format!("{send_id:?}"),
+            reply_to: 0,
         };
         self.say(connection, ClientFrameKind::SendMessage(message));
     }
@@ -802,6 +804,7 @@ fn a_message() -> ClientFrameKind {
         channel_id: 1,
         send_id: vec![1; 16],
         content: "selam".to_owned(),
+        reply_to: 0,
     })
 }
 
@@ -1483,6 +1486,7 @@ fn only_so_many_jobs_at_once() {
             channel: 1,
             send_id: [lane as u8; 16],
             content: String::new(),
+            reply_to: None,
         };
         peers.insert(write.lane, VecDeque::from([write]));
         lanes.push_back(Lane::User(100 + lane));

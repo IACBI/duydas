@@ -61,6 +61,10 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "authenticators",
         sql: include_str!("store/010_authenticators.sql"),
     },
+    Migration {
+        name: "replies",
+        sql: include_str!("store/011_replies.sql"),
+    },
 ];
 
 /// The name of the server's event logs. Positions in them mean something only together with it.
@@ -86,6 +90,8 @@ pub enum StoreError {
     Banned,
     /// The message cannot be one.
     Content(ContentError),
+    /// There never was a message with the number that this one answers.
+    NothingToAnswer,
     /// The channel's name cannot be one.
     ChannelName(ChannelNameError),
     /// The database did not do it, or the connection broke. If it broke while a change was being
@@ -99,6 +105,7 @@ impl fmt::Display for StoreError {
             Self::NotAllowed => f.write_str("not allowed, or there is no such thing"),
             Self::NoRole => f.write_str("no role of the user allows this"),
             Self::Banned => f.write_str("the user is banned"),
+            Self::NothingToAnswer => f.write_str("there is no such message to answer"),
             Self::Content(error) => error.fmt(f),
             Self::ChannelName(error) => error.fmt(f),
             Self::Database(error) => error.fmt(f),
@@ -109,7 +116,7 @@ impl fmt::Display for StoreError {
 impl std::error::Error for StoreError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::NotAllowed | Self::NoRole | Self::Banned => None,
+            Self::NotAllowed | Self::NoRole | Self::Banned | Self::NothingToAnswer => None,
             Self::Content(error) => Some(error),
             Self::ChannelName(error) => Some(error),
             Self::Database(error) => Some(error),
@@ -155,6 +162,24 @@ pub fn send_message(
     content: &str,
     longest: usize,
 ) -> Result<Sent, StoreError> {
+    send_reply(connection, author, channel, send_id, content, None, longest)
+}
+
+/// Like [`send_message`], and says which message of the same channel this one answers. That may be
+/// deleted by now.
+///
+/// # Errors
+///
+/// Those of [`send_message`], and [`StoreError::NothingToAnswer`] if there never was such a message.
+pub fn send_reply(
+    connection: &mut Connection,
+    author: i64,
+    channel: i64,
+    send_id: [u8; 16],
+    content: &str,
+    reply_to: Option<i64>,
+    longest: usize,
+) -> Result<Sent, StoreError> {
     loop {
         // It is undone wherever this returns without a commit.
         let mut transaction = connection.begin(Isolation::ReadCommitted)?;
@@ -182,6 +207,17 @@ pub fn send_message(
             // role taken, since this looked.
             return sent_before(&mut transaction, author, send_id)?.ok_or(refused);
         }
+        // Rows of messages never go, so it is still there when this one is written.
+        let answered = "SELECT 1 FROM messages WHERE channel_id = $1 AND sequence = $2";
+        if let Some(message) = reply_to
+            && transaction
+                .query(answered, &[channel.into(), message.into()])?
+                .is_empty()
+        {
+            // As above, another connection may have written it.
+            return sent_before(&mut transaction, author, send_id)?
+                .ok_or(StoreError::NothingToAnswer);
+        }
         // The channel's row stays locked until the end, so the next number is given out only once
         // this one is there for all to see, and is given out again if this fails. It is one
         // statement, as others wait for the lock. The time is not `now()`, which is when the
@@ -193,8 +229,9 @@ pub fn send_message(
                  INSERT INTO events (channel_id, sequence, kind)
                  SELECT $1, last_sequence, $2 FROM next
              )
-             INSERT INTO messages (channel_id, sequence, author_id, send_id, created_at, content)
-             SELECT $1, last_sequence, $3, $4, clock_timestamp(), $5 FROM next
+             INSERT INTO messages
+                 (channel_id, sequence, author_id, send_id, created_at, content, reply_to)
+             SELECT $1, last_sequence, $3, $4, clock_timestamp(), $5, $6 FROM next
              ON CONFLICT (author_id, send_id) DO NOTHING
              RETURNING sequence, created_at, (SELECT name FROM users WHERE id = $3)";
         let values = [
@@ -203,6 +240,7 @@ pub fn send_message(
             author.into(),
             send_id.into(),
             content.into(),
+            reply_to.into(),
         ];
         let written = transaction.query_optional(write, &values, |row| {
             Ok(Sent {
@@ -302,7 +340,7 @@ pub fn events_after(
     // A member gets at least one row, without an event if there is none.
     let rows = connection.query(
         "SELECT e.sequence, e.kind, m.author_id, m.created_at, m.content, m.send_id,
-             (SELECT name FROM users WHERE id = m.author_id),
+             (SELECT name FROM users WHERE id = m.author_id), m.reply_to,
              CASE WHEN e.kind = 2 THEN (
                  SELECT message FROM deletions
                  WHERE channel_id = e.channel_id AND sequence = e.sequence
@@ -352,7 +390,7 @@ pub(crate) fn log_after(
     let end = after.saturating_add(i64::from(most.clamp(1, LONGEST_PAGE)));
     let rows = connection.query(
         "SELECT e.sequence, e.kind, m.author_id, m.created_at, m.content, m.send_id,
-             (SELECT name FROM users WHERE id = m.author_id),
+             (SELECT name FROM users WHERE id = m.author_id), m.reply_to,
              CASE WHEN e.kind = 2 THEN (
                  SELECT message FROM deletions
                  WHERE channel_id = e.channel_id AND sequence = e.sequence
@@ -379,7 +417,7 @@ fn events(channel: i64, rows: &Rows) -> Result<Vec<Event>, StoreError> {
         let kind = match row.get::<i16>(1)? {
             MESSAGE_CREATED if there => Some(EventKind::MessageCreated(message(&row, 2)?)),
             MESSAGE_CREATED => Some(deleted(sequence)),
-            MESSAGE_DELETED => row.get::<Option<i64>>(7)?.map(deleted),
+            MESSAGE_DELETED => row.get::<Option<i64>>(8)?.map(deleted),
             // One that a newer server wrote goes out as one that the client does not know. It must
             // not keep the client from those after it.
             _ => None,
@@ -431,7 +469,7 @@ pub(crate) fn delete_message(
     let lock = "SELECT 1 FROM channels WHERE id = $1 FOR NO KEY UPDATE";
     transaction.query(lock, &[channel.into()])?;
     let sql = "UPDATE messages
-         SET content = NULL, deleted_at = clock_timestamp(), deleted_by = $3
+         SET content = NULL, reply_to = NULL, deleted_at = clock_timestamp(), deleted_by = $3
          WHERE channel_id = $1 AND sequence = $2 AND content IS NOT NULL";
     if transaction.execute(sql, &[channel.into(), message.into(), by.into()])? == 0 {
         return Ok(None);
@@ -468,7 +506,7 @@ pub fn messages_before(
     // after a restored backup, it would otherwise read the whole history before `before`.
     let rows = connection.query(
         "SELECT m.sequence, m.author_id, m.created_at, m.content, m.send_id,
-             (SELECT name FROM users WHERE id = m.author_id)
+             (SELECT name FROM users WHERE id = m.author_id), m.reply_to
          FROM channel_members AS c
          LEFT JOIN LATERAL (
              SELECT * FROM messages
@@ -496,8 +534,8 @@ pub fn messages_before(
     Ok(messages)
 }
 
-/// The author, the time, the content, the `send_id` and the author's name, from the column `at`
-/// on.
+/// The author, the time, the content, the `send_id`, the author's name and what it answers, from
+/// the column `at` on.
 fn message(row: &Row<'_>, at: usize) -> Result<MessageCreated, Error> {
     Ok(MessageCreated {
         author_id: row.get::<i64>(at)? as u64,
@@ -505,6 +543,7 @@ fn message(row: &Row<'_>, at: usize) -> Result<MessageCreated, Error> {
         content: row.get(at + 2)?,
         send_id: row.get::<[u8; 16]>(at + 3)?.to_vec(),
         author_name: row.get(at + 4)?,
+        reply_to: row.get::<Option<i64>>(at + 5)?.unwrap_or(0).cast_unsigned(),
     })
 }
 

@@ -148,6 +148,8 @@ message HistoryMessage {
   bytes send_id = 5;
   // The author's name when this was sent to the client.
   string author_name = 6;
+  // As in MessageCreated.
+  uint64 reply_to = 7;
 }
 
 // The answer to GET /v1/me, with an access token.

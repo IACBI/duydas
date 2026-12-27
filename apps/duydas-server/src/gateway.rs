@@ -126,6 +126,7 @@ pub(crate) struct Write<C> {
     pub channel: i64,
     pub send_id: [u8; 16],
     pub content: String,
+    pub reply_to: Option<i64>,
 }
 
 impl<C: fmt::Debug> fmt::Debug for Write<C> {
@@ -671,6 +672,8 @@ impl<C: Copy + Eq + Hash> Gateway<C> {
             channel: id,
             send_id,
             content: message.content,
+            // No message has the number 0, so that is one that is not there.
+            reply_to: (message.reply_to != 0).then(|| i64::try_from(message.reply_to).unwrap_or(0)),
         };
         let (lane, ready) = (*lane, &mut self.ready);
         let waiting = self.lanes.entry(lane).or_insert_with(|| {

@@ -213,6 +213,7 @@ fn write(wire: &mut Wire, channel: u64, send_id: u8, content: &str) {
         channel_id: channel,
         send_id: vec![send_id; 16],
         content: content.to_owned(),
+        reply_to: 0,
     };
     wire.send(ClientFrameKind::SendMessage(message))
         .expect("sent");
@@ -555,6 +556,7 @@ fn an_operator_decides_who_writes() {
             channel_id,
             send_id: vec![id; 16],
             content: "çay hazır".to_owned(),
+            reply_to: 0,
         }))
         .expect("sent");
         loop {
@@ -1076,7 +1078,7 @@ fn a_backup_that_is_restored_has_other_logs() {
              ALTER TABLE users DROP COLUMN banned_at, DROP COLUMN banned_by;
              ALTER TABLE channels DROP COLUMN made_by;
              ALTER TABLE messages DROP COLUMN deleted_at, DROP COLUMN deleted_by,
-                 ALTER COLUMN content SET NOT NULL;
+                 DROP COLUMN reply_to, ALTER COLUMN content SET NOT NULL;
              DELETE FROM public.duydas_migrations WHERE version >= 4",
         )
         .expect("older");

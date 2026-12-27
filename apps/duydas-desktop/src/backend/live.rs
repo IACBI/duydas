@@ -466,6 +466,7 @@ impl Live {
                         content: message.content,
                         send_id: message.send_id,
                         author_name: message.author_name,
+                        reply_to: message.reply_to,
                     };
                     tell(Event::Message {
                         channel_id,

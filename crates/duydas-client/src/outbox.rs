@@ -69,6 +69,8 @@ pub struct Unsent {
     pub channel_id: u64,
     /// The text.
     pub content: String,
+    /// The sequence of the message in the same channel that it answers, or 0.
+    pub reply_to: u64,
     /// Why the server does not take it. It is not sent again by itself then.
     pub refused: Option<ErrorCode>,
 }
@@ -78,6 +80,7 @@ impl fmt::Debug for Unsent {
         f.debug_struct("Unsent")
             .field("channel_id", &self.channel_id)
             .field("content", &format_args!("<{} bytes>", self.content.len()))
+            .field("reply_to", &self.reply_to)
             .field("refused", &self.refused)
             .finish_non_exhaustive()
     }
@@ -165,6 +168,15 @@ impl Outbox {
     ///
     /// See [`Error`]. The message is not here then.
     pub fn add(&self, channel_id: u64, content: String) -> Result<SendId, Error> {
+        self.reply(channel_id, content, 0)
+    }
+
+    /// The same, for a message that answers the one with the sequence `reply_to` in that channel.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::add`].
+    pub fn reply(&self, channel_id: u64, content: String, reply_to: u64) -> Result<SendId, Error> {
         if content.len() > MOST_BYTES {
             return Err(Error::TooLong);
         }
@@ -175,6 +187,7 @@ impl Outbox {
             send_id,
             channel_id,
             content,
+            reply_to,
             refused: None,
         }));
         messages.wake();
@@ -264,6 +277,7 @@ impl Outbox {
                     channel_id,
                     send_id: entry.message.send_id.to_vec(),
                     content: entry.message.content.clone(),
+                    reply_to: entry.message.reply_to,
                 });
             }
         }
@@ -318,6 +332,14 @@ impl Outbox {
                 entry.message.refused = Some(code);
                 Some(entry.message.send_id)
             }
+        }
+    }
+
+    /// The server's logs are others, and so may be the messages with the numbers from before. It is
+    /// better to answer nothing than something else.
+    pub(crate) fn forget_answered(&self) {
+        for entry in &mut self.lock().all {
+            entry.message.reply_to = 0;
         }
     }
 

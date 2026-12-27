@@ -289,7 +289,17 @@ fn someone_signs_up_reads_and_signs_out() {
         let genel = store::create_channel(database, ada, "genel").expect("a channel");
         let other = store::create_channel(database, ada, "日本語").expect("a channel");
         for n in 0..120_u8 {
-            store::send_message(database, ada, genel, [n; 16], &format!("{n}"), 100).expect("sent");
+            let reply_to = (n > 0).then_some(i64::from(n));
+            store::send_reply(
+                database,
+                ada,
+                genel,
+                [n; 16],
+                &format!("{n}"),
+                reply_to,
+                100,
+            )
+            .expect("sent");
         }
         let channels = ask(browser, "GET", "/v1/channels", &first.access_token);
         let channels = Channels::decode(&channels.body).expect("channels").channels;
@@ -312,6 +322,7 @@ fn someone_signs_up_reads_and_signs_out() {
                 assert_eq!(message.send_id, vec![message.sequence as u8 - 1; 16]);
                 assert_eq!(message.author_id, ada.cast_unsigned());
                 assert_eq!(message.author_name, "ada");
+                assert_eq!(message.reply_to, message.sequence - 1);
                 assert!(message.created_at_ms > 1_700_000_000_000);
             }
             page.iter().map(|message| message.sequence).collect()

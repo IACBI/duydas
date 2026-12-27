@@ -88,19 +88,20 @@ fn send<C>(
     database: &mut Connection,
     write: &Write<C>,
 ) -> Result<(Sent, Option<Event>), Unwritten> {
-    let sent = store::send_message(
+    let sent = store::send_reply(
         database,
         write.user,
         write.channel,
         write.send_id,
         &write.content,
+        write.reply_to,
         LONGEST_CONTENT,
     );
     let sent = sent.map_err(|error| match error {
         StoreError::NotAllowed => Unwritten::Refused(ErrorCode::NOT_ALLOWED),
         StoreError::NoRole => Unwritten::NoRole,
         StoreError::Content(ContentError::TooLong) => Unwritten::Refused(ErrorCode::TOO_LONG),
-        StoreError::Content(_) | StoreError::ChannelName(_) => {
+        StoreError::Content(_) | StoreError::ChannelName(_) | StoreError::NothingToAnswer => {
             Unwritten::Refused(ErrorCode::INVALID)
         }
         // Whoever is banned is in no channel, so that is what it says.
@@ -116,6 +117,7 @@ fn send<C>(
             content: write.content.clone(),
             send_id: write.send_id.to_vec(),
             author_name: sent.author_name.clone(),
+            reply_to: write.reply_to.unwrap_or(0).cast_unsigned(),
         })),
     });
     Ok((sent, event))

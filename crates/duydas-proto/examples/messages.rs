@@ -45,6 +45,7 @@ fn main() {
                 content: TEXT.into(),
                 send_id: vec![0xa5; 16],
                 author_name: "ada".into(),
+                reply_to: 0,
             })),
         })),
     };
