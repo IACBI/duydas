@@ -11,7 +11,7 @@ use duydas_text::glyph_cache::GlyphCache;
 use duydas_text::layout::{Align, Layout, LineHeight, ShapedText, TextOptions};
 use duydas_text::shaping::Language;
 
-use crate::emoji::Emoji;
+use crate::emoji::{Emoji, Look};
 use crate::fonts::Fonts;
 use crate::geometry::Size;
 
@@ -353,9 +353,11 @@ impl TextSystem {
                 continue;
             };
             let (size, x, y) = (paragraph.size, x + glyph.x, y as f32 + glyph.y);
-            if let Some(layers) = font.color_layers(glyph.glyph) {
-                let which = (font, glyph.glyph);
-                if let Some(placed) = self.emoji.get(which, layers, size, color, self.pass) {
+            if font.is_colored()
+                && let Look::Picture(placed) =
+                    self.emoji.get((font, glyph.glyph), size, color, self.pass)
+            {
+                if let Some(placed) = placed {
                     let left = x.round() + placed.left as f32;
                     let top = y.round() + placed.top as f32;
                     let (width, height) = (placed.image.width(), placed.image.height());

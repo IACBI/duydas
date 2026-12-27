@@ -10,6 +10,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+duydas-image.workspace = true
 duydas-render.workspace = true
 duydas-sys.workspace = true
 duydas-text.workspace = true

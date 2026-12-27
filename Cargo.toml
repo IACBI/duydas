@@ -33,6 +33,7 @@ publish = false
 duydas-client = { path = "crates/duydas-client" }
 duydas-net = { path = "crates/duydas-net" }
 duydas-core = { path = "crates/duydas-core" }
+duydas-image = { path = "crates/duydas-image" }
 duydas-postgres = { path = "crates/duydas-postgres" }
 duydas-proto = { path = "crates/duydas-proto" }
 duydas-i18n = { path = "crates/duydas-i18n" }

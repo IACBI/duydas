@@ -3,11 +3,12 @@
 //! [`Font`] reads TrueType (`glyf`), CFF and CFF2 outlines from `.ttf`, `.otf` and `.ttc` data, and
 //! answers what layout asks of a font: which glyph a character maps to, how far a glyph
 //! advances, and the font's line metrics. [`Rasterizer`] turns a glyph into an anti-aliased
-//! coverage mask.
+//! coverage mask. Glyphs that are PNG files, as emoji may be, are found but not decoded.
 //!
 //! Every read is bounds-checked, so a malformed font yields a [`FontError`], never a panic, and
 //! the work and memory one glyph can take are bounded.
 
+mod bitmap;
 mod cff;
 mod cmap;
 pub(crate) mod color;
@@ -24,6 +25,7 @@ use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+pub use bitmap::GlyphPicture;
 pub use color::ColorLayer;
 pub use outline::{Bounds, OutlineSink};
 pub use raster::{GlyphImage, MAX_GLYPH_SIZE, Rasterizer};
@@ -192,6 +194,7 @@ pub struct Font {
     gpos: Option<Span>,
     kern: Option<Span>,
     layers: Option<color::Layers>,
+    pictures: Option<bitmap::Pictures>,
     /// Shared by clones, so what one shaping works out serves the next.
     layout_cache: Arc<layout::Cache>,
 }
@@ -200,6 +203,8 @@ pub struct Font {
 enum Outlines {
     Glyf(glyf::Glyf),
     Cff(Arc<cff::Cff>),
+    /// All of its glyphs are pictures.
+    None,
 }
 
 impl fmt::Debug for Font {
@@ -237,6 +242,9 @@ struct Tables {
     kern: Option<Span>,
     colr: Option<Span>,
     cpal: Option<Span>,
+    cblc: Option<Span>,
+    cbdt: Option<Span>,
+    sbix: Option<Span>,
     bitmaps: bool,
 }
 
@@ -278,18 +286,24 @@ impl Tables {
                 b"kern" => &mut t.kern,
                 b"COLR" => &mut t.colr,
                 b"CPAL" => &mut t.cpal,
+                b"CBLC" => &mut t.cblc,
+                b"CBDT" => &mut t.cbdt,
+                b"sbix" => &mut t.sbix,
                 // Apple's bitmap-only fonts have `bhed` in place of `head`.
-                b"CBDT" | b"EBDT" | b"sbix" | b"bdat" | b"bhed" => {
+                b"EBDT" | b"bdat" | b"bhed" => {
                     t.bitmaps = true;
                     continue;
                 }
                 _ => continue,
             };
-            let end = start
-                .checked_add(length)
-                .filter(|&end| end <= data.len())
-                .ok_or(DIRECTORY)?;
-            *slot = Some(Span { start, end });
+            let end = start.checked_add(length).filter(|&end| end <= data.len());
+            let is_for_color = matches!(tag, b"COLR" | b"CPAL" | b"CBLC" | b"CBDT" | b"sbix");
+            *slot = match end {
+                Some(end) => Some(Span { start, end }),
+                // The text can be read without it.
+                None if is_for_color => None,
+                None => return Err(DIRECTORY),
+            };
         }
         Ok(t)
     }
@@ -321,8 +335,8 @@ impl Font {
 
     /// Parses face `index` of a font or collection (`0` for a single font).
     ///
-    /// Supports TrueType, CFF and CFF2 outlines. Bitmap-only fonts fail with
-    /// [`FontError::Unsupported`]. A variable font gives its default instance; see
+    /// Supports TrueType, CFF and CFF2 outlines, and fonts without any whose glyphs are PNG files
+    /// (see [`Font::picture`]). Fonts with only other bitmaps are refused. A variable font gives its default instance; see
     /// [`Font::with_variations`] for the others.
     pub fn from_data(data: impl Into<FontData>, index: u32) -> Result<Self, FontError> {
         let data: FontData = data.into();
@@ -342,6 +356,9 @@ impl Font {
             _ => return Err(FontError::UnknownFormat),
         };
         let t = Tables::read(&data, offset)?;
+        let cbdt = t.cblc.zip(t.cbdt);
+        let cbdt = cbdt.map(|(places, data)| bitmap::Pictures::Cbdt { places, data });
+        let pictures = t.sbix.map(bitmap::Pictures::Sbix).or(cbdt);
         let required = |span: Option<Span>, name| span.ok_or(FontError::MissingTable(name));
 
         if t.head.is_none() && t.bitmaps {
@@ -376,8 +393,8 @@ impl Font {
         );
         let cmap = Cmap::parse(&data, required(t.cmap, "cmap")?)?;
 
-        // The glyph count is what both maxp and the outline table can supply, so every glyph
-        // id the font hands out has an outline to read.
+        // The glyph count is what both maxp and the outline table, if there is one, can supply, so
+        // every glyph id the font hands out has an outline to read there.
         let (outlines, num_glyphs) = match (t.glyf, t.loca, t.cff.or(t.cff2)) {
             (Some(glyf), Some(loca), _) => {
                 let entry = if long_loca { 4 } else { 2 };
@@ -401,6 +418,7 @@ impl Font {
                     num_glyphs.min(u16::try_from(cff.glyph_count()).unwrap_or(u16::MAX));
                 (Outlines::Cff(Arc::new(cff)), num_glyphs)
             }
+            _ if pictures.is_some() => (Outlines::None, num_glyphs),
             _ if t.bitmaps => return Err(FontError::Unsupported("bitmap-only font")),
             _ => return Err(FontError::MissingTable("glyf")),
         };
@@ -455,6 +473,7 @@ impl Font {
                 .map(|(colr, cpal)| color::Layers { colr, cpal })
                 // Version 1 can come without any of these.
                 .filter(|layers| u16_at(layers.colr.of(&data), 2).is_some_and(|count| count > 0)),
+            pictures,
             layout_cache: Arc::default(),
             data,
         })
@@ -707,6 +726,7 @@ impl Font {
                 glyf.outline(&self.data, glyph.0, &lsb, self.gvar(), sink)
             }
             Outlines::Cff(cff) => cff.outline(&self.data, glyph.0, &self.coords, sink),
+            Outlines::None => Ok(()),
         }
     }
 
