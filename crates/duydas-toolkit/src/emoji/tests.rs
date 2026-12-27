@@ -101,6 +101,8 @@ fn a_picture_has_the_size_of_the_text() {
     // Twice as many pixels in an em, so it is half as large.
     assert_eq!(look(8, 40.0, BLUE), ((2, -16, 20, 20), colors));
     assert_eq!(look(4, 2.0, BLUE), ((0, -2, 2, 2), colors));
+    // To the nearest pixel.
+    assert_eq!(look(4, 2.6, BLUE), ((0, -2, 3, 3), colors));
     // There is always something to see. A quarter of it is transparent.
     let (place, [color, ..]) = look(4, 0.4, BLUE);
     assert_eq!(place, (0, 0, 1, 1));

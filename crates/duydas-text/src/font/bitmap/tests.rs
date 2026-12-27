@@ -367,6 +367,21 @@ fn a_font_may_have_only_pictures() {
 
 /// Whatever the tables say, it is no reason to panic, and nothing after them is read.
 #[test]
+fn a_picture_that_is_cut_off_is_none() {
+    let look = |more: u32| {
+        let mut record = record(17, 1);
+        let length = u32::try_from(record.len()).expect("it is short");
+        let png = length - 9 + more;
+        record[5..9].copy_from_slice(&png.to_be_bytes());
+        let list = [header(1, 17, 0), longs([0, length])].concat();
+        let font = font(&[(b"CBLC", cblc(&[(1, 1, list)])), (b"CBDT", record)]);
+        font.picture(GlyphId(1), 20.0).is_some()
+    };
+    assert!(look(0));
+    assert!(!look(1));
+}
+
+#[test]
 fn broken_tables_do_no_harm() {
     let glyphs = [
         None,
