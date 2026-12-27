@@ -360,6 +360,11 @@ fn many_messages_are_counted_and_not_all_kept() {
     focus(&mut ui, true);
     ui.event(WindowEvent::NoticeChosen);
     assert_eq!(commands.try_iter().count(), 0);
+    // So is how many they were.
+    assert_eq!(told(&mut ui), Some(None));
+    focus(&mut ui, false);
+    hear(&mut ui, arrived(3, 251, false));
+    assert_eq!(told(&mut ui).flatten().map(|(.., count)| count), Some(1));
 }
 
 #[test]

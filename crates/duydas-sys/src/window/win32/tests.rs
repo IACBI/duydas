@@ -1087,6 +1087,14 @@ impl Handler for Told {
             count: 1,
             is_quiet,
         };
+        // A new taskbar has no icon.
+        let renew_taskbar = || {
+            notice::tests::HAS_ICON.set(false);
+            let message = STATE.with(|state| state.new_taskbar.get());
+            assert!(message >= 0xC000);
+            // SAFETY: plain values.
+            unsafe { ffi::PostMessageW(hwnd, message, 0, 0) };
+        };
         match event {
             Event::Resized { .. } if self.step == 0 => assert!(cx.proxy().wake()),
             Event::NoticeChosen => self.chosen += 1,
@@ -1101,14 +1109,7 @@ impl Handler for Told {
                         choose(POPUP_OPEN);
                         CHOSEN.into_iter().for_each(choose);
                     }
-                    2 => {
-                        // A new taskbar has no icon.
-                        notice::tests::HAS_ICON.set(false);
-                        let message = STATE.with(|state| state.new_taskbar.get());
-                        assert!(message >= 0xC000);
-                        // SAFETY: plain values.
-                        unsafe { ffi::PostMessageW(hwnd, message, 0, 0) };
-                    }
+                    2 => renew_taskbar(),
                     3 => {
                         cx.notify(None);
                         cx.notify(None);
@@ -1121,6 +1122,17 @@ impl Handler for Told {
                         assert!(!STATE.with(|state| state.has_icon.get()));
                         notice::tests::TOLD.set(Some(Vec::new()));
                         cx.notify(Some(&notice("Ece", false)));
+                    }
+                    5 => {
+                        cx.notify(None);
+                        notice::tests::TOLD.set(None);
+                        cx.notify(Some(&notice("Deniz", false)));
+                        notice::tests::TOLD.set(Some(Vec::new()));
+                        renew_taskbar();
+                    }
+                    6 => {
+                        cx.notify(None);
+                        cx.notify(Some(&notice("Can", false)));
                     }
                     _ => return cx.exit(),
                 }
@@ -1157,6 +1169,16 @@ fn notices_are_shown_and_chosen() {
             // The icon that the new taskbar got.
             vec![add("Can"), version(), "remove".to_owned()],
             vec![add("Ece"), version(), "show Ece: selam".to_owned()],
+            vec![],
+            // The one that came while there was none.
+            vec![
+                add("Deniz"),
+                version(),
+                "remove".to_owned(),
+                add("Can"),
+                version(),
+                "show Can: selam".to_owned()
+            ],
         ]
     );
     // The window takes it along.
