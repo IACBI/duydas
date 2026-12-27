@@ -8,6 +8,7 @@ mod emoji;
 mod file;
 pub mod permissions;
 mod role;
+pub mod search;
 
 pub use account::{
     DeviceNameError, LONGEST_PASSWORD, NameError, PasswordError, SHORTEST_PASSWORD,

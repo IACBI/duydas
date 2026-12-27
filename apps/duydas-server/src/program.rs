@@ -729,6 +729,7 @@ fn look_after(
     let mut trouble = Trouble::new("what commands change is noticed again");
     let mut other = Trouble::new("no other server is running on the database");
     let mut left = Trouble::new("files of deleted messages are deleted again");
+    let mut unfilled = Trouble::new("old messages are prepared for the search again");
     while end.recv_timeout(LOOK_EVERY) == Err(RecvTimeoutError::Timeout) {
         let looked = keeper.look(|user| {
             let _ = handle.send(News::changed(user));
@@ -765,6 +766,12 @@ fn look_after(
             left.now(swept.err().map(|error| {
                 format!("cannot delete the files of deleted messages and old uploads: {error}")
             }));
+            let filled = keeper.fill_in();
+            unfilled.now(
+                filled
+                    .err()
+                    .map(|error| format!("cannot prepare old messages for the search: {error}")),
+            );
         }
         if let Some(identity) = &mut identity
             && renewed.elapsed() >= RENEW_EVERY

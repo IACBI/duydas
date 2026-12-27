@@ -679,6 +679,190 @@ impl Message for Messages {
     }
 }
 
+/// POST /v1/search, with an access token: looks for messages by the words in them and in the names of
+/// their files. The answer is FoundMessages, INVALID if there is no word in the text or it has more
+/// than 200 characters, or NOT_ALLOWED if the user is not in that channel. ADR 0112 says what is
+/// found. It is no GET, as what people look for would be in the logs of proxies then.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Search {
+    pub text: String,
+    /// Only in this channel. With 0 it is all that the user is in.
+    pub channel_id: u64,
+    /// Only messages before this place, from the answer with the ones before.
+    pub before: Option<FoundPlace>,
+}
+
+impl Message for Search {
+    fn encoded_len(&self) -> usize {
+        let mut len = 0;
+        if !self.text.is_empty() {
+            len += wire::bytes_len(1, self.text.len());
+        }
+        if self.channel_id != 0 {
+            len += wire::number_len(2, self.channel_id);
+        }
+        if let Some(value) = &self.before {
+            len += wire::message_len(3, value);
+        }
+        len
+    }
+
+    fn encode_to(&self, out: &mut Vec<u8>) {
+        if !self.text.is_empty() {
+            wire::put_bytes(out, 1, self.text.as_bytes());
+        }
+        if self.channel_id != 0 {
+            wire::put_number(out, 2, self.channel_id);
+        }
+        if let Some(value) = &self.before {
+            wire::put_message(out, 3, value);
+        }
+    }
+
+    fn merge_field(&mut self, number: u32, value: Value<'_>) -> Result<(), DecodeError> {
+        match (number, value) {
+            (1, Value::Bytes(value)) => self.text = wire::text(value)?,
+            (2, Value::Varint(value)) => self.channel_id = value,
+            (3, Value::Bytes(value)) => self.before.get_or_insert_default().merge(value)?,
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+impl fmt::Debug for Search {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Search")
+            .field("text", &wire::Redacted(self.text.len()))
+            .field("channel_id", &self.channel_id)
+            .field("before", &self.before)
+            .finish()
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FoundPlace {
+    /// Microseconds since 1970-01-01 00:00 UTC.
+    pub created_at_us: u64,
+    pub channel_id: u64,
+    pub sequence: u64,
+}
+
+impl Message for FoundPlace {
+    fn encoded_len(&self) -> usize {
+        let mut len = 0;
+        if self.created_at_us != 0 {
+            len += wire::number_len(1, self.created_at_us);
+        }
+        if self.channel_id != 0 {
+            len += wire::number_len(2, self.channel_id);
+        }
+        if self.sequence != 0 {
+            len += wire::number_len(3, self.sequence);
+        }
+        len
+    }
+
+    fn encode_to(&self, out: &mut Vec<u8>) {
+        if self.created_at_us != 0 {
+            wire::put_number(out, 1, self.created_at_us);
+        }
+        if self.channel_id != 0 {
+            wire::put_number(out, 2, self.channel_id);
+        }
+        if self.sequence != 0 {
+            wire::put_number(out, 3, self.sequence);
+        }
+    }
+
+    fn merge_field(&mut self, number: u32, value: Value<'_>) -> Result<(), DecodeError> {
+        match (number, value) {
+            (1, Value::Varint(value)) => self.created_at_us = value,
+            (2, Value::Varint(value)) => self.channel_id = value,
+            (3, Value::Varint(value)) => self.sequence = value,
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+/// The newest messages first. There are at most 25 at once, and fewer if they are long.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FoundMessages {
+    pub messages: Vec<FoundMessage>,
+    /// Where to go on, if there are more.
+    pub next: Option<FoundPlace>,
+}
+
+impl Message for FoundMessages {
+    fn encoded_len(&self) -> usize {
+        let mut len = 0;
+        for value in &self.messages {
+            len += wire::message_len(1, value);
+        }
+        if let Some(value) = &self.next {
+            len += wire::message_len(2, value);
+        }
+        len
+    }
+
+    fn encode_to(&self, out: &mut Vec<u8>) {
+        for value in &self.messages {
+            wire::put_message(out, 1, value);
+        }
+        if let Some(value) = &self.next {
+            wire::put_message(out, 2, value);
+        }
+    }
+
+    fn merge_field(&mut self, number: u32, value: Value<'_>) -> Result<(), DecodeError> {
+        match (number, value) {
+            (1, Value::Bytes(value)) => self.messages.push(FoundMessage::decode(value)?),
+            (2, Value::Bytes(value)) => self.next.get_or_insert_default().merge(value)?,
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FoundMessage {
+    pub channel_id: u64,
+    /// Without its reactions.
+    pub message: Option<HistoryMessage>,
+}
+
+impl Message for FoundMessage {
+    fn encoded_len(&self) -> usize {
+        let mut len = 0;
+        if self.channel_id != 0 {
+            len += wire::number_len(1, self.channel_id);
+        }
+        if let Some(value) = &self.message {
+            len += wire::message_len(2, value);
+        }
+        len
+    }
+
+    fn encode_to(&self, out: &mut Vec<u8>) {
+        if self.channel_id != 0 {
+            wire::put_number(out, 1, self.channel_id);
+        }
+        if let Some(value) = &self.message {
+            wire::put_message(out, 2, value);
+        }
+    }
+
+    fn merge_field(&mut self, number: u32, value: Value<'_>) -> Result<(), DecodeError> {
+        match (number, value) {
+            (1, Value::Varint(value)) => self.channel_id = value,
+            (2, Value::Bytes(value)) => self.message.get_or_insert_default().merge(value)?,
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
 /// A message as it is today.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct HistoryMessage {

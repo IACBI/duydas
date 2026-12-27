@@ -11,6 +11,7 @@ use crate::account::{self, AccountError};
 use crate::file;
 use crate::invite;
 use crate::record;
+use crate::search;
 use crate::store::{self, LogId, MIGRATIONS, StoreError};
 
 /// The lock that the one server has: "duydas s" in ASCII. Making the tables has another.
@@ -28,6 +29,8 @@ const STATEMENT_WITHIN: Duration = Duration::from_secs(5);
 /// [`QUIET`] together.
 const LOCK_WITHIN: Duration = Duration::from_secs(30);
 const LOCK_AGAIN: Duration = Duration::from_millis(250);
+/// How long words are filled in, before the server looks for changes again.
+const FILL_FOR: Duration = Duration::from_millis(500);
 /// How long a change to the tables may take, and wait for others. Nobody is served meanwhile.
 const MIGRATE_WITHIN: Duration = Duration::from_secs(60 * 60);
 
@@ -119,7 +122,12 @@ pub(crate) struct Keeper {
     restored: bool,
     /// Whether the lock was away. The server that had it may have taken notes away.
     missed: bool,
+    /// How many messages get their words at once.
+    fills: u32,
 }
+
+/// The most of them.
+const FILLS: u32 = 100;
 
 impl Keeper {
     /// Makes sure that no other server is there, and brings the tables up to date.
@@ -136,6 +144,7 @@ impl Keeper {
             other_since: None,
             replaced: false,
             missed: false,
+            fills: FILLS,
         };
         keeper.config.statement_within = STATEMENT_WITHIN;
         loop {
@@ -245,6 +254,24 @@ impl Keeper {
         }
         file::sweep(self.connect()?, file::UPLOAD_WITHIN, longest)?;
         Ok(())
+    }
+
+    /// Fills in the words of messages that have none, for a moment at a time.
+    pub(crate) fn fill_in(&mut self) -> Result<(), StoreError> {
+        if !self.alone {
+            return Ok(());
+        }
+        let start = Instant::now();
+        loop {
+            let at_once = self.fills;
+            // If it does not work with so many, they may take longer than a statement may.
+            self.fills = (at_once / 2).max(1);
+            let filled = search::fill_in(self.connect()?, at_once)?;
+            self.fills = (at_once * 2).min(FILLS);
+            if filled < at_once as usize || start.elapsed() >= FILL_FOR {
+                return Ok(());
+            }
+        }
     }
 
     /// Takes away the sessions and invites that ran out, and the oldest of the record.

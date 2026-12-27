@@ -378,20 +378,22 @@ fn file(row: &Row<'_>, at: usize) -> Result<File, Error> {
 /// Puts into messages of a channel which files they have.
 pub(crate) fn add_to<'a>(
     connection: &mut Connection,
-    channel: i64,
-    messages: impl Iterator<Item = (i64, &'a mut MessageCreated)>,
+    messages: impl Iterator<Item = ((i64, i64), &'a mut MessageCreated)>,
 ) -> Result<(), Error> {
-    let mut messages: HashMap<i64, &mut MessageCreated> = messages.collect();
+    let mut messages: HashMap<(i64, i64), &mut MessageCreated> = messages.collect();
     if messages.is_empty() {
         return Ok(());
     }
-    let numbers: Vec<i64> = messages.keys().copied().collect();
-    let sql = "SELECT message, id, name, bytes FROM files
-         WHERE channel_id = $1 AND message = ANY ($2) ORDER BY message, place";
-    let rows = connection.query(sql, &[channel.into(), Param::from(&numbers[..])])?;
+    let (channels, numbers): (Vec<i64>, Vec<i64>) = messages.keys().copied().unzip();
+    let sql = "SELECT f.channel_id, f.message, f.id, f.name, f.bytes
+         FROM unnest($1::bigint[], $2::bigint[]) AS m (channel_id, sequence)
+         JOIN files AS f ON f.channel_id = m.channel_id AND f.message = m.sequence
+         ORDER BY f.place";
+    let values = [Param::from(&channels[..]), Param::from(&numbers[..])];
+    let rows = connection.query(sql, &values)?;
     for row in rows.iter() {
-        if let Some(message) = messages.get_mut(&row.get(0)?) {
-            message.files.push(file(&row, 1)?);
+        if let Some(message) = messages.get_mut(&(row.get(0)?, row.get(1)?)) {
+            message.files.push(file(&row, 2)?);
         }
     }
     Ok(())

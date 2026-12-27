@@ -798,7 +798,10 @@ fn the_update_lets_those_send_files_who_may_write() {
                 .expect("set");
             let other = "INSERT INTO roles (name, permissions) VALUES ('yazar', 2)";
             connection.batch(other).expect("another role");
-            assert_eq!(migrate(connection, store::MIGRATIONS).expect("made"), 1);
+            assert_eq!(
+                migrate(connection, &store::MIGRATIONS[..13]).expect("made"),
+                1
+            );
             let everyone = "SELECT permissions FROM roles WHERE is_everyone";
             assert_eq!(count(connection, everyone), after);
             let other = "SELECT permissions FROM roles WHERE NOT is_everyone";

@@ -344,6 +344,36 @@ fn an_operator_starts_a_server_and_lets_people_in() {
     assert!(refused(config, &["user", "password", "cem"], typed).contains("no user cem"));
 }
 
+/// Messages from before there was a search are found once the server ran for a while.
+#[test]
+fn a_server_prepares_old_messages_for_the_search() {
+    let Some(config) = &empty_database!("duydas_p_words") else {
+        return;
+    };
+    let server = Serving::new(&mut program(config));
+    let connection = &mut open(config);
+    let user = common::user(connection);
+    let channel = store::create_channel(connection, user, "genel").expect("a channel");
+    for id in 1..=250 {
+        store::send_message(connection, user, channel, [id; 16], "eski", 100).expect("sent");
+    }
+    let forget = "UPDATE messages SET words = NULL";
+    connection.batch(forget).expect("as before");
+    let (left, begun) = (
+        "SELECT count(*) - count(words) FROM messages",
+        Instant::now(),
+    );
+    let mut left = || connection.query_optional(left, &[], |row| row.get::<i64>(0));
+    while left().expect("a number") != Some(0) {
+        assert!(begun.elapsed() < PATIENCE, "it does not");
+        thread::sleep(Duration::from_millis(50));
+    }
+    let query = duydas_core::search::Query::new("eski").expect("a word");
+    let found = duydas_server::search::find(connection, user, &query, None, None, 1000);
+    assert_eq!(found.expect("found").len(), 250);
+    drop(server);
+}
+
 #[test]
 fn an_operator_invites_people() {
     let Some(config) = &empty_database!("duydas_p_invite") else {
@@ -1150,7 +1180,8 @@ fn a_backup_that_is_restored_has_other_logs() {
              ALTER TABLE users DROP COLUMN banned_at, DROP COLUMN banned_by;
              ALTER TABLE channels DROP COLUMN made_by;
              ALTER TABLE messages DROP COLUMN deleted_at, DROP COLUMN deleted_by,
-                 DROP COLUMN reply_to, ALTER COLUMN content SET NOT NULL;
+                 DROP COLUMN reply_to, DROP COLUMN words, ALTER COLUMN content SET NOT NULL;
+             DROP INDEX messages_created_at_channel_id_sequence_idx;
              DELETE FROM public.duydas_migrations WHERE version >= 4",
         )
         .expect("older");

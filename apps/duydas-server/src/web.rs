@@ -6,17 +6,19 @@ use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Weak};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use duydas_core::permissions::Permissions;
+use duydas_core::search as words;
 use duydas_core::{Emoji, PIECE_BYTES, check_device_name, check_user_name};
 use duydas_net::http::{Fields, Request, Status};
 use duydas_postgres::Connection;
 use duydas_proto::requests::{
     Authenticator, Ban, Bans, ChangePassword, Channel, ChannelId, Channels, ConfirmAuthenticator,
-    Entry, HistoryMessage, Invite, Invites, MadeInvite, Me, Member, Members, Messages,
-    NewAuthenticator, NewChannel, NewFile, NewInvite, NewMember, NewRole, Record, RecoveryCode,
-    RecoveryCodes, Refresh, RemoveAuthenticator, Role, Roles, SignIn, SignUp, Upload,
+    Entry, FoundMessage, FoundMessages, FoundPlace, HistoryMessage, Invite, Invites, MadeInvite,
+    Me, Member, Members, Messages, NewAuthenticator, NewChannel, NewFile, NewInvite, NewMember,
+    NewRole, Record, RecoveryCode, RecoveryCodes, Refresh, RemoveAuthenticator, Role, Roles,
+    Search, SignIn, SignUp, Upload,
 };
 use duydas_proto::v1::{Error, ErrorCode, Event, MessageCreated};
 use duydas_proto::{Message, requests};
@@ -30,6 +32,7 @@ use crate::limit::Limit;
 use crate::manage::{self, ManageError, roles, users};
 use crate::password::{Checked, Chosen, Stored, Typed};
 use crate::record;
+use crate::search;
 use crate::serve::Notice;
 use crate::store::{self, StoreError};
 
@@ -46,6 +49,12 @@ pub(crate) const LONGEST_BODY: usize = 4096;
 /// Requests that are with the database at once, and those that may wait for it. The gateway has
 /// connections of its own.
 const RUNNING: usize = 4;
+/// How many of these may be searches, which can take far longer than anything else.
+const SEARCHING: usize = 2;
+/// Searches that may wait. They have to leave room for other requests too.
+const SEARCHES_WAITING: usize = 100;
+/// Messages that a search finds at once.
+const FOUND: u32 = 25;
 const WAITING: usize = 1000;
 /// Messages of a page of history: at most, and if the client does not say.
 const LONGEST_PAGE: u32 = 100;
@@ -127,6 +136,7 @@ enum Route {
         before: i64,
         most: u32,
     },
+    Search,
     Me,
     NewChannel,
     Members {
@@ -227,7 +237,8 @@ impl Asked {
             | Route::NewRole
             | Route::ChangeRole { .. }
             | Route::GiveRole { .. }
-            | Route::NewFile => LONGEST_BODY,
+            | Route::NewFile
+            | Route::Search => LONGEST_BODY,
             Route::AddPiece { .. } => PIECE_BYTES as usize,
             Route::SignOut
             | Route::Channels
@@ -287,6 +298,8 @@ pub(crate) struct Ticket {
     /// For its old password, and for its refresh token.
     session: Option<SessionId>,
     refresh: Option<SessionId>,
+    /// The database looks for messages for this user now.
+    searches: Option<i64>,
 }
 
 /// Bytes that are wiped when they are dropped.
@@ -430,6 +443,12 @@ pub(crate) enum Query {
         before: i64,
         most: u32,
     },
+    /// As with [`React`](Self::React), first without the user.
+    Search {
+        token: Token,
+        user: Option<i64>,
+        search: Search,
+    },
     NewFile {
         token: Token,
         new: NewFile,
@@ -511,14 +530,30 @@ pub(crate) enum Manage {
 }
 
 impl Step {
-    /// Whether this makes a session, of which only the client that asked for it can know.
-    pub(crate) fn begins_session(&self) -> bool {
+    /// Whether this is nothing without a client that waits for it: it makes a session, of which only
+    /// that one can know, or it looks for messages, which takes long.
+    pub(crate) fn needs_client(&self) -> bool {
         matches!(
             self,
             Self::Check { .. }
                 | Self::Hash { .. }
-                | Self::Database(Query::Begin { .. } | Query::Create { .. } | Query::Change { .. })
+                | Self::Database(
+                    Query::Begin { .. }
+                        | Query::Create { .. }
+                        | Query::Change { .. }
+                        | Query::Search { .. }
+                )
         )
+    }
+}
+
+impl Query {
+    /// The user for whom this looks for messages.
+    fn searcher(&self) -> Option<i64> {
+        match self {
+            Self::Search { user, .. } => *user,
+            _ => None,
+        }
     }
 }
 
@@ -729,12 +764,16 @@ pub(crate) struct Web<C> {
     old_passwords: Limit<SessionId>,
     /// Reactions of each user.
     reactions: Limit<i64>,
+    /// Searches of each user.
+    searches: Limit<i64>,
     /// Requests that are being done, and connections for which much waits.
     busy: HashMap<Place, u32>,
     /// The pieces of files that are in memory, or were not long ago.
     pieces: Vec<(Place, Weak<()>)>,
     waiting: VecDeque<(C, Ticket, Query)>,
     running: usize,
+    /// Whose searches are among these.
+    searching: Vec<i64>,
 }
 
 impl<C> Web<C> {
@@ -752,14 +791,16 @@ impl<C> Web<C> {
             old_passwords: Limit::new(5, minute, REMEMBERED),
             // As the gateway has it for messages. Each is an event like them.
             reactions: Limit::new(20, second / 5, REMEMBERED),
+            searches: Limit::new(10, second * 2, REMEMBERED),
             busy: HashMap::new(),
             pieces: Vec::new(),
             waiting: VecDeque::new(),
             running: 0,
+            searching: Vec::new(),
         }
     }
 
-    /// What becomes of a step that would begin a session for a client that has gone. It keeps what
+    /// What becomes of a step that is nothing without its client, once that has gone. It keeps what
     /// it took, or going away would make everything free, but not if its password was right.
     pub(crate) fn left(&mut self, ticket: &mut Ticket, step: Step, now: Instant) -> Answer {
         let right = !matches!(step, Step::Check { .. });
@@ -806,6 +847,14 @@ impl<C> Web<C> {
                 user: Some(user), ..
             }) => {
                 return match self.reactions.take(*user, now) {
+                    Some(wait) => Step::Answer(Answer::wait(wait)),
+                    None => step,
+                };
+            }
+            Step::Database(Query::Search {
+                user: Some(user), ..
+            }) => {
+                return match self.searches.take(*user, now) {
                     Some(wait) => Step::Answer(Answer::wait(wait)),
                     None => step,
                 };
@@ -1089,6 +1138,11 @@ impl<C> Web<C> {
                 before,
                 most,
             }),
+            (Route::Search, Some(token)) => Step::Database(Query::Search {
+                token,
+                user: None,
+                search: read(&asked.body)?,
+            }),
             (Route::Me, Some(token)) => Step::Database(Query::Manage(token, Manage::Me)),
             (Route::NewChannel, Some(token)) => {
                 let NewChannel { name } = read(&asked.body)?;
@@ -1239,26 +1293,43 @@ impl<C> Web<C> {
         ticket: Ticket,
         query: Query,
     ) -> Result<(), (C, Ticket)> {
-        if self.waiting.len() >= WAITING {
+        let mut waiting = self.waiting.iter().map(|(.., query)| query.searcher());
+        let is_full = self.waiting.len() >= WAITING
+            || (query.searcher().is_some()
+                && waiting.by_ref().flatten().count() >= SEARCHES_WAITING);
+        if is_full {
             return Err((connection, ticket));
         }
         self.waiting.push_back((connection, ticket, query));
         Ok(())
     }
 
-    /// The next request that the database may have.
+    /// The next request that the database may have. Of each user it looks for one thing at a time, so
+    /// nobody takes all the searches.
     pub(crate) fn next(&mut self) -> Option<(C, Ticket, Query)> {
         if self.running >= RUNNING {
             return None;
         }
-        let next = self.waiting.pop_front()?;
+        let searching = &self.searching;
+        let may = |query: &Query| {
+            query
+                .searcher()
+                .is_none_or(|user| searching.len() < SEARCHING && !searching.contains(&user))
+        };
+        let place = self.waiting.iter().position(|(.., query)| may(query))?;
+        let (connection, mut ticket, query) = self.waiting.remove(place)?;
         self.running += 1;
-        Some(next)
+        ticket.searches = query.searcher();
+        self.searching.extend(ticket.searches);
+        Some((connection, ticket, query))
     }
 
     /// The database is done with one.
-    pub(crate) fn done(&mut self) {
+    pub(crate) fn done(&mut self, ticket: &mut Ticket) {
         self.running -= 1;
+        if let Some(user) = ticket.searches.take() {
+            self.searching.retain(|searching| *searching != user);
+        }
     }
 
     /// The request is done.
@@ -1306,6 +1377,7 @@ fn route(request: &Request<'_>) -> Result<(Route, &'static str), Answer> {
         ["authenticator"] => (Route::NewAuthenticator, "POST"),
         ["authenticator", "confirm"] => (Route::ConfirmAuthenticator, "POST"),
         ["authenticator", "remove"] => (Route::RemoveAuthenticator, "POST"),
+        ["search"] => (Route::Search, "POST"),
         ["me"] => (Route::Me, "GET"),
         ["channels"] if posts => (Route::NewChannel, "GET, POST"),
         ["channels"] => (Route::Channels, "GET, POST"),
@@ -1787,6 +1859,35 @@ fn step(query: Query, database: &mut Connection) -> Result<Step, Answer> {
             }
             run(database, user, Manage::React(react))
         }
+        Query::Search {
+            token,
+            user,
+            search,
+        } => {
+            let is_counted = user.is_some();
+            let user = user_of(database, &token)?;
+            // What cannot be found costs the user nothing.
+            let query = words::Query::new(&search.text).map_err(|_| Answer::invalid())?;
+            if !is_counted {
+                let user = Some(user);
+                return Ok(Step::Database(Query::Search {
+                    token,
+                    user,
+                    search,
+                }));
+            }
+            let channel = search.channel_id.cast_signed();
+            let channel = (channel != 0).then_some(channel);
+            let before = search.before.map(place_of);
+            // One more than there is room for tells whether there are others.
+            match search::find(database, user, &query, channel, before, FOUND + 1) {
+                Ok(found) => Answer::new(Status::OK, found_messages(found).encode()),
+                Err(StoreError::NotAllowed) => {
+                    Answer::error(Status::NOT_FOUND, ErrorCode::NOT_ALLOWED, None)
+                }
+                Err(_) => Answer::failed(),
+            }
+        }
     };
     Ok(Step::Answer(answer))
 }
@@ -2031,13 +2132,48 @@ fn record(mut entries: Vec<record::Entry>, most: u32) -> Record {
     }
 }
 
-/// At most so many of the messages, and not too many bytes, but at least one.
-fn history(mut messages: Vec<(i64, MessageCreated)>, most: u32) -> Messages {
+/// The place in the time and in the channels that a page of what was found begins before.
+fn place_of(place: FoundPlace) -> search::Place {
+    let time = Duration::from_micros(place.created_at_us).min(search::LAST_TIME);
+    let time = SystemTime::UNIX_EPOCH + time;
+    let (channel, sequence) = (place.channel_id, place.sequence);
+    (time, channel.cast_signed(), sequence.cast_signed())
+}
+
+fn found_messages(mut found: Vec<search::Found>) -> FoundMessages {
+    let fit = fitting(found.iter().map(|it| &it.message), FOUND);
+    let more = fit < found.len();
+    found.truncate(fit);
+    let next = found.last().filter(|_| more).and_then(|last| {
+        let (time, channel, sequence) = last.place;
+        // A clock that was so wrong has no place to go on from, or that would be the same for ever.
+        let since = time.duration_since(SystemTime::UNIX_EPOCH).ok()?;
+        Some(FoundPlace {
+            created_at_us: since.as_micros() as u64,
+            channel_id: channel.cast_unsigned(),
+            sequence: sequence.cast_unsigned(),
+        })
+    });
+    let messages = found.into_iter().map(|it| {
+        let (_, channel, sequence) = it.place;
+        FoundMessage {
+            channel_id: channel.cast_unsigned(),
+            message: Some(history_message(sequence, it.message)),
+        }
+    });
+    FoundMessages {
+        messages: messages.collect(),
+        next,
+    }
+}
+
+/// How many of the messages go into an answer: at most `most`, and not too many bytes, but at least
+/// one.
+fn fitting<'a>(messages: impl Iterator<Item = &'a MessageCreated>, most: u32) -> usize {
     let mut bytes = 0;
-    let fit = messages
-        .iter()
+    messages
         .take(most as usize)
-        .take_while(|(_, message)| {
+        .take_while(|message| {
             let first = bytes == 0;
             bytes += message.content.len();
             bytes += message
@@ -2046,26 +2182,35 @@ fn history(mut messages: Vec<(i64, MessageCreated)>, most: u32) -> Messages {
                 .map(|file| file.name.len())
                 .sum::<usize>();
             first || bytes <= PAGE_BYTES
-        });
-    let fit = fit.count();
+        })
+        .count()
+}
+
+fn history(mut messages: Vec<(i64, MessageCreated)>, most: u32) -> Messages {
+    let fit = fitting(messages.iter().map(|(_, message)| message), most);
     let more = fit < messages.len();
     messages.truncate(fit);
     let messages = messages
         .into_iter()
-        .map(|(sequence, message)| HistoryMessage {
-            sequence: sequence.cast_unsigned(),
-            author_id: message.author_id,
-            created_at_ms: message.created_at_ms,
-            content: message.content,
-            send_id: message.send_id,
-            author_name: message.author_name,
-            reply_to: message.reply_to,
-            reactions: Vec::new(),
-            files: message.files,
-        });
+        .map(|(sequence, message)| history_message(sequence, message));
     Messages {
         messages: messages.collect(),
         more,
+    }
+}
+
+/// Without reactions.
+fn history_message(sequence: i64, message: MessageCreated) -> HistoryMessage {
+    HistoryMessage {
+        sequence: sequence.cast_unsigned(),
+        author_id: message.author_id,
+        created_at_ms: message.created_at_ms,
+        content: message.content,
+        send_id: message.send_id,
+        author_name: message.author_name,
+        reply_to: message.reply_to,
+        reactions: Vec::new(),
+        files: message.files,
     }
 }
 
@@ -2802,9 +2947,57 @@ mod tests {
             assert_eq!(web.next().map(|(id, ..)| id), Some(n));
         }
         assert!(web.next().is_none());
-        web.done();
+        web.done(&mut ticket());
         assert_eq!(web.next().map(|(id, ..)| id), Some(RUNNING));
         assert!(web.next().is_none());
+    }
+
+    /// They take long, and others need the database too.
+    #[test]
+    fn searches_leave_room_for_others() {
+        let mut web = Web::<usize>::new(Rules::default());
+        let token = || Token::parse(Kind::Access, &token('a', 1)).expect("one");
+        let search = |user| Query::Search {
+            token: token(),
+            user,
+            search: Search::default(),
+        };
+        for id in 0..4 {
+            // The first two are of the same user.
+            let search = search(Some(id.max(1) as i64));
+            assert!(web.wait_for_database(id, Ticket::default(), search).is_ok());
+        }
+        // Whose token it is does not take long.
+        for (id, query) in [(4, search(None)), (5, Query::Channels(token()))] {
+            assert!(web.wait_for_database(id, Ticket::default(), query).is_ok());
+        }
+        let mut next = |done: Option<&mut Ticket>| {
+            if let Some(ticket) = done {
+                web.done(ticket);
+            }
+            web.next().map(|(id, ticket, _)| (id, ticket))
+        };
+        let mut running = Vec::new();
+        for expected in [0, 2, 4, 5] {
+            let (id, ticket) = next(None).expect("room");
+            assert_eq!(id, expected);
+            running.push(ticket);
+        }
+        assert!(next(None).is_none());
+        // One that is no search makes no room for one.
+        assert!(next(Some(&mut running[3])).is_none());
+        assert_eq!(next(Some(&mut running[0])).map(|(id, _)| id), Some(1));
+        assert_eq!(next(None).map(|(id, _)| id), None);
+        assert_eq!(next(Some(&mut running[1])).map(|(id, _)| id), Some(3));
+        // Nor do they take all the room where requests wait.
+        for id in 0..SEARCHES_WAITING {
+            let search = search(Some(id as i64));
+            assert!(web.wait_for_database(id, Ticket::default(), search).is_ok());
+        }
+        let one_more = web.wait_for_database(0, Ticket::default(), search(Some(1)));
+        assert!(one_more.is_err());
+        let other = Query::Channels(token());
+        assert!(web.wait_for_database(0, Ticket::default(), other).is_ok());
     }
 
     #[test]
