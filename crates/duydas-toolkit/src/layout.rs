@@ -223,6 +223,8 @@ pub struct Interest {
     pub(crate) in_current_row: bool,
     /// It takes the focus of what goes away inside it.
     pub(crate) inherits_focus: bool,
+    /// It takes the focus of what goes away anywhere, if nothing around that does.
+    pub(crate) catches_focus: bool,
     /// It takes text from input methods while focused.
     pub ime: bool,
     /// What is typed into it is a secret.

@@ -22,7 +22,8 @@ use duydas_core::Emoji;
 use duydas_core::permissions::Permissions;
 use duydas_net::tls::{ClientConfig, Failure};
 use duydas_proto::requests::{
-    Bans, Channel, HistoryMessage, Invite, Me, Member, Reaction, Record, Role,
+    Bans, Channel, FoundMessages, FoundPlace, HistoryMessage, Invite, Me, Member, Reaction, Record,
+    Role,
 };
 use duydas_proto::v1::{self, ErrorCode};
 use duydas_toolkit::Image;
@@ -87,7 +88,7 @@ pub(crate) enum Command {
     Manage(Manage),
 }
 
-/// Which files someone has is nobody's business who reads what the app prints for debugging.
+/// Which files someone has, or what they look for, is nobody's business who reads what the app prints for debugging.
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Private<T>(pub(crate) T);
 
@@ -177,6 +178,20 @@ pub(crate) enum Manage {
     Bans,
     /// What was done to others, before the one with this number or up to now.
     Record(Option<u64>),
+    /// Messages with these words, in this channel or with 0 in all, before that place or up to now.
+    Search {
+        text: Private<String>,
+        channel_id: u64,
+        before: Option<FoundPlace>,
+        /// The numbers are of other messages if this is another one.
+        turn: u64,
+    },
+    /// A message, and those around it.
+    Around {
+        channel_id: u64,
+        sequence: u64,
+        turn: u64,
+    },
     /// Asks for a key for the user's authenticator app, with their password.
     NewAuthenticator(Secret),
     /// Turns it on, with a code from the app.
@@ -228,6 +243,9 @@ pub(crate) enum Managed {
     Roles(Vec<Role>),
     Bans(Bans),
     Record(Record),
+    Found(FoundMessages),
+    /// The newest one first.
+    Around(Vec<HistoryMessage>),
     /// The key for the app.
     Authenticator(Secret),
     RecoveryCodes(Vec<Secret>),
@@ -410,6 +428,9 @@ pub(crate) enum Event {
     /// The server's logs are others, and so are the messages with the numbers from before. Those of
     /// the channel that is shown came right before this.
     NewLogs,
+    /// Not all is known that happened in this channel, so messages may be deleted without
+    /// [`Deleted`](Self::Deleted).
+    Missed(u64),
     /// What the user wrote in all channels and the server has not yet, in its order.
     Pending(Vec<Pending>),
     /// The message could not even be kept to be sent, and why.

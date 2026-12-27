@@ -5,6 +5,7 @@
 
 use duydas_client::secret::Secret;
 use duydas_core::permissions::Permissions;
+use duydas_core::search::QueryError;
 use duydas_core::{PasswordError, check_channel_name, check_user_name};
 use duydas_i18n::{Key, Localizer, args, local_time};
 use duydas_proto::requests::{Channel, Invite, Me, Member};
@@ -24,12 +25,15 @@ pub(super) use moderation::{in_row, labelled};
 use password::NewPassword;
 pub(crate) use password::PasswordMessage;
 use roles::{RoleMessage, Roles};
+use search::Search;
+pub(crate) use search::SearchMessage;
 use second_step::SecondStep;
 pub(crate) use second_step::StepMessage;
 
 mod moderation;
 mod password;
 mod roles;
+mod search;
 mod second_step;
 pub(super) use second_step::is_blank;
 
@@ -72,6 +76,7 @@ pub(crate) enum Message {
     Role(RoleMessage),
     Step(StepMessage),
     Password(PasswordMessage),
+    Search(SearchMessage),
     /// Asks for the list of the page once more.
     Reload,
 }
@@ -96,6 +101,10 @@ pub(crate) enum Page {
     Password,
     /// Codes from an authenticator app for signing in.
     SecondStep,
+    /// Looks for messages.
+    Search,
+    /// One that was found, among those around it.
+    Found,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -161,6 +170,8 @@ enum Outcome {
     PasswordChanged,
     /// Told where the reason would mean nothing.
     PasswordNotChanged,
+    /// Nothing can be found with this.
+    Search(QueryError),
     Not(Manage, Unmanaged),
 }
 
@@ -186,11 +197,13 @@ enum Keys {
     Choice(u64),
     /// The first emoji of the choice.
     Emoji(u64),
+    /// The button that shows this message, which was found in this channel.
+    Found(u64, u64),
     /// The button that saves a role without a field for its name.
     Save,
     /// The button for a new role.
     New,
-    /// The button for more of the record.
+    /// The button for more of the record, or of what was found.
     More,
     /// The button that hides the code, or else the one that makes an invite.
     Invite,
@@ -262,6 +275,7 @@ pub(super) struct Pages {
     moderation: Moderation,
     step: SecondStep,
     password: NewPassword,
+    search: Search,
     /// The server did not say whether it changed it.
     may_have_new_password: bool,
 }
@@ -297,6 +311,7 @@ impl Pages {
             moderation: Moderation::new(),
             step: SecondStep::new(),
             password: NewPassword::new(),
+            search: Search::new(),
             may_have_new_password: false,
         }
     }
@@ -318,6 +333,7 @@ impl Pages {
         self.keys.0 = Keys::Stay;
         self.step.leave();
         self.password = NewPassword::new();
+        self.leave_around();
     }
 
     /// What the user was asked about beside no page is not there any more.
@@ -343,6 +359,7 @@ impl Pages {
         let is_waited_for =
             |id: &u64| shown == Some(*id) || channels.iter().any(|channel| channel.id == *id);
         self.left = self.left.filter(is_waited_for);
+        self.search_in(channels);
     }
 
     /// There is no composer to take the keys: they go to the first channel, if there is one. It is
@@ -396,9 +413,9 @@ impl Pages {
     /// Whether the page has a field to type in.
     fn has_field(&self) -> bool {
         match self.page {
-            Page::NewChannel | Page::Password | Page::SecondStep => true,
+            Page::NewChannel | Page::Password | Page::SecondStep | Page::Search => true,
             Page::People => self.may(Permissions::MANAGE_CHANNELS),
-            Page::Messages | Page::Invites | Page::Bans | Page::Record => false,
+            Page::Messages | Page::Invites | Page::Bans | Page::Record | Page::Found => false,
             Page::Roles | Page::RolePeople(_) | Page::RoleForm(_) => self.has_field_for_roles(),
         }
     }
@@ -421,7 +438,9 @@ impl Pages {
             | Page::Record
             | Page::RoleForm(_)
             | Page::Password
-            | Page::SecondStep => return,
+            | Page::SecondStep
+            | Page::Search
+            | Page::Found => return,
         };
         if !is_there {
             self.asked = None;
@@ -581,6 +600,7 @@ impl Pages {
             Message::Role(message) => return self.update_roles(message),
             Message::Step(message) => return self.update_step(message),
             Message::Password(message) => return self.update_password(message),
+            Message::Search(message) => return self.update_search(message, place),
             Message::Reload => {
                 // The button goes away.
                 self.send_keys(Keys::Close);
@@ -637,6 +657,7 @@ impl Pages {
             }
             Page::Roles | Page::RolePeople(_) | Page::RoleForm(_) => self.load_roles(),
             Page::Bans | Page::Record => self.load_moderation(),
+            Page::Search | Page::Found => self.load_search(),
         }
     }
 
@@ -695,6 +716,10 @@ impl Pages {
         match (&what, answer) {
             (Manage::Roles | Manage::RoleMembers(_) | Manage::Bans | Manage::Record(_), _) => {
                 self.settle_keys();
+                None
+            }
+            (Manage::Search { .. } | Manage::Around { .. }, answer) => {
+                self.hear_search(&what, answer, place);
                 None
             }
             (Manage::Members(channel_id), answer) => {
@@ -934,7 +959,8 @@ impl Pages {
         let wait = is_wait_untold.then(|| l.tr(Key::ListLoading));
         let came = self.take_came(l);
         let alerts = outcome.into_iter().chain(failure).chain(loss).chain(step);
-        let alerts = alerts.chain(wait).chain(came);
+        let found = self.take_found_came(l);
+        let alerts = alerts.chain(wait).chain(came).chain(found);
         alerts.collect()
     }
 
@@ -950,6 +976,11 @@ impl Pages {
             Page::Record => Some(l.tr(Key::RecordHeading)),
             Page::Password => Some(l.tr(Key::PasswordChangeHeading)),
             Page::SecondStep => Some(l.tr(Key::SecondStepHeading)),
+            Page::Search => Some(l.tr(Key::SearchHeading)),
+            Page::Found => {
+                let channel = args!(channel = self.search.channel());
+                Some(l.tr_args(Key::SearchAroundHeading, &channel))
+            }
         }
     }
 
@@ -966,6 +997,7 @@ impl Pages {
             })
         };
         let buttons = [
+            open(self.me.is_some(), Key::SearchHeading, Page::Search),
             open(
                 self.may(Permissions::MANAGE_CHANNELS),
                 Key::ChannelNew,
@@ -1019,18 +1051,28 @@ impl Pages {
             .style(ButtonStyle::Secondary)
             .on_press(AppMessage::Conversation(conversation::Message::Close))
             .padding(space::SM);
-        let mut parts = vec![
-            Element::from(title).key("title"),
-            self.with_keys(close, Keys::Close).key("close"),
-        ];
+        // There the button that leads back to the search has them.
+        let close = if self.page == Page::Found {
+            Element::from(close)
+        } else {
+            self.with_keys(close, Keys::Close)
+        };
+        let mut parts = vec![Element::from(title).key("title"), close.key("close")];
         let page = match self.page {
             Page::Messages | Page::NewChannel => self.channel_page(l, theme),
             // Their lists scroll by themselves.
-            Page::People | Page::RolePeople(_) | Page::Bans | Page::Record => {
+            Page::People
+            | Page::RolePeople(_)
+            | Page::Bans
+            | Page::Record
+            | Page::Search
+            | Page::Found => {
                 parts.extend(match self.page {
                     Page::People => self.people_page(l, theme),
                     Page::Bans => self.bans_page(l, theme),
                     Page::Record => self.record_page(l, theme),
+                    Page::Search => self.search_page(l, theme, place),
+                    Page::Found => self.found_page(l, theme),
                     _ => self.roles_page(l, theme),
                 });
                 return column(parts)
@@ -1077,6 +1119,7 @@ impl Pages {
                 | Outcome::NoCode
                 | Outcome::NewPassword(_)
                 | Outcome::PasswordNotChanged
+                | Outcome::Search(_)
                 | Outcome::Not(..)
         );
         let is_shown = match outcome {
@@ -1128,6 +1171,8 @@ impl Pages {
             .on_submit(manage(submit))
             // A recovery code is as good as a password, but whoever types a code has to see it.
             .reveal(label == Key::Code);
+        // What was found can go away while the user is at it.
+        let input = input.catch_focus(label == Key::SearchLabel);
         let input = match self.focus(whose) {
             Some(revision) => input.focus(revision),
             None => input,
@@ -1596,6 +1641,8 @@ impl Pages {
             Outcome::NewPassword(why) => return password::is_wrong_with_it(l, *why),
             Outcome::PasswordChanged => Key::PasswordChanged,
             Outcome::PasswordNotChanged => Key::PasswordNotChanged,
+            Outcome::Search(QueryError::Empty) => Key::SearchNoWord,
+            Outcome::Search(QueryError::TooLong) => Key::SearchTooLong,
             Outcome::Added(name, channel) => return both(Key::PersonAdded, name, channel),
             Outcome::Removed(name, channel) => return both(Key::PersonRemoved, name, channel),
             Outcome::Invited if self.page == Page::Invites => Key::InviteMade,
@@ -1639,6 +1686,8 @@ impl Pages {
                 ) => Key::SecondStepPasswordWrong,
                 (Unmanaged::NotAllowed, Manage::ChangePassword { .. }) => Key::PasswordOldWrong,
                 (Unmanaged::NotAllowed, Manage::ConfirmAuthenticator(_)) => Key::SecondStepKeyGone,
+                // As if it were a channel of others: this is also what servers say that cannot do it.
+                (Unmanaged::NotAllowed, Manage::Search { .. }) => Key::SearchNotAllowed,
                 (Unmanaged::NotAllowed, _) => Key::ManageNotAllowed,
                 (Unmanaged::CodeNeeded, _) => Key::ErrorCodeNeeded,
                 (Unmanaged::CodeWrong, _) => Key::ErrorCodeWrong,
@@ -1652,7 +1701,7 @@ impl Pages {
                 (Unmanaged::TooMany, _) => Key::ChannelsTooMany,
                 (Unmanaged::TooFast, _) => Key::ManageTooFast,
                 // Nothing was to be changed.
-                (_, Manage::Record(_)) => Key::ListFailed,
+                (_, Manage::Record(_) | Manage::Search { .. }) => Key::ListFailed,
                 (Unmanaged::Unreachable, _) => Key::ManageUnreachable,
                 (Unmanaged::MayBeDone, _) => Key::ManageMayBeDone,
                 (Unmanaged::NoSuchUser | Unmanaged::Failed, _) => Key::ManageFailed,

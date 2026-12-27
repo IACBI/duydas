@@ -538,11 +538,11 @@ impl Pages {
 }
 
 /// About how tall a row with a line and a small one is.
-fn two_lines() -> f32 {
+pub(super) fn two_lines() -> f32 {
     (type_scale::BODY + type_scale::CAPTION) * 1.5 + 2.0 * space::SM
 }
 
-fn when(l: &Localizer, at: Option<LocalTime>) -> String {
+pub(super) fn when(l: &Localizer, at: Option<LocalTime>) -> String {
     let date = at.and_then(|at| l.format_date(at.year, at.month, at.day));
     let time = at.and_then(|at| l.format_time(at.hour, at.minute));
     let both: Vec<String> = [date, time].into_iter().flatten().collect();

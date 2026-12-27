@@ -189,10 +189,10 @@ def press(button):
     check(f"{button.get_name()} pressed", Atspi.Action.do_action(button, 0))
 
 
-wait_for("ten buttons beside the messages: two channels, seven pages, and to sign out",
-         lambda: len(buttons_now()) > 11)
-genel, oyun, new_channel, invites, roles, bans, record, change, second, sign_out = (
-    buttons_now()[:10])
+wait_for("eleven buttons beside the messages: two channels, eight pages, and to sign out",
+         lambda: len(buttons_now()) > 12)
+genel, oyun, search, new_channel, invites, roles, bans, record, change, second, sign_out = (
+    buttons_now()[:11])
 
 
 def here():
@@ -222,8 +222,8 @@ check("the first channel chosen", Atspi.Action.do_action(genel, 0))
 wait_for("the first channel again", lambda: last_message().endswith("genel 60"))
 
 
-# A new channel, someone in it, and an invite into it and one more. The first button of each page
-# brings the messages back.
+# A message that is not among the last ones, found by its words. Then a new channel, someone in it, and an
+# invite into it and one more. The first button of each page brings the messages back.
 def write(value):
     field = one(Atspi.Role.ENTRY)
     check(f"{value} written", Atspi.EditableText.set_text_contents(field, value))
@@ -234,6 +234,24 @@ def is_on(box):
     return box.get_state_set().contains(Atspi.StateType.CHECKED)
 
 
+press(search)
+wait_for("the page for a search",
+         lambda: len(here()) == 2 and len(descendants(frame, Atspi.Role.CHECK_BOX)) == 1
+         and not descendants(frame, Atspi.Role.LIST))
+write("genel 7")
+press(here()[1])
+wait_for("what was found, with who wrote it and where",
+         lambda: [bool(re.fullmatch("bora.*#genel.*genel 7", row, re.S)) for row in rows()] == [True])
+check("a button that says what it shows", "genel 7" in here()[2].get_name())
+press(here()[2])
+wait_for("the message among those around it",
+         lambda: len(rows()) > 2
+         and all(len([row for row in rows() if row.endswith(end)]) == 1
+                 for end in ("genel 7", "genel 8")))
+check("the ways back and into the channel", len(here()) == 3 and "#genel" in here()[2].get_name())
+press(here()[1])
+wait_for("what was found, once more", lambda: len(rows()) == 1 and len(here()) == 3)
+check("what was looked for still there", text_of(one(Atspi.Role.ENTRY)) == "genel 7")
 check("a new channel wanted", Atspi.Action.do_action(new_channel, 0))
 wait_for("the page for a new channel",
          lambda: len(here()) == 2 and not descendants(frame, Atspi.Role.LIST))

@@ -86,6 +86,78 @@ fn a_page_of_the_record_goes_back() {
     assert_eq!(lines, wanted);
 }
 
+/// Whoever goes on after a page does not get the same ones for ever.
+#[test]
+fn a_page_of_what_was_found_goes_on_further_back() {
+    let place = |(created_at_us, channel_id, sequence)| FoundPlace {
+        created_at_us,
+        channel_id,
+        sequence,
+    };
+    let found = |channel_id, sequence, reply_to| {
+        let mut messages = page(&[sequence], false).messages;
+        messages[0].reply_to = reply_to;
+        FoundMessage {
+            channel_id,
+            message: messages.pop(),
+        }
+    };
+    let nothing = FoundMessage {
+        channel_id: 3,
+        message: None,
+    };
+    let one = || vec![found(3, 9, 0)];
+    let many = |count| (1..=count).map(|number| found(3, number, 0)).collect();
+    for (messages, before, next, fits) in [
+        (vec![], None, None, true),
+        (vec![], Some((5, 3, 9)), None, true),
+        (one(), None, None, true),
+        (one(), None, Some((5, 3, 9)), true),
+        (one(), Some((5, 3, 9)), Some((4, 7, 10)), true),
+        (one(), Some((5, 3, 9)), Some((5, 2, 10)), true),
+        (one(), Some((5, 3, 9)), Some((5, 3, 8)), true),
+        (one(), Some((5, 3, 9)), Some((5, 3, 9)), false),
+        (one(), Some((5, 3, 9)), Some((6, 1, 1)), false),
+        (vec![], None, Some((5, 3, 9)), false),
+        (vec![nothing], None, None, false),
+        (vec![found(0, 9, 0)], None, None, false),
+        (vec![found(3, 9, 9)], None, None, false),
+        (vec![found(3, 0, 0)], None, None, false),
+        // Of another channel, and twice the same.
+        (vec![found(7, 9, 0)], None, None, false),
+        (vec![found(3, 9, 0), found(3, 9, 0)], None, None, false),
+        (vec![found(3, 9, 0), found(3, 8, 0)], None, None, true),
+        // As many as a page has at most, and one more.
+        (many(100), None, None, true),
+        (many(101), None, None, false),
+    ] {
+        let page = FoundMessages {
+            messages,
+            next: next.map(place),
+        };
+        let sent = page.clone();
+        let stand_in = StandIn::new(move |_, _| answer(200, &sent));
+        let search = Search {
+            text: "selam".to_owned(),
+            channel_id: 3,
+            before: before.map(place),
+        };
+        match stand_in.server().search(&token(), &search) {
+            Ok(got) => assert!(fits && got == page, "{page:?}"),
+            Err(error) => assert!(
+                !fits && matches!(error, Error::NotDuydas(200)),
+                "{page:?} {error:?}"
+            ),
+        }
+        // The address, which proxies write down, says nothing of what is looked for.
+        let lines = stand_in.lines();
+        assert!(
+            lines.iter().all(|(_, line)| line == "POST /v1/search"),
+            "{lines:?}"
+        );
+    }
+}
+
 /// It would lead nowhere, or in a circle.
 #[test]
 fn a_message_answers_one_before_it() {

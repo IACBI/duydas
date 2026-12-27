@@ -394,7 +394,9 @@ fn what_changed_while_the_channels_were_asked_for_is_not_missed() {
     let before = asked();
     chat.open(12, "yeni");
     // The first answer is on its way, and knows nothing of what comes now.
-    hands.until(|news| matches!(news, News::Update(Update::Resync { .. })));
+    let events = hands.until(|news| matches!(news, News::Update(Update::Resync { .. })));
+    let is_told = |event: &Event| matches!(event, Event::Missed(12));
+    assert!(events.iter().any(is_told));
     while asked() == before {
         std::thread::sleep(Duration::from_millis(5));
     }
@@ -831,6 +833,84 @@ fn the_server_does_what_the_user_asks_for() {
     };
     assert_eq!(hands.manage(&leave), Ok(Managed::Done));
     hands.until_in(&["genel"]);
+}
+
+/// What is asked for a search, and for the messages around one that it found.
+#[test]
+fn messages_are_found_and_read_with_those_around_them() {
+    let chat = Chat::new(&[(3, "genel", 60), (9, "oyun", 60)]);
+    let mut hands = Hands::sign_in(&chat);
+    let mut search = |text: &str, channel_id, before| {
+        let text = Private(text.to_owned());
+        let found = hands.manage(&Manage::Search {
+            text,
+            channel_id,
+            before,
+            turn: 0,
+        });
+        let Ok(Managed::Found(found)) = found else {
+            panic!("{found:?}");
+        };
+        let of = |found: &duydas_proto::requests::FoundMessage| {
+            (
+                found.channel_id,
+                found.message.as_ref().map(|it| it.sequence),
+            )
+        };
+        (
+            found.messages.iter().map(of).collect::<Vec<_>>(),
+            found.next,
+        )
+    };
+    let sevens = (vec![(3, Some(7))], None);
+    assert_eq!(search("genel 7", 0, None), sevens);
+    assert_eq!(search("7", 3, None), sevens);
+    assert_eq!(search("7", 0, None).0.len(), 2);
+    let (mut all, mut before) = (Vec::new(), None);
+    for _ in 0..3 {
+        let (mut page, next) = search("genel", 0, before);
+        all.append(&mut page);
+        before = next;
+    }
+    let every: Vec<_> = (1..=60).rev().map(|number| (3, Some(number))).collect();
+    assert_eq!((all, before), (every, None));
+
+    let mut around = |channel_id, sequence| {
+        let messages = hands.manage(&Manage::Around {
+            channel_id,
+            sequence,
+            turn: 0,
+        });
+        messages.map(|messages| match messages {
+            Managed::Around(messages) => messages.iter().map(|it| it.sequence).collect::<Vec<_>>(),
+            other => panic!("{other:?}"),
+        })
+    };
+    let numbers = |from: u64, to: u64| Ok((from..=to).rev().collect::<Vec<_>>());
+    assert_eq!(around(9, 30), numbers(5, 55));
+    assert_eq!(around(9, 2), numbers(1, 27));
+    assert_eq!(around(9, 60), numbers(35, 60));
+    assert_eq!(around(9, u64::MAX), numbers(36, 60));
+    assert_eq!(around(4, 1), Err(Unmanaged::NotAllowed));
+
+    // Reactions have numbers too: here 40 of them, before the next message.
+    for n in 0..40 {
+        chat.react(9, 60, "👍", n % 2 == 0);
+    }
+    chat.write(9, "bora", "yeni");
+    let with_new = || {
+        let mut messages = numbers(35, 60)?;
+        messages.insert(0, 101);
+        Ok(messages)
+    };
+    assert_eq!(around(9, 60), with_new());
+    // Nothing is missing if the server says less at once, as it does of long messages.
+    chat.say_at_most(4);
+    assert_eq!(around(9, 60), with_new());
+    assert_eq!(around(9, 30), numbers(5, 55));
+    chat.delete(9, 30);
+    let without = |messages: Vec<u64>| messages.into_iter().filter(|n| *n != 30).collect();
+    assert_eq!(around(9, 30), numbers(5, 55).map(without));
 }
 
 /// The app offers what the user may do as far as it knows, so it has to look again.

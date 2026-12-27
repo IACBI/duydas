@@ -12,7 +12,9 @@ use super::{
 };
 use crate::editor::{Action, Content, Position, Selection};
 use crate::text::TextSystem;
-use crate::widgets::{column, container, row, scrollable, text, text_editor, text_input};
+use crate::widgets::{
+    button, column, container, row, scrollable, text, text_editor, text_input, virtual_list,
+};
 use crate::*;
 
 type Fields = [Content; 2];
@@ -743,6 +745,74 @@ fn a_disabled_editor_takes_no_focus_and_no_text() {
     assert!(!ui.ime_allowed());
     typed(&mut ui, "x");
     assert_eq!(content(&ui).text(), "salt okunur");
+}
+
+/// The field on top takes the keys of a button that goes away, and of nothing else.
+#[test]
+fn a_field_can_take_the_focus_of_what_goes_away() {
+    fn view(fields: &Fields) -> Element<'_, Msg> {
+        let field = text_input(&fields[0])
+            .on_action(|a| Msg::Edit(0, a))
+            .size(16.0)
+            .catch_focus(true);
+        let button = button(text("sil")).on_press(Msg::Send);
+        let button = fields[1].is_empty().then(|| Element::from(button));
+        column(
+            [Element::from(field).key("field")]
+                .into_iter()
+                .chain(button),
+        )
+        .into()
+    }
+    let mut ui = editor_ui("", view);
+    disable(&mut ui, true);
+    ui.layout_tree();
+    assert_eq!(ui.focused(), None, "nothing had it");
+    disable(&mut ui, false);
+    key(&mut ui, Key::Tab, false);
+    let field = ui.focused().expect("the field");
+    key(&mut ui, Key::Tab, false);
+    ui.layout_tree();
+    assert_ne!(ui.focused(), Some(field));
+    disable(&mut ui, true);
+    ui.layout_tree();
+    assert_eq!(ui.focused(), Some(field));
+    typed(&mut ui, "a");
+    assert_eq!(content(&ui).text(), "a");
+}
+
+/// The last one that can takes it: the list, unless it goes too.
+#[test]
+fn of_several_the_last_takes_the_focus_of_what_goes_away() {
+    fn view(fields: &Fields) -> Element<'_, Msg> {
+        let field = text_input(&fields[0])
+            .on_action(|a| Msg::Edit(0, a))
+            .size(16.0)
+            .catch_focus(true);
+        let list = virtual_list(&ROWS, |row| *row, |_| text("satır").into())
+            .browsable(true)
+            .catch_focus(true);
+        let list = container(list).height(48.0);
+        let list = (fields[1].text() != "xx").then(|| Element::from(list).key("list"));
+        let button = button(text("sil")).on_press(Msg::Send);
+        let button = fields[1].is_empty().then(|| Element::from(button));
+        let parts = [Element::from(field).key("field")].into_iter();
+        column(parts.chain(list).chain(button)).into()
+    }
+    const ROWS: [u32; 2] = [1, 2];
+    let mut ui = editor_ui("", view);
+    let mut in_turn = [None; 3];
+    for focused in &mut in_turn {
+        key(&mut ui, Key::Tab, false);
+        ui.layout_tree();
+        *focused = ui.focused();
+    }
+    disable(&mut ui, true);
+    ui.layout_tree();
+    assert_eq!(ui.focused(), in_turn[1]);
+    disable(&mut ui, true);
+    ui.layout_tree();
+    assert_eq!(ui.focused(), in_turn[0]);
 }
 
 #[test]

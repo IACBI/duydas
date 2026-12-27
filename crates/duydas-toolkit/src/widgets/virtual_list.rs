@@ -98,6 +98,7 @@ pub struct VirtualList<'a, T, M> {
     follow_end: bool,
     focusable: bool,
     browsable: bool,
+    catches_focus: bool,
     label: Cow<'a, str>,
     on_reach_start: Option<M>,
     on_reach_end: Option<M>,
@@ -190,6 +191,7 @@ where
         follow_end: false,
         focusable: false,
         browsable: false,
+        catches_focus: false,
         label: Cow::Borrowed(""),
         on_reach_start: None,
         on_reach_end: None,
@@ -276,6 +278,15 @@ impl<'a, T, M> VirtualList<'a, T, M> {
     #[must_use]
     pub fn browsable(mut self, browsable: bool) -> Self {
         self.browsable = browsable;
+        self
+    }
+
+    /// Takes the keyboard focus if a widget outside of the list has it and goes away, such as a button
+    /// that adds more rows. If several widgets do that, the last one in the order of Tab gets it. A
+    /// browsable list takes the focus of what is in it either way.
+    #[must_use]
+    pub fn catch_focus(mut self, catches: bool) -> Self {
+        self.catches_focus = catches;
         self
     }
 
@@ -1074,6 +1085,7 @@ impl<'a, T, M: Clone> Widget<M> for VirtualList<'a, T, M> {
                 hover: gutter > 0.0,
                 focusable: self.focusable || self.browsable,
                 inherits_focus: self.browsable,
+                catches_focus: self.catches_focus,
                 ..Interest::default()
             });
         match extent {

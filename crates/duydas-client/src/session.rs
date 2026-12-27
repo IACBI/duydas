@@ -8,13 +8,13 @@ use std::time::{Duration, Instant};
 
 use duydas_core::check_user_name;
 use duydas_net::tls::ClientConfig;
-use duydas_proto::requests::{Channels, Messages, Tokens};
+use duydas_proto::requests::{Channels, FoundMessages, FoundPlace, Messages, Search, Tokens};
 use duydas_proto::v1::ErrorCode;
 use duydas_sys::crypto::{fill_random, wipe};
 
 use crate::address::Address;
 use crate::cache::Key;
-use crate::secret::Secret;
+use crate::secret::{Secret, wipe_text};
 use crate::server::{Error, Server};
 use crate::wire::{ConnectError, Interrupt, LOOK_EVERY};
 
@@ -426,6 +426,28 @@ impl Session {
         limit: u32,
     ) -> Result<Messages, Error> {
         self.with_token(|server, token| server.history(token, channel, before, limit))
+    }
+
+    /// Messages that have all words of `text`, the newest first, in one channel or in all that the
+    /// user is in. `before` is where the page before this one says that it goes on.
+    ///
+    /// # Errors
+    ///
+    /// See [`Error`].
+    pub fn search(
+        &mut self,
+        text: &str,
+        channel: Option<u64>,
+        before: Option<FoundPlace>,
+    ) -> Result<FoundMessages, Error> {
+        let mut search = Search {
+            text: text.to_owned(),
+            channel_id: channel.unwrap_or_default(),
+            before,
+        };
+        let found = self.with_token(|server, token| server.search(token, &search));
+        wipe_text(&mut search.text);
+        found
     }
 
     /// Changes the password. All other sessions of the user end, and this one goes on.

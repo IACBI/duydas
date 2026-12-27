@@ -64,6 +64,7 @@ pub struct TextEditor<'a, M> {
     max_height: f32,
     reveal: bool,
     focus: Option<u64>,
+    catches_focus: bool,
 }
 
 /// A multi-line editor for `content` that wraps its lines and grows with them, up to its
@@ -83,6 +84,7 @@ pub fn text_editor<'a, M>(content: &'a Content) -> TextEditor<'a, M> {
         max_height: f32::INFINITY,
         reveal: false,
         focus: None,
+        catches_focus: false,
     }
 }
 
@@ -130,6 +132,17 @@ impl<'a, M> TextEditor<'a, M> {
     #[must_use]
     pub fn focus(mut self, revision: u64) -> Self {
         self.focus = Some(revision);
+        self
+    }
+
+    /// Takes the keyboard focus if the widget that has it goes away, and no
+    /// [browsable list](super::VirtualList::browsable) around that takes it. So the user is never
+    /// nowhere. If several widgets do that, the last one in the order of Tab gets it.
+    ///
+    /// Enter still [submits](Self::on_submit), also if it was meant for what is gone.
+    #[must_use]
+    pub fn catch_focus(mut self, catches: bool) -> Self {
+        self.catches_focus = catches;
         self
     }
 
@@ -480,6 +493,7 @@ impl<M: Clone> Widget<M> for TextEditor<'_, M> {
                 names_row: false,
                 in_current_row: false,
                 inherits_focus: false,
+                catches_focus: enabled && self.catches_focus,
                 ime: enabled && !self.content.is_secret(),
                 secret: enabled && self.content.is_secret(),
                 cursor: enabled.then_some(Cursor::Text),
