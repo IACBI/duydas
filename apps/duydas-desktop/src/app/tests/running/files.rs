@@ -146,6 +146,8 @@ fn whoever_chooses_nothing_sends_nothing() {
     assert_eq!(ui.take_choose_files(), None);
     ui.event(WindowEvent::FilesChosen(Some(Vec::new())));
     draw(&mut ui);
+    // It does not come back by itself.
+    assert_eq!(ui.take_choose_files(), None);
     assert!(commands.try_recv().is_err());
     assert!(ui.take_announcements().is_empty());
     // Nobody asked for these.
@@ -167,6 +169,8 @@ fn whoever_chooses_nothing_sends_nothing() {
 fn what_cannot_go_is_said_once_for_each_reason() {
     let (mut ui, commands) = at_files();
     let mut files: Vec<_> = (0..12).map(|n| chosen(n, &format!("f{n}"), 1)).collect();
+    // As long as it may be.
+    files[0].bytes = 1 << 20;
     files.push(chosen(20, "film.mkv", (1 << 20) + 1));
     files.push(chosen(21, "film 2.mkv", 1 << 30));
     let not = [
@@ -192,7 +196,10 @@ fn what_cannot_go_is_said_once_for_each_reason() {
         assert!(is_in_tree(&mut ui, line), "{line}");
     }
     // What is chosen next says how it is now.
-    push(&mut ui, &remove("f0"));
+    let (id, _) = buttons(&tree(&mut ui), &remove("f0"))[0];
+    ui.event(WindowEvent::Access(access::Event::Action(id, Asked::Focus)));
+    draw(&mut ui);
+    press(&mut ui, KeyName::Enter, false);
     assert!(!is_in_tree(&mut ui, &expected[1]));
     assert!(!has_button(&mut ui, &remove("f0")));
     // The keys went to where the message is written.
@@ -200,6 +207,15 @@ fn what_cannot_go_is_said_once_for_each_reason() {
     press(&mut ui, KeyName::Enter, false);
     let (_, content, names) = sent_with(&commands).expect("sent");
     assert_eq!((&*content, names.len()), ("bak", MOST_FILES - 1));
+    // Only what is new counts, and nothing is not said to be added.
+    for (n, count) in [(30, 2), (32, 1), (33, 0)] {
+        let files: Vec<_> = (n..n + count).map(|n| chosen(n, "a", 1)).collect();
+        hear(&mut ui, attached(3, &files, &not[..1]));
+        let added = duydas_i18n::args!(count = i64::from(count), countText = count.to_string());
+        let added = (count > 0).then(|| l.tr_args(Key::FilesAttached, &added));
+        let expected: Vec<_> = added.into_iter().chain([expected[1].clone()]).collect();
+        assert_eq!(ui.take_announcements(), expected);
+    }
 }
 
 #[test]
@@ -231,6 +247,10 @@ fn files_stay_with_their_channel() {
     ui.take_announcements();
     hear(&mut ui, attached(7, &[chosen(1, "a", 1)], &[]));
     assert!(ui.take_announcements().is_empty());
+    let with_it = Event::Channels(vec![channel_of(3, "genel"), channel_of(7, "yeni")]);
+    hear(&mut ui, with_it);
+    say_to(&mut ui, Say::Show(7));
+    assert!(!has_button(&mut ui, &remove("a")));
 }
 
 #[test]
@@ -280,6 +300,8 @@ fn a_file_is_saved_and_shown() {
     hear(&mut ui, saving(8, 1));
     assert!(has_button(&mut ui, &of(Key::FileSaveLabel, "b")));
     ui.take_announcements();
+    // It takes longer than two clicks.
+    std::thread::sleep(Duration::from_millis(510));
 
     let path = PathBuf::from("/home/ada/kitap.pdf");
     hear(&mut ui, Event::Saved(7, Ok(Private(path.clone()))));
@@ -296,6 +318,9 @@ fn a_file_is_saved_and_shown() {
         matches!(&asked, Some(Command::ShowInFolder(shown)) if shown.0 == path),
         "{asked:?}"
     );
+    // It is not saved twice, whatever comes first.
+    say_to(&mut ui, Say::Save(7));
+    assert!(commands.try_recv().is_err());
     // After a while in another channel, it is still known.
     say_to(&mut ui, Say::Show(9));
     say_to(&mut ui, Say::Show(3));
@@ -547,9 +572,47 @@ fn files_for_another_channel_are_not_said_here() {
     assert_eq!(ui.take_announcements(), Vec::<String>::new());
     let remove = named(Key::FileDetachLabel, "a");
     assert!(walk(&mut ui, |node| node.name == remove).is_none());
-    say_to(&mut ui, Say::Show(9));
-    assert!(walk(&mut ui, |node| node.name == remove).is_some());
     let args = duydas_i18n::args!(name = "k");
     let said = l.tr_args(Key::AttachNotAFile, &args);
+    assert!(walk(&mut ui, |node| node.name == said).is_none());
+    say_to(&mut ui, Say::Show(9));
+    assert!(walk(&mut ui, |node| node.name == remove).is_some());
     assert!(walk(&mut ui, |node| node.name == said).is_some());
+}
+
+#[test]
+fn files_are_dropped_where_they_can_be_sent() {
+    let l = Localizer::new(UiLocale::SHIPPED[0]);
+    let (mut ui, commands) = at_files();
+    let takes = |ui: &Ui| ui.app().takes_files().is_some();
+    let drop = |ui: &mut Ui| {
+        ui.event(WindowEvent::FilesDropped(vec![PathBuf::from("a")]));
+        draw(ui);
+        commands.try_iter().next()
+    };
+    assert!(takes(&ui));
+    let field = focused(&mut ui);
+    let attach = buttons(&tree(&mut ui), &l.tr(Key::ComposerAttach));
+    let focus = access::Event::Action(attach[0].0, Asked::Focus);
+    ui.event(WindowEvent::Access(focus));
+    draw(&mut ui);
+    assert_ne!(focused(&mut ui), field);
+    let asked = drop(&mut ui);
+    assert!(
+        matches!(&asked, Some(Command::Attach { channel_id: 3, paths }) if paths.0 == [PathBuf::from("a")]),
+        "{asked:?}"
+    );
+    assert_eq!(focused(&mut ui), field);
+    // Over a page, nobody would see where they go.
+    open_page(&mut ui, Page::People);
+    commands.try_iter().count();
+    assert!(!takes(&ui));
+    assert!(drop(&mut ui).is_none());
+    say_to(&mut ui, Say::Close);
+    assert!(takes(&ui));
+    // They may have been on their way when the right was lost.
+    permit(&mut ui, Permissions::SEND_MESSAGES);
+    commands.try_iter().count();
+    assert!(!takes(&ui));
+    assert!(drop(&mut ui).is_none());
 }

@@ -7,6 +7,7 @@
 //! inside the OS's modal loops (while the user drags the window border).
 
 mod clipboard;
+mod drop;
 mod ffi;
 mod files;
 mod ime;
@@ -89,6 +90,8 @@ struct State {
     /// Non-zero while a multi-message OS operation runs whose events must arrive together.
     hold: Cell<u32>,
     exiting: Cell<bool>,
+    /// Files can be dropped on the window.
+    takes_files: Cell<bool>,
     queue: RefCell<VecDeque<Event>>,
     handler: RefCell<Option<Box<dyn ErasedHandler>>>,
     panic: RefCell<Option<Box<dyn Any + Send>>>,
@@ -131,6 +134,7 @@ impl State {
             dispatching: Cell::new(false),
             hold: Cell::new(0),
             exiting: Cell::new(false),
+            takes_files: Cell::new(false),
             queue: RefCell::new(VecDeque::new()),
             handler: RefCell::new(None),
             panic: RefCell::new(None),
@@ -1027,6 +1031,16 @@ fn handle(state: &State, hwnd: Handle, msg: u32, wparam: usize, lparam: isize) -
             }
             Some(0)
         }
+        ffi::WM_DROPFILES => {
+            // SAFETY: the message's own argument, which nobody uses after this. A program that makes
+            // one up could write into this process just as well.
+            let files = unsafe { drop::take(wparam) };
+            // It may have been on its way when that ended.
+            if !files.is_empty() && state.takes_files.get() {
+                state.push(Event::FilesDropped(files));
+            }
+            Some(0)
+        }
         WM_APP_CHOOSE => {
             // Not from the handler: the dialog has a loop of its own, in which the window goes on.
             let title = state.choosing.borrow().clone();
@@ -1307,6 +1321,13 @@ impl Context {
 
     pub(crate) fn set_clipboard_text(&mut self, text: &str) -> Result<(), Error> {
         clipboard::set_text(self.hwnd, text)
+    }
+
+    pub(crate) fn take_files(&mut self, take: bool) {
+        if self.alive() {
+            self.with_state(|s| s.takes_files.set(take));
+            drop::accept(self.hwnd, take);
+        }
     }
 
     pub(crate) fn choose_files(&mut self, title: &str) {

@@ -112,3 +112,4 @@ Each ADR records one decision: context, decision, consequences. Copy [`template.
 | [0106](0106-files-in-messages.md) | Files in messages: in the database, piece by piece | Accepted |
 | [0107](0107-sending-and-saving-files.md) | Sending and saving files in the client | Accepted |
 | [0108](0108-files-in-the-app.md) | Files in the app: choosing, sending and saving them | Accepted |
+| [0109](0109-files-dropped-on-the-window.md) | Files dropped on the window | Accepted |

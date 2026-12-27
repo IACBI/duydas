@@ -17,7 +17,7 @@ use duydas_toolkit::{Alignment, Element, Length, Padding, Theme};
 use duydas_ui::tokens::{space, text as type_scale};
 
 use super::super::Message as AppMessage;
-use super::manage::in_row;
+use super::manage::{Page, in_row};
 use super::{Alert, Conversation, Message, Row};
 use crate::backend::{Command, Pending, Private, State, Unattachable, Unsaved};
 
@@ -153,6 +153,21 @@ impl Conversation {
             self.do_not_choose(channel_id, vec![NotChosen::NoDialog]);
             return None;
         };
+        self.look_at(channel_id, paths)
+    }
+
+    /// Whether files can be dropped on the window: where the button for them is.
+    pub(crate) fn takes_files(&self) -> bool {
+        self.shown.is_some() && self.pages.page == Page::Messages && self.may_attach()
+    }
+
+    pub(super) fn dropped(&mut self, paths: Vec<PathBuf>) -> Option<Command> {
+        let channel_id = self.shown.filter(|_| self.takes_files())?;
+        self.send_keys_to_composer();
+        self.look_at(channel_id, paths)
+    }
+
+    fn look_at(&mut self, channel_id: u64, paths: Vec<PathBuf>) -> Option<Command> {
         if paths.is_empty() {
             return None;
         }

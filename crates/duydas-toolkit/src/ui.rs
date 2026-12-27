@@ -507,6 +507,12 @@ impl<A: App> UserInterface<A> {
                     self.update(chosen(files));
                 }
             }
+            window::Event::FilesDropped(files) => {
+                // It may have changed its mind since they were let go.
+                if let Some(dropped) = self.app.takes_files() {
+                    self.update(dropped(files));
+                }
+            }
             window::Event::Focused(focused) => {
                 self.core.interaction.window_focused = focused;
                 // Keys released while another window had focus never reach this one.

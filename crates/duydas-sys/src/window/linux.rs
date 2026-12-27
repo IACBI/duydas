@@ -114,6 +114,9 @@ impl Context {
     pub(crate) fn set_clipboard_text(&mut self, text: &str) -> Result<(), Error> {
         either!(self, cx => cx.set_clipboard_text(text))
     }
+    pub(crate) fn take_files(&mut self, take: bool) {
+        either!(self, cx => cx.take_files(take));
+    }
     pub(crate) fn choose_files(&mut self, title: &str) {
         either!(self, cx => cx.choose_files(title));
     }

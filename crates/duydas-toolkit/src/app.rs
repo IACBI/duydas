@@ -41,6 +41,12 @@ pub trait App {
         None
     }
 
+    /// Makes the message for files that the user drops on the window, while the app takes some: only
+    /// then does the system let them.
+    fn takes_files(&self) -> Option<fn(Vec<PathBuf>) -> Self::Message> {
+        None
+    }
+
     /// Called after each frame that was given to the window without an error. After the first one,
     /// other events may come before this. It has to return quickly.
     fn frame_shown(&self) {}
@@ -317,6 +323,7 @@ pub fn run<A: App + 'static>(settings: Settings, app: A) -> Result<A, Error> {
         ime_allowed: None,
         secret_input: false,
         ime_area: None,
+        takes_files: false,
         pending_wake: false,
         proxied: false,
         exiting: false,
@@ -353,6 +360,8 @@ struct Runner<A: App> {
     secret_input: bool,
     /// Where the window was last told the input method's caret is.
     ime_area: Option<window::Rect>,
+    /// The window lets the user drop files.
+    takes_files: bool,
     /// A batch of messages ran: once its frame is up, settle the queue and wake again if more
     /// wait.
     pending_wake: bool,
@@ -469,6 +478,11 @@ impl<A: App> Runner<A> {
         if self.ime_allowed != Some(ime) {
             self.ime_allowed = Some(ime);
             cx.set_ime_allowed(ime);
+        }
+        let takes_files = self.ui.app().takes_files().is_some();
+        if takes_files != self.takes_files {
+            self.takes_files = takes_files;
+            cx.take_files(takes_files);
         }
         let secret = self.ui.is_secret_focused();
         if secret != self.secret_input {

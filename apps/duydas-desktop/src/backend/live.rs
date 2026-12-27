@@ -416,7 +416,6 @@ impl Live {
         }
     }
 
-    /// Saves a file, once those before it are.
     /// Looks at these files on a thread of its own, as they may be on a device that takes its time.
     pub(super) fn attach(
         &self,
@@ -435,6 +434,7 @@ impl Live {
         }
     }
 
+    /// Saves a file, once those before it are.
     pub(super) fn save(&mut self, file: v1::File, logs: u64, tell: &impl Fn(Event)) {
         // The number may be that of another file by now, and the interface is about to hear of it.
         if logs != self.logs {
