@@ -60,6 +60,8 @@ impl Context {
     pub(crate) fn take_files(&mut self, _take: bool) {
         match *self {}
     }
+    pub(crate) fn notify(&mut self, _notice: Option<&super::Notice>) {}
+
     pub(crate) fn choose_files(&mut self, _title: &str) {
         match *self {}
     }

@@ -6,9 +6,12 @@ use std::ffi::c_void;
 use std::path::PathBuf;
 
 use super::ffi::{self, Handle};
-use super::{exposed_rect, files, ime, keys, point_from_lparam, present};
+use super::{
+    STATE, WM_APP_NOTICE, exposed_rect, files, ime, keys, notice, point_from_lparam, present,
+};
 use crate::window::{
-    self, ColorScheme, Context, Error, Event, Frame, Handler, Key, Modifiers, Rect, WindowOptions,
+    self, ColorScheme, Context, Error, Event, Frame, Handler, Key, Modifiers, Notice, Rect,
+    WindowOptions,
 };
 
 const SW_MINIMIZE: i32 = 6;
@@ -1056,4 +1059,258 @@ fn a_request_deferred_while_hidden_survives_showing() {
     let exposes = run_exposes(true, 3);
     let full = full(&exposes);
     assert_eq!(exposes.redraws, [full, None, None]);
+}
+
+/// Is told things, and plays the user who chooses the notice, in the order of `step`.
+#[derive(Default)]
+struct Told {
+    step: u32,
+    chosen: u32,
+    told: Vec<Vec<String>>,
+}
+
+impl Handler for Told {
+    fn event(&mut self, cx: &mut Context, event: Event) {
+        // From shellapi.h: the user pointed at the icon, or chose it or its notification.
+        const POPUP_OPEN: isize = 0x0406;
+        const CHOSEN: [isize; 3] = [0x0400, 0x0401, 0x0405];
+        let hwnd = cx.imp.hwnd();
+        let choose = |event: isize| {
+            // The upper half is the icon's number.
+            // SAFETY: plain values.
+            let sent = unsafe { ffi::PostMessageW(hwnd, WM_APP_NOTICE, 0, 1 << 16 | event) };
+            assert_ne!(sent, 0);
+        };
+        let notice = |title: &str, is_quiet| Notice {
+            title: title.to_owned(),
+            text: "selam".to_owned(),
+            count: 1,
+            is_quiet,
+            is_only_count: false,
+        };
+        // A new taskbar has no icon.
+        let renew_taskbar = || {
+            notice::tests::HAS_ICON.set(false);
+            let message = STATE.with(|state| state.new_taskbar.get());
+            assert!(message >= 0xC000);
+            // SAFETY: plain values.
+            unsafe { ffi::PostMessageW(hwnd, message, 0, 0) };
+        };
+        match event {
+            Event::Resized { .. } if self.step == 0 => assert!(cx.proxy().wake()),
+            Event::NoticeChosen => self.chosen += 1,
+            Event::Wake => {
+                match self.step {
+                    0 => {
+                        cx.notify(None);
+                        cx.notify(Some(&notice("Ayşe", false)));
+                        cx.notify(Some(&notice("Can", true)));
+                        // It would come up once more.
+                        cx.notify(Some(&Notice {
+                            is_only_count: true,
+                            ..notice("Can", true)
+                        }));
+                    }
+                    1 => {
+                        choose(POPUP_OPEN);
+                        CHOSEN.into_iter().for_each(choose);
+                    }
+                    2 => renew_taskbar(),
+                    3 => {
+                        cx.notify(None);
+                        cx.notify(None);
+                        choose(CHOSEN[0]);
+                    }
+                    4 => {
+                        // While there is no taskbar.
+                        notice::tests::TOLD.set(None);
+                        cx.notify(Some(&notice("Deniz", false)));
+                        assert!(!STATE.with(|state| state.has_icon.get()));
+                        notice::tests::TOLD.set(Some(Vec::new()));
+                        cx.notify(Some(&notice("Ece", false)));
+                    }
+                    5 => {
+                        cx.notify(None);
+                        notice::tests::TOLD.set(None);
+                        cx.notify(Some(&notice("Deniz", false)));
+                        notice::tests::TOLD.set(Some(Vec::new()));
+                        renew_taskbar();
+                    }
+                    6 => {
+                        cx.notify(None);
+                        cx.notify(Some(&notice("Can", false)));
+                    }
+                    _ => return cx.exit(),
+                }
+                self.told.push(notice::tests::told());
+                self.step += 1;
+                // Behind what was posted here.
+                cx.proxy().wake();
+            }
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn notices_are_shown_and_chosen() {
+    let told = window::run(WindowOptions::default(), Told::default()).expect("run");
+    assert_eq!(told.chosen, 3);
+    let (add, version) = (
+        |name: &str| format!("add {name}"),
+        || "version 4".to_owned(),
+    );
+    assert_eq!(
+        told.told,
+        [
+            vec![
+                add("Ayşe"),
+                version(),
+                "show Ayşe: selam".to_owned(),
+                "hide".to_owned(),
+                "show Can: selam (quiet)".to_owned()
+            ],
+            vec![],
+            vec![],
+            // The icon that the new taskbar got.
+            vec![add("Can"), version(), "remove".to_owned()],
+            vec![add("Ece"), version(), "show Ece: selam".to_owned()],
+            vec![],
+            // The one that came while there was none.
+            vec![
+                add("Deniz"),
+                version(),
+                "remove".to_owned(),
+                add("Can"),
+                version(),
+                "show Can: selam".to_owned()
+            ],
+        ]
+    );
+    // The window takes it along.
+    assert_eq!(notice::tests::told(), ["remove"]);
+}
+
+/// The taskbar does not answer once while there is a notice.
+#[derive(Default)]
+struct Hung {
+    told: Vec<Vec<String>>,
+}
+
+impl Handler for Hung {
+    fn event(&mut self, cx: &mut Context, event: Event) {
+        if !matches!(event, Event::Resized { .. }) {
+            return;
+        }
+        let notice = |title: &str| Notice {
+            title: title.to_owned(),
+            text: "selam".to_owned(),
+            count: 1,
+            is_quiet: false,
+            is_only_count: false,
+        };
+        let hung = |cx: &mut Context, next: Option<&Notice>| {
+            cx.notify(Some(&notice("Ayşe")));
+            notice::tests::told();
+            notice::tests::TOLD.set(None);
+            cx.notify(next);
+            notice::tests::TOLD.set(Some(Vec::new()));
+        };
+        hung(cx, Some(&notice("Can")));
+        // Windows says that the taskbar is new after other changes too, with the icon still there.
+        assert!(notice::add(cx.imp.hwnd(), "Can"));
+        let change = ["change Can", "version 4"].map(str::to_owned);
+        assert_eq!(notice::tests::told(), change);
+        cx.notify(None);
+        self.told.push(notice::tests::told());
+        hung(cx, None);
+        cx.notify(None);
+        self.told.push(notice::tests::told());
+        cx.notify(None);
+        self.told.push(notice::tests::told());
+        hung(cx, None);
+        cx.exit();
+    }
+}
+
+/// The taskbar does not answer when the notice goes, and says that it is new right after that.
+#[derive(Default)]
+struct Renewed {
+    is_told: bool,
+}
+
+impl Handler for Renewed {
+    fn event(&mut self, cx: &mut Context, event: Event) {
+        match event {
+            Event::Resized { .. } if !std::mem::replace(&mut self.is_told, true) => {
+                cx.notify(Some(&Notice {
+                    title: "Ayşe".to_owned(),
+                    text: "selam".to_owned(),
+                    count: 1,
+                    is_quiet: false,
+                    is_only_count: false,
+                }));
+                notice::tests::TOLD.set(None);
+                cx.notify(None);
+                notice::tests::TOLD.set(Some(Vec::new()));
+                let message = STATE.with(|state| state.new_taskbar.get());
+                // SAFETY: plain values.
+                unsafe { ffi::PostMessageW(cx.imp.hwnd(), message, 0, 0) };
+                cx.proxy().wake();
+            }
+            Event::Wake => {
+                assert_eq!(notice::tests::told(), ["remove"]);
+                cx.exit();
+            }
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn an_icon_is_not_forgotten_with_a_new_taskbar() {
+    window::run(WindowOptions::default(), Renewed::default()).expect("run");
+    assert_eq!(notice::tests::told(), Vec::<String>::new());
+}
+
+#[test]
+fn no_icon_stays_after_the_taskbar_hung() {
+    let hung = window::run(WindowOptions::default(), Hung::default()).expect("run");
+    let remove = || vec!["remove".to_owned()];
+    assert_eq!(hung.told, [remove(), remove(), vec![]]);
+    // At the window's end.
+    assert_eq!(notice::tests::told(), remove());
+}
+
+struct Shown;
+
+impl Handler for Shown {
+    fn event(&mut self, cx: &mut Context, event: Event) {
+        if !matches!(event, Event::Resized { .. }) {
+            return;
+        }
+        let notice = Notice {
+            title: "Duydaş".to_owned(),
+            text: "Bu bir deneme.".to_owned(),
+            count: 1,
+            is_quiet: true,
+            is_only_count: false,
+        };
+        cx.notify(Some(&notice));
+        let has_icon = || STATE.with(|state| state.has_icon.get());
+        assert!(has_icon());
+        assert!(notice::show(cx.imp.hwnd(), &notice));
+        cx.notify(None);
+        assert!(!has_icon() && !notice::show(cx.imp.hwnd(), &notice));
+        cx.exit();
+    }
+}
+
+/// Shows a notification on the desktop for a moment, so it only runs when DUYDAS_TEST_NOTICE is set.
+#[test]
+fn the_real_taskbar_takes_notices() {
+    if std::env::var_os("DUYDAS_TEST_NOTICE").is_some() {
+        notice::tests::IS_REAL.set(true);
+        window::run(WindowOptions::default(), Shown).expect("run");
+    }
 }

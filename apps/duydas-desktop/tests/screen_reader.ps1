@@ -192,7 +192,10 @@ Await 'what is answered above the composer' {
 $send = @(Here)[-1]
 
 $edit = One $C::Edit
-$combo = One $C::ComboBox
+# What notifications show, and the language.
+$combos = All $window $C::ComboBox
+Check 'two lists to choose from' ($combos.Count -eq 2 -and $combos[0].Current.Name.Length -gt 0)
+$notices, $combo = $combos
 $list = One $C::List
 foreach ($e in @($edit, $send, $combo, $list)) {
   Check "a name for $($e.Current.ControlType.ProgrammaticName)" ($e.Current.Name.Length -gt 0)
@@ -253,6 +256,8 @@ Await 'the emoji under it' { (Emoji).Count -eq 1 }
 
 $language = (Pattern $combo ([System.Windows.Automation.ValuePattern])).Current.Value
 $label = $send.Current.Name
+$shown = (Pattern $notices ([System.Windows.Automation.ValuePattern])).Current.Value
+Check 'what notifications show' ($shown.Length -gt 0)
 $expand = Pattern $combo ([System.Windows.Automation.ExpandCollapsePattern])
 $expand.Expand()
 Await 'the menu open' { $expand.Current.ExpandCollapseState -eq 'Expanded' }
@@ -267,6 +272,8 @@ $picked = $other.Current.Name
 Await 'the menu closed' { $expand.Current.ExpandCollapseState -eq 'Collapsed' }
 Await 'the language changed' { (Pattern $combo ([System.Windows.Automation.ValuePattern])).Current.Value -ceq $picked }
 Await 'the button in the new language' { (All $window $C::Button)[-1].Current.Name -cne $label }
+Check 'the other list in the new language' `
+  ((Pattern $notices ([System.Windows.Automation.ValuePattern])).Current.Value -cne $shown)
 
 (Pattern $signOut ([System.Windows.Automation.InvokePattern])).Invoke()
 Await 'the form again' { (All $window $C::Edit).Count -eq 3 }

@@ -1,5 +1,6 @@
 //! Wayland backend tests: the wire format against a socket pair.
 
+use std::cell::Cell;
 use std::io::{Read as _, Seek as _, Write as _};
 use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
@@ -410,6 +411,7 @@ use std::time::{Duration, Instant};
 
 use super::sys;
 use super::wire::{self, Interface};
+use crate::window::notices;
 use crate::window::portal::tests::Desktop;
 use crate::window::{
     ColorScheme, Context, Error, Event, Frame, Handler, ImeEvent, Key, KeyEvent, PointerButton,
@@ -2178,4 +2180,30 @@ fn wayland_the_desktop_s_color_scheme_is_followed() {
             Event::ColorSchemeChanged(None),
         ]
     );
+}
+
+thread_local! {
+    /// Whether a window asked to come to the front.
+    pub(super) static ACTIVATED: Cell<bool> = const { Cell::new(false) };
+}
+
+#[test]
+fn wayland_the_user_comes_back_by_a_notice() {
+    let Some(_compositor) = compositor() else {
+        return;
+    };
+    // The compositor does not know these, and the second one is too long to be sent.
+    for (token, is_sent) in [("x".to_owned(), true), ("x".repeat(5000), false)] {
+        ACTIVATED.set(false);
+        let Some(desktop) = notices::tests::Desktop::start(token) else {
+            return;
+        };
+        let options = WindowOptions {
+            title: "Duydaş".to_owned(),
+            ..WindowOptions::default()
+        };
+        run(options, notices::tests::Noticed::default()).expect("run");
+        assert_eq!(ACTIVATED.get(), is_sent);
+        desktop.end();
+    }
 }

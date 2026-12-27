@@ -32,7 +32,7 @@ A message can say which earlier one of its channel it answers (ADR 0098). The ap
 - **An older message can be read in the line, but not gone to.** For that, the user has to scroll up until it is there.
 - **What was looked up is forgotten** when the user looks at another channel.
 - **What is being answered does not outlive the app**, like the text in the composer.
-- **Nobody is told that they were answered.** That comes with the notifications.
+- **Nobody is told that they were answered.** Since ADR 0111, they are.
 
 ## Testing
 

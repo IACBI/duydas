@@ -51,6 +51,9 @@ mod atspi;
 mod chooser;
 
 #[cfg(target_os = "linux")]
+mod notices;
+
+#[cfg(target_os = "linux")]
 mod portal;
 
 #[cfg(target_os = "linux")]
@@ -235,6 +238,15 @@ impl Context {
     /// first they cannot.
     pub fn take_files(&mut self, take: bool) {
         self.imp.take_files(take);
+    }
+
+    /// Tells the user something outside of the window, in place of what it told them before. `None`
+    /// takes that back, and so does the window's end.
+    ///
+    /// Windows and Linux show a notification, if the user lets them. macOS shows the count at the
+    /// app's icon, which it also moves once unless the notice is quiet.
+    pub fn notify(&mut self, notice: Option<&Notice>) {
+        self.imp.notify(notice);
     }
 
     /// Gives assistive technology the window as it is now, once it asked for it with
@@ -439,6 +451,75 @@ pub enum Event {
     FilesChosen(Option<Vec<PathBuf>>),
     /// The files that the user dropped on the window, at least one. They can also be folders.
     FilesDropped(Vec<PathBuf>),
+    /// The user chose the notice of [`Context::notify`]. The window came to the front, as far as the
+    /// system lets it.
+    NoticeChosen,
+}
+
+/// What the user is told outside of the window, in the system's own way.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Notice {
+    /// Its first line.
+    pub title: String,
+    /// What is below that. It can be empty.
+    pub text: String,
+    /// How many things there are to look at, for systems that show a number.
+    pub count: u32,
+    /// Makes no sound, as far as the system lets the app say so.
+    pub is_quiet: bool,
+    /// Says what the one before said, but for how many things there are. Where the system would show
+    /// all of it once more for that, it stays as it is.
+    pub is_only_count: bool,
+}
+
+/// The notice that is told next. Only the newest one is, but it has what the user would miss of
+/// those before.
+#[derive(Debug, Default)]
+pub struct NextNotice {
+    next: Option<Option<Notice>>,
+    /// One with a sound went before the user was told of it.
+    owes_sound: bool,
+}
+
+impl NextNotice {
+    /// `None` takes the one before back. Says whether another one was waiting already.
+    pub fn put(&mut self, mut notice: Option<Notice>) -> bool {
+        let before = self.next.as_ref();
+        let has_sound = |it: &Option<Notice>| it.as_ref().is_some_and(|it| !it.is_quiet);
+        self.owes_sound |= before.is_some_and(has_sound);
+        if let Some(new) = &mut notice {
+            let is_told = before.is_none_or(|it| it.as_ref().is_some_and(|it| it.is_only_count));
+            new.is_only_count &= is_told;
+            if !new.is_only_count {
+                new.is_quiet &= !std::mem::take(&mut self.owes_sound);
+            }
+        }
+        self.next.replace(notice).is_some()
+    }
+
+    /// The one to tell now, or `None` in it if the one before is to go.
+    pub fn take(&mut self) -> Option<Option<Notice>> {
+        self.next.take()
+    }
+
+    /// The one that was taken last was not told, and goes in front of one that came since.
+    #[cfg(target_os = "linux")]
+    fn put_back(&mut self, notice: Option<Notice>) {
+        let since = self.next.replace(notice);
+        if let Some(since) = since {
+            self.put(since);
+        }
+    }
+}
+
+impl fmt::Debug for Notice {
+    /// Without what it says, which is private.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Notice")
+            .field("count", &self.count)
+            .field("is_quiet", &self.is_quiet)
+            .finish_non_exhaustive()
+    }
 }
 
 /// What the user set in the system for apps to look like.

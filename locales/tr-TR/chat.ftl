@@ -94,3 +94,6 @@ size-bytes = { $value } B
 size-kilobytes = { $value } KB
 size-megabytes = { $value } MB
 size-gigabytes = { $value } GB
+notice-message = { $author } (#{ $channel })
+notice-answer = { $author } size yanıt verdi (#{ $channel })
+notice-count = { $countText } yeni mesaj

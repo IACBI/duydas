@@ -33,7 +33,7 @@ pub use duydas_render::{Color, Image, MAX_DIMENSION};
 pub use duydas_sys::access::{
     Action as AccessAction, Node as AccessNode, NodeId as AccessId, Role, Tree as AccessTree,
 };
-pub use duydas_sys::window::ColorScheme;
+pub use duydas_sys::window::{ColorScheme, Notice};
 pub use duydas_text::layout::{Align, LineHeight};
 pub use event::{Event, ImeEvent, Key, KeyEvent, Modifiers, PointerButton, Status};
 pub use fonts::{Fonts, FontsError};

@@ -40,8 +40,9 @@ use self::wire::{Arg, Connection, DISPLAY};
 use super::atspi::Bridge;
 use super::chooser::Chooser;
 use super::damage::union;
+use super::notices::Notices;
 use super::portal::Watcher;
-use super::{Cursor, Error, Event, Frame, Handler, ImeEvent, Rect, WindowOptions};
+use super::{Cursor, Error, Event, Frame, Handler, ImeEvent, Notice, Rect, WindowOptions};
 
 /// Wayland events translated before wakes and frames are looked at again.
 const MAX_BATCH: u32 = 64;
@@ -159,6 +160,7 @@ struct Globals {
     viewporter: u32,
     fractional_scale_manager: u32,
     cursor_shape_manager: u32,
+    activation: u32,
     text_input_manager: u32,
 }
 
@@ -277,6 +279,7 @@ struct Inner {
     portal: Watcher,
     /// The dialog in which the user chooses files, while it is open.
     chooser: RefCell<Option<Chooser>>,
+    notices: Notices,
     /// What screen readers see of the window: in window coordinates, which is all Wayland tells.
     access: Bridge,
 }
@@ -303,6 +306,10 @@ impl Inner {
             target: Arc::clone(&wake),
         };
         let portal = Watcher::start({
+            let proxy = proxy.clone();
+            move || proxy.nudge()
+        });
+        let notices = Notices::start(&options.title, {
             let proxy = proxy.clone();
             move || proxy.nudge()
         });
@@ -367,6 +374,7 @@ impl Inner {
             wake_read,
             portal,
             chooser: RefCell::new(None),
+            notices,
             access,
         };
         // Globals, then what binding them made the compositor send (seat capabilities,
@@ -787,6 +795,10 @@ impl Inner {
             *self.chooser.borrow_mut() = None;
             self.push(Event::FilesChosen(chosen));
         }
+        if let Some(token) = self.notices.take() {
+            self.bring_up(token.as_deref());
+            self.push(Event::NoticeChosen);
+        }
         for event in self.access.take() {
             self.push(Event::Access(event));
         }
@@ -837,6 +849,20 @@ impl Inner {
         } else if event.is(&WL_DATA_DEVICE) || event.is(&WL_DATA_OFFER) || event.is(&WL_DATA_SOURCE)
         {
             self.clipboard_event(&mut event);
+        }
+    }
+
+    /// Has the compositor put the window before the others, which it only does for someone who got
+    /// a token for it from the user's click.
+    fn bring_up(&self, token: Option<&str>) {
+        let activation = self.globals.get().activation;
+        // A message has room for 4 KiB, and one that is too long would end the connection.
+        if let Some(token) = token.filter(|token| activation != 0 && token.len() < 2048) {
+            let token = Arg::Str(Some(token));
+            let surface = Arg::Object(self.surface);
+            self.request(activation, xdg_activation_v1::ACTIVATE, [token, surface]);
+            #[cfg(test)]
+            tests::ACTIVATED.set(true);
         }
     }
 
@@ -915,6 +941,9 @@ impl Inner {
             }
             "wp_cursor_shape_manager_v1" if globals.cursor_shape_manager == 0 => {
                 globals.cursor_shape_manager = bind(&WP_CURSOR_SHAPE_MANAGER_V1, 1)
+            }
+            "xdg_activation_v1" if globals.activation == 0 => {
+                globals.activation = bind(&XDG_ACTIVATION_V1, 1)
             }
             "zwp_text_input_manager_v3" if globals.text_input_manager == 0 => {
                 globals.text_input_manager = bind(&ZWP_TEXT_INPUT_MANAGER_V3, 1)
@@ -1425,6 +1454,10 @@ impl Context {
 
     pub(crate) fn take_files(&mut self, take: bool) {
         self.inner.take_files(take);
+    }
+
+    pub(crate) fn notify(&mut self, notice: Option<&Notice>) {
+        self.inner.notices.tell(notice.cloned());
     }
 
     pub(crate) fn choose_files(&mut self, title: &str) {

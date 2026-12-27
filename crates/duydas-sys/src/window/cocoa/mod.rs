@@ -31,7 +31,7 @@ use self::run_loop::{RunLoop, WakeTarget};
 use self::surface::Surfaces;
 use self::text::Text;
 use self::view::{Delegate, View};
-use super::{ColorScheme, Cursor, Error, Event, Frame, Handler, Rect, WindowOptions};
+use super::{ColorScheme, Cursor, Error, Event, Frame, Handler, Notice, Rect, WindowOptions};
 use crate::objc::{self, Pool, Selector, responds_to, sel};
 
 /// The largest window side, in logical pixels.
@@ -578,8 +578,19 @@ impl Inner {
         }
     }
 
+    /// Only apps in a bundle can show notifications. The icon in the Dock is there without one.
+    fn notify(&self, notice: Option<&Notice>) {
+        let count = notice.map(|notice| NSString::new(&notice.count.to_string()));
+        self.app.dock_tile().set_badge_label(count.as_ref());
+        if notice.is_some_and(|notice| !notice.is_quiet) {
+            // Does nothing while the app is in front.
+            self.app.request_user_attention(INFORMATIONAL_REQUEST);
+        }
+    }
+
     fn teardown(&self) {
         self.close_access();
+        self.notify(None);
         self.close_panel();
         CURRENT.with(|current| current.take());
         self.set_secret_input(false);
@@ -691,6 +702,10 @@ impl Context {
 
     pub(crate) fn take_files(&mut self, take: bool) {
         self.inner.take_files(take);
+    }
+
+    pub(crate) fn notify(&mut self, notice: Option<&Notice>) {
+        self.inner.notify(notice);
     }
 
     pub(crate) fn choose_files(&mut self, title: &str) {

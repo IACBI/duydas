@@ -2105,3 +2105,56 @@ fn an_app_is_told_once_that_it_starts_before_anything_else() {
     assert_eq!(ui.app().0, ["started", "message"]);
     assert_eq!(ui.take_announcements(), ["here"]);
 }
+
+/// An app that tells of what comes while nobody looks.
+#[derive(Default)]
+struct Teller {
+    heard: Vec<Option<bool>>,
+}
+
+impl App for Teller {
+    type Message = Option<bool>;
+
+    fn update(&mut self, message: Option<bool>, cx: &mut AppCx<'_, Option<bool>>) {
+        self.heard.push(message);
+        let notice = |title: &str| Notice {
+            title: title.to_owned(),
+            text: String::new(),
+            count: 1,
+            is_quiet: false,
+            is_only_count: false,
+        };
+        if message == Some(false) {
+            cx.notify(Some(notice("first")));
+            cx.notify(Some(notice("last")));
+        } else {
+            cx.notify(None);
+        }
+    }
+
+    fn view(&self) -> Element<'_, Option<bool>> {
+        text("x").into()
+    }
+
+    fn focus_changed(&self, is_focused: bool) -> Option<Option<bool>> {
+        Some(Some(is_focused))
+    }
+
+    fn notice_chosen(&self) -> Option<Option<bool>> {
+        Some(None)
+    }
+}
+
+#[test]
+fn an_app_tells_the_user_while_they_are_away() {
+    let mut ui = UserInterface::new(Teller::default(), fonts(), (100, 100), 1.0);
+    assert_eq!(ui.take_notice(), None);
+    ui.event(window::Event::Focused(false));
+    let notice = ui.take_notice().flatten().expect("a notice");
+    assert_eq!(notice.title, "last");
+    assert_eq!(ui.take_notice(), None);
+    ui.event(window::Event::NoticeChosen);
+    assert_eq!(ui.take_notice(), Some(None));
+    ui.event(window::Event::Focused(true));
+    assert_eq!(ui.app().heard, [Some(false), None, Some(true)]);
+}

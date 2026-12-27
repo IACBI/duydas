@@ -336,9 +336,13 @@ wait_for("what is answered above the composer",
 send = here()[-1]
 
 entry = one(Atspi.Role.ENTRY)
-combo = one(Atspi.Role.COMBO_BOX)
+# What notifications show, and the language.
+one(Atspi.Role.COMBO_BOX)
+combos = descendants(frame, Atspi.Role.COMBO_BOX)
+check("two lists to choose from", len(combos) == 2)
+notices, combo = combos
 history = one(Atspi.Role.LIST)
-for node in (entry, send, combo, history):
+for node in (entry, send, notices, combo, history):
     check(f"a name for the {node.get_role_name()}", len(node.get_name()) > 0)
     check(f"the {node.get_role_name()} in the frame", node.get_parent() is not None)
 
@@ -398,6 +402,8 @@ wait_for("the emoji under it", lambda: len(emoji()) == 1)
 language = combo.get_attributes().get("valuetext", "")
 check("the language", len(language) > 0)
 label = send.get_name()
+shown = notices.get_attributes().get("valuetext", "")
+check("what notifications show", len(shown) > 0)
 check("the menu opened", Atspi.Action.do_action(combo, 0))
 settle()
 check("the menu open", combo.get_state_set().contains(Atspi.StateType.EXPANDED))
@@ -416,6 +422,7 @@ check("the menu closed", combo.get_state_set().contains(Atspi.StateType.COLLAPSE
 check("the language changed", combo.get_attributes().get("valuetext") == picked)
 check("heard as collapsed", heard_from(Atspi.Role.COMBO_BOX, "object:state-changed:collapsed"))
 check("the button in the new language", send.get_name() != label)
+check("the other list in the new language", notices.get_attributes().get("valuetext") != shown)
 # The menu's options again, now with the other one chosen: none kept from before.
 check("the menu opened again", Atspi.Action.do_action(combo, 0))
 settle()

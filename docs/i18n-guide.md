@@ -7,7 +7,7 @@ Duydaş launches in **English (en-US)**, **Turkish (tr-TR)** and **Japanese (ja-
 - Messages are [Fluent](https://projectfluent.org/) files in `locales/<tag>/`, one file per feature area (`common.ftl`, `chat.ftl`, `settings.ftl`, …).
 - The build generates a `Key` enum from `locales/en-US`, so code refers to `Key::ComposerPlaceholder` instead of a string id. A typo is a compile error.
 - All locales are embedded in the binary. Switching language builds a new `Localizer` and the UI redraws; no restart and no file I/O.
-- At startup the app goes through the operating system's language preferences in order and takes the first supported one (`tr`, `tr-CY` → tr-TR; `ja` → ja-JP), or en-US if none match. The picker changes the language for the current session.
+- At startup the app goes through the operating system's language preferences in order and takes the first supported one (`tr`, `tr-CY` → tr-TR; `ja` → ja-JP), or en-US if none match. What the user picks in the app comes before that, also at the next start (ADR 0111).
 - A message that is missing or fails to resolve falls back to en-US for that message only. Releases must have no fallbacks: `cargo xtask i18n-check` checks message coverage and variables, and the tests check that every shipped locale has every key.
 
 ## Adding or changing UI text (developers)

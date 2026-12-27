@@ -2,32 +2,44 @@
 
 use std::fmt;
 use std::path::PathBuf;
+use std::time::Instant;
 
 use duydas_i18n::{Key, Localizer, UiLocale, args};
+use duydas_proto::requests::HistoryMessage;
 use duydas_toolkit::widgets::{
     ButtonStyle, PickList, Text, button, column, container, horizontal_rule, pick_list, row,
     scrollable, text, vertical_rule,
 };
 use duydas_toolkit::{
-    self as toolkit, Alignment, AppCx, ColorScheme, Element, Length, Settings, Theme, Weight,
+    self as toolkit, Alignment, AppCx, ColorScheme, Element, Length, Notice, Settings, Theme,
+    Weight,
 };
 use duydas_ui::tokens::{space, text as type_scale};
 
 use crate::backend::{Account, Command, Event, Private, Problem};
 use crate::perf::Probe;
+use crate::settings::{Notices as Shown, Settings as Kept};
 use conversation::Conversation;
+use notices::{Change, Item, Notices};
 use sign_in::Form;
 
 pub(crate) mod conversation;
 mod manage;
+mod notices;
 mod sign_in;
 
 const SIDEBAR_WIDTH: f32 = 280.0;
+/// In characters. With the number of messages below it, that is about what Windows takes.
+const LONGEST_NOTICE: usize = 150;
+const LONGEST_NAME_IN_NOTICE: usize = 32;
 
 pub(crate) struct App {
     l10n: Localizer,
     theme: Theme,
     languages: Vec<Language>,
+    kept: Kept,
+    ways: Vec<Way>,
+    notices: Notices,
     /// Starts the thread that has the session.
     connect: Option<Connect>,
     /// To that thread. `None` if there is none.
@@ -59,6 +71,9 @@ enum Screen {
 pub(crate) enum Message {
     Language(UiLocale),
     ColorScheme(Option<ColorScheme>),
+    Notices(Shown),
+    Focused(bool),
+    NoticeChosen,
     Conversation(conversation::Message),
     SignIn(sign_in::Message),
     SignOut,
@@ -78,9 +93,33 @@ impl fmt::Display for Language {
     }
 }
 
+/// What notices show, in the user's language.
+#[derive(Debug, Clone, PartialEq)]
+struct Way(Shown, String);
+
+impl fmt::Display for Way {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.1)
+    }
+}
+
+fn ways(l: &Localizer) -> Vec<Way> {
+    let name = |shown| match shown {
+        Shown::Text => Key::NoticesText,
+        Shown::Count => Key::NoticesCount,
+        Shown::Nothing => Key::NoticesOff,
+    };
+    let way = |shown| Way(shown, l.tr(name(shown)));
+    Shown::ALL.map(way).into()
+}
+
 impl App {
-    pub(crate) fn new(l10n: Localizer, connect: Connect, probe: Option<Probe>) -> Self {
+    /// `l10n` is for the language that is kept, or else for that of the system.
+    pub(crate) fn new(l10n: Localizer, kept: Kept, connect: Connect, probe: Option<Probe>) -> Self {
         Self {
+            kept,
+            ways: ways(&l10n),
+            notices: Notices::default(),
             l10n,
             theme: duydas_ui::theme(None),
             languages: UiLocale::selectable().into_iter().map(Language).collect(),
@@ -107,8 +146,111 @@ impl App {
         }
     }
 
+    /// Keeps what the user chose for the next start.
+    fn keep(&self) {
+        if let Some(commands) = &self.commands {
+            commands(Command::Keep(self.kept));
+        }
+    }
+
+    /// Brings the notice up to date.
+    fn notify(&mut self, is_quiet: bool, change: Change, cx: &mut AppCx<'_, Message>) {
+        let notice = self.notices.notice(&self.l10n, self.kept.notices);
+        cx.notify(notice.map(|notice| Notice {
+            is_quiet,
+            is_only_count: change == Change::Count,
+            ..notice
+        }));
+    }
+
+    /// The notice that is there may say something else now.
+    fn say_anew(&mut self, cx: &mut AppCx<'_, Message>) {
+        let is_there = self.notices.is_there();
+        if self.kept.notices == Shown::Nothing {
+            self.notices.clear();
+        }
+        if is_there {
+            self.notify(true, Change::Message, cx);
+        }
+    }
+
+    fn arrived(
+        &mut self,
+        channel_id: u64,
+        message: &HistoryMessage,
+        is_answer: bool,
+        cx: &mut AppCx<'_, Message>,
+    ) {
+        let (Screen::Conversation(conversation) | Screen::Leaving(conversation)) = &self.screen
+        else {
+            return;
+        };
+        if self.kept.notices == Shown::Nothing {
+            return;
+        }
+        let name = |name: &str| conversation::one_line(name, LONGEST_NAME_IN_NOTICE);
+        let item = Item {
+            channel_id,
+            sequence: message.sequence,
+            author: name(&conversation::author(&self.l10n, message)),
+            channel: conversation.channel_name(channel_id).map(name),
+            start: conversation::one_line(conversation::files::gist_of(message), LONGEST_NOTICE),
+            is_answer,
+        };
+        if self.notices.arrived(item) {
+            let is_quiet = self.notices.is_quiet(Instant::now());
+            self.notify(is_quiet, Change::Message, cx);
+        }
+    }
+
+    /// The user comes back to what the notice was about. The window is there already.
+    fn follow_notice(&mut self, cx: &mut AppCx<'_, Message>) {
+        let Some(channel_id) = self.notices.take_lead() else {
+            return;
+        };
+        let Screen::Conversation(conversation) = &mut self.screen else {
+            return;
+        };
+        // Those are shown only once.
+        if conversation.has_recovery_codes() || conversation.channel_name(channel_id).is_none() {
+            return;
+        }
+        conversation.go_to_end();
+        self.converse(conversation::Message::Show(channel_id), cx);
+    }
+
     fn hear(&mut self, event: Event, cx: &mut AppCx<'_, Message>) {
+        let change = match &event {
+            Event::SignedOut(_) | Event::NewLogs => self.notices.clear().then_some(Change::Message),
+            Event::Left(id) => self.notices.take_back(|item| item.channel_id == *id),
+            Event::Deleted {
+                channel_id,
+                sequence,
+            } => {
+                let gone = (*channel_id, *sequence);
+                (self.notices).take_back(|item| (item.channel_id, item.sequence) == gone)
+            }
+            Event::Channels(channels) => {
+                // A list from before the user came into a channel does not have that one yet.
+                let was_there = |id| match &self.screen {
+                    Screen::Conversation(it) | Screen::Leaving(it) => it.channel_name(id).is_some(),
+                    _ => false,
+                };
+                let is_there = |id| channels.iter().any(|c| c.id == id);
+                self.notices
+                    .take_back(|item| was_there(item.channel_id) && !is_there(item.channel_id))
+            }
+            _ => None,
+        };
+        if let Some(change) = change {
+            self.notify(true, change, cx);
+        }
         match event {
+            Event::Arrived {
+                channel_id,
+                message,
+                is_answer,
+            } => self.arrived(channel_id, &message, is_answer, cx),
             Event::RunsAlready => {
                 self.screen = Screen::AlreadyOpen;
                 cx.announce(self.l10n.tr(Key::AlreadyOpenHeading));
@@ -229,6 +371,9 @@ impl App {
                 Screen::Leaving(conversation)
             }
             _ => {
+                if self.notices.clear() {
+                    self.notify(true, Change::Message, cx);
+                }
                 self.ask(Command::SignOut, cx);
                 return;
             }
@@ -279,6 +424,14 @@ impl App {
         .width(Length::Fill)
     }
 
+    fn notice_ways(&self) -> PickList<'_, Way, Message> {
+        let shown = self.kept.notices;
+        let chosen = self.ways.iter().find(|way| way.0 == shown).cloned();
+        pick_list(&self.ways, chosen, |way| Message::Notices(way.0))
+            .label(self.l10n.tr(Key::SettingsNotices))
+            .width(Length::Fill)
+    }
+
     fn caption(&self, key: Key) -> Text<'static> {
         text(self.l10n.tr(key))
             .size(type_scale::CAPTION)
@@ -306,6 +459,8 @@ impl App {
             horizontal_rule().into(),
             text(self.signed_in_as(account)).into(),
             sign_out.into(),
+            self.caption(Key::SettingsNotices).into(),
+            self.notice_ways().into(),
             self.caption(Key::SettingsLanguage).into(),
             self.languages().into(),
         ];
@@ -401,10 +556,25 @@ impl toolkit::App for App {
                 // Rebuilding the localizer is the whole language switch: every view reads from
                 // it. Text shaping and the title bar are the toolkit's.
                 self.l10n = Localizer::new(locale);
+                self.ways = ways(&self.l10n);
+                self.kept.language = Some(locale);
+                self.keep();
                 cx.set_language(locale.tag());
                 cx.set_title(self.l10n.tr(Key::AppName));
+                self.say_anew(cx);
             }
             Message::ColorScheme(scheme) => self.theme = duydas_ui::theme(scheme),
+            Message::Notices(shown) => {
+                self.kept.notices = shown;
+                self.keep();
+                self.say_anew(cx);
+            }
+            Message::Focused(is_focused) => {
+                if self.notices.focus(is_focused) {
+                    self.notify(true, Change::Message, cx);
+                }
+            }
+            Message::NoticeChosen => self.follow_notice(cx),
             Message::Conversation(message) => self.converse(message, cx),
             Message::SignIn(message) => self.sign_in(message, cx),
             Message::SignOut => self.sign_out(cx),
@@ -445,6 +615,14 @@ impl toolkit::App for App {
 
     fn color_scheme_changed(&self, scheme: Option<ColorScheme>) -> Option<Message> {
         Some(Message::ColorScheme(scheme))
+    }
+
+    fn focus_changed(&self, is_focused: bool) -> Option<Message> {
+        Some(Message::Focused(is_focused))
+    }
+
+    fn notice_chosen(&self) -> Option<Message> {
+        Some(Message::NoticeChosen)
     }
 
     fn takes_files(&self) -> Option<fn(Vec<PathBuf>) -> Message> {

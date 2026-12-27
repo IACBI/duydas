@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use duydas_render::{Canvas, Renderer, Scene};
 use duydas_sys::window::{
-    self, ColorScheme, Context, Cursor, Frame, Handler, Proxy, WindowOptions,
+    self, ColorScheme, Context, Cursor, Frame, Handler, NextNotice, Notice, Proxy, WindowOptions,
 };
 
 use crate::fonts::{Fonts, FontsError};
@@ -47,6 +47,18 @@ pub trait App {
         None
     }
 
+    /// The message, if any, for whether the window has the keyboard now: only then does the user look
+    /// at it for sure. It does not have it before the first such call.
+    fn focus_changed(&self, _is_focused: bool) -> Option<Self::Message> {
+        None
+    }
+
+    /// The message, if any, for that the user chose the notice of [`AppCx::notify`]. The window comes
+    /// to the front by itself, as far as the system lets it.
+    fn notice_chosen(&self) -> Option<Self::Message> {
+        None
+    }
+
     /// Called after each frame that was given to the window without an error. After the first one,
     /// other events may come before this. It has to return quickly.
     fn frame_shown(&self) {}
@@ -68,6 +80,7 @@ pub struct AppCx<'a, M> {
     pub(crate) language: &'a mut Option<String>,
     pub(crate) copied: &'a mut Option<Copied<M>>,
     pub(crate) choose: &'a mut Option<(String, Chosen<M>)>,
+    pub(crate) notice: &'a mut NextNotice,
 }
 
 impl<M> AppCx<'_, M> {
@@ -111,6 +124,12 @@ impl<M> AppCx<'_, M> {
     /// does nothing.
     pub fn choose_files(&mut self, title: impl Into<String>, done: Chosen<M>) {
         *self.choose = Some((title.into(), done));
+    }
+
+    /// Tells the user something outside of the window, in the system's own way, in place of the notice
+    /// before. `None` takes that one back.
+    pub fn notify(&mut self, notice: Option<Notice>) {
+        self.notice.put(notice);
     }
 }
 
@@ -511,6 +530,9 @@ impl<A: App> Runner<A> {
         }
         if let Some(title) = self.ui.take_choose_files() {
             cx.choose_files(&title);
+        }
+        if let Some(notice) = self.ui.take_notice() {
+            cx.notify(notice.as_ref());
         }
     }
 }

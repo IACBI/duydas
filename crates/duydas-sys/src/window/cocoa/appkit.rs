@@ -51,6 +51,7 @@ classes! {
     NSDate = c"NSDate";
     NSUserDefaults = c"NSUserDefaults";
     NSApplication = c"NSApplication";
+    NSDockTile = c"NSDockTile";
     NSWindow = c"NSWindow";
     NSView = c"NSView";
     NSScreen = c"NSScreen";
@@ -180,6 +181,8 @@ class_methods!(NSDate {
 
 /// `NSApplicationActivationPolicyRegular`: an app with a Dock icon.
 pub(super) const ACTIVATION_POLICY_REGULAR: isize = 0;
+/// `NSInformationalRequest`: the icon in the Dock moves once.
+pub(super) const INFORMATIONAL_REQUEST: usize = 10;
 /// `NSEventMaskAny`.
 pub(super) const ANY_EVENT: u64 = u64::MAX;
 
@@ -201,6 +204,8 @@ methods!(NSApplication {
     post_event = c"postEvent:atStart:"(event: &NSEvent, at_start: bool) -> ();
     activate = c"activateIgnoringOtherApps:"(ignoring: bool) -> ();
     hide = c"hide:"(sender: Option<&NSObject>) -> ();
+    dock_tile = c"dockTile"() -> NSDockTile;
+    request_user_attention = c"requestUserAttention:"(kind: usize) -> isize;
     order_front_character_palette =
         c"orderFrontCharacterPalette:"(sender: Option<&NSObject>) -> ();
     key_window = c"keyWindow"() -> Option<NSWindow>;
@@ -211,6 +216,10 @@ methods!(NSApplication {
         options: usize,
         context: usize
     ) -> ();
+});
+
+methods!(NSDockTile {
+    set_badge_label = c"setBadgeLabel:"(label: Option<&NSString>) -> ();
 });
 
 // Windows

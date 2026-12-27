@@ -447,7 +447,7 @@ impl Conversation {
         }))
     }
 
-    fn go_to_end(&mut self) {
+    pub(crate) fn go_to_end(&mut self) {
         self.goes_to = None;
         self.jumps += 1;
     }
@@ -889,6 +889,12 @@ impl Conversation {
         Some(format!("#{}", channel.name))
     }
 
+    /// What this channel is called, if the user is in it.
+    pub(crate) fn channel_name(&self, channel_id: u64) -> Option<&str> {
+        let channel = self.channels.iter().find(|c| c.id == channel_id)?;
+        Some(&channel.name)
+    }
+
     /// The page in place of the messages, as its heading says it.
     pub(crate) fn page(&self, l: &Localizer) -> Option<String> {
         let title = self.title().unwrap_or_default();
@@ -1278,7 +1284,7 @@ impl Conversation {
 }
 
 /// What the author of a message is called.
-fn author(l: &Localizer, message: &HistoryMessage) -> String {
+pub(super) fn author(l: &Localizer, message: &HistoryMessage) -> String {
     if message.author_name.is_empty() {
         let number = message.author_id.to_string();
         return l.tr_args(Key::AuthorUnknown, &args!(number = number.as_str()));
@@ -1286,12 +1292,24 @@ fn author(l: &Localizer, message: &HistoryMessage) -> String {
     message.author_name.clone()
 }
 
-/// The beginning of a message, in one line.
-fn one_line(content: &str, longest: usize) -> String {
-    let mut chars = content.trim_start().chars();
+/// The beginning of a message, in one line. It has at most `longest` UTF-16 units, as emoji are wide
+/// and Windows counts so. What turns the direction of text is left out: it could turn what is around
+/// it too, such as who wrote it.
+pub(super) fn one_line(content: &str, longest: usize) -> String {
+    let content = content.trim_start();
+    let mut units = 0;
+    let end = content.char_indices().find(|(_, c)| {
+        units += c.len_utf16();
+        units > longest
+    });
     let one = |c: char| if c.is_whitespace() { ' ' } else { c };
-    let mut start: String = chars.by_ref().take(longest).map(one).collect();
-    if chars.next().is_some() {
+    let is_shown = |c: &char| {
+        (c.is_whitespace() || !c.is_control())
+            && !matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+    };
+    let start = end.map_or(content, |(at, _)| &content[..at]);
+    let mut start: String = start.chars().filter(is_shown).map(one).collect();
+    if end.is_some() {
         start.push('…');
     }
     start

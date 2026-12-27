@@ -33,7 +33,7 @@ In a channel where several people write at once, nobody can tell what a "yes" be
 - **A server from before this takes the message and drops the number**, as unknown fields are skipped (ADR 0066). The operator should update the server first. There are no releases yet, so this concerns only those who build both themselves.
 - **A dump of the rows alone, made with `pg_dump --data-only --inserts`, may not go back in**, as a reply can come before the message that it answers. One that has the tables too, as the guide makes it, or that uses `COPY`, does.
 - **There are no threads.** A reply is a message of the channel, at its place in time.
-- **Nobody is told that they were answered.** That comes with the notifications.
+- **Nobody is told that they were answered.** Since ADR 0111, they are.
 
 ## How it was tested
 

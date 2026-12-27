@@ -12,6 +12,7 @@ mod backend;
 #[path = "../tests/chat/mod.rs"]
 mod chat;
 mod perf;
+mod settings;
 
 use std::process::ExitCode;
 
@@ -24,6 +25,7 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    let settings = settings::Settings::read(keeping.folder().as_deref());
     let connect = |sender: duydas_toolkit::Sender<app::Message>| {
         let tell = move |event| {
             sender.send(app::Message::Backend(event));
@@ -31,8 +33,10 @@ fn main() -> ExitCode {
         let commands = backend::start(keeping, tell).ok()?;
         Some(Box::new(move |command| commands.send(command)) as app::Commands)
     };
-    let l10n = duydas_i18n::Localizer::system();
-    let app = app::App::new(l10n, Box::new(connect), probe);
+    let l10n = settings
+        .language
+        .map_or_else(duydas_i18n::Localizer::system, duydas_i18n::Localizer::new);
+    let app = app::App::new(l10n, settings, Box::new(connect), probe);
     match duydas_toolkit::run(app.settings(), app) {
         Ok(_) => ExitCode::SUCCESS,
         Err(error) => {

@@ -35,9 +35,10 @@ use self::present::Masks;
 use super::atspi::Bridge;
 use super::chooser::Chooser;
 use super::damage::union;
+use super::notices::Notices;
 use super::portal::Watcher;
 use super::{
-    Cursor, Error, Event, Frame, Handler, ImeEvent, Key, KeyEvent, PointerButton, Rect,
+    Cursor, Error, Event, Frame, Handler, ImeEvent, Key, KeyEvent, Notice, PointerButton, Rect,
     WindowOptions,
 };
 
@@ -94,6 +95,7 @@ struct WmAtoms {
     client_machine: Atom,
     gtk_theme_variant: Atom,
     time: Atom,
+    active_window: Atom,
 }
 
 /// Held keys: each keycode, with the modifier class and the key it was pressed as.
@@ -381,6 +383,7 @@ struct Inner {
     portal: Watcher,
     /// The dialog in which the user chooses files, while it is open.
     chooser: RefCell<Option<Chooser>>,
+    notices: Notices,
     /// What screen readers see of the window.
     access: Bridge,
 }
@@ -465,6 +468,14 @@ fn parse_dpi(resources: &str) -> Option<f32> {
     })
 }
 
+/// The time at the end of a startup notification's id.
+fn click_time(id: &str) -> Option<ffi::Time> {
+    let (_, time) = id.rsplit_once("_TIME")?;
+    // Times have 32 bits, and 0 stands for no time.
+    let time = time.parse::<u32>().ok().filter(|time| *time != 0)?;
+    Some(time.into())
+}
+
 fn scaled(size: (u32, u32), scale: f32) -> (u32, u32) {
     let scale = |v: u32| (v as f32 * scale).round().clamp(1.0, MAX_WINDOW_EXTENT) as u32;
     (scale(size.0), scale(size.1))
@@ -533,6 +544,7 @@ impl Inner {
             client_machine: conn.intern(c"WM_CLIENT_MACHINE"),
             gtk_theme_variant: conn.intern(c"_GTK_THEME_VARIANT"),
             time: conn.intern(c"_DUYDAS_TIME"),
+            active_window: conn.intern(c"_NET_ACTIVE_WINDOW"),
         };
         conn.set_protocols(window, &mut [wm.delete_window, wm.ping]);
         conn.set_class(window, c"duydas", c"Duydas");
@@ -577,6 +589,10 @@ impl Inner {
         }
         wake.state.lock().unwrap_or_else(PoisonError::into_inner).fd = Some(fds[1]);
         // Once the loop can be woken: a client's first question must reach it.
+        let notices = Notices::start(&options.title, {
+            let proxy = proxy.clone();
+            move || proxy.nudge()
+        });
         let access = Bridge::start(move || proxy.nudge());
         let ime = Ime::new(&conn, window);
         let inner = Self {
@@ -620,6 +636,7 @@ impl Inner {
             wake_read: fds[0],
             portal,
             chooser: RefCell::new(None),
+            notices,
             access,
             window,
             conn,
@@ -939,12 +956,36 @@ impl Inner {
             *self.chooser.borrow_mut() = None;
             self.push(Event::FilesChosen(chosen));
         }
+        if let Some(token) = self.notices.take() {
+            self.bring_up(token.as_deref());
+            self.push(Event::NoticeChosen);
+        }
         for event in self.access.take() {
             if event == crate::access::Event::Activated {
                 self.access.set_origin(self.conn.origin(self.window));
             }
             self.push(Event::Access(event));
         }
+    }
+
+    /// Asks the window manager to put the window before the others. `token` is from the user's click,
+    /// whose time it has.
+    fn bring_up(&self, token: Option<&str>) {
+        let time = token.and_then(click_time).unwrap_or(self.time.get());
+        let mut event = XEvent::zeroed();
+        event.client = ffi::XClientMessageEvent {
+            type_: ffi::CLIENT_MESSAGE,
+            serial: 0,
+            send_event: ffi::TRUE,
+            display: self.conn.dpy,
+            window: self.window,
+            message_type: self.wm.active_window,
+            format: 32,
+            // From an application, and none of its windows has the focus.
+            data: [1, time.cast_signed(), 0, 0, 0],
+        };
+        let mask = ffi::SUBSTRUCTURE_REDIRECT_MASK | ffi::SUBSTRUCTURE_NOTIFY_MASK;
+        self.conn.send_event(self.conn.root, mask, &mut event);
     }
 
     /// Translates one X event into queued events. Returns how many X events it took: more
@@ -1919,6 +1960,10 @@ impl Context {
 
     pub(crate) fn take_files(&mut self, take: bool) {
         self.inner.take_files(take);
+    }
+
+    pub(crate) fn notify(&mut self, notice: Option<&Notice>) {
+        self.inner.notices.tell(notice.cloned());
     }
 
     pub(crate) fn choose_files(&mut self, title: &str) {

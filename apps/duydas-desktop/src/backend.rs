@@ -27,6 +27,7 @@ use duydas_proto::requests::{
 use duydas_proto::v1::{self, ErrorCode};
 use duydas_toolkit::Image;
 
+use crate::settings::Settings;
 use live::{Live, News};
 pub(crate) use live::{Offline, Pending, Refusal, State};
 pub(crate) use pictures::{NoPicture, is_picture};
@@ -49,6 +50,8 @@ pub(crate) enum Command {
     SignOut,
     /// Tries once more to take what is left of a session out of the system's store.
     Forget,
+    /// Keeps these for the next start, if the app keeps anything.
+    Keep(Settings),
     /// The user looks at this channel now.
     Show(Option<u64>),
     /// The user has come to the first message of that channel that is here.
@@ -287,16 +290,29 @@ enum Work {
     End,
 }
 
+/// How long the end of the app waits for the settings to be written.
+const KEEP_WITHIN: Duration = Duration::from_secs(2);
+
 /// To the thread with the session. It ends when this is gone.
-pub(crate) struct Commands(Sender<Work>);
+pub(crate) struct Commands {
+    work: Sender<Work>,
+    /// To a thread of their own, as the one with the session may wait for a server.
+    settings: Option<Sender<Settings>>,
+    /// Ends once all of them are written.
+    written: Receiver<()>,
+}
 
 impl Commands {
     pub(crate) fn send(&self, command: Command) {
         match command {
             // macOS wants it on the thread of the window, which is this one.
             Command::ShowInFolder(path) => download::show(&path.0),
+            // If that does not work, they hold until the app ends.
+            Command::Keep(settings) => {
+                let _ = self.settings.as_ref().map(|to| to.send(settings));
+            }
             command => {
-                let _ = self.0.send(Work::Do(command));
+                let _ = self.work.send(Work::Do(command));
             }
         }
     }
@@ -304,7 +320,10 @@ impl Commands {
 
 impl Drop for Commands {
     fn drop(&mut self) {
-        let _ = self.0.send(Work::End);
+        self.settings = None;
+        // After this, another app may have the folder.
+        let _ = self.written.recv_timeout(KEEP_WITHIN);
+        let _ = self.work.send(Work::End);
     }
 }
 
@@ -354,7 +373,17 @@ pub(crate) enum Event {
         /// As [`Pending`](Self::Pending), if that changed with it.
         pending: Option<Vec<Pending>>,
     },
-    /// A message of that channel is not there any more.
+    /// Someone else wrote, in any channel. Of what they wrote, this has only the beginning. If the user looks at that one, there was a
+    /// [`Message`](Self::Message) before.
+    Arrived {
+        channel_id: u64,
+        message: HistoryMessage,
+        /// It answers one of the user's.
+        is_answer: bool,
+    },
+    /// The user is not in this channel any more. The others come next.
+    Left(u64),
+    /// A message is not there any more, in whichever channel.
     Deleted {
         channel_id: u64,
         sequence: u64,
@@ -610,7 +639,8 @@ impl Keeping {
         Ok(Self::Profile(name.to_owned()))
     }
 
-    fn folder(&self) -> Option<PathBuf> {
+    /// Where the app keeps what it keeps.
+    pub(crate) fn folder(&self) -> Option<PathBuf> {
         match self {
             Self::InTheSystem => cache::folder(),
             Self::Profile(name) => Some(cache::folder()?.join("profiles").join(name)),
@@ -642,15 +672,28 @@ fn start_in(
 ) -> io::Result<Commands> {
     let (sender, work) = mpsc::channel();
     let own = sender.clone();
+    let (settings, to_keep) = mpsc::channel();
+    let (writing, written) = mpsc::channel();
+    let keep = move |folder: PathBuf| {
+        while let Ok(settings) = to_keep.recv() {
+            let _ = Settings::write(settings, &folder);
+        }
+        drop(writing);
+    };
     std::thread::Builder::new()
         .name("session".to_owned())
-        .spawn(move || run(folder.as_deref(), keeping, &own, &work, &tell))?;
-    Ok(Commands(sender))
+        .spawn(move || run(folder.as_deref(), keeping, keep, &own, &work, &tell))?;
+    Ok(Commands {
+        work: sender,
+        settings: Some(settings),
+        written,
+    })
 }
 
 fn run(
     folder: Option<&Path>,
     keeping: Keeping,
+    keep: impl FnOnce(PathBuf) + Send + 'static,
     own: &Sender<Work>,
     work: &Receiver<Work>,
     tell: &impl Fn(Event),
@@ -661,6 +704,15 @@ fn run(
         // A folder that cannot be written to does not keep anybody from signing in.
         Some(Err(_)) | None => None,
     };
+    match folder.map(Path::to_owned) {
+        Some(folder) => {
+            let _ = std::thread::Builder::new()
+                .name("settings".to_owned())
+                .spawn(move || keep(folder));
+        }
+        // Or the app's end would wait for it.
+        None => drop(keep),
+    }
     let mut worker = Worker {
         folder,
         keeping,
@@ -736,7 +788,7 @@ impl<T: Fn(Event)> Worker<'_, T> {
                 self.with(|live| live.want_pictures(files, logs, tell))
             }
             // `Commands` did that.
-            Command::ShowInFolder(_) => {}
+            Command::ShowInFolder(_) | Command::Keep(_) => {}
             Command::Retry(send_id) => self.with(|live| live.retry(&send_id, tell)),
             Command::Discard(send_id) => self.with(|live| live.discard(&send_id, tell)),
             Command::Manage(manage) => self.with(|live| live.manage(manage)),
@@ -867,6 +919,7 @@ mod tests {
     use std::io::{Read, Write};
     use std::net::TcpListener;
 
+    use duydas_i18n::UiLocale;
     use duydas_proto::requests::Tokens;
     use duydas_proto::v1;
 
@@ -877,6 +930,40 @@ mod tests {
     use crate::chat::Chat;
 
     const PATIENCE: Duration = Duration::from_secs(30);
+
+    /// The thread with the session waits for a server that does not answer, and the app closes.
+    #[test]
+    fn without_a_folder_the_end_waits_for_nothing() {
+        let commands = start_in(None, Keeping::Nothing, |_| {}).expect("started");
+        commands.send(Command::Resume);
+        let start = Instant::now();
+        drop(commands);
+        assert!(start.elapsed() < KEEP_WITHIN);
+    }
+
+    #[test]
+    fn settings_are_kept_whatever_else_goes_on() {
+        let folder = std::env::temp_dir().join(format!("duydas-kept-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        let (address, asked) = server(None);
+        let start = || start_in(Some(folder.clone()), Keeping::Nothing, |_| {}).expect("started");
+        let commands = start();
+        commands.send(ask(address, false).0);
+        asked.recv_timeout(PATIENCE).expect("asked");
+        let [first, last] = [UiLocale::JaJp, UiLocale::TrTr].map(|language| Settings {
+            language: Some(language),
+            notices: crate::settings::Notices::Count,
+        });
+        commands.send(Command::Keep(first));
+        commands.send(Command::Keep(last));
+        // Another app that has the same folder does not write to it.
+        let other = start();
+        other.send(Command::Keep(first));
+        drop(other);
+        drop(commands);
+        assert_eq!(Settings::read(Some(&folder)), last);
+        let _ = std::fs::remove_dir_all(&folder);
+    }
 
     #[test]
     fn what_the_server_refuses_is_told_as_it_is() {
@@ -1373,7 +1460,7 @@ mod tests {
         ada.until_rows(&["bora: genel 1"]);
         for number in [1, 2] {
             let over = live::News::Ended(duydas_client::gateway::End::SignedOut);
-            let Commands(own) = &ada.commands;
+            let own = &ada.commands.work;
             own.send(Work::News(number, over)).expect("it runs");
             if number == 1 {
                 ada.write("hâlâ burada");

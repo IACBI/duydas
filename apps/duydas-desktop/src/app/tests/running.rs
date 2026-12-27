@@ -11,6 +11,7 @@ use crate::backend::{Manage, Managed, Unmanaged};
 
 mod files;
 mod moderation;
+mod notices;
 mod password;
 mod reactions;
 mod replies;

@@ -4,6 +4,7 @@
 //! each option, 4 px inside its border at the top and the bottom.
 
 use duydas_render::{Canvas, Renderer, Scene};
+use duydas_sys::access::{Action as AccessAction, Event as AccessEvent, NodeId as AccessId, Role};
 use duydas_sys::window::{self, Key, KeyEvent, Modifiers};
 
 use super::{Harness, Msg, button_event, click, fonts, key, label, log, move_to, wheel};
@@ -921,4 +922,50 @@ fn a_double_click_on_an_option_does_not_press_what_is_under_it() {
     ui.set_clock(start + std::time::Duration::from_secs(1));
     click(&mut ui, 20, 100);
     assert!(ui.app().state.hidden);
+}
+
+/// Whether by assistive technology, which reaches what nobody sees, or by a key after the wheel moved
+/// the focused pick list away.
+#[test]
+fn a_menu_opens_at_a_pick_list_that_is_scrolled_out_of_view() {
+    fn below(p: &Picker) -> Element<'_, Msg> {
+        scrollable(column([
+            Space::new(10.0, 1000.0).into(),
+            pick_list(&p.options, p.selected, Msg::Pick)
+                .label("Numbers")
+                .size(16.0)
+                .into(),
+            Space::new(10.0, 1000.0).into(),
+        ]))
+        .into()
+    }
+    let mut ui = picker_ui(&WORDS, None, below, 1.0);
+    ui.event(window::Event::Access(AccessEvent::Activated));
+    let combo = |ui: &mut UserInterface<Harness<Picker>>| {
+        ui.draw(&mut Scene::new());
+        let tree = ui.take_access_tree().expect("a tree");
+        let mut pending = vec![AccessId(0)];
+        while let Some(id) = pending.pop() {
+            let node = tree.get(id).expect("a node");
+            if node.role == Role::ComboBox {
+                return (id, node.expanded);
+            }
+            pending.extend(tree.children(id));
+        }
+        panic!("no pick list");
+    };
+    let (id, expanded) = combo(&mut ui);
+    assert_eq!(expanded, Some(false));
+    let action = AccessEvent::Action(id, AccessAction::Expand);
+    ui.event(window::Event::Access(action));
+    assert_eq!(combo(&mut ui).1, Some(true));
+    assert!(popup(&mut ui).is_some());
+
+    plain(&mut ui, Key::Escape);
+    assert_eq!(popup(&mut ui), None);
+    wheel(&mut ui, 200, 100, 50.0);
+    assert_eq!(combo(&mut ui).1, Some(false));
+    plain(&mut ui, Key::Enter);
+    assert_eq!(combo(&mut ui).1, Some(true));
+    assert!(popup(&mut ui).is_some());
 }

@@ -30,6 +30,11 @@ const SOURCES: &[(&str, &str, bool)] = &[
     (PROTOCOLS, "staging/cursor-shape/cursor-shape-v1.xml", false),
     (
         PROTOCOLS,
+        "staging/xdg-activation/xdg-activation-v1.xml",
+        false,
+    ),
+    (
+        PROTOCOLS,
         "unstable/xdg-decoration/xdg-decoration-unstable-v1.xml",
         false,
     ),

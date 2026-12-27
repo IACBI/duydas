@@ -292,7 +292,8 @@ fn a_channel_that_is_gone_is_not_shown_any_more() {
     hands.until_shown(3);
     chat.close(3);
     let events = hands.until(|news| matches!(news, News::Update(Update::Gone { .. })));
-    assert!(matches!(&*events, [Event::Channels(channels)] if channels.len() == 1));
+    let is_told = matches!(&*events, [Event::Left(3), Event::Channels(it)] if it.len() == 1);
+    assert!(is_told, "{events:?}");
     hands.live.older();
     assert_eq!(hands.live.shown, None);
     assert!(hands.has_no_question());
@@ -1104,6 +1105,68 @@ fn an_own_message_that_comes_as_a_deleted_one_waits_no_more() {
     assert_eq!(pending(&events), Some(Vec::new()));
 }
 
+#[test]
+fn whatever_others_write_is_told() {
+    let chat = Chat::new(&[(3, "genel", 2), (9, "oyun", 1)]);
+    let mut hands = Hands::sign_in(&chat);
+    hands.until_shown(3);
+    let until = Instant::now() + PATIENCE;
+    while !chat.is_heard() {
+        assert!(Instant::now() < until, "nobody listens");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    chat.write_as_user(3, "benden");
+    chat.write_as_user(9, "benden");
+    chat.write_as_user(9, "sil");
+    chat.reply(3, "bora", "bana", 3);
+    chat.reply(9, "bora", "bana", 2);
+    // To someone else.
+    chat.reply(3, "bora", "ona", 1);
+    // That one is not there any more.
+    chat.delete(9, 3);
+    chat.reply(9, "cem", "kime?", 3);
+    let long = format!("  {}", "ü".repeat(600));
+    chat.write(9, "cem", &long);
+    chat.write(3, "cem", "hiç");
+    chat.write(9, "cem", "son");
+    let is_last = |news: &News| matches!(news, News::Update(Update::Message { message, .. }) if message.content == "son");
+    let mut events = Vec::new();
+    let mut is_over = false;
+    while !is_over {
+        let news = hands.next();
+        is_over = is_last(&news);
+        events.extend(hands.hear(news));
+    }
+    let mut on_screen = 0;
+    let mut told = Vec::new();
+    for event in &events {
+        match event {
+            Event::Message { .. } => on_screen += 1,
+            Event::Arrived {
+                channel_id,
+                message,
+                is_answer,
+            } => told.push((*channel_id, &*message.content, *is_answer)),
+            _ => {}
+        }
+    }
+    let of = |channel: u64| {
+        let of = told.iter().filter(|(id, ..)| *id == channel);
+        of.map(|(_, content, is_answer)| (*content, *is_answer))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(of(3), [("bana", true), ("ona", false), ("hiç", false)]);
+    let start = "ü".repeat(500);
+    let of_9 = [
+        ("bana", true),
+        ("kime?", false),
+        (&*start, false),
+        ("son", false),
+    ];
+    assert_eq!(of(9), of_9);
+    assert_eq!(on_screen, 4, "only of the channel that is shown");
+}
+
 /// Also one that was deleted while the app was away.
 #[test]
 fn a_deleted_message_leaves_the_screen() {
@@ -1129,9 +1192,9 @@ fn a_deleted_message_leaves_the_screen() {
     };
     chat.delete(3, 2);
     assert_eq!(until(3, 2), [(3, 2)]);
-    // Nobody looks at that one.
+    // Nobody looks at that one, but a notice may tell of it.
     chat.delete(9, 1);
-    assert_eq!(until(9, 1), []);
+    assert_eq!(until(9, 1), [(9, 1)]);
     chat.cut();
     chat.delete(3, 1);
     assert_eq!(until(3, 1), [(3, 1)]);
