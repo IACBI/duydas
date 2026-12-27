@@ -539,6 +539,8 @@ fn the_user_chooses_files() {
     for path in &paths {
         std::fs::write(path, "x").expect("written");
     }
+    // The dialog can give a folder's long name where the short one was typed.
+    let same = |path: &PathBuf| std::fs::canonicalize(path).expect("it is there");
     let run = |typed: String, button: usize, closes: bool| {
         files::TYPED.set(Some(typed));
         let handler = Choosing {
@@ -547,13 +549,16 @@ fn the_user_chooses_files() {
             chosen: Vec::new(),
         };
         let handler = window::run(WindowOptions::default(), handler).expect("run");
-        handler.chosen
+        let chosen = handler.chosen.into_iter();
+        let chosen = chosen.map(|all| all.map(|all| all.iter().map(same).collect::<Vec<_>>()));
+        chosen.collect::<Vec<_>>()
     };
     let one = run(paths[1].display().to_string(), OK, false);
     let both = format!("\"{}\" \"{}\"", paths[0].display(), paths[1].display());
     let both = run(both, OK, false);
     let none = run(String::new(), CANCEL, false);
     let closed = run(String::new(), CANCEL, true);
+    let paths = paths.each_ref().map(same);
     std::fs::remove_dir_all(&folder).expect("gone");
     assert_eq!(one, [Some(vec![paths[1].clone()])]);
     assert_eq!(both, [Some(paths.to_vec())]);

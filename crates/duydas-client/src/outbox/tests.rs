@@ -52,6 +52,16 @@ fn upload(outbox: &Outbox, now: Instant) -> Option<(SendId, Attached)> {
     }
 }
 
+/// What the server is told now that nobody wants.
+fn given_up(outbox: &Outbox, now: Instant) -> Vec<u64> {
+    let mut all = Vec::new();
+    while let NextUpload::GiveUp(file_id) = outbox.next_upload(now) {
+        all.push(file_id);
+    }
+    all.sort_unstable();
+    all
+}
+
 /// What is sent now.
 fn sends(outbox: &Outbox, now: Instant) -> Vec<String> {
     let mut sent = Vec::new();
@@ -385,16 +395,20 @@ fn numbers_of_other_logs_do_not_count() {
 fn files_that_are_gone_go_once_more() {
     let (outbox, now) = (Outbox::default(), Instant::now());
     let send_id = with_files(&outbox, 1, vec![file(0)]);
-    for (number, is_told) in [(7, false), (8, true)] {
+    for (number, is_told) in [(7, false), (8, true), (9, false), (10, true)] {
         let (_, file) = upload(&outbox, now).expect("an upload");
         assert!(outbox.uploading(&send_id, &file, number, 100));
         outbox.uploaded(&send_id, &file, number);
         assert!(matches!(outbox.next(LONGEST, now), Next::Send(_)));
         let told = outbox.failed(&send_id, ErrorCode::FILE_GONE, None, now);
         assert_eq!(told, is_told.then_some(send_id));
+        if is_told {
+            assert_eq!(outbox.messages()[0].refused, Some(ErrorCode::FILE_GONE));
+            assert_eq!(upload(&outbox, now), None);
+            // Whoever sends it again wants all of that again.
+            assert!(outbox.retry(&send_id));
+        }
     }
-    assert_eq!(outbox.messages()[0].refused, Some(ErrorCode::FILE_GONE));
-    assert_eq!(upload(&outbox, now), None);
 }
 
 /// Otherwise the waits of a long upload would grow, though it gets on.
@@ -408,8 +422,8 @@ fn an_upload_that_gets_on_waits_as_at_first() {
         there += u64::from(gets_on);
         assert!(outbox.uploading(&send_id, &file, 7, there));
         outbox.upload_failed(&send_id, &file, None, None, now);
-        assert_eq!(upload(&outbox, now), None);
         now += Duration::from_secs(seconds);
+        assert_eq!(upload(&outbox, now - Duration::from_millis(1)), None);
         assert_eq!(upload(&outbox, now), Some((send_id, file.clone())));
     }
 }
@@ -418,6 +432,7 @@ fn an_upload_that_gets_on_waits_as_at_first() {
 #[test]
 fn too_many_files_wait_for_those_before() {
     let (outbox, now) = (Outbox::default(), Instant::now());
+    let own = file(8);
     let first = with_files(&outbox, 1, vec![file(7)]);
     let second = with_files(&outbox, 1, vec![file(0)]);
     let (_, file) = upload(&outbox, now).expect("an upload");
@@ -428,6 +443,68 @@ fn too_many_files_wait_for_those_before() {
     assert!(outbox.written(&first, 1));
     outbox.upload_failed(&second, &file, too_many, None, now);
     assert_eq!(outbox.messages()[0].refused, too_many);
+    // Its own never go before it does.
+    let third = with_files(&outbox, 1, vec![own, file.clone()]);
+    outbox.upload_failed(&third, &file, too_many, None, now);
+    assert_eq!(outbox.messages()[1].refused, too_many);
+}
+
+/// Such a message was not sent before the app ended, so nothing has to be found out.
+#[test]
+fn what_waited_for_its_files_is_refused_without_asking() {
+    let now = Instant::now();
+    let before = Outbox::default();
+    for file_id in [7, 0] {
+        let new = New {
+            channel_id: 1,
+            content: "longer than it takes".to_owned(),
+            files: vec![file(file_id)],
+            ..New::default()
+        };
+        before.send(new).expect("random");
+    }
+    let outbox = Outbox::new(before.messages());
+    let send_id = outbox.messages()[1].send_id;
+    let (_, file) = upload(&outbox, now).expect("an upload");
+    assert!(outbox.uploading(&send_id, &file, 8, 100));
+    outbox.uploaded(&send_id, &file, 8);
+    assert!(matches!(outbox.next(LONGEST, now), Next::Send(_)));
+    assert!(outbox.written(&outbox.messages()[0].send_id, 1));
+    let not_sent = Next::NotSent(send_id, ErrorCode::TOO_LONG);
+    assert_eq!(outbox.next(LONGEST, now), not_sent);
+}
+
+#[test]
+fn all_files_of_a_removed_message_are_given_up() {
+    let (outbox, now) = (Outbox::default(), Instant::now());
+    let send_id = with_files(&outbox, 1, vec![file(7), file(0)]);
+    let (_, going) = upload(&outbox, now).expect("an upload");
+    assert!(outbox.uploading(&send_id, &going, 8, 10));
+    outbox.remove(&send_id).expect("there");
+    assert_eq!(given_up(&outbox, now), [7, 8]);
+}
+
+/// There is nothing to wait for once the files are of logs that are gone.
+#[test]
+fn files_of_other_logs_are_not_given_up() {
+    let (outbox, now) = (Outbox::default(), Instant::now());
+    let send_id = with_files(&outbox, 1, vec![file(7)]);
+    outbox.remove(&send_id).expect("there");
+    assert_eq!(outbox.next_upload(now), NextUpload::GiveUp(7));
+    outbox.give_up_failed(7, now);
+    outbox.forget_answered(LogId::default());
+    assert_eq!(outbox.next_upload(now), NextUpload::Wait(None));
+}
+
+#[test]
+fn what_is_uploaded_cannot_fail_any_more() {
+    let (outbox, now) = (Outbox::default(), Instant::now());
+    let send_id = with_files(&outbox, 1, vec![file(0)]);
+    let (_, file) = upload(&outbox, now).expect("an upload");
+    assert!(outbox.uploading(&send_id, &file, 7, 100));
+    outbox.uploaded(&send_id, &file, 7);
+    outbox.upload_failed(&send_id, &file, Some(ErrorCode::FILE_GONE), None, now);
+    assert_eq!(outbox.messages()[0].refused, None);
 }
 
 #[test]
