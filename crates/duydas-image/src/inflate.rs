@@ -154,12 +154,11 @@ impl<'a> Bits<'a> {
     /// Afterwards there are at least 56, unless the input is at its end.
     fn refill(&mut self) {
         if let Some(word) = self.input[self.at..].first_chunk() {
+            // The bits above those that count come once more later, and are the same then.
             self.buffer |= u64::from_le_bytes(*word) << self.count;
             let whole = (63 - self.count) / 8;
             self.at += whole as usize;
             self.count += whole * 8;
-            // The rest of the word is read again later.
-            self.buffer &= u64::MAX >> (64 - self.count);
             return;
         }
         while self.count <= 56
@@ -210,7 +209,7 @@ struct Code {
 
 impl Code {
     /// `lengths` has the length of each symbol's code, or 0 if there is none.
-    fn new(lengths: &[u8], may_be_incomplete: bool) -> Result<Self, Error> {
+    fn new(lengths: &[u8]) -> Result<Self, Error> {
         let mut counts = [0; LONGEST + 1];
         for length in lengths {
             counts[usize::from(*length)] += 1;
@@ -228,7 +227,7 @@ impl Code {
         // A single code of one bit has no other half, and a block without matches has none for
         // distances.
         let only_one = counts[1] == offsets[LONGEST + 1] as u16;
-        if left > 0 && !(may_be_incomplete && only_one) {
+        if left > 0 && !only_one {
             return Err(Error::Damaged);
         }
         let mut symbols = [0; 288];
@@ -278,12 +277,8 @@ impl Code {
             first = (first + count) << 1;
             code <<= 1;
         }
-        // There is no such code, or there are not enough bits for it.
-        Err(if bits.count < LONGEST as u32 {
-            Error::CutOff
-        } else {
-            Error::Damaged
-        })
+        // Bits that are missing count as zeros, and there is always a code of zeros.
+        Err(Error::Damaged)
     }
 }
 
@@ -306,8 +301,8 @@ fn block(bits: &mut Bits<'_>, out: &mut Vec<u8>, most: usize) -> Result<bool, Er
             let mut lengths = [8; 288];
             lengths[144..256].fill(9);
             lengths[256..280].fill(7);
-            let literals = Code::new(&lengths, false)?;
-            let distances = Code::new(&[5; 32], false)?;
+            let literals = Code::new(&lengths)?;
+            let distances = Code::new(&[5; 32])?;
             matches(bits, out, most, &literals, &distances)?;
         }
         2 => {
@@ -331,7 +326,7 @@ fn codes(bits: &mut Bits<'_>) -> Result<(Code, Code), Error> {
     for place in &ORDER[..given] {
         lengths[*place] = bits.take(3)? as u8;
     }
-    let code = Code::new(&lengths, false)?;
+    let code = Code::new(&lengths)?;
     let mut lengths = [0; 320];
     let all = literals + distances;
     let mut at = 0;
@@ -353,8 +348,8 @@ fn codes(bits: &mut Bits<'_>) -> Result<(Code, Code), Error> {
     if lengths[256] == 0 {
         return Err(Error::Damaged);
     }
-    let literals_code = Code::new(&lengths[..literals], true)?;
-    let distances_code = Code::new(&lengths[literals..all], true)?;
+    let literals_code = Code::new(&lengths[..literals])?;
+    let distances_code = Code::new(&lengths[literals..all])?;
     Ok((literals_code, distances_code))
 }
 

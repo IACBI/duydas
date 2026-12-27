@@ -132,13 +132,25 @@ fn lines(
 
 /// A picture of this kind with these pixels, once as it is and once interlaced.
 fn encoded(
+    size: (u32, u32),
+    kind: [u8; 2],
+    channels: usize,
+    more: &[Vec<u8>],
+    value: impl Fn(u32, u32, usize) -> u16,
+) -> [Vec<u8>; 2] {
+    encoded_from(0, size, kind, channels, more, value)
+}
+
+/// The same with this filter for the first line, and the others after it.
+fn encoded_from(
+    first: usize,
     (width, height): (u32, u32),
     [depth, kind]: [u8; 2],
     channels: usize,
     more: &[Vec<u8>],
     value: impl Fn(u32, u32, usize) -> u16,
 ) -> [Vec<u8>; 2] {
-    let filters = || (0..5).cycle();
+    let filters = || (0..5).cycle().skip(first);
     let whole = lines((width, height), depth, channels, filters(), &value);
     let mut interlaced = Vec::new();
     for [left, top, across, down] in PASSES {
@@ -191,11 +203,10 @@ fn every_kind_of_pixel_is_decoded() {
                 (f64::from(value) * 255.0 / most).round() as u8
             };
             let more = [vec![], vec![palette(1 << depth.min(8))]][usize::from(kind == 3)].clone();
-            for (file, how) in encoded(size, [depth, kind], channels, &more, value)
-                .iter()
-                .zip(["lines", "interlaced"])
-            {
-                let what = format!("{size:?}, {depth} bits of kind {kind}, {how}");
+            let files = |first| encoded_from(first, size, [depth, kind], channels, &more, value);
+            for (at, file) in (0..5).flat_map(files).enumerate() {
+                let file = &file[..];
+                let what = format!("{size:?}, {depth} bits of kind {kind}, {at}");
                 assert_eq!(super::size(file), Ok(size), "{what}");
                 let picture = decode(file, size.0 * size.1).expect(&what);
                 assert_eq!((picture.width, picture.height), size, "{what}");
@@ -284,6 +295,13 @@ fn chunks_have_an_order() {
     // A palette is only a proposal here, and whatever follows the end does not count.
     let more = [end.clone(), vec![1, 2, 3]];
     assert_eq!(with(&[palette(3)], &more).as_ref(), Ok(&good));
+    assert_eq!(with(&[palette(257)], &more).as_ref(), Ok(&good));
+    // What is clear has to be known before the data.
+    let clear = chunk(b"tRNS", &[0, 7]);
+    let late = with(&[], &[clear.clone(), end.clone()]);
+    assert_eq!(late.as_ref(), Ok(&good));
+    let early = with(&[clear], std::slice::from_ref(&end)).expect("a picture");
+    assert_eq!(early.rgba, [7, 7, 7, 0]);
     // Nobody needs the text, so nobody cares whether it is right.
     let mut wrong = text.clone();
     wrong[9] ^= 1;
@@ -310,6 +328,7 @@ fn chunks_have_an_order() {
         vec![palette(0)],
         vec![palette(257)],
         vec![palette(2), palette(2)],
+        vec![palette(0), palette(2)],
         vec![chunk(b"PLTE", &[1, 2, 3, 4])],
     ] {
         assert_eq!(paletted(&wrong), Err(Error::Damaged));
@@ -338,7 +357,10 @@ fn a_header_that_cannot_be_is_refused() {
     }
     assert_eq!(read(chunk(b"IHDR", &[1; 12])), Err(Error::Damaged));
     assert_eq!(read(chunk(b"IHDR", &[1; 14])), Err(Error::Damaged));
-    assert_eq!(read(chunk(b"IEND", &[])), Err(Error::Damaged));
+    let mut data = vec![0, 0, 0, 1, 0, 0, 0, 1, 8];
+    data.extend([0; 4]);
+    assert_eq!(read(chunk(b"IHDR", &data)), Ok((1, 1)));
+    assert_eq!(read(chunk(b"IHDr", &data)), Err(Error::Damaged));
     assert!(is_png(&SIGNATURE));
     for other in [&b""[..], b"\x89PNG", b"GIF89a.........."] {
         assert!(!is_png(other));

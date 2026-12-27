@@ -193,8 +193,16 @@ fn matches_stay_within_what_there_is() {
     assert_eq!(three(31, 0, 0).unpack(b"aaaa"), Err(Error::Damaged));
     for symbol in [286, 287] {
         let wrong = fixed().code(0xc0 + symbol - 280, 8).code(0, 5);
+        let wrong = wrong.code(END.0, END.1).unpack(&[b'a'; 259]);
+        assert_eq!(wrong, Err(Error::Damaged), "{symbol}");
+    }
+    for symbol in [30, 31] {
+        // Far enough in that it could be one.
+        let long = (0..128).fold(fixed(), |all, _| all.code(0xc0 + 5, 8).code(0, 5));
+        let wrong = long.code(1, 7).code(symbol, 5).number(0, 13);
         let wrong = wrong.code(END.0, END.1);
-        assert_eq!(wrong.unpack(b"aaaa"), Err(Error::Damaged), "{symbol}");
+        let wrong = wrong.unpack(&[b'a'; 1 + 128 * 258 + 3]);
+        assert_eq!(wrong, Err(Error::Damaged), "{symbol}");
     }
     // Both ways to write a match of 258, the second one with further bits.
     let longest = fixed().code(0xc0 + 5, 8).code(0, 5).code(END.0, END.1);
@@ -202,6 +210,63 @@ fn matches_stay_within_what_there_is() {
     let longest = fixed().code(0xc0 + 4, 8).number(31, 5).code(0, 5);
     let longest = longest.code(END.0, END.1);
     assert_eq!(longest.unpack(&[b'a'; 259]), Ok(()));
+}
+
+/// Each length and each distance, with the least and the most that its further bits can say.
+#[test]
+fn matches_are_as_long_and_as_far_as_they_say() {
+    let mut random = random(5);
+    let start: Vec<_> = (0..32_768).map(|_| random() as u8).collect();
+    let mut all = Writer::default().number(0, 8);
+    all = all
+        .number(start.len(), 16)
+        .number(!start.len() & 0xffff, 16);
+    for byte in &start {
+        all = all.number(usize::from(*byte), 8);
+    }
+    all = all.number(1, 1).number(1, 2);
+    let mut expected = start;
+    // As the standard lists them: how many symbols have one number of further bits.
+    let mut lengths = vec![];
+    let mut next = 3;
+    for (symbols, bits) in [(8, 0), (4, 1), (4, 2), (4, 3), (4, 4), (4, 5)] {
+        for _ in 0..symbols {
+            lengths.push((next, bits));
+            next += 1 << bits;
+        }
+    }
+    lengths.push((258, 0));
+    let mut distances = vec![];
+    next = 1;
+    for symbol in 0..30_usize {
+        let bits = (symbol / 2).saturating_sub(1);
+        distances.push((next, bits));
+        next += 1 << bits;
+    }
+    assert_eq!((lengths.len(), next), (29, 32_769));
+    let pairs = (0..29).map(|at| (at, at)).chain((0..30).map(|at| (0, at)));
+    for ((length, distance), is_most) in pairs.flat_map(|pair| [(pair, false), (pair, true)]) {
+        let symbol = 257 + length;
+        all = if symbol < 280 {
+            all.code(symbol - 256, 7)
+        } else {
+            all.code(0xc0 + symbol - 280, 8)
+        };
+        let ((length, bits), (distance, more)) = (lengths[length], distances[distance]);
+        let most = |bits: usize| if is_most { (1 << bits) - 1 } else { 0 };
+        all = all.number(most(bits), bits);
+        all = all.code(symbol_of(distance, &distances), 5);
+        all = all.number(most(more), more);
+        for _ in 0..length + most(bits) {
+            expected.push(expected[expected.len() - distance - most(more)]);
+        }
+    }
+    assert_eq!(all.code(END.0, END.1).unpack(&expected), Ok(()));
+}
+
+fn symbol_of(distance: usize, distances: &[(usize, usize)]) -> usize {
+    let mut symbols = distances.iter();
+    symbols.position(|(d, _)| *d == distance).expect("one")
 }
 
 #[test]
@@ -247,7 +312,8 @@ fn codes_that_cannot_be_are_refused() {
     lengths[98] = 0;
     // It never ends.
     (lengths[98], lengths[256]) = (1, 0);
-    assert_eq!(write(&lengths, 0b10, 2).unpack(b"a"), Err(Error::Damaged));
+    let endless = write(&lengths, 0b10, 2).unpack(&[b'a'; 1000]);
+    assert_eq!(endless, Err(Error::Damaged));
     // Only the end, and then a code that there is not.
     (lengths[97], lengths[98], lengths[256]) = (0, 0, 1);
     assert_eq!(write(&lengths, 0, 1).unpack(b""), Ok(()));
@@ -300,8 +366,8 @@ fn lengths_repeat_only_as_often_as_there_are_any() {
     assert_eq!(good.code(0, 1).code(1, 1).unpack(&[255]), Ok(()));
     // Again what was before it, three times: 255, 256 and the distance, but there is one too many.
     let again = |start: Writer| start.code(1, 2).number(0, 2);
-    let all = again(start().code(0, 2));
-    assert_eq!(all.unpack(b""), Err(Error::Damaged));
+    let all = again(start().code(0, 2)).code(0, 1).code(1, 1);
+    assert_eq!(all.unpack(&[255]), Err(Error::Damaged));
     let start = zeros(zeros(repeating(), 138), 116);
     let all = again(start.code(0, 2));
     assert_eq!(

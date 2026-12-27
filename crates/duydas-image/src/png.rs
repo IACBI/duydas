@@ -213,7 +213,7 @@ impl Header {
         (u64::from(width) * self.pixel_bits() as u64).div_ceil(8)
     }
 
-    /// Those that have any pixels.
+    /// Those that have any columns. Without any rows, there is nothing of them in the file either.
     fn passes(&self) -> impl Iterator<Item = Pass> {
         let passes = if self.is_interlaced {
             &PASSES[..]
@@ -229,7 +229,7 @@ impl Header {
             height: self.height.saturating_sub(top).div_ceil(down),
         };
         let passes = passes.iter().map(pass);
-        passes.filter(|pass| pass.width > 0 && pass.height > 0)
+        passes.filter(|pass| pass.width > 0)
     }
 }
 
@@ -340,7 +340,7 @@ impl Parts {
                 // Elsewhere it only says which colors to use on an old screen.
                 b"PLTE" if header.kind == Kind::Palette => {
                     let (given, rest) = chunk.data()?.as_chunks::<3>();
-                    if has_data || colors > 0 || !rest.is_empty() || given.is_empty() {
+                    if colors > 0 || !rest.is_empty() || given.is_empty() {
                         return Err(Error::Damaged);
                     }
                     if given.len() > palette.len() {
@@ -504,7 +504,6 @@ fn unfilter_by<const N: usize>(filter: u8, line: &mut [u8], above: &[u8]) -> Res
     let is_first = above.is_empty();
     match filter {
         0 => {}
-        2 if is_first => {}
         2 => {
             for (byte, up) in line.iter_mut().zip(above) {
                 *byte = byte.wrapping_add(*up);
