@@ -57,6 +57,9 @@ impl Context {
     pub(crate) fn set_clipboard_text(&mut self, _text: &str) -> Result<(), Error> {
         match *self {}
     }
+    pub(crate) fn take_files(&mut self, _take: bool) {
+        match *self {}
+    }
     pub(crate) fn choose_files(&mut self, _title: &str) {
         match *self {}
     }

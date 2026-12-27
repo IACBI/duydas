@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::super::Error;
+use super::drop::Drag;
 use super::protocol::*;
 use super::wire::{self, Arg};
 use super::{Inner, os, sys};
@@ -34,16 +35,22 @@ const PASTE_LIMIT: usize = 64 << 20;
 
 #[derive(Debug, Default)]
 pub(super) struct Clipboard {
-    device: u32,
+    pub(super) device: u32,
     /// Offers the compositor made, with the types each was announced as.
-    offers: HashMap<u32, Vec<String>>,
+    pub(super) offers: HashMap<u32, Vec<String>>,
     /// The offer that is the clipboard, if any.
     selection: u32,
     /// The window's own source, and its text, while it owns the clipboard.
     source: Option<(u32, Arc<str>)>,
     /// Sources the window replaced, until the compositor cancels them: it may have asked for
     /// their text already.
-    replaced: Vec<(u32, Arc<str>)>,
+    pub(super) replaced: Vec<(u32, Arc<str>)>,
+    /// Files can be dropped on the window.
+    pub(super) takes_files: bool,
+    pub(super) drag: Option<Drag>,
+    /// What a source of the window's own was told after its files were dropped, in the test.
+    #[cfg(test)]
+    pub(super) is_finished: bool,
 }
 
 /// Writes the clipboard to a reader, until it stops reading for a while.
@@ -107,6 +114,9 @@ impl Inner {
                 && types.len() < 64
             {
                 types.push(mime.to_owned());
+            } else if event.opcode == wl_data_offer::event::ACTION {
+                drop(clipboard);
+                self.drag_action(event);
             }
             return;
         }
@@ -125,20 +135,23 @@ impl Inner {
                     self.destroy_offer(old);
                 }
             }
-            // Drag and drop is not supported: the offer that came with a drag goes when it
-            // ends. Never accepted, a drag cannot drop here.
             wl_data_device::event::ENTER => {
-                let offer = event.uint(4);
                 drop(clipboard);
-                if offer != 0 {
-                    self.destroy_offer(offer);
-                }
+                self.drag_enters(event);
+            }
+            wl_data_device::event::LEAVE => {
+                drop(clipboard);
+                self.drag_leaves();
+            }
+            wl_data_device::event::DROP => {
+                drop(clipboard);
+                self.dropped();
             }
             _ => {}
         }
     }
 
-    fn destroy_offer(&self, offer: u32) {
+    pub(super) fn destroy_offer(&self, offer: u32) {
         if self.clipboard.borrow_mut().offers.remove(&offer).is_some() {
             self.request(offer, wl_data_offer::DESTROY, []);
         }
@@ -175,6 +188,10 @@ impl Inner {
                 clipboard.replaced.retain(|(id, _)| *id != source);
                 drop(clipboard);
                 self.request(source, wl_data_source::DESTROY, []);
+            }
+            #[cfg(test)]
+            wl_data_source::event::DND_FINISHED => {
+                self.clipboard.borrow_mut().is_finished = true;
             }
             _ => {}
         }
@@ -240,7 +257,7 @@ impl Inner {
     /// Reads an offer through a pipe. Events that arrive meanwhile wait for the loop, but
     /// pings are answered and the window's own source serves, so neither the compositor nor
     /// a paste from this window stalls.
-    fn receive(&self, offer: u32, mime: &str) -> Option<Vec<u8>> {
+    pub(super) fn receive(&self, offer: u32, mime: &str) -> Option<Vec<u8>> {
         // Blocking, as the writer's end is shared with the writer: poll says when to read.
         let (mut read, write) = std::io::pipe().ok()?;
         self.request(
@@ -326,7 +343,14 @@ impl Inner {
     }
 
     pub(super) fn clipboard_teardown(&self) {
-        let mut clipboard = std::mem::take(&mut *self.clipboard.borrow_mut());
+        let mut own = self.clipboard.borrow_mut();
+        let takes_files = own.takes_files;
+        let empty = Clipboard {
+            takes_files,
+            ..Clipboard::default()
+        };
+        let mut clipboard = std::mem::replace(&mut *own, empty);
+        drop(own);
         for (source, _) in clipboard.source.take().iter().chain(&clipboard.replaced) {
             self.request(*source, wl_data_source::DESTROY, []);
         }

@@ -20,7 +20,7 @@ use duydas_ui::tokens::{radius, space, text as type_scale};
 use super::Message as AppMessage;
 use super::manage::{self, Page, Pages, Place, in_row, labelled};
 use crate::backend::{
-    Account, Command, Draft, Event, Manage, Offline, Pending, Refusal, State, Unsaved,
+    Account, Command, Draft, Event, Manage, Offline, Pending, Private, Refusal, State, Unsaved,
 };
 
 pub(crate) mod files;
@@ -64,7 +64,9 @@ pub(crate) enum Message {
     /// The user wants to choose files for the message that they write.
     Attach,
     /// What came of that: none if they changed their mind, and `None` if there was no dialog.
-    Chosen(Option<Vec<PathBuf>>),
+    Chosen(Option<Private<Vec<PathBuf>>>),
+    /// They dropped these on the window.
+    Dropped(Private<Vec<PathBuf>>),
     Detach(UploadId),
     /// Saves the file with this number.
     Save(u64),
@@ -366,7 +368,8 @@ impl Conversation {
                 self.ask_for_files();
                 None
             }
-            Message::Chosen(paths) => self.chosen(paths),
+            Message::Chosen(paths) => self.chosen(paths.map(|paths| paths.0)),
+            Message::Dropped(paths) => self.dropped(paths.0),
             Message::Detach(upload_id) => {
                 self.detach(upload_id);
                 None

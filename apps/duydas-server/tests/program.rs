@@ -237,6 +237,12 @@ fn hear(wire: &mut Wire, content: &str) -> Vec<String> {
     }
 }
 
+/// Reads on until the server has said where a channel begins for this client. What was written before
+/// that is in the history, and does not come as an event.
+fn settle(wire: &mut Wire) {
+    while !matches!(wire.next().expect("connected"), ServerFrameKind::Resync(_)) {}
+}
+
 fn event(frame: ServerFrameKind) -> Option<EventKind> {
     match frame {
         ServerFrameKind::Event(event) => event.kind,
@@ -290,6 +296,7 @@ fn an_operator_starts_a_server_and_lets_people_in() {
         connect(server.address, "ada"),
         connect(server.address, "bob"),
     );
+    settle(&mut ada);
     write(&mut ada, number, 1, "yalnız");
     hear(&mut ada, "yalnız");
     assert_eq!(
@@ -1040,6 +1047,7 @@ fn a_backup_that_is_restored_has_other_logs() {
     heard(config);
     let say = |server: &Serving, texts: &[&str], first: u8| {
         let wire = &mut connect(server.address, "ada");
+        settle(wire);
         for (text, number) in texts.iter().zip(first..) {
             write(wire, channel, number, text);
             hear(wire, text);

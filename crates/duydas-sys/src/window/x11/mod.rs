@@ -7,6 +7,7 @@
 
 mod clipboard;
 mod conn;
+mod drop;
 mod ffi;
 mod ime;
 pub(super) mod keys;
@@ -26,6 +27,7 @@ use std::time::{Duration, Instant};
 
 use self::clipboard::{Atoms, Clipboard};
 use self::conn::{Conn, c_string};
+use self::drop::Drops;
 use self::ffi::{Atom, Window, XEvent};
 use self::ime::Ime;
 use self::keys::ModifierKey;
@@ -54,7 +56,8 @@ const MAX_BATCH: u32 = 64;
 
 /// How a selection conversion ended.
 enum Conversion {
-    Text(String),
+    /// As this type.
+    Read(Atom, Vec<u8>),
     /// The owner cannot give this target: another may do.
     Refused,
     /// No answer, or a broken one.
@@ -364,6 +367,7 @@ struct Inner {
     buttons: Cell<u16>,
     pointer_outside: Cell<bool>,
     clipboard: RefCell<Clipboard>,
+    drops: Drops,
     /// The latest server time seen on an event.
     time: Cell<ffi::Time>,
     /// The root's list of input method servers.
@@ -512,6 +516,7 @@ impl Inner {
             conn.free_colormap(colormap);
             return Err((conn, os("XCreateWindow", 0)));
         }
+        let drops = Drops::new(&conn);
         let atoms = Atoms::new(&conn);
         let xim_servers = conn.intern(c"XIM_SERVERS");
         // Input method servers register on the first screen's root, whatever the window's.
@@ -607,6 +612,7 @@ impl Inner {
             buttons: Cell::new(0),
             pointer_outside: Cell::new(true),
             clipboard: RefCell::new(Clipboard::new(window)),
+            drops,
             time: Cell::new(ffi::CURRENT_TIME),
             xim_servers,
             first_root,
@@ -1135,6 +1141,8 @@ impl Inner {
                         let mask = (1 << 19) | (1 << 20);
                         self.conn.send_event(self.conn.root, mask, &mut reply);
                     }
+                } else {
+                    self.drop_message(&message);
                 }
             }
             ffi::MAPPING_NOTIFY => {
@@ -1514,10 +1522,13 @@ impl Inner {
             // A window of its own for each conversion: an owner still writing after the paste
             // gave up writes to a window that is gone, never into the next paste.
             let requestor = self.conn.create_requestor(self.window);
-            let read = self.convert(requestor, target, time, deadline);
+            let place = (requestor, atoms.reply);
+            let read = self.convert(atoms.clipboard, target, place, time, deadline);
             self.conn.destroy_window(requestor);
             match read {
-                Conversion::Text(text) => return Some(text),
+                Conversion::Read(kind, text) => {
+                    return clipboard::decode(kind, atoms.utf8_string, &text);
+                }
                 Conversion::Refused => {}
                 Conversion::Failed => return None,
             }
@@ -1525,18 +1536,18 @@ impl Inner {
         None
     }
 
-    /// Asks the owner for the clipboard as `target` on `requestor` and reads the reply.
+    /// Asks the owner of a selection for it as `target`, in a property of the window `requestor`,
+    /// and reads the reply.
     fn convert(
         &self,
-        requestor: Window,
+        selection: Atom,
         target: Atom,
+        (requestor, property): (Window, Atom),
         time: ffi::Time,
         deadline: Instant,
     ) -> Conversion {
-        let atoms = self.atoms;
-        let property = atoms.reply;
         self.conn
-            .convert_selection(atoms.clipboard, target, property, requestor, time);
+            .convert_selection(selection, target, property, requestor, time);
         let Some(reply) = self.wait_until(deadline, |e| {
             if e.kind() != ffi::SELECTION_NOTIFY {
                 return false;
@@ -1544,7 +1555,7 @@ impl Inner {
             // SAFETY: the type says this is a selection notify.
             let s = unsafe { e.selection };
             s.requestor == requestor
-                && s.selection == atoms.clipboard
+                && s.selection == selection
                 && s.target == target
                 && s.time == time
         }) else {
@@ -1557,7 +1568,9 @@ impl Inner {
             return Conversion::Refused;
         }
         self.read_reply(requestor, property, deadline)
-            .map_or(Conversion::Failed, Conversion::Text)
+            .map_or(Conversion::Failed, |(kind, data)| {
+                Conversion::Read(kind, data)
+            })
     }
 
     /// Waits for an event as [`wait_for`](Self::wait_for) does, a reply at a time, until
@@ -1572,18 +1585,22 @@ impl Inner {
 
     /// Reads a selection reply from the requestor's property, incrementally if the owner chose
     /// so.
-    fn read_reply(&self, requestor: Window, property: Atom, deadline: Instant) -> Option<String> {
-        let atoms = self.atoms;
+    fn read_reply(
+        &self,
+        requestor: Window,
+        property: Atom,
+        deadline: Instant,
+    ) -> Option<(Atom, Vec<u8>)> {
         let value = self
             .conn
             .get_property(requestor, property, false, CLIPBOARD_LIMIT)?;
-        if value.type_ != atoms.incr {
+        if value.type_ != self.atoms.incr {
             if value.remaining != 0 || value.format != 8 {
                 return None;
             }
             // Deleting the reply tells the owner it was read.
             self.conn.delete_property(requestor, property);
-            return clipboard::decode(value.type_, atoms.utf8_string, &value.bytes);
+            return Some((value.type_, value.bytes));
         }
         // INCR announces the size as one 32-bit item. Anything else is refused before it is
         // acknowledged, so the owner waits for a deletion that never comes and gives up.
@@ -1618,7 +1635,7 @@ impl Inner {
             }
             type_ = chunk.type_;
             if chunk.bytes.is_empty() {
-                return clipboard::decode(type_, atoms.utf8_string, &data);
+                return Some((type_, data));
             }
             data.extend_from_slice(&chunk.bytes);
             if data.len() > CLIPBOARD_LIMIT {
@@ -1898,6 +1915,10 @@ impl Context {
 
     pub(crate) fn set_clipboard_text(&mut self, text: &str) -> Result<(), Error> {
         self.inner.set_clipboard_text(text)
+    }
+
+    pub(crate) fn take_files(&mut self, take: bool) {
+        self.inner.take_files(take);
     }
 
     pub(crate) fn choose_files(&mut self, title: &str) {

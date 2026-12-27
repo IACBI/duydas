@@ -6,6 +6,7 @@
 
 mod access;
 mod appkit;
+mod drop;
 mod files;
 mod keys;
 mod layout;
@@ -195,6 +196,8 @@ struct Inner {
     queue: RefCell<VecDeque<Event>>,
     /// The handler runs, further up the stack.
     dispatching: Cell<bool>,
+    /// Files can be dropped on the view.
+    takes_files: Cell<bool>,
     exiting: Cell<bool>,
     panic: RefCell<Option<Box<dyn Any + Send>>>,
     /// Client area in physical pixels.
@@ -288,6 +291,7 @@ impl Inner {
             handler: RefCell::new(Some(handler)),
             queue: RefCell::new(VecDeque::new()),
             dispatching: Cell::new(false),
+            takes_files: Cell::new(false),
             exiting: Cell::new(false),
             panic: RefCell::new(None),
             size: Cell::new((0, 0)),
@@ -683,6 +687,10 @@ impl Context {
         } else {
             Err(os("setString:forType:", 0))
         }
+    }
+
+    pub(crate) fn take_files(&mut self, take: bool) {
+        self.inner.take_files(take);
     }
 
     pub(crate) fn choose_files(&mut self, title: &str) {

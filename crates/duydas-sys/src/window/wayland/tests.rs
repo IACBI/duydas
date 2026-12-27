@@ -1346,6 +1346,202 @@ fn wayland_the_pointer_moves_clicks_and_scrolls() {
     );
 }
 
+/// Drags files from the window back onto itself, which is another client's drag as far as the
+/// compositor tells.
+#[derive(Default)]
+struct Dragging {
+    script: Option<Script>,
+    /// Files can be dropped, and what is dragged is some.
+    takes: bool,
+    /// The same once the drag is over the window.
+    takes_then: bool,
+    kind: &'static str,
+    shown: bool,
+    started: bool,
+    source: u32,
+    signs: std::sync::Arc<Signs>,
+    dropped: Vec<Vec<std::path::PathBuf>>,
+}
+
+/// How far the window and whoever plays the user are.
+#[derive(Default)]
+struct Signs {
+    has_entered: std::sync::atomic::AtomicBool,
+    is_dragging: std::sync::atomic::AtomicBool,
+    is_held: std::sync::atomic::AtomicBool,
+    is_let_go: std::sync::atomic::AtomicBool,
+}
+
+/// Presses, moves until the window has seen the drag, and lets go.
+fn drag_script(
+    mut client: Client,
+    pointer: u32,
+    signs: &Signs,
+    stopped: &std::sync::atomic::AtomicBool,
+) {
+    use std::sync::atomic::Ordering::SeqCst;
+    let frame = |client: &mut Client| {
+        client
+            .conn
+            .request(pointer, zwlr_virtual_pointer_v1::FRAME, []);
+        client.roundtrip();
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let mut at = 640;
+    let mut to_center = |client: &mut Client| {
+        // Another place each time, or it is no motion.
+        at = 1280 - at + 1;
+        client.conn.request(
+            pointer,
+            zwlr_virtual_pointer_v1::MOTION_ABSOLUTE,
+            [now(), at, 512, 1280, 1024].map(Arg::Uint),
+        );
+        frame(client);
+    };
+    while !signs.has_entered.load(SeqCst) {
+        assert!(Instant::now() < deadline, "the pointer never came in");
+        to_center(&mut client);
+    }
+    let press = |client: &mut Client, state| {
+        client.conn.request(
+            pointer,
+            zwlr_virtual_pointer_v1::BUTTON,
+            [now(), BTN_LEFT, state].map(Arg::Uint),
+        );
+        frame(client);
+    };
+    press(&mut client, 1);
+    while !signs.is_dragging.load(SeqCst) {
+        assert!(Instant::now() < deadline, "the button was not pressed");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    while !signs.is_held.load(SeqCst) {
+        assert!(Instant::now() < deadline, "the drag never came in");
+        to_center(&mut client);
+    }
+    // The drag goes on, whether the window takes it or not.
+    for _ in 0..3 {
+        to_center(&mut client);
+    }
+    signs.is_let_go.store(true, SeqCst);
+    press(&mut client, 0);
+    wait_stopped(stopped);
+}
+
+impl Handler for Dragging {
+    fn event(&mut self, cx: &mut Context, event: Event) {
+        use std::sync::atomic::Ordering::SeqCst;
+        assert_ne!(event, Event::Wake, "the test hung");
+        match event {
+            Event::Resized { .. } if !self.shown => {
+                self.shown = true;
+                watchdog(cx);
+                cx.take_files(self.takes);
+                cx.set_visible(true);
+                present_solid(cx, 0);
+                cx.request_redraw();
+            }
+            Event::RedrawRequested { .. } if !self.started => {
+                self.started = true;
+                let mut client = Client::connect();
+                let manager = client.bind(&ZWLR_VIRTUAL_POINTER_MANAGER_V1, 2);
+                let seat = client.seat;
+                let pointer = client.conn.request(
+                    manager,
+                    zwlr_virtual_pointer_manager_v1::CREATE_VIRTUAL_POINTER,
+                    [Arg::Object(seat), Arg::New],
+                );
+                client.roundtrip();
+                let inner = inner(cx);
+                inner.roundtrip().expect("roundtrip");
+                inner.roundtrip().expect("roundtrip");
+                let signs = std::sync::Arc::clone(&self.signs);
+                let play = move |stopped: &_| drag_script(client, pointer, &signs, stopped);
+                self.script = Some(Script::start(play));
+            }
+            Event::PointerButton { pressed: true, .. } => {
+                let inner = inner(cx);
+                let manager = inner.globals.get().data_device_manager;
+                let device = inner.clipboard.borrow().device;
+                let create = wl_data_device_manager::CREATE_DATA_SOURCE;
+                self.source = inner.request(manager, create, [Arg::New]);
+                let kind = [Arg::Str(Some(self.kind))];
+                inner.request(self.source, wl_data_source::OFFER, kind);
+                let copy = [Arg::Uint(wl_data_device_manager::DND_ACTION_COPY)];
+                inner.request(self.source, wl_data_source::SET_ACTIONS, copy);
+                let list = "file:///ev/a%20b.txt\r\nfile:///ev/c\r\n";
+                let source = (self.source, std::sync::Arc::from(list));
+                inner.clipboard.borrow_mut().replaced.push(source);
+                let serial = inner.input_serial.get();
+                let args = [
+                    Arg::Object(self.source),
+                    Arg::Object(inner.surface),
+                    Arg::Object(0),
+                    Arg::Uint(serial),
+                ];
+                inner.request(device, wl_data_device::START_DRAG, args);
+                self.signs.is_dragging.store(true, SeqCst);
+                cx.request_redraw();
+            }
+            Event::PointerMoved { .. } => self.signs.has_entered.store(true, SeqCst),
+            Event::FilesDropped(files) => {
+                self.dropped.push(files);
+                let inner = inner(cx);
+                // The compositor has nothing to complain about, and tells the source that it is
+                // done.
+                inner.roundtrip().expect("roundtrip");
+                assert!(inner.clipboard.borrow().is_finished);
+                cx.exit();
+            }
+            Event::RedrawRequested { .. } if self.source != 0 => {
+                let (is_over, is_held) = {
+                    let inner = inner(cx);
+                    let clipboard = inner.clipboard.borrow();
+                    (clipboard.replaced.is_empty(), clipboard.drag.is_some())
+                };
+                if is_over {
+                    // The compositor cancels what nobody takes, but not before it is let go.
+                    assert!(self.signs.is_let_go.load(SeqCst));
+                    assert!(!inner(cx).clipboard.borrow().is_finished);
+                    cx.exit();
+                    return;
+                }
+                if is_held && !self.signs.is_held.load(SeqCst) {
+                    cx.take_files(self.takes_then);
+                    self.signs.is_held.store(true, SeqCst);
+                }
+                cx.request_redraw();
+            }
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn wayland_files_are_dropped_on_the_window() {
+    let Some(_compositor) = compositor() else {
+        return;
+    };
+    let run = |takes, takes_then, kind| {
+        let dragging = Dragging {
+            takes,
+            takes_then,
+            kind,
+            ..Dragging::default()
+        };
+        run(WindowOptions::default(), dragging)
+            .expect("run")
+            .dropped
+    };
+    let files = ["/ev/a b.txt", "/ev/c"].map(std::path::PathBuf::from);
+    for (takes, takes_then) in [(true, true), (false, true), (true, false), (false, false)] {
+        let expected: &[_] = if takes_then { &[files.to_vec()] } else { &[] };
+        assert_eq!(run(takes, takes_then, "text/uri-list"), expected, "{takes}");
+    }
+    assert!(run(true, true, "text/plain").is_empty());
+}
+
 /// Whether sway gives the pointer to a window's margin, outside its geometry: since 1.10.
 fn sway_reaches_margins() -> bool {
     let output = std::process::Command::new("swaymsg")

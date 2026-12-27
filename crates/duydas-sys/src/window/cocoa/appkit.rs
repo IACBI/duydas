@@ -72,6 +72,7 @@ unsafe extern "C" {
 #[link(name = "AppKit", kind = "framework")]
 unsafe extern "C" {
     static NSPasteboardTypeString: RawId;
+    static NSPasteboardTypeFileURL: RawId;
     static NSAppearanceNameAqua: RawId;
     static NSAppearanceNameDarkAqua: RawId;
 }
@@ -94,6 +95,7 @@ macro_rules! constants {
 constants! {
     default_run_loop_mode = NSDefaultRunLoopMode;
     pasteboard_type_string = NSPasteboardTypeString;
+    pasteboard_type_file_url = NSPasteboardTypeFileURL;
     aqua = NSAppearanceNameAqua;
     dark_aqua = NSAppearanceNameDarkAqua;
 }

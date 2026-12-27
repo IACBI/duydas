@@ -6,6 +6,7 @@
 mod clipboard;
 mod cursor;
 mod decor;
+mod drop;
 mod ime;
 mod input;
 mod present;
@@ -1420,6 +1421,10 @@ impl Context {
 
     pub(crate) fn set_clipboard_text(&mut self, text: &str) -> Result<(), Error> {
         self.inner.set_clipboard_text(text)
+    }
+
+    pub(crate) fn take_files(&mut self, take: bool) {
+        self.inner.take_files(take);
     }
 
     pub(crate) fn choose_files(&mut self, title: &str) {

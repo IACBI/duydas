@@ -231,6 +231,12 @@ impl Context {
         self.imp.choose_files(title);
     }
 
+    /// Whether the user can drop files on the window, for which [`Event::FilesDropped`] comes. At
+    /// first they cannot.
+    pub fn take_files(&mut self, take: bool) {
+        self.imp.take_files(take);
+    }
+
     /// Gives assistive technology the window as it is now, once it asked for it with
     /// [`access::Event::Activated`].
     pub fn set_access_tree(&mut self, tree: access::Tree) {
@@ -431,6 +437,8 @@ pub enum Event {
     /// The files that the user chose after [`Context::choose_files`], which are none if they changed
     /// their mind. `None` if the system has no such dialog, or if it failed.
     FilesChosen(Option<Vec<PathBuf>>),
+    /// The files that the user dropped on the window, at least one. They can also be folders.
+    FilesDropped(Vec<PathBuf>),
 }
 
 /// What the user set in the system for apps to look like.

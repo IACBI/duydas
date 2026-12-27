@@ -1,6 +1,7 @@
 //! The app: its state, what changes it, and what it looks like.
 
 use std::fmt;
+use std::path::PathBuf;
 
 use duydas_i18n::{Key, Localizer, UiLocale, args};
 use duydas_toolkit::widgets::{
@@ -12,7 +13,7 @@ use duydas_toolkit::{
 };
 use duydas_ui::tokens::{space, text as type_scale};
 
-use crate::backend::{Account, Command, Event, Problem};
+use crate::backend::{Account, Command, Event, Private, Problem};
 use crate::perf::Probe;
 use conversation::Conversation;
 use sign_in::Form;
@@ -207,7 +208,7 @@ impl App {
         }
         if conversation.take_asks_for_files() {
             cx.choose_files(self.l10n.tr(Key::ComposerAttach), |files| {
-                Message::Conversation(conversation::Message::Chosen(files))
+                Message::Conversation(conversation::Message::Chosen(files.map(Private)))
             });
         }
         for alert in conversation.take_alerts(&self.l10n) {
@@ -444,6 +445,14 @@ impl toolkit::App for App {
 
     fn color_scheme_changed(&self, scheme: Option<ColorScheme>) -> Option<Message> {
         Some(Message::ColorScheme(scheme))
+    }
+
+    fn takes_files(&self) -> Option<fn(Vec<PathBuf>) -> Message> {
+        let Screen::Conversation(conversation) = &self.screen else {
+            return None;
+        };
+        let dropped = |paths| Message::Conversation(conversation::Message::Dropped(Private(paths)));
+        conversation.takes_files().then_some(dropped)
     }
 
     fn frame_shown(&self) {

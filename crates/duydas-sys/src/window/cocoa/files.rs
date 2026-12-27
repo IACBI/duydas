@@ -42,12 +42,16 @@ methods!(NSArray {
 
 methods!(NSUrl {
     is_file = c"isFileURL"() -> bool;
-    path = c"fileSystemRepresentation"() -> Text;
+    // `false` if it does not fit, or if there is no path.
+    path = c"getFileSystemRepresentation:maxLength:"(path: Text, room: usize) -> bool;
 });
 
-/// Text that lives as long as the pool.
-type Text = *const c_char;
+/// Text that is written.
+type Text = *mut c_char;
 plain!(Text);
+
+/// `PATH_MAX`, in which the zero at the end is included.
+const LONGEST_PATH: usize = 1024;
 
 /// A block that captures nothing, as clang lays it out (the "Block Implementation Specification").
 #[repr(C)]
@@ -114,15 +118,16 @@ extern "C" fn done(_block: *const Block, response: isize) {
     });
 }
 
-fn paths(urls: &NSArray) -> Vec<PathBuf> {
+pub(super) fn paths(urls: &NSArray) -> Vec<PathBuf> {
     (0..urls.count())
         .map(|index| urls.url(index))
         .filter(NSUrl::is_file)
-        .map(|url| {
-            // SAFETY: a file's address has such a path, which ends with a zero and which the
-            // pool of whoever called this frees.
-            let path = unsafe { CStr::from_ptr(url.path()) };
-            PathBuf::from(OsStr::from_bytes(path.to_bytes()))
+        .filter_map(|url| {
+            let mut path = [0_u8; LONGEST_PATH];
+            let is_there = url.path(path.as_mut_ptr().cast(), path.len());
+            let path = CStr::from_bytes_until_nul(&path).ok()?;
+            let is_there = is_there && !path.is_empty();
+            is_there.then(|| PathBuf::from(OsStr::from_bytes(path.to_bytes())))
         })
         .collect()
 }

@@ -8,6 +8,7 @@ use std::ptr::{self, NonNull};
 
 use super::super::{Event, KeyEvent, PointerButton};
 use super::appkit::*;
+use super::drop::{dropped, held, is_taken};
 use super::{Inner, keys, with};
 use crate::objc::*;
 
@@ -82,6 +83,7 @@ pub(super) use implement;
 
 type Action = extern "C" fn(RawId, RawSel, RawId);
 type Question = extern "C" fn(RawId, RawSel) -> RawBool;
+type Dragged<T> = extern "C" fn(RawId, RawSel, RawId) -> T;
 
 /// Makes the classes, once per process.
 pub(super) fn register_classes() {
@@ -111,6 +113,10 @@ pub(super) fn register_classes() {
             c"mouseEntered:" = mouse_moved as Action, c"v@:@";
             c"mouseExited:" = mouse_exited as Action, c"v@:@";
             c"scrollWheel:" = scroll_wheel as Action, c"v@:@";
+            c"draggingEntered:" = held as Dragged<usize>, c"Q@:@";
+            c"draggingUpdated:" = held as Dragged<usize>, c"Q@:@";
+            c"prepareForDragOperation:" = is_taken as Dragged<RawBool>, cstr!(b!(), "@:@");
+            c"performDragOperation:" = dropped as Dragged<RawBool>, cstr!(b!(), "@:@");
             c"doCommandBySelector:" = do_command as extern "C" fn(RawId, RawSel, RawSel), c"v@::";
             c"insertText:replacementRange:" =
                 insert_text as extern "C" fn(RawId, RawSel, RawId, NSRange),

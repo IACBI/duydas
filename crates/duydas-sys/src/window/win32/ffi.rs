@@ -196,6 +196,7 @@ pub(super) const WM_IME_SETCONTEXT: u32 = 0x0281;
 pub(super) const WM_IME_NOTIFY: u32 = 0x0282;
 pub(super) const WM_MOUSELEAVE: u32 = 0x02A3;
 pub(super) const WM_DPICHANGED: u32 = 0x02E0;
+pub(super) const WM_DROPFILES: u32 = 0x0233;
 pub(super) const WM_APP: u32 = 0x8000;
 
 // Window styles, ShowWindow and SetWindowPos.

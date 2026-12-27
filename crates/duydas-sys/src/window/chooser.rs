@@ -216,6 +216,13 @@ fn answer(message: &Message) -> Chosen {
     None
 }
 
+/// The paths in a list of addresses (`text/uri-list`, RFC 2483).
+pub(super) fn paths(list: &[u8]) -> Vec<PathBuf> {
+    let lines = list.split(|byte| *byte == b'\n');
+    let lines = lines.filter_map(|line| std::str::from_utf8(line).ok());
+    lines.filter_map(|line| path(line.trim())).collect()
+}
+
 /// The path in a `file://` address. Others cannot be opened here.
 fn path(uri: &str) -> Option<PathBuf> {
     let rest = uri.strip_prefix("file://")?;
@@ -439,5 +446,8 @@ pub(super) mod tests {
         assert_eq!(path("file:///a%0"), None);
         assert_eq!(path("file:///a%00b"), None);
         assert_eq!(path("trash:///a"), None);
+        // One to a line, among comments and what is no path.
+        let list = b"# x\r\nfile:///a%20b\r\n\r\nhttps://x/y\r\n\xff\r\nfile://pc/c\nfile:///d";
+        assert_eq!(paths(list), ["/a b", "/c", "/d"].map(PathBuf::from));
     }
 }

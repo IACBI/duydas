@@ -6,7 +6,8 @@
 use std::ffi::{CStr, c_int, c_uint, c_ulong, c_void};
 use std::panic;
 use std::rc::Rc;
-use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -2571,4 +2572,234 @@ fn x11_the_desktop_s_color_scheme_is_followed() {
             Event::ColorSchemeChanged(None),
         ]
     );
+}
+
+/// What another program holds over the window.
+struct Held<'a> {
+    kinds: &'a [&'a CStr],
+    list: &'a [u8],
+    /// Runs once the window has said whether it takes it, before it is dropped.
+    before: &'a dyn Fn(),
+}
+
+/// Holds something over the window, and drops it. Gives the actions of the two answers, 0 if it was
+/// not taken, and where the window wanted the files.
+fn drag_onto(window: Window, held: &Held<'_>) -> (bool, bool, Option<ffi::Atom>) {
+    let x = ffi::xlib().expect("libX11");
+    let conn = Conn::open(x).expect("connection");
+    let visual = conn.true_color_visual().expect("visual");
+    let colormap = conn.create_colormap(visual.visual);
+    let source = conn.create_window((1, 1), &visual, colormap, ffi::PROPERTY_CHANGE_MASK);
+    let [
+        selection,
+        enter,
+        position,
+        status,
+        leave,
+        drop,
+        finished,
+        type_list,
+        copy,
+        uri_list,
+    ] = [
+        c"XdndSelection",
+        c"XdndEnter",
+        c"XdndPosition",
+        c"XdndStatus",
+        c"XdndLeave",
+        c"XdndDrop",
+        c"XdndFinished",
+        c"XdndTypeList",
+        c"XdndActionCopy",
+        c"text/uri-list",
+    ]
+    .map(|name| conn.intern(name));
+    conn.set_selection_owner(selection, source, ffi::CURRENT_TIME);
+    let send = |message_type, [a, b, c, d]: [ffi::Atom; 4]| {
+        let mut event = XEvent::zeroed();
+        event.client = ffi::XClientMessageEvent {
+            type_: ffi::CLIENT_MESSAGE,
+            serial: 0,
+            send_event: ffi::TRUE,
+            display: conn.dpy,
+            window,
+            message_type,
+            format: 32,
+            data: [source, a, b, c, d].map(|value| value as _),
+        };
+        conn.send_event(window, 0, &mut event);
+        conn.flush();
+    };
+    let asked_for = std::cell::Cell::new(None);
+    // Serves the files until this answer comes.
+    let answer = |wanted: ffi::Atom| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            if !conn.pending() {
+                std::thread::sleep(Duration::from_millis(1));
+                continue;
+            }
+            let event = conn.next_event();
+            if event.kind() == ffi::CLIENT_MESSAGE {
+                // SAFETY: the type says this is a client message.
+                let message = unsafe { event.client };
+                assert_eq!(message.message_type, wanted);
+                let data = message.data.map(|value| value as ffi::Atom);
+                assert_eq!(data[0], window);
+                return data;
+            } else if event.kind() == ffi::SELECTION_REQUEST {
+                // SAFETY: the type says this is a selection request.
+                let asked = unsafe { event.selection_request };
+                assert_eq!((asked.selection, asked.target), (selection, uri_list));
+                assert_eq!((asked.requestor, asked.time), (window, 7));
+                asked_for.set(Some(asked.property));
+                if held.list.is_empty() {
+                    // It never answers.
+                    continue;
+                }
+                conn.set_bytes(window, asked.property, uri_list, held.list, false);
+                let mut notify = XEvent::zeroed();
+                notify.selection = ffi::XSelectionEvent {
+                    type_: ffi::SELECTION_NOTIFY,
+                    serial: 0,
+                    send_event: ffi::TRUE,
+                    display: conn.dpy,
+                    requestor: window,
+                    selection,
+                    target: uri_list,
+                    property: asked.property,
+                    time: asked.time,
+                };
+                conn.send_event(window, 0, &mut notify);
+                conn.flush();
+            }
+        }
+        panic!("no answer");
+    };
+    let kinds: Vec<_> = held.kinds.iter().map(|kind| conn.intern(kind)).collect();
+    let has_more = kinds.len() > 3;
+    if has_more {
+        conn.set_longs(source, type_list, ffi::XA_ATOM, &kinds);
+    }
+    conn.sync();
+    let kind = |at| kinds.get(at).copied().unwrap_or_default();
+    let version = |version: ffi::Atom| {
+        let about = version << 24 | ffi::Atom::from(has_more);
+        send(enter, [about, kind(0), kind(1), kind(2)]);
+    };
+    // None of these gets an answer, which would come before the one that is waited for.
+    send(position, [0, 0, 7, copy]);
+    version(2);
+    send(position, [0, 0, 7, copy]);
+    version(5);
+    send(leave, [0; 4]);
+    send(drop, [0, 7, 0, 0]);
+    version(5);
+    send(position, [0, 0, 7, copy]);
+    let status = answer(status);
+    (held.before)();
+    send(drop, [0, 7, 0, 0]);
+    let end = answer(finished);
+    for (is_taken, action) in [(status[1], status[4]), (end[1], end[2])] {
+        assert_eq!(action, if is_taken == 1 { copy } else { 0 });
+    }
+    conn.destroy_window(source);
+    conn.free_colormap(colormap);
+    conn.close();
+    (status[1] == 1, end[1] == 1, asked_for.get())
+}
+
+type Case<'a> = (&'a [&'a CStr], &'a [u8], &'a dyn Fn());
+type Dragged = Vec<(bool, bool, Option<ffi::Atom>)>;
+
+#[derive(Default)]
+struct Dropping {
+    source: Option<std::thread::JoinHandle<Dragged>>,
+    is_off: Arc<AtomicBool>,
+    dropped: Vec<Vec<std::path::PathBuf>>,
+}
+
+impl Handler for Dropping {
+    fn event(&mut self, cx: &mut Context, event: Event) {
+        let inner = inner(cx);
+        let (window, aware) = (inner.window, inner.conn.intern(c"XdndAware"));
+        let version = |inner: &Inner| {
+            let version = inner.conn.get_property(window, aware, false, 64);
+            version.map(|version| (version.type_, version.longs))
+        };
+        if self.source.is_none() {
+            assert_eq!(version(&inner), Some((ffi::NONE, Vec::new())));
+            // Nothing is taken from a window that is not there.
+            cx.set_visible(true);
+            cx.take_files(true);
+            assert_eq!(version(&inner), Some((ffi::XA_ATOM, vec![5])));
+            let (proxy, is_off) = (cx.proxy(), Arc::clone(&self.is_off));
+            self.source = Some(std::thread::spawn(move || {
+                let result = panic::catch_unwind(panic::AssertUnwindSafe(|| {
+                    let files = b"file:///ev/a%20b.txt\r\n".as_slice();
+                    let many = [c"a", c"b", c"c", c"d", c"text/uri-list"];
+                    let turn_off = || {
+                        proxy.wake();
+                        let deadline = Instant::now() + Duration::from_secs(5);
+                        while !is_off.load(Ordering::SeqCst) {
+                            assert!(Instant::now() < deadline, "it was not turned off");
+                            std::thread::sleep(Duration::from_millis(1));
+                        }
+                    };
+                    let nothing = || {};
+                    let cases: [Case<'_>; 6] = [
+                        (&many[4..], files, &nothing),
+                        (&many, files, &nothing),
+                        (&many[..3], files, &nothing),
+                        (&many[4..], b"https://x/y", &nothing),
+                        (&many[4..], b"", &nothing),
+                        (&many[4..], files, &turn_off),
+                    ];
+                    let held = |(kinds, list, before)| Held {
+                        kinds,
+                        list,
+                        before,
+                    };
+                    cases.map(|case| drag_onto(window, &held(case))).to_vec()
+                }));
+                proxy.wake();
+                result.unwrap_or_else(|payload| panic::resume_unwind(payload))
+            }));
+        }
+        match event {
+            Event::FilesDropped(files) => self.dropped.push(files),
+            Event::Wake if self.is_off.load(Ordering::SeqCst) => cx.exit(),
+            Event::Wake => {
+                cx.take_files(false);
+                assert_eq!(version(&inner), Some((ffi::NONE, Vec::new())));
+                self.is_off.store(true, Ordering::SeqCst);
+                if self
+                    .source
+                    .as_ref()
+                    .is_some_and(|source| source.is_finished())
+                {
+                    cx.exit();
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn x11_files_are_dropped_on_the_window() {
+    let Some(_server) = x_server() else { return };
+    let mut dropping = run(WindowOptions::default(), Dropping::default()).expect("run");
+    let source = dropping.source.take().expect("started");
+    let dragged = source.join().expect("the other program");
+    let taken: Vec<_> = dragged.iter().map(|it| (it.0, it.1)).collect();
+    // What is no file is not taken at all. Of the others, only the window that gets some says so.
+    let [yes, no, shown] = [(true, true), (false, false), (true, false)];
+    assert_eq!(taken, [yes, yes, no, shown, shown, shown]);
+    let file = vec![std::path::PathBuf::from("/ev/a b.txt")];
+    assert_eq!(dropping.dropped, [file.clone(), file]);
+    // Whoever is late does not write where the next one does.
+    let places: Vec<_> = dragged.iter().filter_map(|it| it.2).collect();
+    assert_eq!(places.len(), 4);
+    assert!(places.windows(2).all(|two| two[0] != two[1]));
 }

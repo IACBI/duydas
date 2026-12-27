@@ -468,6 +468,78 @@ fn clipboard_round_trips_unicode() {
     assert_eq!(result.read.as_deref(), Some("Duydaş ğİ 日本 😀"));
 }
 
+/// Drops files as the system tells of them: `DROPFILES` and then the paths, each with its end.
+fn drop_files(hwnd: Handle, paths: &[&str]) {
+    let mut memory: Vec<u16> = vec![0; 10];
+    memory[0] = 20;
+    memory[8] = 1;
+    for path in paths {
+        memory.extend(path.encode_utf16().chain([0]));
+    }
+    memory.push(0);
+    let bytes = memory.len() * 2;
+    // SAFETY: plain values.
+    let handle = unsafe { ffi::GlobalAlloc(ffi::GMEM_MOVEABLE, bytes) };
+    // SAFETY: the memory was just made.
+    let start = unsafe { ffi::GlobalLock(handle) };
+    assert!(!start.is_null());
+    // SAFETY: it has room for as many bytes, and nothing else uses it.
+    unsafe { std::ptr::copy_nonoverlapping(memory.as_ptr().cast::<u8>(), start.cast(), bytes) };
+    // SAFETY: it is locked, once.
+    unsafe { ffi::GlobalUnlock(handle) };
+    // SAFETY: the window frees the memory, as the message says.
+    let sent = unsafe { ffi::PostMessageW(hwnd, ffi::WM_DROPFILES, handle as usize, 0) };
+    assert_ne!(sent, 0);
+}
+
+#[derive(Default)]
+struct Dropping {
+    dropped: Vec<Vec<PathBuf>>,
+}
+
+impl Handler for Dropping {
+    fn event(&mut self, cx: &mut Context, event: Event) {
+        const GWL_EXSTYLE: i32 = -20;
+        const WS_EX_ACCEPTFILES: isize = 0x10;
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn GetWindowLongPtrW(hwnd: Handle, index: i32) -> isize;
+        }
+        let hwnd = cx.imp.hwnd();
+        // SAFETY: plain values.
+        let accepts = || unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } & WS_EX_ACCEPTFILES != 0;
+        match event {
+            Event::Resized { .. } => {
+                assert!(!accepts());
+                cx.take_files(true);
+                assert!(accepts());
+                // None at all is no event.
+                drop_files(hwnd, &[]);
+                let long = format!("C:\\{}", "ğ".repeat(400));
+                drop_files(hwnd, &["C:\\a b.txt", &long]);
+            }
+            Event::FilesDropped(files) => {
+                self.dropped.push(files);
+                cx.take_files(false);
+                assert!(!accepts());
+                // As one that was on its way.
+                drop_files(hwnd, &["C:\\a"]);
+                cx.proxy().wake();
+            }
+            Event::Wake => cx.exit(),
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn files_are_dropped_on_the_window() {
+    let result = window::run(WindowOptions::default(), Dropping::default()).expect("run");
+    let long = format!("C:\\{}", "ğ".repeat(400));
+    let expected = vec![PathBuf::from("C:\\a b.txt"), PathBuf::from(long)];
+    assert_eq!(result.dropped, [expected]);
+}
+
 /// Plays the user in the dialog for choosing files: presses one of its buttons once it is there.
 struct Choosing {
     button: usize,
