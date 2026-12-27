@@ -1,6 +1,7 @@
-//! The pages that take the place of the messages to run the server: a new channel, who is in a
-//! channel, invites, roles, and what is done to others. What they offer is what the user may do, as far as the app knows. The
-//! server looks at each request itself.
+//! The pages that take the place of the messages: to run the server, with a new channel, who is in a
+//! channel, invites, roles, and what is done to others, and to look after one's own account. What
+//! they offer is what the user may do, as far as the app knows. The server looks at each request
+//! itself.
 
 use duydas_client::secret::Secret;
 use duydas_core::permissions::Permissions;
@@ -20,9 +21,13 @@ use super::conversation;
 use crate::backend::{Command, Manage, Managed, Unmanaged};
 use moderation::{Moderation, Out};
 use roles::{RoleMessage, Roles};
+use second_step::SecondStep;
+pub(crate) use second_step::StepMessage;
 
 mod moderation;
 mod roles;
+mod second_step;
+pub(super) use second_step::is_blank;
 
 /// For how many people an invite can be, and for how many days.
 const ACCOUNTS: [u32; 5] = [1, 5, 10, 25, 100];
@@ -61,6 +66,7 @@ pub(crate) enum Message {
     Hide,
     RemoveInvite(u64),
     Role(RoleMessage),
+    Step(StepMessage),
     /// Asks for the list of the page once more.
     Reload,
 }
@@ -81,12 +87,17 @@ pub(crate) enum Page {
     Bans,
     /// What was done to others.
     Record,
+    /// Codes from an authenticator app for signing in.
+    SecondStep,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Copied {
     Address,
     Code,
+    /// The key for the user's authenticator app.
+    Key,
+    RecoveryCodes,
 }
 
 /// Something that comes from the server when its page is opened.
@@ -131,6 +142,13 @@ enum Outcome {
     Banned(String),
     LetBack(String),
     MessageDeleted,
+    /// The key for the user's app is on the page.
+    KeyMade,
+    /// The recovery codes are on the page.
+    StepOn,
+    StepOff,
+    NoPassword,
+    NoCode,
     Not(Manage, Unmanaged),
 }
 
@@ -158,6 +176,10 @@ enum Keys {
     More,
     /// The button that hides the code, or else the one that makes an invite.
     Invite,
+    /// The field for a code beside the one for the password.
+    Code,
+    /// The button that copies the recovery codes.
+    RecoveryCodes,
 }
 
 /// What the pages have to know of the conversation.
@@ -188,6 +210,8 @@ pub(super) struct Pages {
     is_failure_untold: bool,
     /// The user may not use the page any more.
     is_loss_untold: bool,
+    /// It was turned on or off elsewhere.
+    is_step_untold: bool,
     /// What the user is asked about: a person, an invite, a role, or beside no page a message.
     asked: Option<u64>,
     keys: (Keys, u64),
@@ -216,6 +240,7 @@ pub(super) struct Pages {
 
     roles: Roles,
     moderation: Moderation,
+    step: SecondStep,
 }
 
 impl Pages {
@@ -229,6 +254,7 @@ impl Pages {
             is_untold: false,
             is_failure_untold: false,
             is_loss_untold: false,
+            is_step_untold: false,
             asked: None,
             keys: (Keys::Field, 0),
             copy: None,
@@ -246,6 +272,7 @@ impl Pages {
             invites: List::Loading,
             roles: Roles::new(),
             moderation: Moderation::new(),
+            step: SecondStep::new(),
         }
     }
 
@@ -264,6 +291,7 @@ impl Pages {
         self.made = None;
         // The number of a person or a message can be that of another message too.
         self.keys.0 = Keys::Stay;
+        self.step.leave();
     }
 
     /// What the user was asked about beside no page is not there any more.
@@ -332,14 +360,14 @@ impl Pages {
     /// What had the keys is gone, and not by what the user did last. If that may have been a field,
     /// they go nowhere: the user may be typing, and the next space or Enter would press a button.
     fn send_keys_away(&mut self) {
-        let may_type = matches!(self.keys.0, Keys::Field | Keys::Stay);
+        let may_type = matches!(self.keys.0, Keys::Field | Keys::Code | Keys::Stay);
         self.send_keys(if may_type { Keys::Stay } else { Keys::Close });
     }
 
     /// Whether the page has a field to type in.
     fn has_field(&self) -> bool {
         match self.page {
-            Page::NewChannel => true,
+            Page::NewChannel | Page::SecondStep => true,
             Page::People => self.may(Permissions::MANAGE_CHANNELS),
             Page::Messages | Page::Invites | Page::Bans | Page::Record => false,
             Page::Roles | Page::RolePeople(_) | Page::RoleForm(_) => self.has_field_for_roles(),
@@ -359,7 +387,11 @@ impl Pages {
             Page::Bans => self.has_ban(id),
             Page::Roles | Page::RolePeople(_) => self.has_in_roles(id),
             // The list is of a page that was closed. What is asked about messages is not in one.
-            Page::Messages | Page::NewChannel | Page::Record | Page::RoleForm(_) => return,
+            Page::Messages
+            | Page::NewChannel
+            | Page::Record
+            | Page::RoleForm(_)
+            | Page::SecondStep => return,
         };
         if !is_there {
             self.asked = None;
@@ -369,8 +401,14 @@ impl Pages {
     }
 
     fn send_keys_to_start(&mut self) {
-        let has_field = self.has_field();
-        self.send_keys(if has_field { Keys::Field } else { Keys::Close });
+        let start = if self.page == Page::SecondStep && self.step.has_codes() {
+            Keys::RecoveryCodes
+        } else if self.has_field() {
+            Keys::Field
+        } else {
+            Keys::Close
+        };
+        self.send_keys(start);
     }
 
     fn tell(&mut self, outcome: Outcome) {
@@ -495,6 +533,8 @@ impl Pages {
                 self.copy = match what {
                     Copied::Address => Some(self.server.clone()),
                     Copied::Code => self.code.as_ref().map(|code| code.text().to_owned()),
+                    Copied::Key => self.step.key(),
+                    Copied::RecoveryCodes => self.step.codes(),
                 };
             }
             Message::Copied(is_there) => self.tell(if is_there {
@@ -509,6 +549,7 @@ impl Pages {
             }
             Message::RemoveInvite(id) => return self.change(Manage::RemoveInvite(id)),
             Message::Role(message) => return self.update_roles(message),
+            Message::Step(message) => return self.update_step(message),
             Message::Reload => {
                 // The button goes away.
                 self.send_keys(Keys::Close);
@@ -548,7 +589,7 @@ impl Pages {
     /// Has the list of the page come. The one that is there stays until then.
     fn load(&mut self, shown: Option<u64>) -> Option<Command> {
         match self.page {
-            Page::Messages | Page::NewChannel => None,
+            Page::Messages | Page::NewChannel | Page::SecondStep => None,
             Page::People => {
                 let channel_id = shown?;
                 let is_here = self.people.0 == shown && matches!(self.people.1, List::Here(_));
@@ -575,6 +616,7 @@ impl Pages {
         let asked = self.asked.filter(|_| self.page == Page::People);
         let outs = asked.map(|id| self.outs(id));
         let could_take_out = self.may_take_out();
+        self.know_step(me.has_authenticator);
         self.me = Some(me);
         self.revision += 1;
         // The field and the buttons are gone, one of which had the keys.
@@ -664,9 +706,16 @@ impl Pages {
                     | Manage::RemoveInvite(_) => {
                         self.close_question();
                     }
+                    Manage::NewAuthenticator(_)
+                    | Manage::ConfirmAuthenticator(_)
+                    | Manage::RemoveAuthenticator { .. } => {
+                        if !self.step_not_done(&what, why) {
+                            return None;
+                        }
+                    }
                     _ => self.role_not_done(&what, why),
                 }
-                self.tell(Outcome::Not(what, why));
+                self.tell(Outcome::Not(what.without_secrets(), why));
                 // It may show what became of it, or who is not there any more.
                 match why {
                     Unmanaged::MayBeDone | Unmanaged::NotAllowed => self.load(place.shown),
@@ -766,6 +815,12 @@ impl Pages {
             Manage::RemoveUser { .. } | Manage::Ban { .. } | Manage::LetBack { .. } => {
                 return self.moderation_done(what, place.shown);
             }
+            Manage::NewAuthenticator(_)
+            | Manage::ConfirmAuthenticator(_)
+            | Manage::RemoveAuthenticator { .. } => {
+                self.step_done(done);
+                return None;
+            }
             Manage::Members(_) | Manage::Invites => {}
             _ => return self.role_done(what),
         }
@@ -793,10 +848,12 @@ impl Pages {
         // The answer to the last request may have said so already.
         let last = self.outcome.as_ref().map(|outcome| self.said(l, outcome));
         let loss = loss.filter(|loss| last.as_ref() != Some(loss));
+        let is_step_untold = std::mem::take(&mut self.is_step_untold);
+        let step = is_step_untold.then(|| l.tr(self.step_is()));
         let is_wait_untold = std::mem::take(&mut self.roles.is_wait_untold);
         let wait = is_wait_untold.then(|| l.tr(Key::ListLoading));
         let came = self.take_came(l);
-        let alerts = outcome.into_iter().chain(failure).chain(loss);
+        let alerts = outcome.into_iter().chain(failure).chain(loss).chain(step);
         let alerts = alerts.chain(wait).chain(came);
         alerts.collect()
     }
@@ -811,14 +868,15 @@ impl Pages {
             Page::Roles | Page::RolePeople(_) | Page::RoleForm(_) => Some(self.role_title(l)),
             Page::Bans => Some(l.tr(Key::BansHeading)),
             Page::Record => Some(l.tr(Key::RecordHeading)),
+            Page::SecondStep => Some(l.tr(Key::SecondStepHeading)),
         }
     }
 
-    /// The buttons that open the pages about the whole server.
+    /// The buttons that open the pages about the whole server, and about the user's own account.
     pub(super) fn buttons(&self, l: &Localizer) -> Option<Element<'_, AppMessage>> {
         let mut focus = self.focus(Keys::Buttons);
-        let mut open = |permission, key, page| {
-            self.may(permission).then(|| {
+        let mut open = |is_offered: bool, key, page| {
+            is_offered.then(|| {
                 let mut open = act(l.tr(key), ButtonStyle::Secondary, Some(Message::Open(page)));
                 if let Some(revision) = focus.take() {
                     open = open.focus(revision);
@@ -828,18 +886,31 @@ impl Pages {
         };
         let buttons = [
             open(
-                Permissions::MANAGE_CHANNELS,
+                self.may(Permissions::MANAGE_CHANNELS),
                 Key::ChannelNew,
                 Page::NewChannel,
             ),
             open(
-                Permissions::CREATE_INVITES,
+                self.may(Permissions::CREATE_INVITES),
                 Key::InvitesHeading,
                 Page::Invites,
             ),
-            open(Permissions::MANAGE_ROLES, Key::RolesHeading, Page::Roles),
-            open(Permissions::BAN_MEMBERS, Key::BansHeading, Page::Bans),
-            open(Permissions::ADMINISTRATOR, Key::RecordHeading, Page::Record),
+            open(
+                self.may(Permissions::MANAGE_ROLES),
+                Key::RolesHeading,
+                Page::Roles,
+            ),
+            open(
+                self.may(Permissions::BAN_MEMBERS),
+                Key::BansHeading,
+                Page::Bans,
+            ),
+            open(
+                self.may(Permissions::ADMINISTRATOR),
+                Key::RecordHeading,
+                Page::Record,
+            ),
+            open(self.me.is_some(), Key::SecondStepHeading, Page::SecondStep),
         ];
         let mut buttons = buttons.into_iter().flatten().peekable();
         buttons.peek()?;
@@ -885,6 +956,7 @@ impl Pages {
             }
             Page::Invites => self.invites_page(l, theme, place),
             Page::Roles | Page::RoleForm(_) => self.roles_page(l, theme),
+            Page::SecondStep => self.step_page(l, theme),
         };
         parts.extend(page);
         let parts = column(parts)
@@ -896,6 +968,7 @@ impl Pages {
             Page::Invites => "invites",
             Page::Roles => "roles",
             Page::RoleForm(_) => "role",
+            Page::SecondStep => "second-step",
             _ => "new",
         })
     }
@@ -909,11 +982,20 @@ impl Pages {
         let outcome = self.outcome.as_ref()?;
         let is_wrong = matches!(
             outcome,
-            Outcome::ChannelName | Outcome::RoleName | Outcome::NotCopied | Outcome::Not(..)
+            Outcome::ChannelName
+                | Outcome::RoleName
+                | Outcome::NotCopied
+                | Outcome::NoPassword
+                | Outcome::NoCode
+                | Outcome::Not(..)
         );
         let is_shown = match outcome {
             // The page itself says that there is a new invite.
             Outcome::Invited => self.page != Page::Invites,
+            Outcome::KeyMade => false,
+            Outcome::StepOn | Outcome::Not(_, Unmanaged::HasAuthenticator) => {
+                self.page != Page::SecondStep
+            }
             // Beside the messages there is only what the user has to know.
             _ => is_wrong || self.page != Page::Messages,
         };
@@ -932,17 +1014,31 @@ impl Pages {
         edit: fn(Action) -> Message,
         submit: Message,
     ) -> Element<'a, AppMessage> {
+        self.field(l, label, content, Keys::Field, edit, submit)
+            .key("field")
+    }
+
+    /// A field that has the keys when they are `whose`.
+    fn field<'a>(
+        &self,
+        l: &Localizer,
+        label: Key,
+        content: &'a Content,
+        whose: Keys,
+        edit: fn(Action) -> Message,
+        submit: Message,
+    ) -> Element<'a, AppMessage> {
         let input = text_input(content)
             .label(l.tr(label))
             .size(type_scale::BODY)
             .padding(space::MD)
             .on_action(move |action| manage(edit(action)))
             .on_submit(manage(submit));
-        let input = match self.keys {
-            (Keys::Field, revision) => input.focus(revision),
-            _ => input,
+        let input = match self.focus(whose) {
+            Some(revision) => input.focus(revision),
+            None => input,
         };
-        Element::from(input).key("field")
+        Element::from(input)
     }
 
     fn channel_page<'a>(&'a self, l: &Localizer, theme: Theme) -> Vec<Element<'a, AppMessage>> {
@@ -1397,6 +1493,12 @@ impl Pages {
             Outcome::Banned(name) => return named(Key::PersonBanned, name),
             Outcome::LetBack(name) => return named(Key::BanLifted, name),
             Outcome::MessageDeleted => Key::MessageDeleted,
+            Outcome::KeyMade => Key::SecondStepKeyHint,
+            Outcome::StepOn if self.page == Page::SecondStep => Key::SecondStepCodesHint,
+            Outcome::StepOn => Key::SecondStepCodesReady,
+            Outcome::StepOff => Key::SecondStepOff,
+            Outcome::NoPassword => Key::PasswordMissing,
+            Outcome::NoCode => Key::CodeMissing,
             Outcome::Added(name, channel) => return both(Key::PersonAdded, name, channel),
             Outcome::Removed(name, channel) => return both(Key::PersonRemoved, name, channel),
             Outcome::Invited if self.page == Page::Invites => Key::InviteMade,
@@ -1431,7 +1533,16 @@ impl Pages {
                 (Unmanaged::NotAllowed, Manage::ChangeRole { .. } | Manage::RemoveRole(_)) => {
                     Key::RoleGone
                 }
+                (
+                    Unmanaged::NotAllowed,
+                    Manage::NewAuthenticator(_) | Manage::RemoveAuthenticator { .. },
+                ) => Key::SecondStepPasswordWrong,
+                (Unmanaged::NotAllowed, Manage::ConfirmAuthenticator(_)) => Key::SecondStepKeyGone,
                 (Unmanaged::NotAllowed, _) => Key::ManageNotAllowed,
+                (Unmanaged::CodeWrong, _) => Key::ErrorCodeWrong,
+                (Unmanaged::CodesPaused, _) => Key::ErrorCodesPaused,
+                (Unmanaged::HasAuthenticator, _) => Key::SecondStepIsOn,
+                (Unmanaged::MayBeDone, Manage::ConfirmAuthenticator(_)) => Key::SecondStepMayBeOn,
                 (Unmanaged::NameTaken, _) => Key::RoleNameTaken,
                 (Unmanaged::TooMany, Manage::CreateRole { .. }) => Key::RolesTooMany,
                 (Unmanaged::TooMany, Manage::CreateInvite { .. }) => Key::InvitesTooMany,

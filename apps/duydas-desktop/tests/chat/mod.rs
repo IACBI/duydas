@@ -9,9 +9,10 @@ use std::time::{Duration, Instant};
 use duydas_net::{http, websocket};
 use duydas_proto::Message;
 use duydas_proto::requests::{
-    Act, Ban, Bans, Channel, ChannelId, Channels, Entry, HistoryMessage, Invite, Invites,
-    MadeInvite, Me, Member, Members, Messages, NewChannel, NewInvite, NewMember, NewRole, Record,
-    Role, Roles, Tokens,
+    Act, Authenticator, Ban, Bans, Channel, ChannelId, Channels, ConfirmAuthenticator, Entry,
+    HistoryMessage, Invite, Invites, MadeInvite, Me, Member, Members, Messages, NewAuthenticator,
+    NewChannel, NewInvite, NewMember, NewRole, Record, RecoveryCode, RecoveryCodes,
+    RemoveAuthenticator, Role, Roles, Tokens,
 };
 use duydas_proto::v1::{
     self, ChannelGone, ClientFrame, ClientFrameKind, ErrorCode, Event, EventKind, Hello,
@@ -23,6 +24,8 @@ use duydas_proto::v1::{
 const USER: u64 = 1;
 /// Who else has an account.
 const OTHERS: [(u64, &str); 3] = [(2, "bora"), (4, "cem"), (5, "deniz")];
+/// What the user's authenticator app always shows.
+pub(crate) const CODE: &str = "123456";
 
 pub(crate) struct Chat {
     pub(crate) address: String,
@@ -33,6 +36,9 @@ pub(crate) struct Chat {
 struct Data {
     /// What the user calls themselves.
     name: String,
+    password: String,
+    /// Whether they need a code, or only have a key for one.
+    authenticator: Option<bool>,
     /// What they may do.
     permissions: u64,
     /// It is one of before there were roles.
@@ -106,6 +112,12 @@ impl Chat {
     pub(crate) fn open(&self, id: u64, name: &str) {
         let mut data = lock(&self.data);
         data.open(id, name, vec![2]);
+    }
+
+    /// The user signs in with [`CODE`] from now on.
+    #[allow(dead_code, reason = "not all tests with this server need it")]
+    pub(crate) fn needs_code(&self) {
+        lock(&self.data).authenticator = Some(true);
     }
 
     /// The user has these permissions from now on. Nothing tells them.
@@ -419,9 +431,26 @@ fn serve(mut stream: TcpStream, data: &Mutex<Data>) {
             ("POST", "/v1/sessions" | "/v1/accounts") => {
                 // Both have the name first.
                 let wanted = duydas_proto::requests::SignIn::decode(&body);
-                lock(data).name = wanted.expect("a sign-in").name;
-                lock(data).is_over = false;
-                answer(200, &tokens())
+                let wanted = wanted.expect("a sign-in");
+                let mut data = lock(data);
+                let refused = match &*wanted.code {
+                    CODE => None,
+                    _ if data.authenticator != Some(true) => None,
+                    "" => Some(ErrorCode::CODE_NEEDED),
+                    _ => Some(ErrorCode::CODE_WRONG),
+                };
+                if let Some(code) = refused {
+                    let error = v1::Error {
+                        code,
+                        ..v1::Error::default()
+                    };
+                    answer(403, &error)
+                } else {
+                    data.name = wanted.name;
+                    data.password = wanted.password;
+                    data.is_over = false;
+                    answer(200, &tokens())
+                }
             }
             ("DELETE", _) => answer(204, &Channels::default()),
             _ if lock(data).is_over => {
@@ -491,7 +520,7 @@ fn manage(
                 user_id: USER,
                 name: data.name.clone(),
                 permissions: data.permissions,
-                ..Me::default()
+                has_authenticator: data.authenticator == Some(true),
             },
         )),
         ("POST", ["v1", "channels"]) => needs(data, MANAGE_CHANNELS).map(|()| {
@@ -565,6 +594,7 @@ fn manage(
             Ok(empty())
         }
         (_, ["v1", "roles", of @ ..]) => roles(data, method, of, body),
+        ("POST", ["v1", "authenticator", what @ ..]) => authenticator(data, what, body),
         ("DELETE", ["v1", "channels", _, "messages", _]) | (_, ["v1", "users" | "bans", ..]) => {
             moderate(data, method, &path[1..])
         }
@@ -574,6 +604,42 @@ fn manage(
         _ => return None,
     };
     Some(done)
+}
+
+fn authenticator(data: &mut Data, what: &[&str], body: &[u8]) -> Result<Vec<u8>, ErrorCode> {
+    let is_right = |password: &str| {
+        let is_right = password == data.password;
+        is_right.then_some(()).ok_or(ErrorCode::NOT_ALLOWED)
+    };
+    let holds = |code: &str| (code == CODE).then_some(()).ok_or(ErrorCode::CODE_WRONG);
+    match (what, data.authenticator) {
+        ([], is_on) => {
+            is_right(&NewAuthenticator::decode(body).expect("a password").password)?;
+            if is_on == Some(true) {
+                return Err(ErrorCode::HAS_AUTHENTICATOR);
+            }
+            data.authenticator = Some(false);
+            let secret = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567".to_owned();
+            Ok(answer(200, &Authenticator { secret }))
+        }
+        (["confirm"], Some(false)) => {
+            holds(&ConfirmAuthenticator::decode(body).expect("a code").code)?;
+            data.authenticator = Some(true);
+            let codes = ["aaaa-1111", "bbbb-2222"].map(|code| RecoveryCode {
+                code: code.to_owned(),
+            });
+            let codes = codes.into();
+            Ok(answer(200, &RecoveryCodes { codes }))
+        }
+        (["remove"], Some(true)) => {
+            let given = RemoveAuthenticator::decode(body).expect("a password and a code");
+            is_right(&given.password)?;
+            holds(&given.code)?;
+            data.authenticator = None;
+            Ok(answer(204, &Channels::default()))
+        }
+        _ => Err(ErrorCode::NOT_ALLOWED),
+    }
 }
 
 const SEND_MESSAGES: u64 = 1 << 1;

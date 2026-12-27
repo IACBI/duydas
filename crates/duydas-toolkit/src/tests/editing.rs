@@ -7,7 +7,9 @@ use std::time::{Duration, Instant};
 use duydas_render::{Canvas, Renderer, Scene};
 use duydas_sys::window::{self, ImeEvent, Key, KeyEvent, Modifiers};
 
-use super::{Harness, ImeProbe, Msg, button_event, click, fonts, key, log, move_to, wheel};
+use super::{
+    Harness, ImeProbe, Msg, button_event, click, fonts, key, log, move_to, ui_with, wheel,
+};
 use crate::editor::{Action, Content, Position, Selection};
 use crate::text::TextSystem;
 use crate::widgets::{column, container, row, scrollable, text, text_editor, text_input};
@@ -1551,11 +1553,11 @@ fn a_secret_leaves_the_text_cache_with_its_field_and_if_a_label_had_it_first() {
         if is_plain_first {
             text.paragraph("gizli", &style, 1.0, None);
         }
-        text.secret_paragraph("gizli", &style, 1.0);
+        text.secret_paragraph("gizli", &style, 1.0, None);
         text.end_pass();
         for _ in 0..2 {
             text.begin_pass();
-            text.secret_paragraph("gizli", &style, 1.0);
+            text.secret_paragraph("gizli", &style, 1.0, None);
             text.end_pass();
             assert!(text.has("gizli"));
         }
@@ -1563,6 +1565,33 @@ fn a_secret_leaves_the_text_cache_with_its_field_and_if_a_label_had_it_first() {
         text.end_pass();
         assert!(!text.has("gizli"), "{is_plain_first}");
     }
+}
+
+#[test]
+fn a_secret_that_is_only_shown_leaves_the_text_cache_too() {
+    type Shown = Option<&'static str>;
+    let view = |shown: &Shown| {
+        let lines = shown.iter().flat_map(|shown| {
+            // Narrow, so that it is laid out more than once.
+            let secret = widgets::text(*shown).secret().width(60.0);
+            [secret.into(), widgets::text("label").into()]
+        });
+        widgets::column(lines).into()
+    };
+    let mut ui = ui_with(
+        Some("bir gizli anahtar"),
+        view,
+        |shown, _| *shown = None,
+        (400, 300),
+        1.0,
+    );
+    for _ in 0..2 {
+        ui.layout_tree();
+        assert!(ui.has_text("bir gizli anahtar"));
+    }
+    ui.update(Msg::Add);
+    ui.layout_tree();
+    assert!(!ui.has_text("bir gizli anahtar") && ui.has_text("label"));
 }
 
 #[test]

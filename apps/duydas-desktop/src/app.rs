@@ -141,6 +141,7 @@ impl App {
                     return;
                 };
                 let trouble = conversation.trouble(&self.l10n);
+                let had_codes = conversation.has_recovery_codes();
                 let command = conversation.hear(event);
                 let now = conversation.trouble(&self.l10n);
                 if now != trouble {
@@ -149,12 +150,16 @@ impl App {
                 for alert in conversation.take_alerts(&self.l10n) {
                     cx.announce(alert);
                 }
-                let is_all_sent = conversation.unsent() == 0;
+                let is_nothing_lost = !conversation.would_lose();
+                let are_codes_new = !had_codes && conversation.has_recovery_codes();
                 if let Some(command) = command {
                     self.ask(command, cx);
                 }
+                if are_codes_new && matches!(self.screen, Screen::Leaving(_)) {
+                    cx.announce(self.l10n.tr(Key::SignOutCodes));
+                }
                 // Nothing would be lost any more.
-                if is_all_sent && matches!(self.screen, Screen::Leaving(_)) {
+                if is_nothing_lost && matches!(self.screen, Screen::Leaving(_)) {
                     self.sign_out(cx);
                 }
             }
@@ -189,8 +194,10 @@ impl App {
     /// Asks first if something would be lost.
     fn sign_out(&mut self, cx: &mut AppCx<'_, Message>) {
         self.screen = match std::mem::replace(&mut self.screen, Screen::SigningOut) {
-            Screen::Conversation(conversation) if conversation.unsent() > 0 => {
-                cx.announce(self.would_be_lost(&conversation));
+            Screen::Conversation(conversation) if conversation.would_lose() => {
+                for lost in self.would_be_lost(&conversation) {
+                    cx.announce(lost);
+                }
                 Screen::Leaving(conversation)
             }
             _ => {
@@ -200,11 +207,16 @@ impl App {
         };
     }
 
-    fn would_be_lost(&self, conversation: &Conversation) -> String {
+    fn would_be_lost(&self, conversation: &Conversation) -> Vec<String> {
+        let l = &self.l10n;
         let count = i64::try_from(conversation.unsent()).unwrap_or(i64::MAX);
-        let shown = self.l10n.format_integer(count);
-        self.l10n
-            .tr_args(Key::SignOutUnsent, &args!(count = count, countText = shown))
+        let unsent = (count > 0).then(|| {
+            let shown = l.format_integer(count);
+            l.tr_args(Key::SignOutUnsent, &args!(count = count, countText = shown))
+        });
+        let has_codes = conversation.has_recovery_codes();
+        let codes = has_codes.then(|| l.tr(Key::SignOutCodes));
+        unsent.into_iter().chain(codes).collect()
     }
 
     fn sign_in(&mut self, message: sign_in::Message, cx: &mut AppCx<'_, Message>) {
@@ -288,15 +300,16 @@ impl App {
                 .on_press(message)
                 .padding(space::MD)
         };
-        column([
-            text(self.would_be_lost(conversation)).into(),
-            row([
-                act(Key::Cancel, ButtonStyle::Primary, Message::Stay).into(),
-                act(Key::SignOutAnyway, ButtonStyle::Secondary, Message::SignOut).into(),
-            ])
-            .spacing(space::SM)
-            .into(),
+        let buttons = row([
+            act(Key::Cancel, ButtonStyle::Primary, Message::Stay).into(),
+            act(Key::SignOutAnyway, ButtonStyle::Secondary, Message::SignOut).into(),
         ])
+        .spacing(space::SM);
+        let lost = self.would_be_lost(conversation).into_iter();
+        column(
+            lost.map(|lost| text(lost).into())
+                .chain([Element::from(buttons).key("buttons")]),
+        )
         .spacing(space::LG)
         .align_items(Alignment::Center)
         .into()

@@ -27,6 +27,7 @@ In the desktop app:
 - Channels with their history, and messages that arrive as they are written, each with its time ([ADR 0082](docs/adr/0082-when-a-message-was-written.md)). The app opens with the last messages, also without a network, and sends what you wrote once the connection is back ([ADR 0081](docs/adr/0081-channels-in-the-app.md)).
 - Making channels, adding people to them, and inviting others with a code, for those whose role allows it ([ADR 0089](docs/adr/0089-running-the-server-in-the-app.md)).
 - Roles that say who may do what: those who may can give and take them, and administrators make and change them ([ADR 0090](docs/adr/0090-roles-in-the-app.md)).
+- Two-step sign-in for whoever wants it, with codes from an authenticator app and recovery codes for when the phone is lost ([ADR 0095](docs/adr/0095-two-step-sign-in-in-the-app.md)).
 - A fast start and little memory: on Windows 11, the first frame came 28 ms after launch in December 2026 (median of 11 runs on a quiet computer), the app uses 7.0 MB of private memory, and its executable is 1.9 MB ([measurements](docs/performance.md)).
 - Light and dark colors that follow the system's setting, also while the app runs.
 - English, Turkish and Japanese UI. The app starts in the first supported language from your system settings, falling back to English. The picker on the left switches the language at once, for the current session.
@@ -116,6 +117,7 @@ Masaüstü uygulamasında:
 - Kanallar, geçmişleri ve yazıldığı anda gelen mesajlar; her mesajın yanında saati görünür ([ADR 0082](docs/adr/0082-when-a-message-was-written.md)). Uygulama son mesajlarla açılır, bunun için ağ bağlantısı gerekmez. Bağlantı yokken yazdıklarınız, bağlantı gelince gönderilir ([ADR 0081](docs/adr/0081-channels-in-the-app.md)).
 - Rolü izin verenler kanal açabilir, kanallara kişi ekleyebilir ve kodla yeni kişiler davet edebilir ([ADR 0089](docs/adr/0089-running-the-server-in-the-app.md)).
 - Kimin ne yapabileceğini roller belirler: izni olanlar rol verip geri alabilir, yöneticiler rol oluşturup değiştirebilir ([ADR 0090](docs/adr/0090-roles-in-the-app.md)).
+- İsteyen iki adımlı girişi açabilir: giriş yaparken doğrulama uygulamasındaki kod da sorulur, telefon kaybolursa kurtarma kodları kullanılır ([ADR 0095](docs/adr/0095-two-step-sign-in-in-the-app.md)).
 - Hızlı açılış, az bellek: Windows 11'de ilk kare, Aralık 2026'da uygulama başlatıldıktan 28 ms sonra ekrana geldi (sakin bir bilgisayarda 11 çalıştırmanın ortancası). Uygulama 7,0 MB özel bellek kullanıyor, çalıştırılabilir dosyası 1,9 MB ([ölçümler](docs/performance.md)).
 - Sistem ayarını izleyen açık ve koyu renkler; ayarı uygulama açıkken değiştirseniz de uyum sağlıyor.
 - İngilizce, Türkçe ve Japonca arayüz. Uygulama, sistem ayarlarınızdaki dillerden desteklenen ilkiyle açılır; eşleşme yoksa İngilizce açılır. Soldaki seçiciden dili değiştirdiğinizde arayüz o oturum için hemen güncellenir.

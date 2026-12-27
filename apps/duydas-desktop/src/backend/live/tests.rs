@@ -7,7 +7,9 @@ use duydas_client::session::{Vault, VaultError};
 use duydas_core::permissions::Permissions;
 
 use super::*;
-use crate::chat::Chat;
+use crate::chat::{CODE, Chat};
+
+const PASSWORD: &str = "correct horse battery";
 
 const PATIENCE: Duration = Duration::from_secs(30);
 
@@ -136,7 +138,7 @@ fn signed_in(chat: &Chat, vault: Kept) -> Session {
         crate::backend::trust().expect("trust"),
         Interrupt::new(),
     );
-    let password = Secret::new("correct horse battery".to_owned());
+    let password = Secret::new(PASSWORD.to_owned());
     Session::sign_in(server, Box::new(vault), "ada", &password, None, "test").expect("signed in")
 }
 
@@ -585,6 +587,26 @@ fn an_older_server_is_not_asked_again_who_the_user_is() {
     assert!(hands.live.again_at().is_some());
 }
 
+/// The user has just been told to look whether it is on.
+#[test]
+fn what_failed_before_does_not_wait_once_the_server_answers() {
+    let secret = |text: &str| Secret::new(text.to_owned());
+    let chat = Chat::new(&[(3, "genel", 2)]);
+    let mut hands = Hands::sign_in(&chat);
+    hands.until(|news| matches!(news, News::Me(Ok(_))));
+    for answer in [Ok(Managed::Done), Err(Error::NoAnswer)] {
+        hands.live.ask(Ask::Me);
+        // Something in between, such as the page of a hotel, and not a server that is too old.
+        hands.hear(News::Me(Err(Error::NotDuydas(200))));
+        assert!(hands.live.again_at().is_some());
+        let confirm = Manage::ConfirmAuthenticator(secret("123456"));
+        hands.hear(News::Managed(confirm, answer));
+        assert_eq!(hands.live.again_at(), None);
+        assert!(hands.live.asked.iter().all(|asked| !asked.has_failed));
+        hands.until(|news| matches!(news, News::Me(Ok(_))));
+    }
+}
+
 /// Whoever opens a page again and again must not hold up everything else.
 #[test]
 fn a_list_is_asked_for_once_at_a_time() {
@@ -631,6 +653,12 @@ fn nothing_is_said_not_to_be_done_that_may_have_been() {
         (refused(ErrorCode::NO_SUCH_USER), Unmanaged::NoSuchUser),
         (refused(ErrorCode::TOO_MANY), Unmanaged::TooMany),
         (refused(ErrorCode::RATE_LIMITED), Unmanaged::TooFast),
+        (refused(ErrorCode::CODE_WRONG), Unmanaged::CodeWrong),
+        (refused(ErrorCode::CODES_PAUSED), Unmanaged::CodesPaused),
+        (
+            refused(ErrorCode::HAS_AUTHENTICATOR),
+            Unmanaged::HasAuthenticator,
+        ),
         (refused(ErrorCode::INVALID), Unmanaged::Failed),
         (refused(ErrorCode::INTERNAL), Unmanaged::MayBeDone),
         (Error::NoAnswer, Unmanaged::MayBeDone),
@@ -971,6 +999,85 @@ fn after_a_role_was_changed_the_app_looks_what_the_user_may_do() {
         (take, Err(Error::NotDuydas(404)), false),
         // Nobody can give themselves a role.
         (give, done(), false),
+    ] {
+        let case = format!("{what:?} {answer:?}");
+        hands.live.asked.clear();
+        hands.hear(News::Managed(what, answer));
+        let mut asked = hands.live.asked.iter();
+        assert_eq!(asked.any(|a| a.ask == Ask::Me), asks, "{case}");
+    }
+}
+
+#[test]
+fn an_authenticator_is_turned_on_and_off() {
+    let secret = |text: &str| Secret::new(text.to_owned());
+    let chat = Chat::new(&[(3, "genel", 2)]);
+    let mut hands = Hands::sign_in(&chat);
+    let has_one = |hands: &mut Hands| {
+        let events = hands.until(|news| matches!(news, News::Me(Ok(_))));
+        matches!(events.last(), Some(Event::Me(me)) if me.has_authenticator)
+    };
+    assert!(!has_one(&mut hands));
+    let begin = |password| Manage::NewAuthenticator(secret(password));
+    let confirm = |code| Manage::ConfirmAuthenticator(secret(code));
+    let refused = hands.manage(&begin("yanlış"));
+    assert_eq!(refused, Err(Unmanaged::NotAllowed));
+    let Ok(Managed::Authenticator(key)) = hands.manage(&begin(PASSWORD)) else {
+        panic!("no key");
+    };
+    assert_eq!(key.text().len(), 32);
+    assert_eq!(hands.manage(&confirm("000000")), Err(Unmanaged::CodeWrong));
+    let Ok(Managed::RecoveryCodes(codes)) = hands.manage(&confirm(CODE)) else {
+        panic!("no codes");
+    };
+    assert_eq!(codes.len(), 2);
+    // The app hears from the server how it is now.
+    while !has_one(&mut hands) {}
+    let refused = hands.manage(&begin(PASSWORD));
+    assert_eq!(refused, Err(Unmanaged::HasAuthenticator));
+    let remove = |password, code| Manage::RemoveAuthenticator {
+        password: secret(password),
+        code: secret(code),
+    };
+    for (password, code, answer) in [
+        ("yanlış", CODE, Err(Unmanaged::NotAllowed)),
+        (PASSWORD, "000000", Err(Unmanaged::CodeWrong)),
+        (PASSWORD, CODE, Ok(Managed::Done)),
+    ] {
+        assert_eq!(hands.manage(&remove(password, code)), answer);
+    }
+    while has_one(&mut hands) {}
+}
+
+/// What the user sees has to be how it is, also when nobody knows whether it was done.
+#[test]
+fn after_a_change_of_the_second_step_the_app_looks_whether_it_is_on() {
+    let secret = || Secret::new("x".to_owned());
+    let chat = Chat::new(&[(3, "genel", 2)]);
+    let mut hands = Hands::sign_in(&chat);
+    hands.permissions();
+    let refused = |code| {
+        Err(Error::Refused {
+            code,
+            retry_after: None,
+        })
+    };
+    let begin = || Manage::NewAuthenticator(secret());
+    let confirm = || Manage::ConfirmAuthenticator(secret());
+    let remove = || Manage::RemoveAuthenticator {
+        password: secret(),
+        code: secret(),
+    };
+    for (what, answer, asks) in [
+        (begin(), Ok(Managed::Authenticator(secret())), false),
+        (begin(), Err(Error::NoAnswer), false),
+        (begin(), refused(ErrorCode::HAS_AUTHENTICATOR), true),
+        (confirm(), Ok(Managed::RecoveryCodes(Vec::new())), true),
+        (confirm(), Err(Error::NoAnswer), true),
+        (confirm(), refused(ErrorCode::CODE_WRONG), false),
+        (remove(), Ok(Managed::Done), true),
+        (remove(), Err(Error::NoAnswer), true),
+        (remove(), refused(ErrorCode::NOT_ALLOWED), true),
     ] {
         let case = format!("{what:?} {answer:?}");
         hands.live.asked.clear();

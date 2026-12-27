@@ -62,10 +62,10 @@ Await 'the first channel, at its end' { Ends 'genel 60' }
 Check 'the author with the message' (@(Messages)[-1].StartsWith('bora'))
 
 function Press($button) { (Pattern $button ([System.Windows.Automation.InvokePattern])).Invoke() }
-Await 'eight buttons beside the messages: two channels, five pages, and to sign out' {
-  (All $window $C::Button).Count -gt 9
+Await 'nine buttons beside the messages: two channels, six pages, and to sign out' {
+  (All $window $C::Button).Count -gt 10
 }
-$genel, $oyun, $newChannel, $invites, $roles, $bans, $record, $signOut, $people = All $window $C::Button | Select-Object -First 9
+$genel, $oyun, $newChannel, $invites, $roles, $bans, $record, $second, $signOut, $people = All $window $C::Button | Select-Object -First 10
 Check 'the channels by name' ($genel.Current.Name -ceq '#genel' -and $oyun.Current.Name -ceq '#oyun')
 (Pattern $oyun ([System.Windows.Automation.InvokePattern])).Invoke()
 Await 'the other channel' { Ends 'oyun 1' }
@@ -139,6 +139,17 @@ Press $bans
 Await 'the page of who is banned' { (All $window $C::Edit).Count -eq 0 -and @(Here).Count -eq 1 }
 Press $record
 Await 'what was done' { @(Messages).Count -eq 1 -and @(Messages)[0].Contains('bora') -and @(Messages)[0].Contains('#oyun') }
+# A second step for signing in: the password, the key for the user's app, and the recovery codes.
+Press $second
+Await 'the field for the password' { (All $window $C::Edit).Count -eq 1 -and (One $C::Edit).Current.IsPassword }
+(Pattern (One $C::Edit) ([System.Windows.Automation.ValuePattern])).SetValue($password)
+Press @(Here)[1]
+Await 'the key' { @(Here).Count -eq 4 -and -not (One $C::Edit).Current.IsPassword }
+Write-Field '123456'
+Press @(Here)[2]
+Await 'the recovery codes' { (All $window $C::Edit).Count -eq 0 -and @(Here).Count -eq 3 }
+Press @(Here)[2]
+Await 'it is on' { (All $window $C::Edit).Count -eq 2 }
 Press @(Here)[0]
 Await 'the messages again' { (One $C::Edit).Current.Name.Contains('#yeni') }
 Press $genel

@@ -378,7 +378,7 @@ impl<M: Clone> Widget<M> for TextEditor<'_, M> {
         let wrap =
             (self.multiline && inner.is_finite()).then_some((inner - caret_width).max(0.0) * scale);
         let paragraph = if self.content.is_secret() {
-            cx.secret_paragraph(&shown, &self.style)
+            cx.secret_paragraph(&shown, &self.style, None)
         } else {
             cx.paragraph(&shown, &self.style, wrap)
         };

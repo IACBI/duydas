@@ -126,6 +126,31 @@ pub(crate) enum Manage {
     Bans,
     /// What was done to others, before the one with this number or up to now.
     Record(Option<u64>),
+    /// Asks for a key for the user's authenticator app, with their password.
+    NewAuthenticator(Secret),
+    /// Turns it on, with a code from the app.
+    ConfirmAuthenticator(Secret),
+    RemoveAuthenticator {
+        password: Secret,
+        code: Secret,
+    },
+}
+
+impl Manage {
+    /// What it is about, for longer than the request takes.
+    pub(crate) fn without_secrets(mut self) -> Self {
+        match &mut self {
+            Self::NewAuthenticator(secret) | Self::ConfirmAuthenticator(secret) => {
+                *secret = Secret::default();
+            }
+            Self::RemoveAuthenticator { password, code } => {
+                *password = Secret::default();
+                *code = Secret::default();
+            }
+            _ => {}
+        }
+        self
+    }
 }
 
 /// What the server answered to [`Manage`].
@@ -141,6 +166,9 @@ pub(crate) enum Managed {
     Roles(Vec<Role>),
     Bans(Bans),
     Record(Record),
+    /// The key for the app.
+    Authenticator(Secret),
+    RecoveryCodes(Vec<Secret>),
 }
 
 /// Why that did not work.
@@ -153,6 +181,10 @@ pub(crate) enum Unmanaged {
     TooMany,
     /// Too many requests in a short time.
     TooFast,
+    CodeWrong,
+    /// There were too many wrong codes. Only a recovery code is taken now.
+    CodesPaused,
+    HasAuthenticator,
     /// There is no connection, so nothing was done.
     Unreachable,
     /// Nobody knows whether it was done.
@@ -171,6 +203,9 @@ impl From<&Error> for Unmanaged {
                 ErrorCode::NAME_TAKEN => Self::NameTaken,
                 ErrorCode::TOO_MANY => Self::TooMany,
                 ErrorCode::RATE_LIMITED => Self::TooFast,
+                ErrorCode::CODE_WRONG => Self::CodeWrong,
+                ErrorCode::CODES_PAUSED => Self::CodesPaused,
+                ErrorCode::HAS_AUTHENTICATOR => Self::HasAuthenticator,
                 ErrorCode::INTERNAL => Self::MayBeDone,
                 _ => Self::Failed,
             },
@@ -210,6 +245,8 @@ pub(crate) struct SignIn {
     pub(crate) address: Address,
     pub(crate) name: String,
     pub(crate) password: Secret,
+    /// From the user's authenticator app, once the server asked for it.
+    pub(crate) code: Option<Secret>,
     /// Makes the account first.
     pub(crate) is_new: bool,
     /// The code of an invite, for a new account.
@@ -299,6 +336,11 @@ pub(crate) enum Problem {
     NameTaken,
     /// The password is right, but the account is banned.
     Banned,
+    /// The password is right, and the account needs a code as well.
+    CodeNeeded,
+    CodeWrong,
+    /// There were too many wrong codes. Only a recovery code is taken now.
+    CodesPaused,
     /// The server does not let people sign up without an invite.
     SignUpClosed,
     /// The invite does not hold, or not any more.
@@ -348,6 +390,9 @@ impl From<&Error> for Problem {
                 ErrorCode::UNAUTHORIZED => Self::Unauthorized,
                 ErrorCode::NAME_TAKEN => Self::NameTaken,
                 ErrorCode::BANNED => Self::Banned,
+                ErrorCode::CODE_NEEDED => Self::CodeNeeded,
+                ErrorCode::CODE_WRONG => Self::CodeWrong,
+                ErrorCode::CODES_PAUSED => Self::CodesPaused,
                 ErrorCode::NOT_ALLOWED => Self::SignUpClosed,
                 ErrorCode::INVITE_NOT_VALID => Self::InviteNotValid,
                 ErrorCode::RATE_LIMITED => {
@@ -589,6 +634,7 @@ fn sign_in(keeping: &Keeping, wanted: SignIn) -> Result<Session, Option<Problem>
         address,
         name,
         password,
+        code,
         is_new,
         invite,
         interrupt,
@@ -598,7 +644,7 @@ fn sign_in(keeping: &Keeping, wanted: SignIn) -> Result<Session, Option<Problem>
     let asked = if is_new {
         Session::sign_up(server, vault, &name, &password, invite.as_ref(), device())
     } else {
-        Session::sign_in(server, vault, &name, &password, None, device())
+        Session::sign_in(server, vault, &name, &password, code.as_ref(), device())
     };
     match asked {
         Ok(mut session) => {
@@ -657,6 +703,9 @@ mod tests {
             (ErrorCode::UNAUTHORIZED, Problem::Unauthorized),
             (ErrorCode::NAME_TAKEN, Problem::NameTaken),
             (ErrorCode::BANNED, Problem::Banned),
+            (ErrorCode::CODE_NEEDED, Problem::CodeNeeded),
+            (ErrorCode::CODE_WRONG, Problem::CodeWrong),
+            (ErrorCode::CODES_PAUSED, Problem::CodesPaused),
             (ErrorCode::NOT_ALLOWED, Problem::SignUpClosed),
             (ErrorCode::INVITE_NOT_VALID, Problem::InviteNotValid),
             (ErrorCode::RATE_LIMITED, Problem::TooMany(Some(2))),
@@ -760,6 +809,7 @@ mod tests {
             address,
             name: "ada".to_owned(),
             password: Secret::new("correct horse battery".to_owned()),
+            code: None,
             is_new,
             invite: None,
             interrupt: interrupt.clone(),
@@ -789,6 +839,29 @@ mod tests {
         // The server's odd answer does not keep anybody signed in.
         commands.send(Command::SignOut);
         assert_eq!(until_out(&events, PATIENCE), None);
+    }
+
+    #[test]
+    fn a_code_goes_to_the_server_with_the_password() {
+        let chat = Chat::new(&[]);
+        chat.needs_code();
+        let (commands, events) = backend();
+        for (code, problem) in [
+            (None, Some(Problem::CodeNeeded)),
+            (Some("000000"), Some(Problem::CodeWrong)),
+            (Some(crate::chat::CODE), None),
+        ] {
+            let (mut command, _) = sign_in(chat.address.parse().expect("an address"));
+            if let Command::SignIn(wanted) = &mut command {
+                wanted.code = code.map(|code| Secret::new(code.to_owned()));
+            }
+            commands.send(command);
+            let told = events.recv_timeout(PATIENCE).expect("an answer");
+            match problem {
+                Some(problem) => assert_eq!(told, Event::SignedOut(Some(problem))),
+                None => assert!(matches!(told, Event::SignedIn(_)), "{told:?}"),
+            }
+        }
     }
 
     #[test]

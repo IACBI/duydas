@@ -182,6 +182,16 @@ impl Conversation {
         self.pending.iter().filter(is_unsent).count()
     }
 
+    /// Whether signing out loses something that nobody can bring back.
+    pub(crate) fn would_lose(&self) -> bool {
+        self.unsent() > 0 || self.has_recovery_codes()
+    }
+
+    /// Whether there are some that the user has not said to have saved.
+    pub(crate) fn has_recovery_codes(&self) -> bool {
+        self.pages.has_recovery_codes()
+    }
+
     pub(crate) fn update(&mut self, message: Message) -> Option<Command> {
         match message {
             Message::Show(channel_id) => {

@@ -19,7 +19,7 @@ use super::sign_in::Field;
 use super::*;
 use crate::backend::{Draft, Offline, Pending, Refusal, State};
 use duydas_i18n::local_time;
-use duydas_toolkit::editor::Action;
+use duydas_toolkit::editor::{Action, Unit};
 use std::time::{Duration, Instant};
 
 mod running;
@@ -1176,6 +1176,99 @@ fn an_invite_goes_with_a_new_account_only() {
     }
 }
 
+/// What was sent to sign in.
+fn wanted(ui: &Ui, commands: &Receiver<Command>) -> Box<crate::backend::SignIn> {
+    match commands.try_recv() {
+        Ok(Command::SignIn(wanted)) => wanted,
+        other => panic!("{other:?} {:?}", trouble(ui)),
+    }
+}
+
+#[test]
+fn a_code_is_asked_for_once_the_server_wants_one() {
+    let code = |text: &str| Some(Secret::new(text.to_owned()));
+    for locale in UiLocale::selectable() {
+        for (size, scale) in [(SIZES[0], 1.0), (SIZES[1], 1.0), ((1280, 960), 2.0)] {
+            let (mut ui, commands) = signing_in(locale, size, scale);
+            let label = Localizer::new(locale).tr(Key::Code);
+            assert!(!is_in_tree(&mut ui, &label));
+            type_text(&mut ui, "geheim");
+            press(&mut ui, KeyName::Enter, false);
+            assert!(wanted(&ui, &commands).code.is_none());
+            ui.take_announcements();
+            hear(&mut ui, Event::SignedOut(Some(Problem::CodeNeeded)));
+            let said = Localizer::new(locale).tr(Key::ErrorCodeNeeded);
+            assert_eq!(ui.take_announcements(), std::slice::from_ref(&said));
+            assert!(is_in_view(&mut ui, &said), "{locale:?} {size:?}");
+            // It may have been turned off meanwhile, so the server decides. The keys are in the new
+            // field.
+            press(&mut ui, KeyName::Enter, false);
+            assert!(wanted(&ui, &commands).code.is_none());
+            hear(&mut ui, Event::SignedOut(Some(Problem::CodeNeeded)));
+            type_text(&mut ui, " 123 456 ");
+            press(&mut ui, KeyName::Enter, false);
+            let sent = wanted(&ui, &commands);
+            assert!(sent.code == code("123 456"));
+            assert!(sent.password == Secret::new("geheim".to_owned()));
+            // The next one is another, and the password need not be typed again.
+            hear(&mut ui, Event::SignedOut(Some(Problem::CodeWrong)));
+            type_text(&mut ui, "654321");
+            press(&mut ui, KeyName::Enter, false);
+            assert!(wanted(&ui, &commands).code == code("654321"));
+            // One that did not get to the server is still good.
+            hear(&mut ui, Event::SignedOut(Some(Problem::Unreachable)));
+            ui.update(Message::SignIn(sign_in::Message::Submit));
+            assert!(wanted(&ui, &commands).code == code("654321"));
+            // One that the server may have taken is not.
+            for problem in [Some(Problem::NoAnswer), Some(Problem::ServerFailed), None] {
+                hear(&mut ui, Event::SignedOut(problem));
+                ui.update(Message::SignIn(sign_in::Message::Submit));
+                assert!(wanted(&ui, &commands).code.is_none(), "{problem:?}");
+                let edit = Action::Insert("111111".to_owned());
+                hear(&mut ui, Event::SignedOut(Some(Problem::Unreachable)));
+                let edit = sign_in::Message::Edit(Field::Code, edit);
+                ui.update(Message::SignIn(edit));
+                ui.update(Message::SignIn(sign_in::Message::Submit));
+                assert!(wanted(&ui, &commands).code == code("111111"));
+            }
+        }
+    }
+}
+
+#[test]
+fn another_account_may_need_no_code() {
+    let edit = |field, action| Message::SignIn(sign_in::Message::Edit(field, action));
+    let x = || Action::Insert("x".to_owned());
+    let back = || Action::Delete {
+        forward: false,
+        unit: Unit::Grapheme,
+    };
+    for (changes, stays) in [
+        (vec![edit(Field::Address, x())], false),
+        // The first one is a space, which is not sent.
+        (vec![edit(Field::Name, back())], true),
+        (vec![edit(Field::Name, back()); 2], false),
+        (vec![edit(Field::Password, x())], true),
+        (vec![Message::SignIn(sign_in::Message::New(true))], false),
+    ] {
+        let (mut ui, commands) = signing_in(UiLocale::SHIPPED[0], SIZES[0], 1.0);
+        type_text(&mut ui, "uzun bir parola işte");
+        press(&mut ui, KeyName::Enter, false);
+        commands.try_recv().expect("sent");
+        hear(&mut ui, Event::SignedOut(Some(Problem::CodeNeeded)));
+        type_text(&mut ui, "123456");
+        let case = format!("{changes:?}");
+        for change in changes {
+            ui.update(change);
+        }
+        assert_eq!(trouble(&ui).is_some(), stays, "{case}");
+        let label = say(Key::Code).expect("words");
+        assert_eq!(is_in_tree(&mut ui, &label), stays, "{case}");
+        ui.update(Message::SignIn(sign_in::Message::Submit));
+        assert_eq!(wanted(&ui, &commands).code.is_some(), stays, "{case}");
+    }
+}
+
 /// The thread with the session ends at once if another app runs, and tells that itself.
 #[test]
 fn a_thread_that_is_over_is_no_problem_of_its_own() {
@@ -1337,6 +1430,9 @@ fn every_problem_has_words() {
         (Problem::Unauthorized, Some(Field::Password)),
         (Problem::NameTaken, Some(Field::Name)),
         (Problem::Banned, None),
+        (Problem::CodeNeeded, Some(Field::Code)),
+        (Problem::CodeWrong, Some(Field::Code)),
+        (Problem::CodesPaused, Some(Field::Code)),
         (Problem::SignUpClosed, Some(Field::Invite)),
         (Problem::InviteNotValid, Some(Field::Invite)),
         (Problem::TooMany(None), None),

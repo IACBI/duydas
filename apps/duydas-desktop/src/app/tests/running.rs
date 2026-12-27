@@ -11,6 +11,7 @@ use crate::backend::{Manage, Managed, Unmanaged};
 
 mod moderation;
 mod roles;
+mod second_step;
 
 const ALL: Permissions = Permissions::ADMINISTRATOR;
 

@@ -126,6 +126,8 @@ pub(super) struct Live {
     gateway_stop: Interrupt,
     requests: Sender<Request>,
     asked: Vec<Asked>,
+    /// The server has said who the user is, so it is one that can.
+    knows_me: bool,
     /// The lists for the pages that were asked for and are not there yet.
     lists: Vec<Manage>,
     /// What changed while the channels were asked for. The answer may not know of it yet.
@@ -190,6 +192,7 @@ impl Live {
             gateway_stop,
             requests: asks,
             asked: Vec::new(),
+            knows_me: false,
             lists: Vec::new(),
             new: Vec::new(),
             gone: Vec::new(),
@@ -348,33 +351,43 @@ impl Live {
                         ..
                     } | Error::NotDuydas(_))
                 );
-                self.answered(Ask::Me, answer.is_ok() || is_unknown);
+                // One that knew it once has only something in its way.
+                let is_final = answer.is_ok() || (is_unknown && !self.knows_me);
+                self.answered(Ask::Me, is_final);
                 if let Ok(me) = answer {
+                    self.knows_me = true;
                     tell(Event::Me(me));
                 }
             }
             News::Managed(what, answer) => {
                 self.lists.retain(|list| *list != what);
                 let answer = answer.map_err(|error| Unmanaged::from(&error));
+                let may_be_done = matches!(answer, Ok(_) | Err(Unmanaged::MayBeDone));
                 let is_about_channels =
                     matches!(what, Manage::CreateChannel(_) | Manage::Leave { .. });
-                // The live connection tells of it too, if there is one.
-                if is_about_channels && matches!(answer, Ok(_) | Err(Unmanaged::MayBeDone)) {
+                // The user may have the role themselves.
+                let is_about_me = matches!(
+                    what,
+                    Manage::ChangeRole { .. }
+                        | Manage::RemoveRole(_)
+                        | Manage::TakeRole { .. }
+                        | Manage::ConfirmAuthenticator(_)
+                        | Manage::RemoveAuthenticator { .. }
+                );
+                let is_refused = answer == Err(Unmanaged::NotAllowed);
+                let is_on_already = answer == Err(Unmanaged::HasAuthenticator);
+                // The live connection tells of the channels too, if there is one.
+                let asks_channels = is_refused || (is_about_channels && may_be_done);
+                let asks_me = is_refused || is_on_already || (is_about_me && may_be_done);
+                if asks_me {
+                    self.ask(Ask::Me);
+                }
+                if asks_channels {
                     self.ask(Ask::Channels);
+                }
+                if asks_me || asks_channels {
                     // The server is there, so what failed before need not wait.
                     self.ask_again();
-                }
-                // The user may have the role themselves.
-                let is_about_roles = matches!(
-                    what,
-                    Manage::ChangeRole { .. } | Manage::RemoveRole(_) | Manage::TakeRole { .. }
-                );
-                if is_about_roles && matches!(answer, Ok(_) | Err(Unmanaged::MayBeDone)) {
-                    self.ask(Ask::Me);
-                }
-                if answer == Err(Unmanaged::NotAllowed) {
-                    self.ask(Ask::Me);
-                    self.ask(Ask::Channels);
                 }
                 tell(Event::Managed(what, answer));
             }
@@ -751,6 +764,15 @@ fn manage(session: &mut Session, what: &Manage) -> Result<Managed, Error> {
         Manage::LetBack { user_id, .. } => session.let_back(*user_id).map(|()| Managed::Done),
         Manage::Bans => session.bans().map(Managed::Bans),
         Manage::Record(before) => session.record(*before, ENTRIES).map(Managed::Record),
+        Manage::NewAuthenticator(password) => session
+            .new_authenticator(password)
+            .map(Managed::Authenticator),
+        Manage::ConfirmAuthenticator(code) => session
+            .confirm_authenticator(code)
+            .map(Managed::RecoveryCodes),
+        Manage::RemoveAuthenticator { password, code } => session
+            .remove_authenticator(password, code)
+            .map(|()| Managed::Done),
     }
 }
 
