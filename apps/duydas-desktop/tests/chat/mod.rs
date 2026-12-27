@@ -220,6 +220,19 @@ impl Chat {
         lock(&self.data).write(channel_id, message);
     }
 
+    /// The user writes with another app.
+    #[allow(dead_code)]
+    pub(crate) fn write_as_user(&self, channel_id: u64, content: &str) {
+        let message = HistoryMessage {
+            author_id: USER,
+            content: content.to_owned(),
+            send_id: vec![1; 16],
+            author_name: "ada".to_owned(),
+            ..HistoryMessage::default()
+        };
+        lock(&self.data).write(channel_id, message);
+    }
+
     /// Someone else answers a message.
     #[allow(dead_code)]
     pub(crate) fn reply(&self, channel_id: u64, author: &str, content: &str, reply_to: u64) {

@@ -447,7 +447,7 @@ impl Conversation {
         }))
     }
 
-    fn go_to_end(&mut self) {
+    pub(crate) fn go_to_end(&mut self) {
         self.goes_to = None;
         self.jumps += 1;
     }
@@ -889,6 +889,12 @@ impl Conversation {
         Some(format!("#{}", channel.name))
     }
 
+    /// What this channel is called, if the user is in it.
+    pub(crate) fn channel_name(&self, channel_id: u64) -> Option<&str> {
+        let channel = self.channels.iter().find(|c| c.id == channel_id)?;
+        Some(&channel.name)
+    }
+
     /// The page in place of the messages, as its heading says it.
     pub(crate) fn page(&self, l: &Localizer) -> Option<String> {
         let title = self.title().unwrap_or_default();
@@ -1278,7 +1284,7 @@ impl Conversation {
 }
 
 /// What the author of a message is called.
-fn author(l: &Localizer, message: &HistoryMessage) -> String {
+pub(super) fn author(l: &Localizer, message: &HistoryMessage) -> String {
     if message.author_name.is_empty() {
         let number = message.author_id.to_string();
         return l.tr_args(Key::AuthorUnknown, &args!(number = number.as_str()));
@@ -1287,7 +1293,7 @@ fn author(l: &Localizer, message: &HistoryMessage) -> String {
 }
 
 /// The beginning of a message, in one line.
-fn one_line(content: &str, longest: usize) -> String {
+pub(super) fn one_line(content: &str, longest: usize) -> String {
     let mut chars = content.trim_start().chars();
     let one = |c: char| if c.is_whitespace() { ' ' } else { c };
     let mut start: String = chars.by_ref().take(longest).map(one).collect();

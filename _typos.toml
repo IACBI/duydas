@@ -31,8 +31,9 @@ trak = "trak"
 sistem = "sistem"
 paket = "paket"
 soket = "soket"
-# Win32 SDK names (TME_LEAVE, a TrackMouseEvent flag).
+# Win32 SDK names (TME_LEAVE, a TrackMouseEvent flag, and NIN_SELECT, what a notification icon says).
 tme = "tme"
+nin = "nin"
 # UAX #14 line break class BA (break after).
 ba = "ba"
 # General_Category Nd (decimal number).

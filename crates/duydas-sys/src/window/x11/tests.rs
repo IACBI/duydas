@@ -15,7 +15,8 @@ use super::clipboard::Atoms;
 use super::conn::Conn;
 use super::ffi::{self, Bool, Display, KeySym, Window, XEvent};
 use super::present::{self, Masks};
-use super::{Inner, button, keys, parse_dpi, scaled};
+use super::{Inner, button, click_time, keys, parse_dpi, scaled};
+use crate::window::notices;
 use crate::window::portal::tests::Desktop;
 use crate::window::{
     self, ColorScheme, Context, Error, Event, Frame, Handler, Key, KeyEvent, Modifiers,
@@ -178,6 +179,15 @@ fn close_message(inner: &Inner) -> XEvent {
         data: [inner.wm.delete_window as _, 0, 0, 0, 0],
     };
     event
+}
+
+#[test]
+fn a_startup_id_has_the_time_of_the_click() {
+    assert_eq!(click_time("gnome-shell-1-pc-2_TIME123456"), Some(123_456));
+    assert_eq!(click_time("a_TIME1_TIME2"), Some(2));
+    assert_eq!(click_time("a_TIME"), None);
+    assert_eq!(click_time("a_TIME-1"), None);
+    assert_eq!(click_time("3b6e"), None);
 }
 
 #[test]
@@ -2802,4 +2812,42 @@ fn x11_files_are_dropped_on_the_window() {
     let places: Vec<_> = dragged.iter().filter_map(|it| it.2).collect();
     assert_eq!(places.len(), 4);
     assert!(places.windows(2).all(|two| two[0] != two[1]));
+}
+
+#[test]
+fn x11_the_user_comes_back_by_a_notice() {
+    let Some(_server) = x_server() else { return };
+    let token = "shell-1-pc-2_TIME1234".to_owned();
+    let Some(desktop) = notices::tests::Desktop::start(token) else {
+        return;
+    };
+    // In the place of a window manager.
+    let manager = Conn::open(ffi::xlib().expect("libX11")).expect("display");
+    manager.select_input(manager.root, ffi::SUBSTRUCTURE_NOTIFY_MASK);
+    manager.sync();
+    let options = WindowOptions {
+        title: "Duydaş".to_owned(),
+        ..WindowOptions::default()
+    };
+    run(options, notices::tests::Noticed::default()).expect("run");
+    desktop.end();
+    manager.sync();
+    let active_window = manager.intern(c"_NET_ACTIVE_WINDOW");
+    let mut asked = 0;
+    while manager.pending() {
+        let event = manager.next_event();
+        if event.kind() == ffi::CLIENT_MESSAGE {
+            // SAFETY: the type says that it is one.
+            let message = unsafe { event.client };
+            if message.message_type == active_window {
+                assert_eq!(
+                    (message.format, message.data[..2].to_vec()),
+                    (32, vec![1, 1234])
+                );
+                asked += 1;
+            }
+        }
+    }
+    manager.close();
+    assert_eq!(asked, 1);
 }

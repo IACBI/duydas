@@ -12,6 +12,7 @@ mod ffi;
 mod files;
 mod ime;
 mod keys;
+mod notice;
 mod present;
 mod uia;
 
@@ -24,8 +25,8 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use self::ffi::Handle;
 use super::{
-    ColorScheme, Cursor, Error, Event, Frame, Handler, ImeEvent, KeyEvent, PointerButton, Rect,
-    WindowOptions,
+    ColorScheme, Cursor, Error, Event, Frame, Handler, ImeEvent, KeyEvent, Notice, PointerButton,
+    Rect, WindowOptions,
 };
 use crate::access;
 
@@ -36,6 +37,8 @@ const WM_APP_ACCESS: u32 = ffi::WM_APP + 2;
 
 /// The user is to choose files.
 const WM_APP_CHOOSE: u32 = ffi::WM_APP + 3;
+/// From the icon in the notification area.
+const WM_APP_NOTICE: u32 = ffi::WM_APP + 4;
 
 /// Candidate list indices 0–3 as a mask, for placing every list an IME may open.
 const ALL_CANDIDATE_LISTS: usize = 0b1111;
@@ -121,6 +124,12 @@ struct State {
     access: RefCell<Option<Arc<uia::Bridge>>>,
     /// The title of the dialog in which the user is to choose files.
     choosing: RefCell<Option<String>>,
+    /// What the user is being told, by its title.
+    notice: RefCell<Option<String>>,
+    /// The icon for it is there.
+    has_icon: Cell<bool>,
+    /// The message for a new taskbar, which has no icons yet. 0 is none.
+    new_taskbar: Cell<u32>,
 }
 
 impl State {
@@ -157,6 +166,9 @@ impl State {
             wake: RefCell::new(None),
             access: RefCell::new(None),
             choosing: RefCell::new(None),
+            notice: RefCell::new(None),
+            has_icon: Cell::new(false),
+            new_taskbar: Cell::new(0),
         }
     }
 
@@ -187,6 +199,8 @@ impl State {
         self.color_scheme.set(None);
         *self.wake.borrow_mut() = None;
         *self.choosing.borrow_mut() = None;
+        *self.notice.borrow_mut() = None;
+        self.has_icon.set(false);
         if let Some(bridge) = self.access.borrow_mut().take() {
             bridge.close();
         }
@@ -741,6 +755,9 @@ fn handle(state: &State, hwnd: Handle, msg: u32, wparam: usize, lparam: isize) -
         }
         ffi::WM_DESTROY => {
             state.destroyed.set(true);
+            if state.has_icon.replace(false) {
+                notice::remove(hwnd);
+            }
             if let Some(bridge) = state.bridge() {
                 bridge.close();
             }
@@ -1051,6 +1068,21 @@ fn handle(state: &State, hwnd: Handle, msg: u32, wparam: usize, lparam: isize) -
             }
             Some(0)
         }
+        WM_APP_NOTICE => {
+            // It may have been on its way when the notice was taken back.
+            if notice::is_chosen(lparam) && state.notice.borrow().is_some() {
+                bring_up(hwnd);
+                state.push(Event::NoticeChosen);
+            }
+            Some(0)
+        }
+        _ if msg == state.new_taskbar.get() && msg != 0 => {
+            let title = state.notice.borrow().clone();
+            if let Some(title) = title {
+                state.has_icon.set(notice::add(hwnd, &title));
+            }
+            None
+        }
         WM_APP_EXIT => {
             // SAFETY: hwnd is our live window; WM_DESTROY then posts WM_QUIT.
             if unsafe { ffi::DestroyWindow(hwnd) } == 0 {
@@ -1063,6 +1095,17 @@ fn handle(state: &State, hwnd: Handle, msg: u32, wparam: usize, lparam: isize) -
     };
     state.pump();
     result
+}
+
+/// Puts the window before the others, as far as Windows lets it.
+fn bring_up(hwnd: Handle) {
+    // SAFETY: a plain value, of our live window.
+    if unsafe { ffi::IsIconic(hwnd) } != 0 {
+        // SAFETY: as above.
+        unsafe { ffi::ShowWindow(hwnd, ffi::SW_RESTORE) };
+    }
+    // SAFETY: as above. If it may not come to the front, its button in the taskbar flashes.
+    unsafe { ffi::SetForegroundWindow(hwnd) };
 }
 
 fn repeat_count(lparam: isize) -> u16 {
@@ -1328,6 +1371,37 @@ impl Context {
             self.with_state(|s| s.takes_files.set(take));
             drop::accept(self.hwnd, take);
         }
+    }
+
+    pub(crate) fn notify(&mut self, notice: Option<&Notice>) {
+        if !self.alive() {
+            return;
+        }
+        let title = notice.map(|notice| notice.title.clone());
+        self.with_state(|s| *s.notice.borrow_mut() = title);
+        let has_icon = self.with_state(|s| s.has_icon.get());
+        let Some(notice) = notice else {
+            if has_icon {
+                self.with_state(|s| s.has_icon.set(false));
+                notice::remove(self.hwnd);
+            }
+            return;
+        };
+        if self.with_state(|s| s.new_taskbar.get()) == 0 {
+            let name = wide("TaskbarCreated");
+            // SAFETY: name is NUL-terminated and outlives the call.
+            let message = unsafe { ffi::RegisterWindowMessageW(name.as_ptr()) };
+            self.with_state(|s| s.new_taskbar.set(message));
+        }
+        // The icon is gone if the taskbar was started anew and did not say so yet.
+        let mut has_icon = has_icon && notice::show(self.hwnd, notice);
+        if !has_icon {
+            has_icon = notice::add(self.hwnd, &notice.title);
+            if has_icon {
+                notice::show(self.hwnd, notice);
+            }
+        }
+        self.with_state(|s| s.has_icon.set(has_icon));
     }
 
     pub(crate) fn choose_files(&mut self, title: &str) {

@@ -71,6 +71,8 @@ pub(super) const LEAVE_WINDOW_MASK: c_long = 1 << 5;
 pub(super) const POINTER_MOTION_MASK: c_long = 1 << 6;
 pub(super) const EXPOSURE_MASK: c_long = 1 << 15;
 pub(super) const STRUCTURE_NOTIFY_MASK: c_long = 1 << 17;
+pub(super) const SUBSTRUCTURE_NOTIFY_MASK: c_long = 1 << 19;
+pub(super) const SUBSTRUCTURE_REDIRECT_MASK: c_long = 1 << 20;
 pub(super) const FOCUS_CHANGE_MASK: c_long = 1 << 21;
 pub(super) const PROPERTY_CHANGE_MASK: c_long = 1 << 22;
 

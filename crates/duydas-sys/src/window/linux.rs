@@ -4,7 +4,7 @@
 
 use std::cell::Cell;
 
-use super::{Cursor, Error, Frame, Handler, Rect, WindowOptions, wayland, x11};
+use super::{Cursor, Error, Frame, Handler, Notice, Rect, WindowOptions, wayland, x11};
 
 thread_local! {
     static ACTIVE: Cell<bool> = const { Cell::new(false) };
@@ -116,6 +116,9 @@ impl Context {
     }
     pub(crate) fn take_files(&mut self, take: bool) {
         either!(self, cx => cx.take_files(take));
+    }
+    pub(crate) fn notify(&mut self, notice: Option<&Notice>) {
+        either!(self, cx => cx.notify(notice));
     }
     pub(crate) fn choose_files(&mut self, title: &str) {
         either!(self, cx => cx.choose_files(title));

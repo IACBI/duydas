@@ -27,6 +27,7 @@ use duydas_proto::requests::{
 use duydas_proto::v1::{self, ErrorCode};
 use duydas_toolkit::Image;
 
+use crate::settings::Settings;
 use live::{Live, News};
 pub(crate) use live::{Offline, Pending, Refusal, State};
 pub(crate) use pictures::{NoPicture, is_picture};
@@ -49,6 +50,8 @@ pub(crate) enum Command {
     SignOut,
     /// Tries once more to take what is left of a session out of the system's store.
     Forget,
+    /// Keeps these for the next start, if the app keeps anything.
+    Keep(Settings),
     /// The user looks at this channel now.
     Show(Option<u64>),
     /// The user has come to the first message of that channel that is here.
@@ -354,7 +357,15 @@ pub(crate) enum Event {
         /// As [`Pending`](Self::Pending), if that changed with it.
         pending: Option<Vec<Pending>>,
     },
-    /// A message of that channel is not there any more.
+    /// Someone else wrote, in any channel. If the user looks at that one, there was a
+    /// [`Message`](Self::Message) before.
+    Arrived {
+        channel_id: u64,
+        message: HistoryMessage,
+        /// It answers one of the user's.
+        is_answer: bool,
+    },
+    /// A message is not there any more, in whichever channel.
     Deleted {
         channel_id: u64,
         sequence: u64,
@@ -610,7 +621,8 @@ impl Keeping {
         Ok(Self::Profile(name.to_owned()))
     }
 
-    fn folder(&self) -> Option<PathBuf> {
+    /// Where the app keeps what it keeps.
+    pub(crate) fn folder(&self) -> Option<PathBuf> {
         match self {
             Self::InTheSystem => cache::folder(),
             Self::Profile(name) => Some(cache::folder()?.join("profiles").join(name)),
@@ -722,6 +734,10 @@ impl<T: Fn(Event)> Worker<'_, T> {
             Command::Forget => {
                 let is_left = self.keeping.vault().clear().is_err();
                 tell(Event::SignedOut(is_left.then_some(Problem::NotForgotten)));
+            }
+            // If that does not work, they hold until the app ends.
+            Command::Keep(settings) => {
+                let _ = self.folder.map(|folder| settings.write(folder));
             }
             Command::Show(channel_id) => self.with(|live| live.show(channel_id, tell)),
             Command::Older => self.with(Live::older),

@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use duydas_sys::window::{
     self, ColorScheme, Context, Error, Event, Frame, Handler, ImeEvent, Key, KeyEvent, Modifiers,
-    PointerButton, Rect, WindowOptions,
+    Notice, PointerButton, Rect, WindowOptions,
 };
 
 use crate::objc::*;
@@ -49,6 +49,7 @@ const TESTS: &[(&str, fn())] = &[
         access::screen_readers,
     ),
     ("the_clipboard_goes_both_ways", clipboard),
+    ("notices_are_counted_at_the_dock_icon", notices),
     ("panics_reach_the_caller", panicking),
     ("windows_need_the_main_thread_to_themselves", threads),
 ];
@@ -1063,6 +1064,45 @@ fn clipboard() {
             assert_eq!(cx.clipboard_text().as_deref(), Some(text));
         }
     });
+}
+
+/// What the icon in the Dock shows.
+fn badge() -> Option<String> {
+    // SAFETY: a class method without arguments that returns an object.
+    let app: RawId = unsafe { ().send(class::<NSApplication>(), sel!(c"sharedApplication")) };
+    // SAFETY: a getter that returns an object.
+    let tile: RawId = unsafe { ().send(app, sel!(c"dockTile")) };
+    // SAFETY: as above, or nil.
+    let label: RawId = unsafe { ().send(tile, sel!(c"badgeLabel")) };
+    // SAFETY: a string's bytes end with a zero and live as long as the pool. Nil answers with null.
+    let text: *const c_char = unsafe { ().send(label, sel!(c"UTF8String")) };
+    if text.is_null() {
+        return None;
+    }
+    // SAFETY: as above.
+    let text = unsafe { CStr::from_ptr(text) };
+    Some(text.to_str().expect("UTF-8").to_owned())
+}
+
+fn notices() {
+    play(|cx| {
+        let notice = |count, is_quiet| Notice {
+            title: "Ayşe".to_owned(),
+            text: "selam".to_owned(),
+            count,
+            is_quiet,
+        };
+        assert_eq!(badge(), None);
+        cx.notify(Some(&notice(1, false)));
+        assert_eq!(badge().as_deref(), Some("1"));
+        cx.notify(Some(&notice(12, true)));
+        assert_eq!(badge().as_deref(), Some("12"));
+        cx.notify(None);
+        assert_eq!(badge(), None);
+        // The window's end takes it back.
+        cx.notify(Some(&notice(3, true)));
+    });
+    assert_eq!(badge(), None);
 }
 
 fn panicking() {

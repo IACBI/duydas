@@ -226,6 +226,8 @@ pub(super) struct Live {
     work: Sender<Work>,
     requests: Sender<Request>,
     asked: Vec<Asked>,
+    /// The user's number, once the gateway said it.
+    user_id: Option<u64>,
     /// The server has said who the user is, so it is one that can.
     knows_me: bool,
     /// The lists for the pages that were asked for and are not there yet.
@@ -323,6 +325,7 @@ impl Live {
             work: work.clone(),
             requests: asks,
             asked: Vec::new(),
+            user_id: None,
             knows_me: false,
             lists: Vec::new(),
             new: Vec::new(),
@@ -852,8 +855,9 @@ impl Live {
             Update::Online {
                 max_content_bytes,
                 max_file_bytes,
-                ..
+                user_id,
             } => {
+                self.user_id = Some(user_id);
                 if let Some(going) = &mut self.picture {
                     going.had_break = true;
                 }
@@ -879,18 +883,25 @@ impl Live {
                 let written = SendId::try_from(&*message.send_id);
                 let written = written.ok().map(|send_id| (send_id, channel_id, sequence));
                 let pending = self.changed_pending(written);
+                let message = HistoryMessage {
+                    sequence,
+                    author_id: message.author_id,
+                    created_at_ms: message.created_at_ms,
+                    content: message.content,
+                    send_id: message.send_id,
+                    author_name: message.author_name,
+                    reply_to: message.reply_to,
+                    reactions: Vec::new(),
+                    files: message.files,
+                };
+                let arrived = (self.user_id.is_some_and(|id| id != message.author_id)).then(|| {
+                    Event::Arrived {
+                        channel_id,
+                        is_answer: self.is_answer(channel_id, message.reply_to),
+                        message: message.clone(),
+                    }
+                });
                 if is_shown {
-                    let message = HistoryMessage {
-                        sequence,
-                        author_id: message.author_id,
-                        created_at_ms: message.created_at_ms,
-                        content: message.content,
-                        send_id: message.send_id,
-                        author_name: message.author_name,
-                        reply_to: message.reply_to,
-                        reactions: Vec::new(),
-                        files: message.files,
-                    };
                     tell(Event::Message {
                         channel_id,
                         message,
@@ -899,6 +910,7 @@ impl Live {
                 } else if let Some(pending) = pending {
                     tell(Event::Pending(pending));
                 }
+                arrived.into_iter().for_each(tell);
             }
             Update::Deleted {
                 channel_id,
@@ -907,11 +919,11 @@ impl Live {
             } => {
                 self.forget_look_ups(|of, sequence| (of, sequence) == (channel_id, message));
                 self.tell_pending(None, tell);
+                tell(Event::Deleted {
+                    channel_id,
+                    sequence: message,
+                });
                 if self.shown == Some(channel_id) {
-                    tell(Event::Deleted {
-                        channel_id,
-                        sequence: message,
-                    });
                     self.fill();
                 }
             }
@@ -968,6 +980,16 @@ impl Live {
             Update::Offline { reason, .. } => tell(Event::Offline(offline(reason))),
             _ => {}
         }
+    }
+
+    /// Whether the message with this number is one of the user's. Of a channel that nobody looks at,
+    /// only the last ones are here.
+    fn is_answer(&self, channel_id: u64, reply_to: u64) -> bool {
+        let timeline = self.cache.timeline(channel_id).filter(|_| reply_to != 0);
+        timeline.is_some_and(|timeline| {
+            let answered = timeline.messages().rev().find(|m| m.sequence == reply_to);
+            answered.is_some_and(|message| self.user_id == Some(message.author_id))
+        })
     }
 
     fn tell_shown(&self, tell: &impl Fn(Event)) {

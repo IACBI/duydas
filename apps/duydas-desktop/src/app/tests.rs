@@ -39,7 +39,7 @@ fn open(locale: UiLocale, size: (u32, u32), scale: f32) -> (Ui, Receiver<Command
         let send: Commands = Box::new(move |command| drop(sender.send(command)));
         Some(send)
     });
-    let app = App::new(Localizer::new(locale), connect, None);
+    let app = App::new(Localizer::new(locale), Kept::default(), connect, None);
     let mut ui = Ui::new(app, fonts, size, scale);
     ui.set_language(locale.tag());
     draw(&mut ui);

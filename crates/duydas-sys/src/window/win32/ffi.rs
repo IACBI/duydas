@@ -205,6 +205,7 @@ pub(super) const CW_USEDEFAULT: i32 = i32::MIN;
 pub(super) const SW_HIDE: i32 = 0;
 pub(super) const SW_SHOW: i32 = 5;
 pub(super) const SW_SHOWNA: i32 = 8;
+pub(super) const SW_RESTORE: i32 = 9;
 pub(super) const SWP_NOMOVE: u32 = 0x0002;
 pub(super) const SWP_NOZORDER: u32 = 0x0004;
 pub(super) const SWP_NOACTIVATE: u32 = 0x0010;
@@ -222,6 +223,7 @@ pub(super) const USER_DEFAULT_SCREEN_DPI: u32 = 96;
 
 // Cursors (MAKEINTRESOURCE ids).
 pub(super) const IDC_ARROW: usize = 32512;
+pub(super) const IDI_APPLICATION: usize = 32512;
 pub(super) const IDC_IBEAM: usize = 32513;
 pub(super) const IDC_WAIT: usize = 32514;
 pub(super) const IDC_SIZEWE: usize = 32644;
@@ -343,6 +345,9 @@ unsafe extern "system" {
     pub(super) fn EndPaint(hwnd: Handle, paint: *const PaintStruct) -> i32;
     pub(super) fn GetDC(hwnd: Handle) -> Handle;
     pub(super) fn ReleaseDC(hwnd: Handle, hdc: Handle) -> i32;
+    pub(super) fn LoadIconW(instance: Handle, name: *const u16) -> Handle;
+    pub(super) fn IsIconic(hwnd: Handle) -> i32;
+    pub(super) fn RegisterWindowMessageW(name: *const u16) -> u32;
     pub(super) fn LoadCursorW(instance: Handle, name: *const u16) -> Handle;
     pub(super) fn SetCursor(cursor: Handle) -> Handle;
     pub(super) fn SetCapture(hwnd: Handle) -> Handle;

@@ -228,3 +228,19 @@ size-bytes = { $value } B
 size-kilobytes = { $value } KB
 size-megabytes = { $value } MB
 size-gigabytes = { $value } GB
+# The first line of a notification that the system shows. The start of the message is below it.
+# Variables:
+#   $author (String) - who wrote it
+#   $channel (String) - channel name without the leading #, e.g. "general"
+notice-message = { $author } (#{ $channel })
+# The same if it answers a message of the user's.
+notice-answer = { $author } replied to you (#{ $channel })
+# Below that if there are several.
+# Variables:
+#   $count (Number) - how many new messages there are; use only for choosing the plural form
+#   $countText (String) - the same number formatted for display
+notice-count =
+    { $count ->
+        [one] { $countText } new message
+       *[other] { $countText } new messages
+    }

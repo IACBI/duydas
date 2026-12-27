@@ -51,6 +51,9 @@ mod atspi;
 mod chooser;
 
 #[cfg(target_os = "linux")]
+mod notices;
+
+#[cfg(target_os = "linux")]
 mod portal;
 
 #[cfg(target_os = "linux")]
@@ -235,6 +238,15 @@ impl Context {
     /// first they cannot.
     pub fn take_files(&mut self, take: bool) {
         self.imp.take_files(take);
+    }
+
+    /// Tells the user something outside of the window, in place of what it told them before. `None`
+    /// takes that back, and so does the window's end.
+    ///
+    /// Windows and Linux show a notification, if the user lets them. macOS shows the count at the
+    /// app's icon, which it also moves once unless the notice is quiet.
+    pub fn notify(&mut self, notice: Option<&Notice>) {
+        self.imp.notify(notice);
     }
 
     /// Gives assistive technology the window as it is now, once it asked for it with
@@ -439,6 +451,32 @@ pub enum Event {
     FilesChosen(Option<Vec<PathBuf>>),
     /// The files that the user dropped on the window, at least one. They can also be folders.
     FilesDropped(Vec<PathBuf>),
+    /// The user chose the notice of [`Context::notify`]. The window came to the front, as far as the
+    /// system lets it.
+    NoticeChosen,
+}
+
+/// What the user is told outside of the window, in the system's own way.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Notice {
+    /// Its first line.
+    pub title: String,
+    /// What is below that. It can be empty.
+    pub text: String,
+    /// How many things there are to look at, for systems that show a number.
+    pub count: u32,
+    /// Makes no sound, as far as the system lets the app say so.
+    pub is_quiet: bool,
+}
+
+impl fmt::Debug for Notice {
+    /// Without what it says, which is private.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Notice")
+            .field("count", &self.count)
+            .field("is_quiet", &self.is_quiet)
+            .finish_non_exhaustive()
+    }
 }
 
 /// What the user set in the system for apps to look like.

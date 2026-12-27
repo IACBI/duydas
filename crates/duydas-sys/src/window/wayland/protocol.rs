@@ -8,6 +8,7 @@
 //! - <https://gitlab.freedesktop.org/wayland/wayland-protocols/-/raw/1.46/stable/viewporter/viewporter.xml>
 //! - <https://gitlab.freedesktop.org/wayland/wayland-protocols/-/raw/1.46/staging/fractional-scale/fractional-scale-v1.xml>
 //! - <https://gitlab.freedesktop.org/wayland/wayland-protocols/-/raw/1.46/staging/cursor-shape/cursor-shape-v1.xml>
+//! - <https://gitlab.freedesktop.org/wayland/wayland-protocols/-/raw/1.46/staging/xdg-activation/xdg-activation-v1.xml>
 //! - <https://gitlab.freedesktop.org/wayland/wayland-protocols/-/raw/1.46/unstable/xdg-decoration/xdg-decoration-unstable-v1.xml>
 //! - <https://gitlab.freedesktop.org/wayland/wayland-protocols/-/raw/1.46/unstable/text-input/text-input-unstable-v3.xml>
 //! - <https://gitlab.freedesktop.org/wlroots/wlroots/-/raw/0.18.2/protocol/input-method-unstable-v2.xml> (tests only)
@@ -1137,6 +1138,56 @@ pub(crate) mod wp_cursor_shape_device_v1 {
     pub(crate) const SHAPE_DND_ASK: u32 = 35;
     pub(crate) const SHAPE_ALL_RESIZE: u32 = 36;
     pub(crate) const ERROR_INVALID_SHAPE: u32 = 1;
+}
+
+// xdg_activation_v1
+
+pub(crate) static XDG_ACTIVATION_V1: Interface = Interface {
+    name: "xdg_activation_v1",
+    version: 1,
+    requests: &[
+        Message::new("destroy", "", 1, None, true),
+        Message::new(
+            "get_activation_token",
+            "n",
+            1,
+            Some(&XDG_ACTIVATION_TOKEN_V1),
+            false,
+        ),
+        Message::new("activate", "so", 1, None, false),
+    ],
+    events: &[],
+};
+
+pub(crate) mod xdg_activation_v1 {
+    pub(crate) const DESTROY: u16 = 0;
+    pub(crate) const GET_ACTIVATION_TOKEN: u16 = 1;
+    pub(crate) const ACTIVATE: u16 = 2;
+}
+
+pub(crate) static XDG_ACTIVATION_TOKEN_V1: Interface = Interface {
+    name: "xdg_activation_token_v1",
+    version: 1,
+    requests: &[
+        Message::new("set_serial", "uo", 1, None, false),
+        Message::new("set_app_id", "s", 1, None, false),
+        Message::new("set_surface", "o", 1, None, false),
+        Message::new("commit", "", 1, None, false),
+        Message::new("destroy", "", 1, None, true),
+    ],
+    events: &[Message::new("done", "s", 1, None, false)],
+};
+
+pub(crate) mod xdg_activation_token_v1 {
+    pub(crate) const SET_SERIAL: u16 = 0;
+    pub(crate) const SET_APP_ID: u16 = 1;
+    pub(crate) const SET_SURFACE: u16 = 2;
+    pub(crate) const COMMIT: u16 = 3;
+    pub(crate) const DESTROY: u16 = 4;
+    pub(crate) const ERROR_ALREADY_USED: u32 = 0;
+    pub(crate) mod event {
+        pub(crate) const DONE: u16 = 0;
+    }
 }
 
 // xdg_decoration_unstable_v1

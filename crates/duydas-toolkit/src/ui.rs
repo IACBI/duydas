@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use duydas_render::{IRect, Scene};
 use duydas_sys::access::{self, Action, NodeId, Tree};
-use duydas_sys::window::{self, Cursor, ImeEvent, Key, Modifiers};
+use duydas_sys::window::{self, Cursor, ImeEvent, Key, Modifiers, Notice};
 use duydas_text::shaping::Language;
 
 use crate::access::{AccessCx, node_id, to_window};
@@ -119,6 +119,8 @@ struct Core<M> {
     choose: Option<String>,
     /// What becomes of the files, from then until the dialog is closed.
     chosen: Option<Chosen<M>>,
+    /// What the user is to be told outside of the window, or that they are not any more.
+    notice: Option<Option<Notice>>,
     /// The widget that asked for the clipboard's text.
     paste: Option<Requester>,
     /// The scan codes of the keys whose presses the input method consumed, until their release.
@@ -178,6 +180,7 @@ impl<A: App> UserInterface<A> {
                 copied: None,
                 choose: None,
                 chosen: None,
+                notice: None,
                 paste: None,
                 ime_keys: Vec::new(),
                 named_keys: Vec::new(),
@@ -342,6 +345,12 @@ impl<A: App> UserInterface<A> {
         self.core.choose.take()
     }
 
+    /// The last notice that the app gave since the last call, or `None` in it if the one before is to
+    /// go.
+    pub fn take_notice(&mut self) -> Option<Option<Notice>> {
+        self.core.notice.take()
+    }
+
     /// What the app announced since the last call, for a screen reader to say.
     pub fn take_announcements(&mut self) -> Vec<String> {
         std::mem::take(&mut self.core.announcements)
@@ -388,6 +397,7 @@ impl<A: App> UserInterface<A> {
             language: &mut language,
             copied: &mut copied,
             choose: &mut choose,
+            notice: &mut core.notice,
         };
         run(&mut self.app, &mut cx);
         if copied.is_some() {
@@ -529,6 +539,14 @@ impl<A: App> UserInterface<A> {
                     self.core.interaction.popup = None;
                 }
                 self.core.redraw = true;
+                if let Some(message) = self.app.focus_changed(focused) {
+                    self.update(message);
+                }
+            }
+            window::Event::NoticeChosen => {
+                if let Some(message) = self.app.notice_chosen() {
+                    self.update(message);
+                }
             }
             window::Event::PointerMoved { x, y } => {
                 self.core.pointer = Some((x, y));
