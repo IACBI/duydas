@@ -712,7 +712,7 @@ fn a_reaction_that_is_there_waits_for_nobody() {
         write(connection, ada, channel, 1);
         // The same in another channel is something else.
         let later = store::create_channel(connection, ada, "yardım").expect("a channel");
-        write(connection, ada, later, 1);
+        write(connection, ada, later, 2);
         for place in [channel, later] {
             let there = manage::react(connection, ada, place, 1, emoji(0), true);
             assert!(there.expect("done").is_some());
