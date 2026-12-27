@@ -9,6 +9,7 @@
 //! give or take a role, and to ban someone can be asked for again. Before a channel, an invite or a
 //! role is made again, the list says whether it is there.
 
+use duydas_core::Emoji;
 use duydas_core::permissions::Permissions;
 use duydas_proto::requests::{
     Bans, Channel, ChannelId, Invite, Invites, MadeInvite, Me, Member, Members, NewChannel,
@@ -91,6 +92,29 @@ impl Session {
     /// See [`Error`].
     pub fn delete_message(&mut self, channel: u64, message: u64) -> Result<(), Error> {
         self.remove(&format!("/v1/channels/{channel}/messages/{message}"))
+    }
+
+    /// Puts an emoji under a message, or takes it back, by the message's number in the channel. It is no
+    /// error if it was so already. The [`Gateway`](crate::gateway::Gateway) tells it to everyone in the
+    /// channel, also to this user.
+    ///
+    /// # Errors
+    ///
+    /// See [`Error`].
+    pub fn react(
+        &mut self,
+        channel: u64,
+        message: u64,
+        emoji: Emoji,
+        add: bool,
+    ) -> Result<(), Error> {
+        let emoji = emoji.path();
+        let path = format!("/v1/channels/{channel}/messages/{message}/reactions/{emoji}");
+        if add {
+            self.with_token(|server, token| server.put(token, &path))
+        } else {
+            self.remove(&path)
+        }
     }
 
     /// Takes a user out of all channels, and takes their roles and invites. They can still sign in.

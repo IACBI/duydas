@@ -456,6 +456,7 @@ impl Message for Event {
         len += match &self.kind {
             Some(EventKind::MessageCreated(value)) => wire::message_len(3, value),
             Some(EventKind::MessageDeleted(value)) => wire::message_len(4, value),
+            Some(EventKind::ReactionChanged(value)) => wire::message_len(5, value),
             None => 0,
         };
         len
@@ -471,6 +472,7 @@ impl Message for Event {
         match &self.kind {
             Some(EventKind::MessageCreated(value)) => wire::put_message(out, 3, value),
             Some(EventKind::MessageDeleted(value)) => wire::put_message(out, 4, value),
+            Some(EventKind::ReactionChanged(value)) => wire::put_message(out, 5, value),
             None => {}
         }
     }
@@ -487,6 +489,10 @@ impl Message for Event {
                 Some(EventKind::MessageDeleted(message)) => message.merge(value)?,
                 _ => self.kind = Some(EventKind::MessageDeleted(MessageDeleted::decode(value)?)),
             },
+            (5, Value::Bytes(value)) => match &mut self.kind {
+                Some(EventKind::ReactionChanged(message)) => message.merge(value)?,
+                _ => self.kind = Some(EventKind::ReactionChanged(ReactionChanged::decode(value)?)),
+            },
             _ => {}
         }
         Ok(())
@@ -498,6 +504,7 @@ impl Message for Event {
 pub enum EventKind {
     MessageCreated(MessageCreated),
     MessageDeleted(MessageDeleted),
+    ReactionChanged(ReactionChanged),
 }
 
 /// A message was deleted. The client drops it, also from a history that it asked for before this
@@ -527,6 +534,74 @@ impl Message for MessageDeleted {
     fn merge_field(&mut self, number: u32, value: Value<'_>) -> Result<(), DecodeError> {
         match (number, value) {
             (1, Value::Varint(value)) => self.sequence = value,
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+/// Someone put an emoji under a message or took it back. It says how it was when this was sent to the
+/// client, and not what changed. So one that comes after a history which has it already changes
+/// nothing in the end, as the last one of a message and an emoji always says how it is.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ReactionChanged {
+    /// The sequence of the message's MessageCreated event. The client may not have the message, or it
+    /// may be deleted by now.
+    pub sequence: u64,
+    pub emoji: String,
+    /// How many have put it there. With 0 it is gone.
+    pub count: u32,
+    /// Who did it, and whether they have it there.
+    pub user_id: u64,
+    pub added: bool,
+}
+
+impl Message for ReactionChanged {
+    fn encoded_len(&self) -> usize {
+        let mut len = 0;
+        if self.sequence != 0 {
+            len += wire::number_len(1, self.sequence);
+        }
+        if !self.emoji.is_empty() {
+            len += wire::bytes_len(2, self.emoji.len());
+        }
+        if self.count != 0 {
+            len += wire::number_len(3, u64::from(self.count));
+        }
+        if self.user_id != 0 {
+            len += wire::number_len(4, self.user_id);
+        }
+        if self.added {
+            len += wire::number_len(5, u64::from(self.added));
+        }
+        len
+    }
+
+    fn encode_to(&self, out: &mut Vec<u8>) {
+        if self.sequence != 0 {
+            wire::put_number(out, 1, self.sequence);
+        }
+        if !self.emoji.is_empty() {
+            wire::put_bytes(out, 2, self.emoji.as_bytes());
+        }
+        if self.count != 0 {
+            wire::put_number(out, 3, u64::from(self.count));
+        }
+        if self.user_id != 0 {
+            wire::put_number(out, 4, self.user_id);
+        }
+        if self.added {
+            wire::put_number(out, 5, u64::from(self.added));
+        }
+    }
+
+    fn merge_field(&mut self, number: u32, value: Value<'_>) -> Result<(), DecodeError> {
+        match (number, value) {
+            (1, Value::Varint(value)) => self.sequence = value,
+            (2, Value::Bytes(value)) => self.emoji = wire::text(value)?,
+            (3, Value::Varint(value)) => self.count = value as u32,
+            (4, Value::Varint(value)) => self.user_id = value,
+            (5, Value::Varint(value)) => self.added = value != 0,
             _ => {}
         }
         Ok(())

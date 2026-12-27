@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use duydas_client::Interrupt;
-use duydas_client::cache::{Cache, Timeline};
+use duydas_client::cache::{Added, Cache, Timeline};
 use duydas_client::gateway::{End, Gateway, Reason, Update};
 use duydas_client::outbox::{self, Outbox, SendId};
 use duydas_client::server::Error;
@@ -372,26 +372,29 @@ impl Live {
                 let Ok(page) = page else {
                     return None;
                 };
-                let does_fit = self.cache.add_older(channel_id, before, &page);
+                let added = self.cache.add_older(channel_id, before, &page);
                 if self.shown != Some(channel_id) {
                     return None;
                 }
-                if !does_fit {
+                match added {
                     // The channel began anew meanwhile.
-                    self.tell_shown(tell);
-                } else {
-                    // Not as they came: some may have been deleted since the server read them.
-                    let timeline = self.cache.timeline(channel_id);
-                    let messages = timeline
-                        .into_iter()
-                        .flat_map(|timeline| timeline.messages());
-                    let messages = messages.take_while(|message| message.sequence < before);
-                    tell(Event::Older {
-                        channel_id,
-                        messages: messages.cloned().collect(),
-                        older: self.older_than(channel_id),
-                    });
-                    self.fill();
+                    Added::DoesNotFit => self.tell_shown(tell),
+                    // The interface still waits for them.
+                    Added::AskAgain => self.older(),
+                    Added::All => {
+                        // Not as they came: some may have been deleted since the server read them.
+                        let timeline = self.cache.timeline(channel_id);
+                        let messages = timeline
+                            .into_iter()
+                            .flat_map(|timeline| timeline.messages());
+                        let messages = messages.take_while(|message| message.sequence < before);
+                        tell(Event::Older {
+                            channel_id,
+                            messages: messages.cloned().collect(),
+                            older: self.older_than(channel_id),
+                        });
+                        self.fill();
+                    }
                 }
             }
             News::LookedUp {
@@ -551,6 +554,7 @@ impl Live {
                         send_id: message.send_id,
                         author_name: message.author_name,
                         reply_to: message.reply_to,
+                        reactions: Vec::new(),
                     };
                     tell(Event::Message {
                         channel_id,
@@ -576,7 +580,7 @@ impl Live {
                     self.fill();
                 }
             }
-            Update::Unknown { .. } => self.tell_pending(None, tell),
+            Update::Reacted { .. } | Update::Unknown { .. } => self.tell_pending(None, tell),
             Update::Resync { channel_id, .. } => {
                 // It may be a new one, whose name nobody knows here.
                 self.gone.retain(|gone| *gone != channel_id);

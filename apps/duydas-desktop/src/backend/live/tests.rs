@@ -373,6 +373,35 @@ fn older_messages_that_do_not_fit_any_more_leave_what_is_there() {
     assert_eq!(messages.len(), 50);
 }
 
+/// So many reactions to messages that are not here came that the app does not remember them all. It
+/// asks once more, and the user stays where they are.
+#[test]
+fn older_messages_that_may_be_too_old_are_asked_for_again() {
+    let chat = Chat::new(&[(3, "genel", 1100)]);
+    let mut hands = Hands::sign_in(&chat);
+    hands.until_shown(3);
+    for number in 1..=1001 {
+        hands.hear(News::Update(Update::Reacted {
+            channel_id: 3,
+            sequence: 1100 + number,
+            message: number,
+            emoji: "👍".to_owned(),
+            count: 1,
+            mine: None,
+        }));
+    }
+    hands.live.older();
+    let is_it = |news: &News| matches!(news, News::Older { page: Ok(_), .. });
+    let events = hands.until(is_it);
+    assert!(events.is_empty(), "{events:?}");
+    let events = hands.until(is_it);
+    let [Event::Older { messages, .. }] = &*events else {
+        panic!("{events:?}");
+    };
+    assert_eq!((messages.len(), messages[0].sequence), (50, 1001));
+    assert!(hands.has_no_question());
+}
+
 /// What the interface hears of a message that it wanted to have looked up.
 fn looked_up(events: &[Event]) -> Option<(u64, Option<&str>)> {
     events.iter().find_map(|event| match event {

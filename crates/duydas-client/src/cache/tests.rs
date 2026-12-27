@@ -90,6 +90,46 @@ fn deleted(channel_id: u64, sequence: u64, message: u64) -> Update {
     }
 }
 
+fn reacted(sequence: u64, message: u64, emoji: &str, count: u32, mine: Option<bool>) -> Update {
+    reacted_in(3, sequence, message, emoji, count, mine)
+}
+
+fn reacted_in(
+    channel_id: u64,
+    sequence: u64,
+    message: u64,
+    emoji: &str,
+    count: u32,
+    mine: Option<bool>,
+) -> Update {
+    Update::Reacted {
+        channel_id,
+        sequence,
+        message,
+        emoji: emoji.to_owned(),
+        count,
+        mine,
+    }
+}
+
+/// What is under a message, by the emoji.
+fn under(cache: &Cache, message: u64) -> Vec<(String, u32, bool)> {
+    under_in(cache, 3, message)
+}
+
+fn under_in(cache: &Cache, channel_id: u64, message: u64) -> Vec<(String, u32, bool)> {
+    let timeline = cache.timeline(channel_id).expect("it is known");
+    let message = timeline.messages().find(|m| m.sequence == message);
+    sorted(&message.expect("it is here").reactions)
+}
+
+fn sorted(reactions: &[Reaction]) -> Vec<(String, u32, bool)> {
+    let of = |r: &Reaction| (r.emoji.clone(), r.count, r.mine);
+    let mut all: Vec<_> = reactions.iter().map(of).collect();
+    all.sort();
+    all
+}
+
 fn message(sequence: u64) -> HistoryMessage {
     HistoryMessage {
         sequence,
@@ -99,6 +139,7 @@ fn message(sequence: u64) -> HistoryMessage {
         send_id: vec![7; 16],
         author_name: format!("ğ{}", sequence % 3 + 1),
         reply_to: sequence / 2,
+        reactions: Vec::new(),
     }
 }
 
@@ -163,7 +204,7 @@ fn it_is_there_after_the_app_ended() {
     cache.apply(&event(3, 6));
     cache.apply(&event(4, 1));
     cache.apply(&event(3, 7));
-    assert!(cache.add_older(3, 6, &page(6, 2)));
+    assert_eq!(cache.add_older(3, 6, &page(6, 2)), Added::All);
     let refused = Unsent {
         refused: Some(ErrorCode::NOT_ALLOWED),
         ..unsent(2, "b")
@@ -217,7 +258,7 @@ fn a_deleted_message_does_not_come_back() {
     cache.apply(&deleted(3, 15, 9));
     cache.apply(&deleted(3, 16, 16));
     assert_eq!(numbers(&cache, 3), [11, 13]);
-    assert!(cache.add_older(3, 11, &page(11, 3)));
+    assert_eq!(cache.add_older(3, 11, &page(11, 3)), Added::All);
     assert_eq!(numbers(&cache, 3), [8, 10, 11, 13]);
     drop(cache);
     let mut cache = folder.open(&key(1));
@@ -232,6 +273,183 @@ fn a_deleted_message_does_not_come_back() {
     assert_eq!(numbers(&cache, 3), Vec::<u64>::new());
     let timeline = cache.timeline(3).expect("it is known");
     assert_eq!((timeline.position, timeline.older()), (20, Some(8)));
+}
+
+/// Whatever comes first, a page with older messages or the news about them, the last news count.
+#[test]
+fn reactions_are_as_the_server_told_last() {
+    let folder = Folder::new();
+    let mut cache = folder.open(&key(1));
+    let is = |emoji: &str, count, mine| (emoji.to_owned(), count, mine);
+    cache.apply(&resync(3, 10));
+    cache.apply(&event(3, 11));
+    assert_eq!(cache.timelines[&3].left_out_by, "");
+    cache.apply(&reacted(12, 11, "a", 1, None));
+    assert_eq!(cache.timelines[&3].left_out_by, VERSION);
+    cache.apply(&reacted(13, 11, "b", 1, Some(true)));
+    cache.apply(&reacted(14, 11, "b", 2, None));
+    assert_eq!(under(&cache, 11), [is("a", 1, false), is("b", 2, true)]);
+    cache.apply(&reacted(15, 11, "a", 0, None));
+    cache.apply(&reacted(16, 11, "b", 1, Some(false)));
+    // One for nothing is no harm.
+    cache.apply(&reacted(17, 11, "c", 0, Some(false)));
+    assert_eq!(under(&cache, 11), [is("b", 1, false)]);
+
+    // These are not here yet. The page was read before.
+    cache.apply(&reacted(18, 9, "a", 3, Some(true)));
+    cache.apply(&reacted(19, 9, "a", 4, None));
+    cache.apply(&reacted(20, 9, "b", 0, None));
+    cache.apply(&reacted(21, 9, "c", 1, None));
+    cache.apply(&reacted(22, 8, "a", 1, None));
+    let mut page = page(11, 2);
+    let reaction = |emoji: &str, count, mine| Reaction {
+        emoji: emoji.to_owned(),
+        count,
+        mine,
+    };
+    page.messages[1].reactions = vec![
+        reaction("a", 2, false),
+        reaction("b", 1, false),
+        reaction("d", 5, true),
+    ];
+    assert_eq!(cache.add_older(3, 11, &page), Added::All);
+    let all = [is("a", 4, true), is("c", 1, false), is("d", 5, true)];
+    assert_eq!(under(&cache, 9), all);
+    assert_eq!(under(&cache, 10), []);
+    assert!(cache.reacted.is_empty());
+    let before = state(&cache);
+    drop(cache);
+    let cache = folder.open(&key(1));
+    assert!(state(&cache) == before);
+    assert_eq!(under(&cache, 9), all);
+    assert_eq!(under(&cache, 11), [is("b", 1, false)]);
+}
+
+/// What was missed can be newer than what was told.
+#[test]
+fn reactions_from_before_a_gap_do_not_count() {
+    for is_gone in [false, true] {
+        let mut cache = Cache::in_memory();
+        cache.apply(&resync(3, 10));
+        cache.apply(&resync(4, 10));
+        cache.apply(&reacted(11, 9, "a", 1, Some(true)));
+        cache.apply(&deleted(3, 12, 8));
+        cache.apply(&deleted(4, 11, 8));
+        if is_gone {
+            cache.apply(&Update::Gone { channel_id: 3 });
+            assert!(cache.reacted.is_empty());
+        }
+        cache.apply(&resync(3, 100));
+        assert!(cache.reacted.is_empty());
+        assert!(cache.deleted.iter().eq(&[(4, 8)]));
+        let mut page = page(101, 95);
+        let place = page.messages.iter().position(|m| m.sequence == 9);
+        page.messages[place.expect("one")].reactions = vec![Reaction {
+            emoji: "a".to_owned(),
+            count: 3,
+            mine: false,
+        }];
+        assert_eq!(cache.add_older(3, 101, &page), Added::All);
+        assert_eq!(under(&cache, 9), [("a".to_owned(), 3, false)]);
+        // A version of before there were reactions would leave them out.
+        assert_eq!(cache.timelines[&3].left_out_by, VERSION);
+    }
+}
+
+/// Nobody can fill the memory by reacting to old messages. A page that was asked for before that may
+/// be too old then, and the next one is not.
+#[test]
+fn only_so_many_reactions_are_remembered() {
+    let mut cache = Cache::in_memory();
+    cache.apply(&resync(3, 1000));
+    cache.apply(&resync(4, 1000));
+    cache.apply(&deleted(4, 1001, 9));
+    let most = MOST_REACTED as u64;
+    for number in 1..most {
+        // The same message more than once counts once.
+        cache.apply(&reacted(999 + 2 * number, number, "a", 1, None));
+        cache.apply(&reacted(1000 + 2 * number, number, "b", 1, None));
+    }
+    assert_eq!(cache.reacted.len(), MOST_REACTED - 1);
+    let next = 999 + 2 * most;
+    cache.apply(&reacted(next, 100, "a", 1, None));
+    cache.apply(&reacted(next + 1, 100, "b", 1, None));
+    assert_eq!(cache.reacted.len(), MOST_REACTED);
+    cache.apply(&reacted(next + 2, 101, "a", 1, None));
+    cache.apply(&reacted(next + 3, 102, "a", 1, None));
+    assert!(cache.reacted.is_empty());
+    let page = page(1001, 50);
+    assert_eq!(cache.add_older(3, 1001, &page), Added::AskAgain);
+    assert_eq!(cache.timeline(3).expect("it is known").older(), Some(1001));
+    cache.apply(&reacted(next + 4, 990, "a", 2, None));
+    assert_eq!(cache.add_older(3, 1001, &page), Added::All);
+    assert_eq!(under(&cache, 990), [("a".to_owned(), 2, false)]);
+    let other = cache.add_older(4, 1001, &page);
+    assert_eq!(other, Added::All, "the other one is as before");
+    // After a new beginning, a page can only have been asked for after it.
+    for number in 1..=most + 1 {
+        cache.apply(&reacted(next + 4 + number, number, "a", 1, None));
+    }
+    assert!(cache.distrusted.contains(&3));
+    cache.apply(&resync(3, 2000));
+    assert_eq!(cache.add_older(3, 2001, &self::page(2001, 50)), Added::All);
+    for number in 1..=most + 1 {
+        cache.apply(&reacted(2000 + number, number, "a", 1, None));
+    }
+    assert!(cache.distrusted.contains(&3));
+    cache.apply(&Update::NewLog { log_id: [1; 16] });
+    assert!(cache.distrusted.is_empty());
+}
+
+/// Someone who fills it in one channel does no harm to the others.
+#[test]
+fn the_channel_with_the_most_reactions_pays() {
+    let mut cache = Cache::in_memory();
+    for channel in [3, 4] {
+        cache.apply(&resync(channel, 1000));
+    }
+    let most = MOST_REACTED as u64;
+    cache.apply(&reacted_in(4, 1001, 990, "a", 1, None));
+    for number in 1..most {
+        cache.apply(&reacted(1000 + number, number, "a", 1, None));
+    }
+    assert!(cache.distrusted.is_empty());
+    cache.apply(&reacted_in(4, 1002, 991, "b", 2, None));
+    assert_eq!(cache.distrusted, BTreeSet::from([3]));
+    assert_eq!(cache.add_older(4, 1001, &page(1001, 50)), Added::All);
+    let (first, second) = (under_in(&cache, 4, 990), under_in(&cache, 4, 991));
+    assert_eq!(first, [("a".to_owned(), 1, false)]);
+    assert_eq!(second, [("b".to_owned(), 2, false)]);
+    assert_eq!(cache.add_older(3, 1001, &page(1001, 50)), Added::AskAgain);
+    assert_eq!(cache.add_older(3, 1001, &page(1001, 50)), Added::All);
+}
+
+/// The file can have messages that the memory dropped, if it could not be written anew. When they
+/// come once more, they may have other reactions.
+#[test]
+fn messages_that_come_again_have_their_new_reactions() {
+    let folder = Folder::new();
+    let mut cache = folder.open(&key(1));
+    cache.apply(&resync(3, 10));
+    assert_eq!(cache.add_older(3, 11, &page(11, 10)), Added::All);
+    let timeline = cache.timelines.get_mut(&3).expect("it is known");
+    assert!(timeline.trim(Most {
+        messages: 5,
+        text: usize::MAX,
+    }));
+    let mut page = page(6, 5);
+    let reaction = Reaction {
+        emoji: "a".to_owned(),
+        count: 2,
+        mine: true,
+    };
+    page.messages[2].reactions = vec![reaction];
+    assert_eq!(cache.add_older(3, 6, &page), Added::All);
+    let before = state(&cache);
+    drop(cache);
+    let cache = folder.open(&key(1));
+    assert!(state(&cache) == before);
+    assert_eq!(under(&cache, 3), [("a".to_owned(), 2, true)]);
 }
 
 /// An app of before there were deletions reads past them, and writes down that it did. It takes a
@@ -269,7 +487,7 @@ fn deletions_do_not_fill_the_memory() {
     for channel in [3, 4] {
         cache.apply(&deleted(channel, 11, 9));
     }
-    assert!(cache.add_older(3, 11, &page(11, 3)));
+    assert_eq!(cache.add_older(3, 11, &page(11, 3)), Added::All);
     assert_eq!(numbers(&cache, 3), [8, 10]);
     assert!(cache.deleted.iter().eq(&[(4, 9)]));
 }
@@ -282,7 +500,7 @@ fn new_logs_have_all_their_messages() {
     cache.apply(&deleted(3, 11, 5));
     cache.apply(&Update::NewLog { log_id: [2; 16] });
     cache.apply(&resync(3, 10));
-    assert!(cache.add_older(3, 11, &page(11, 10)));
+    assert_eq!(cache.add_older(3, 11, &page(11, 10)), Added::All);
     assert_eq!(numbers(&cache, 3).len(), 10);
 }
 
@@ -317,7 +535,10 @@ fn random_steps(rewrites_fail: bool) -> u64 {
     let mut gone: BTreeSet<(u64, u64)> = BTreeSet::new();
     // Pages that are on their way, with what the server read them before, and without what was gone
     // then.
-    let mut asked: BTreeMap<u64, (u64, BTreeSet<(u64, u64)>)> = BTreeMap::new();
+    let mut asked: BTreeMap<u64, Asked> = BTreeMap::new();
+    // What is under the messages.
+    let mut under = Under::new();
+    let (mut late, mut refused) = (0, 0);
     let mut brought_back = 0;
     let mut ends: BTreeMap<u64, u64> = BTreeMap::new();
     // A folder in its place keeps the new file from being made.
@@ -336,6 +557,31 @@ fn random_steps(rewrites_fail: bool) -> u64 {
                     // Many at once, or nothing would ever be too long.
                     for sequence in position + 1..=position + random(12) {
                         if random(8) == 0 {
+                            let floor = cache.timeline(channel_id).map_or(0, |t| t.floor);
+                            let below = [sequence, floor + 5][random(2) as usize].min(sequence);
+                            let message = below - random(below.min(100));
+                            let name = ["a", "b"][random(2) as usize];
+                            let there = under.entry((channel_id, message)).or_default();
+                            let one = there.entry(name).or_default();
+                            // Someone else, or the user, who can only do the other thing.
+                            let mine = (random(3) == 0).then_some(!one.1);
+                            match mine {
+                                Some(true) => *one = (one.0 + 1, true),
+                                Some(false) => *one = (one.0 - 1, false),
+                                None if one.0 > u32::from(one.1) && random(2) == 0 => one.0 -= 1,
+                                None => one.0 += 1,
+                            }
+                            let count = one.0;
+                            cache.apply(&Update::Reacted {
+                                channel_id,
+                                sequence,
+                                message,
+                                emoji: name.to_owned(),
+                                count,
+                                mine,
+                            });
+                            gone.insert((channel_id, sequence));
+                        } else if random(8) == 0 {
                             // Often one that the next page would have.
                             let floor = cache.timeline(channel_id).map_or(0, |t| t.floor);
                             let below = [sequence, floor.max(1)][random(2) as usize];
@@ -351,22 +597,36 @@ fn random_steps(rewrites_fail: bool) -> u64 {
             70..76 => {
                 let older = cache.timeline(channel_id).and_then(Timeline::older);
                 if let Some(before) = older.filter(|_| !asked.contains_key(&channel_id)) {
-                    asked.insert(channel_id, (before, gone.clone()));
+                    asked.insert(channel_id, (before, gone.clone(), under.clone()));
                     if random(2) == 0 {
                         continue;
                     }
                 }
-                if let Some((before, gone_then)) = asked.remove(&channel_id) {
+                if let Some((before, gone_then, under_then)) = asked.remove(&channel_id) {
                     let mut page = page(before, 1 + random(100));
                     page.messages
                         .retain(|m| !gone_then.contains(&(channel_id, m.sequence)));
+                    for message in &mut page.messages {
+                        message.reactions = there_is(&under_then, channel_id, message.sequence);
+                    }
                     // The server gives none only if there are no more.
                     if !page.messages.is_empty() || !page.more {
-                        let fits = cache.add_older(channel_id, before, &page);
-                        assert_eq!(fits, older == Some(before), "{step}");
+                        let is_trusted = !cache.distrusted.contains(&channel_id);
+                        let expected = match (older == Some(before), is_trusted) {
+                            (false, _) => Added::DoesNotFit,
+                            (true, false) => Added::AskAgain,
+                            (true, true) => Added::All,
+                        };
+                        let added = cache.add_older(channel_id, before, &page);
+                        assert_eq!(added, expected, "{step}");
+                        refused += u32::from(!is_trusted);
                         let mut there = page.messages.iter();
                         let is_late = there.any(|m| gone.contains(&(channel_id, m.sequence)));
-                        brought_back += u32::from(fits && is_late);
+                        brought_back += u32::from(added == Added::All && is_late);
+                        let is_old = |m: &HistoryMessage| {
+                            m.reactions != there_is(&under, channel_id, m.sequence)
+                        };
+                        late += u32::from(added == Added::All && page.messages.iter().any(is_old));
                     }
                 }
             }
@@ -375,10 +635,19 @@ fn random_steps(rewrites_fail: bool) -> u64 {
                     log_id: [random(200) as u8; 16],
                 });
                 (gone, asked, ends) = Default::default();
+                under.clear();
             }
             76 => {
                 let end = ends.get(&channel_id).copied().unwrap_or(0);
-                cache.apply(&resync(channel_id, end + random(50)));
+                let missed = random(50);
+                for _ in 0..missed.min(end) {
+                    // Some of what was missed were reactions.
+                    let message = end - random(end.min(100));
+                    let there = under.entry((channel_id, message)).or_default();
+                    let mine = random(2) == 0;
+                    there.insert(["a", "b"][random(2) as usize], (1 + random(3) as u32, mine));
+                }
+                cache.apply(&resync(channel_id, end + missed));
             }
             77 if random(4) == 0 => cache.apply(&Update::Gone { channel_id }),
             77..80 => cache.show([None, Some(channel_id)][random(2) as usize]),
@@ -425,17 +694,41 @@ fn random_steps(rewrites_fail: bool) -> u64 {
                 assert_eq!(cache.log_id(), before.3, "{step}");
             }
         }
+        assert!(cache.reacted.len() <= MOST_REACTED);
         for (channel_id, timeline) in &cache.timelines {
             let all = timeline.floor + 1..=timeline.position;
             let there = all.filter(|sequence| !gone.contains(&(*channel_id, *sequence)));
             let here = timeline.messages().map(|message| message.sequence);
             assert!(here.eq(there), "{step}");
+            for message in timeline.messages() {
+                let expected = there_is(&under, *channel_id, message.sequence);
+                assert_eq!(sorted(&message.reactions), sorted(&expected), "{step}");
+            }
             ends.insert(*channel_id, timeline.position);
         }
     }
     assert!(starts > 50, "{starts}");
     assert!(brought_back > 3, "{brought_back}");
+    assert!(late > 3, "{late}");
+    assert!(refused > 3, "{refused}");
     written
+}
+
+/// Before which message a page was asked for, with what was gone and what was under the messages then.
+type Asked = (u64, BTreeSet<(u64, u64)>, Under);
+
+/// How many put which emoji under a message, and whether the user is one of them.
+type Under = BTreeMap<(u64, u64), BTreeMap<&'static str, (u32, bool)>>;
+
+fn there_is(under: &Under, channel_id: u64, message: u64) -> Vec<Reaction> {
+    let there = under.get(&(channel_id, message)).into_iter().flatten();
+    let there = there.filter(|(_, (count, _))| *count > 0);
+    let there = there.map(|(emoji, (count, mine))| Reaction {
+        emoji: (*emoji).to_owned(),
+        count: *count,
+        mine: *mine,
+    });
+    there.collect()
 }
 
 /// What is still to be sent goes to the new ones and answers nothing there, and the names are asked
@@ -687,13 +980,13 @@ fn older_messages_come_back_after_the_memory_dropped_them() {
     fs::create_dir(folder.file(&key).with_extension("new")).expect("made");
     let mut cache = folder.open(&key);
     assert!(sequences(&cache, 3).into_iter().eq(11..=510));
-    assert!(cache.add_older(3, 11, &page(11, 5)));
+    assert_eq!(cache.add_older(3, 11, &page(11, 5)), Added::All);
     let before = state(&cache);
     assert!(sequences(&cache, 3).into_iter().eq(6..=510));
     drop(cache);
     let mut cache = folder.open(&key);
     assert!(sequences(&cache, 3).into_iter().eq(11..=510));
-    assert!(cache.add_older(3, 11, &page(11, 5)));
+    assert_eq!(cache.add_older(3, 11, &page(11, 5)), Added::All);
     assert_eq!(state(&cache), before);
 }
 
@@ -960,7 +1253,11 @@ fn a_message_that_is_sent_again_moves_alone() {
 fn older_messages_have_to_fit() {
     let mut cache = Cache::in_memory();
     assert!(!cache.is_kept());
-    assert!(!cache.add_older(3, 8, &page(8, 2)), "nothing is known");
+    assert_eq!(
+        cache.add_older(3, 8, &page(8, 2)),
+        Added::DoesNotFit,
+        "nothing is known"
+    );
     cache.apply(&resync(3, 7));
     let wrong = [
         page(7, 2),
@@ -978,15 +1275,28 @@ fn older_messages_have_to_fit() {
             more: false,
         },
     ];
-    assert!(!cache.add_older(3, 7, &wrong[0]), "for something else");
+    assert_eq!(
+        cache.add_older(3, 7, &wrong[0]),
+        Added::DoesNotFit,
+        "for something else"
+    );
     for page in &wrong[1..] {
-        assert!(!cache.add_older(3, 8, page), "{:?}", page.more);
+        assert_eq!(
+            cache.add_older(3, 8, page),
+            Added::DoesNotFit,
+            "{:?}",
+            page.more
+        );
     }
     assert_eq!(sequences(&cache, 3), [0; 0]);
-    assert!(cache.add_older(3, 8, &page(8, 5)));
-    assert!(!cache.add_older(3, 8, &page(8, 5)), "it is there already");
+    assert_eq!(cache.add_older(3, 8, &page(8, 5)), Added::All);
+    assert_eq!(
+        cache.add_older(3, 8, &page(8, 5)),
+        Added::DoesNotFit,
+        "it is there already"
+    );
     assert_eq!(sequences(&cache, 3), [3, 4, 5, 6, 7]);
-    assert!(cache.add_older(3, 3, &page(3, 5)));
+    assert_eq!(cache.add_older(3, 3, &page(3, 5)), Added::All);
     let timeline = cache.timeline(3).expect("it is known");
     assert_eq!(timeline.older(), None);
     assert_eq!(timeline.left_out_by, "");
@@ -994,7 +1304,7 @@ fn older_messages_have_to_fit() {
     cache.apply(&resync(3, 7));
     let mut holes = page(8, 7);
     holes.messages.remove(3);
-    assert!(cache.add_older(3, 8, &holes));
+    assert_eq!(cache.add_older(3, 8, &holes), Added::All);
     assert_eq!(sequences(&cache, 3), [1, 2, 3, 5, 6, 7]);
     let timeline = cache.timeline(3).expect("it is known");
     assert_eq!(timeline.left_out_by, VERSION);

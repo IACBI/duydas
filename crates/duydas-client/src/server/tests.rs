@@ -33,6 +33,7 @@ fn page(sequences: &[u64], more: bool) -> Messages {
         send_id: vec![1; 16],
         author_name: "ada".to_owned(),
         reply_to: 0,
+        reactions: Vec::new(),
     };
     Messages {
         messages: sequences.iter().map(message).collect(),
@@ -99,6 +100,32 @@ fn a_message_answers_one_before_it() {
         let stand_in = StandIn::new(move |_, _| answer(200, &page));
         let got = stand_in.server().history(&token(), 3, None, 50);
         assert_eq!(got.is_ok(), fits, "{sequence} {reply_to} {got:?}");
+    }
+}
+
+/// The app finds them by the emoji, so two of the same would be one too many for ever.
+#[test]
+fn a_page_has_each_reaction_once() {
+    let longest = "b".repeat(64);
+    let too_long = "b".repeat(65);
+    for (reactions, fits) in [
+        (&[("a", 1), (&*longest, 2)][..], true),
+        (&[("a", 1), ("a", 1)], false),
+        (&[("b", 1), ("a", 1)], false),
+        (&[("a", 0)], false),
+        (&[("", 1)], false),
+        (&[(&*too_long, 1)], false),
+    ] {
+        let mut page = page(&[9, 8], false);
+        let reaction = |(emoji, count): &(&str, u32)| Reaction {
+            emoji: (*emoji).to_owned(),
+            count: *count,
+            mine: false,
+        };
+        page.messages[1].reactions = reactions.iter().map(reaction).collect();
+        let stand_in = StandIn::new(move |_, _| answer(200, &page));
+        let got = stand_in.server().history(&token(), 3, None, 50);
+        assert_eq!(got.is_ok(), fits, "{reactions:?}");
     }
 }
 
@@ -442,6 +469,7 @@ fn an_answer_that_is_too_long_is_not_read() {
                 send_id: vec![1; 16],
                 author_name: "x".repeat(32),
                 reply_to: 0,
+                reactions: Vec::new(),
             })
             .collect(),
         more: true,

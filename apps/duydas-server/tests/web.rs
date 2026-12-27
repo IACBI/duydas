@@ -18,10 +18,12 @@ use duydas_postgres::{Config, Isolation};
 use duydas_proto::requests::{
     Act, Authenticator, Bans, ChangePassword, Channel, ChannelId, Channels, ConfirmAuthenticator,
     Invites, MadeInvite, Me, Members, Messages, NewAuthenticator, NewChannel, NewInvite, NewMember,
-    NewRole, Record, RecoveryCodes, Refresh, RemoveAuthenticator, Role, Roles, SignIn, SignUp,
-    Tokens,
+    NewRole, Reaction, Record, RecoveryCodes, Refresh, RemoveAuthenticator, Role, Roles, SignIn,
+    SignUp, Tokens,
 };
-use duydas_proto::v1::{ClientFrameKind, Error, ErrorCode, EventKind, Hello, ServerFrameKind};
+use duydas_proto::v1::{
+    ClientFrameKind, Error, ErrorCode, EventKind, Hello, ReactionChanged, ServerFrameKind,
+};
 use duydas_proto::{Message, close};
 use duydas_server::account;
 use duydas_server::invite;
@@ -1674,6 +1676,79 @@ fn messages_are_deleted_over_https() {
         let other = ask(browser, "GET", &path("1"), &ada);
         assert_eq!(other.status, 405);
         assert_eq!(ask(browser, "DELETE", &path("x"), &ada).status, 404);
+    });
+}
+
+/// Whoever is connected hears of it at once.
+#[test]
+fn messages_get_reactions_over_https() {
+    in_database!("duydas_w_react", |config| {
+        let server = Running::with(config, None, OPEN);
+        let (channel, [ada, bob], mut wires) = a_channel(config, &server);
+        let browser = &mut Browser::new(server.address);
+        let (user, emoji) = (user_of(config, "ada"), "👍".to_owned());
+        let path = |message: &str, emoji: &str| {
+            format!("/v1/channels/{channel}/messages/{message}/reactions/{emoji}")
+        };
+        let thumb = path("2", "%F0%9F%91%8D");
+        for (add, number, count) in [(true, 4, 1), (false, 5, 0), (true, 6, 1)] {
+            for _ in 0..2 {
+                let done = if add {
+                    put(browser, &thumb, &ada)
+                } else {
+                    ask(browser, "DELETE", &thumb, &ada)
+                };
+                assert_eq!((done.status, done.body.len()), (204, 0));
+            }
+            let changed = ReactionChanged {
+                sequence: 2,
+                emoji: emoji.clone(),
+                count,
+                user_id: user.cast_unsigned(),
+                added: add,
+            };
+            for wire in &mut wires {
+                let Ok(ServerFrameKind::Event(event)) = wire.next() else {
+                    panic!("no event");
+                };
+                assert_eq!(event.sequence, number);
+                let expected = Some(EventKind::ReactionChanged(changed.clone()));
+                assert_eq!(event.kind, expected);
+            }
+        }
+        let all = format!("/v1/channels/{channel}/messages");
+        for (token, mine) in [(&ada, true), (&bob, false)] {
+            let page = ask(browser, "GET", &all, token);
+            let page = Messages::decode(&page.body).expect("messages");
+            let there: Vec<_> = page.messages.into_iter().map(|m| m.reactions).collect();
+            let (count, emoji) = (1, emoji.clone());
+            assert_eq!(
+                there,
+                [vec![], vec![Reaction { emoji, count, mine }], vec![]]
+            );
+        }
+        for wrong in ["a", "%F0%9F%A6%80", "%F0%9F%91", ""] {
+            let no = put(browser, &path("2", wrong), &ada);
+            refused(&no, 400, ErrorCode::INVALID);
+        }
+        for (message, token) in [("9", &ada), ("4", &bob)] {
+            let no = put(browser, &path(message, "%f0%9f%91%8d"), token);
+            refused(&no, 404, ErrorCode::NOT_ALLOWED);
+        }
+        assert_eq!(ask(browser, "GET", &thumb, &ada).status, 405);
+        let other = tokens(&sign_in(browser, "bob", FIRST)).access_token;
+        // Each is an event for all, so there are not more of them than there may be messages.
+        let mut last = 204;
+        for _ in 0..40 {
+            last = put(browser, &thumb, &bob).status;
+            if last != 204 {
+                break;
+            }
+        }
+        assert_eq!(last, 429);
+        let no = put(browser, &thumb, &other).status;
+        assert_eq!(no, 429, "another session does not help");
+        assert_eq!(put(browser, &thumb, &ada).status, 204, "ada did less");
     });
 }
 

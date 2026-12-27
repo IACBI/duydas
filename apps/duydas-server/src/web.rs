@@ -8,7 +8,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::time::{Duration, Instant};
 
 use duydas_core::permissions::Permissions;
-use duydas_core::{check_device_name, check_user_name};
+use duydas_core::{Emoji, check_device_name, check_user_name};
 use duydas_net::http::{Fields, Request, Status};
 use duydas_postgres::Connection;
 use duydas_proto::requests::{
@@ -17,7 +17,7 @@ use duydas_proto::requests::{
     NewAuthenticator, NewChannel, NewInvite, NewMember, NewRole, Record, RecoveryCode,
     RecoveryCodes, Refresh, RemoveAuthenticator, Role, Roles, SignIn, SignUp,
 };
-use duydas_proto::v1::{Error, ErrorCode, MessageCreated};
+use duydas_proto::v1::{Error, ErrorCode, Event, MessageCreated};
 use duydas_proto::{Message, requests};
 use duydas_sys::crypto;
 
@@ -133,6 +133,12 @@ enum Route {
         channel: i64,
         message: i64,
     },
+    React {
+        channel: i64,
+        message: i64,
+        emoji: Emoji,
+        add: bool,
+    },
     Invites,
     NewInvite,
     RemoveInvite {
@@ -204,6 +210,7 @@ impl Asked {
             | Route::Members { .. }
             | Route::RemoveMember { .. }
             | Route::DeleteMessage { .. }
+            | Route::React { .. }
             | Route::Invites
             | Route::RemoveInvite { .. }
             | Route::Roles
@@ -294,6 +301,15 @@ pub(crate) enum Then {
     RemoveAuthenticator(Given),
 }
 
+/// An emoji that is put under a message or taken back.
+#[derive(Clone, Copy)]
+pub(crate) struct React {
+    channel: i64,
+    message: i64,
+    emoji: Emoji,
+    add: bool,
+}
+
 /// What the hash of a new password is for.
 pub(crate) enum Store {
     Create {
@@ -366,6 +382,13 @@ pub(crate) enum Query {
         code: Given,
         device: String,
     },
+    /// First without the user, as only the database knows whose token it is, and then with them, once
+    /// it is counted how much they do.
+    React {
+        token: Token,
+        user: Option<i64>,
+        react: React,
+    },
     Channels(Token),
     Messages {
         token: Token,
@@ -395,6 +418,7 @@ pub(crate) enum Manage {
         channel: i64,
         message: i64,
     },
+    React(React),
     Invites,
     NewInvite {
         accounts: i32,
@@ -469,12 +493,11 @@ pub(crate) enum Changed {
     Log(Box<Logged>),
 }
 
-/// A message was deleted in this channel.
+/// Something was written to this channel's log.
 pub(crate) struct Logged {
     pub(crate) channel: i64,
-    /// The number of that event and the message's, or nothing if nobody knows whether there is such
-    /// an event.
-    pub(crate) deletion: Option<(i64, i64)>,
+    /// Nothing if nobody knows whether there is such an event.
+    pub(crate) event: Option<Event>,
 }
 
 /// What a client is answered, and what the server's other parts have to hear.
@@ -643,6 +666,8 @@ pub(crate) struct Web<C> {
     requests: Limit<SessionId>,
     refreshes: Limit<SessionId>,
     old_passwords: Limit<SessionId>,
+    /// Reactions of each user.
+    reactions: Limit<i64>,
     /// Requests that are being done, and connections for which much waits.
     busy: HashMap<Place, u32>,
     waiting: VecDeque<(C, Ticket, Query)>,
@@ -662,6 +687,8 @@ impl<C> Web<C> {
             requests: Limit::new(100, second / 20, REMEMBERED),
             refreshes: Limit::new(10, second * 30, REMEMBERED),
             old_passwords: Limit::new(5, minute, REMEMBERED),
+            // As the gateway has it for messages. Each is an event like them.
+            reactions: Limit::new(20, second / 5, REMEMBERED),
             busy: HashMap::new(),
             waiting: VecDeque::new(),
             running: 0,
@@ -698,7 +725,8 @@ impl<C> Web<C> {
     }
 
     /// The step, unless a password was right and its user brings it all the time: that would have
-    /// the server do nothing else. It counts like a wrong one then.
+    /// the server do nothing else. It counts like a wrong one then. Nor may a user react all the
+    /// time.
     pub(crate) fn limit(&mut self, ticket: &mut Ticket, step: Step, now: Instant) -> Step {
         let user = match &step {
             Step::Database(
@@ -710,6 +738,14 @@ impl<C> Web<C> {
                 then: Store::Change { user, .. },
                 ..
             } => *user,
+            Step::Database(Query::React {
+                user: Some(user), ..
+            }) => {
+                return match self.reactions.take(*user, now) {
+                    Some(wait) => Step::Answer(Answer::wait(wait)),
+                    None => step,
+                };
+            }
             _ => return step,
         };
         if let Some(wait) = self.right.take(user, now) {
@@ -986,6 +1022,24 @@ impl<C> Web<C> {
                 let delete = Manage::DeleteMessage { channel, message };
                 Step::Database(Query::Manage(token, delete))
             }
+            (
+                Route::React {
+                    channel,
+                    message,
+                    emoji,
+                    add,
+                },
+                Some(token),
+            ) => Step::Database(Query::React {
+                token,
+                user: None,
+                react: React {
+                    channel,
+                    message,
+                    emoji,
+                    add,
+                },
+            }),
             (Route::RemoveUser { user }, Some(token)) => {
                 Step::Database(Query::Manage(token, Manage::RemoveUser(user)))
             }
@@ -1155,6 +1209,18 @@ fn route(request: &Request<'_>) -> Result<(Route, &'static str), Answer> {
         ["channels", channel, "messages", message] => {
             let (channel, message) = (id(channel)?, id(message)?);
             (Route::DeleteMessage { channel, message }, "DELETE")
+        }
+        ["channels", channel, "messages", message, "reactions", emoji] => {
+            let (channel, message) = (id(channel)?, id(message)?);
+            let emoji = Emoji::from_path(emoji)
+                .ok_or_else(|| Answer::error(Status::BAD_REQUEST, ErrorCode::INVALID, None))?;
+            let route = Route::React {
+                channel,
+                message,
+                emoji,
+                add: request.method == "PUT",
+            };
+            (route, "PUT, DELETE")
         }
         ["users", user] => (Route::RemoveUser { user: id(user)? }, "DELETE"),
         ["bans"] => (Route::Bans, "GET"),
@@ -1522,8 +1588,14 @@ fn step(query: Query, database: &mut Connection) -> Result<Step, Answer> {
         } => {
             let user = user_of(database, &token)?;
             // One more than asked for tells whether there are older ones.
-            match store::messages_before(database, user, channel, before, most + 1) {
-                Ok(messages) => Answer::new(Status::OK, history(messages, most).encode()),
+            let messages = store::messages_before(database, user, channel, before, most + 1);
+            let page = messages.and_then(|messages| {
+                let mut page = history(messages, most);
+                add_reactions(database, user, channel, &mut page)?;
+                Ok(page)
+            });
+            match page {
+                Ok(page) => Answer::new(Status::OK, page.encode()),
                 Err(StoreError::NotAllowed) => {
                     Answer::error(Status::NOT_FOUND, ErrorCode::NOT_ALLOWED, None)
                 }
@@ -1534,8 +1606,29 @@ fn step(query: Query, database: &mut Connection) -> Result<Step, Answer> {
             let user = user_of(database, &token)?;
             run(database, user, what)
         }
+        Query::React { token, user, react } => {
+            let is_counted = user.is_some();
+            // The token may have ended since.
+            let user = user_of(database, &token)?;
+            if !is_counted {
+                let user = Some(user);
+                return Ok(Step::Database(Query::React { token, user, react }));
+            }
+            run(database, user, Manage::React(react))
+        }
     };
     Ok(Step::Answer(answer))
+}
+
+/// What the gateway has to hear of something that writes an event if it changes anything.
+fn to_tell(channel: i64, done: &Result<Option<Event>, ManageError>) -> Option<Logged> {
+    let event = match done {
+        Ok(None) => return None,
+        Ok(event) => event.clone(),
+        Err(ManageError::Database(_)) => None,
+        Err(_) => return None,
+    };
+    Some(Logged { channel, event })
 }
 
 /// Does something for a user who runs the server.
@@ -1570,12 +1663,18 @@ fn run(database: &mut Connection, user: i64, what: Manage) -> Answer {
         }
         Manage::DeleteMessage { channel, message } => {
             let done = manage::delete_message(database, user, channel, message);
-            let deletion = match done {
-                Ok(Some(event)) => Some(Some((event, message))),
-                Err(ManageError::Database(_)) => Some(None),
-                Ok(None) | Err(_) => None,
-            };
-            logged = deletion.map(|deletion| Logged { channel, deletion });
+            let done = done.map(|event| Some(store::deletion(channel, event?, message)));
+            logged = to_tell(channel, &done);
+            done.map(|_| Answer::done())
+        }
+        Manage::React(React {
+            channel,
+            message,
+            emoji,
+            add,
+        }) => {
+            let done = manage::react(database, user, channel, message, emoji, add);
+            logged = to_tell(channel, &done);
             done.map(|_| Answer::done())
         }
         Manage::RemoveUser(member) => {
@@ -1772,11 +1871,35 @@ fn history(mut messages: Vec<(i64, MessageCreated)>, most: u32) -> Messages {
             send_id: message.send_id,
             author_name: message.author_name,
             reply_to: message.reply_to,
+            reactions: Vec::new(),
         });
     Messages {
         messages: messages.collect(),
         more,
     }
+}
+
+/// They are read after the messages, and so are newer. That does no harm: what changes them comes to
+/// the client as an event too, and says how it is then.
+fn add_reactions(
+    database: &mut Connection,
+    user: i64,
+    channel: i64,
+    page: &mut Messages,
+) -> Result<(), StoreError> {
+    let messages = &mut page.messages;
+    let (Some(last), Some(first)) = (messages.first(), messages.last()) else {
+        return Ok(());
+    };
+    let between = (first.sequence.cast_signed(), last.sequence.cast_signed());
+    for (message, reaction) in store::reactions(database, user, channel, between)? {
+        // The newest is the first.
+        let place = messages.binary_search_by(|m| message.cast_unsigned().cmp(&m.sequence));
+        if let Ok(place) = place {
+            messages[place].reactions.push(reaction);
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

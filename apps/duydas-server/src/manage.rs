@@ -14,8 +14,9 @@ pub mod users;
 use std::fmt;
 
 use duydas_core::permissions::Permissions;
-use duydas_core::{ChannelNameError, check_channel_name};
+use duydas_core::{ChannelNameError, Emoji, check_channel_name};
 use duydas_postgres::{Connection, Error, Isolation, Transaction};
+use duydas_proto::v1::Event;
 
 use crate::ban;
 use crate::invite::{self, Code, Ids, Invite, InviteError};
@@ -344,6 +345,45 @@ pub fn delete_message(
         let deleted = What::DeletedMessage { channel, message };
         record::note(&mut transaction, Some(user), author, deleted)?;
     }
+    transaction.commit()?;
+    Ok(event)
+}
+
+/// Puts an emoji of `user` under a message in a channel that they are in, or takes it back, and gives
+/// the event that says so, or `None` if it was so already. Whoever may not write can only take back.
+///
+/// If the database fails, nobody knows whether there is such an event.
+///
+/// # Errors
+///
+/// - [`ManageError::NotThere`] or [`ManageError::NoRole`].
+/// - [`ManageError::Database`] if the database fails.
+pub fn react(
+    connection: &mut Connection,
+    user: i64,
+    channel: i64,
+    message: i64,
+    emoji: Emoji,
+    add: bool,
+) -> Result<Option<Event>, ManageError> {
+    let mut transaction = connection.begin(Isolation::ReadCommitted)?;
+    // As for a deletion.
+    let sql = "SELECT 1 FROM channel_members WHERE channel_id = $1 AND user_id = $2
+         FOR NO KEY UPDATE";
+    let rows = transaction.query(sql, &[channel.into(), user.into()])?;
+    if rows.is_empty() {
+        return Err(ManageError::NotThere);
+    }
+    let sql = "SELECT 1 FROM messages
+         WHERE channel_id = $1 AND sequence = $2 AND content IS NOT NULL";
+    let rows = transaction.query(sql, &[channel.into(), message.into()])?;
+    if rows.is_empty() {
+        return Err(ManageError::NotThere);
+    }
+    if add && !role::of_user(&mut transaction, user)?.allows(Permissions::SEND_MESSAGES) {
+        return Err(ManageError::NoRole);
+    }
+    let event = store::change_reaction(&mut transaction, user, (channel, message), emoji, add)?;
     transaction.commit()?;
     Ok(event)
 }

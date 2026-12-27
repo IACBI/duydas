@@ -102,6 +102,7 @@ message Event {
   oneof kind {
     MessageCreated message_created = 3;
     MessageDeleted message_deleted = 4;
+    ReactionChanged reaction_changed = 5;
   }
 }
 
@@ -111,6 +112,21 @@ message Event {
 message MessageDeleted {
   // The sequence of its MessageCreated event.
   uint64 sequence = 1;
+}
+
+// Someone put an emoji under a message or took it back. It says how it was when this was sent to the
+// client, and not what changed. So one that comes after a history which has it already changes
+// nothing in the end, as the last one of a message and an emoji always says how it is.
+message ReactionChanged {
+  // The sequence of the message's MessageCreated event. The client may not have the message, or it
+  // may be deleted by now.
+  uint64 sequence = 1;
+  string emoji = 2;
+  // How many have put it there. With 0 it is gone.
+  uint32 count = 3;
+  // Who did it, and whether they have it there.
+  uint64 user_id = 4;
+  bool added = 5;
 }
 
 // A new message. The channel and the sequence of this event are the message's name from then on.

@@ -2,12 +2,15 @@
 
 mod common;
 
+use std::collections::BTreeSet;
 use std::thread;
 
 use common::{NO_COMMIT, in_database, open, waiting};
+use duydas_core::Emoji;
 use duydas_core::permissions::Permissions;
 use duydas_postgres::{Connection, Isolation};
-use duydas_proto::v1::EventKind;
+use duydas_proto::requests::Reaction;
+use duydas_proto::v1::{Event, EventKind, ReactionChanged};
 use duydas_server::account::{self, AccountError};
 use duydas_server::invite::{self, InviteError};
 use duydas_server::manage::roles::{self, MOST_ROLES};
@@ -16,7 +19,7 @@ use duydas_server::manage::{
 };
 use duydas_server::password::Stored;
 use duydas_server::role::{self, RoleError};
-use duydas_server::store;
+use duydas_server::store::{self, StoreError};
 
 const MANAGE: Permissions = Permissions::MANAGE_CHANNELS;
 const INVITE: Permissions = Permissions::CREATE_INVITES;
@@ -483,7 +486,7 @@ fn read(connection: &mut Connection, user: i64, channel: i64) -> (Vec<i64>, Vec<
     let events = events.into_iter().map(|event| match event.kind {
         Some(EventKind::MessageCreated(_)) => None,
         Some(EventKind::MessageDeleted(deleted)) => Some(deleted.sequence),
-        None => panic!("neither"),
+        _ => panic!("neither"),
     });
     let messages = store::messages_before(connection, user, channel, i64::MAX, 100);
     let numbers = messages.expect("messages").iter().map(|m| m.0).collect();
@@ -574,6 +577,236 @@ fn a_message_is_deleted_by_its_author_or_from_above() {
         assert_eq!((again.sequence, again.new), (1, false));
         assert_eq!(read(connection, bob, channel).0, [3]);
         assert_eq!(write(connection, bob, channel, 5), 8, "the log goes on");
+    });
+}
+
+fn emoji(n: usize) -> Emoji {
+    Emoji::all().nth(n).expect("one of them")
+}
+
+/// The reactions to all messages, as someone sees them.
+fn reactions(connection: &mut Connection, user: i64, channel: i64) -> Vec<(i64, Reaction)> {
+    store::reactions(connection, user, channel, (0, i64::MAX)).expect("reactions")
+}
+
+fn reaction(n: usize, count: u32, mine: bool) -> Reaction {
+    let emoji = emoji(n).as_str().to_owned();
+    Reaction { emoji, count, mine }
+}
+
+/// What the log says of reactions, with the number of each event.
+fn changes(connection: &mut Connection, user: i64, channel: i64) -> Vec<(u64, ReactionChanged)> {
+    let events = store::events_after(connection, user, channel, 0, 200).expect("events");
+    let numbers = events.iter().map(|event| event.sequence);
+    assert!(numbers.eq(1..=events.len() as u64), "a gap");
+    let change = |event: Event| match event.kind {
+        Some(EventKind::ReactionChanged(changed)) => Some((event.sequence, changed)),
+        _ => None,
+    };
+    events.into_iter().filter_map(change).collect()
+}
+
+#[test]
+fn whoever_may_write_can_react() {
+    in_database!("duydas_m_react", |config| {
+        let connection = &mut open(config);
+        let [ada, bob, dee] = users(
+            connection,
+            [
+                ("ada", MANAGE),
+                ("bob", Permissions::empty()),
+                ("dee", MANAGE),
+            ],
+        );
+        let channel = store::create_channel(connection, ada, "genel").expect("a channel");
+        store::add_member(connection, channel, bob).expect("in");
+        for id in 1..=3 {
+            write(connection, bob, channel, id);
+        }
+        let changed = |sequence, message, n, count, user: i64, added| {
+            let changed = ReactionChanged {
+                sequence: message,
+                emoji: emoji(n).as_str().to_owned(),
+                count,
+                user_id: user.cast_unsigned(),
+                added,
+            };
+            (sequence, changed)
+        };
+        let mut react = |user, message, n, add| {
+            let event = manage::react(connection, user, channel, message, emoji(n), add);
+            event.map(|event| {
+                event.map(|event| match event.kind {
+                    Some(EventKind::ReactionChanged(changed)) => (event.sequence, changed),
+                    other => panic!("{other:?}"),
+                })
+            })
+        };
+        let first = react(ada, 1, 0, true).expect("done");
+        assert_eq!(first, Some(changed(4, 1, 0, 1, ada, true)));
+        assert_eq!(react(ada, 1, 0, true).expect("done"), None, "it is there");
+        assert_eq!(react(bob, 1, 0, false).expect("done"), None, "not theirs");
+        let second = react(bob, 1, 0, true).expect("done");
+        assert_eq!(second, Some(changed(5, 1, 0, 2, bob, true)));
+        assert!(react(bob, 1, 3, true).expect("done").is_some());
+        assert!(react(bob, 3, 0, true).expect("done").is_some());
+        let back = react(ada, 1, 0, false).expect("done");
+        assert_eq!(back, Some(changed(8, 1, 0, 1, ada, false)));
+        assert_eq!(react(ada, 1, 0, false).expect("done"), None);
+        // Neither who is not in the channel learns anything, nor is there a message 4 or 9.
+        for (user, message) in [(dee, 1), (dee, 9), (ada, 4), (ada, 9), (ada, 0)] {
+            for add in [true, false] {
+                let no = react(user, message, 0, add);
+                assert!(matches!(no, Err(ManageError::NotThere)), "{no:?}");
+            }
+        }
+        let mut of_bob = [reaction(0, 1, true), reaction(3, 1, true)];
+        of_bob.sort_by(|a, b| a.emoji.cmp(&b.emoji));
+        let [one, two] = of_bob;
+        let there = reactions(connection, bob, channel);
+        assert_eq!(there, [(1, one), (1, two), (3, reaction(0, 1, true))]);
+        let of_ada = reactions(connection, ada, channel);
+        assert!(of_ada.iter().all(|(_, reaction)| !reaction.mine));
+        let page = store::reactions(connection, ada, channel, (2, 3)).expect("reactions");
+        assert_eq!(page, [(3, reaction(0, 1, false))]);
+        let no = store::reactions(connection, dee, channel, (0, i64::MAX));
+        assert!(matches!(no, Err(StoreError::NotAllowed)), "{no:?}");
+
+        // The log says how it is now, and not how it was.
+        let log = changes(connection, ada, channel);
+        assert_eq!(log[0], changed(4, 1, 0, 1, ada, false));
+        assert_eq!(log[1], changed(5, 1, 0, 1, bob, true));
+        assert_eq!(log[4], changed(8, 1, 0, 1, ada, false));
+
+        role::set(connection, "everyone", Permissions::empty()).expect("quiet");
+        let no = manage::react(connection, bob, channel, 2, emoji(0), true);
+        assert!(matches!(no, Err(ManageError::NoRole)), "{no:?}");
+        let back = manage::react(connection, bob, channel, 1, emoji(3), false);
+        assert!(back.expect("their own").is_some());
+
+        // They go with the message, and nobody reacts to it any more.
+        assert!(
+            manage::delete_message(connection, bob, channel, 1)
+                .expect("deleted")
+                .is_some()
+        );
+        let there = reactions(connection, bob, channel);
+        assert_eq!(there, [(3, reaction(0, 1, true))]);
+        let log = changes(connection, ada, channel);
+        assert_eq!(log[1], changed(5, 1, 0, 0, bob, false));
+        for add in [true, false] {
+            let no = manage::react(connection, bob, channel, 1, emoji(0), add);
+            assert!(matches!(no, Err(ManageError::NotThere)), "{no:?}");
+        }
+    });
+}
+
+/// What those who are connected hear last is how it is in the end, whatever came in between.
+#[test]
+fn reactions_of_many_at_once_are_counted_right() {
+    in_database!("duydas_m_counted", |config| {
+        let connection = &mut open(config);
+        let all = users(
+            connection,
+            ["ada", "bob", "cem", "dee"].map(|name| (name, MANAGE)),
+        );
+        let channel = store::create_channel(connection, all[0], "genel").expect("a channel");
+        for member in &all[1..] {
+            store::add_member(connection, channel, *member).expect("in");
+        }
+        write(connection, all[0], channel, 1);
+        // From two connections for each, so that some find it done already.
+        let react = |user: i64| {
+            let connection = &mut open(config);
+            let mut told = Vec::new();
+            for add in [true, false, true, false, true, false, true] {
+                for n in 0..2 {
+                    let done = manage::react(connection, user, channel, 1, emoji(n), add);
+                    told.extend(done.expect("done"));
+                }
+            }
+            told
+        };
+        let react = &react;
+        let mut told: Vec<Event> = thread::scope(|scope| {
+            let users = all.iter().chain(&all);
+            let threads: Vec<_> = users
+                .map(|user| scope.spawn(move || react(*user)))
+                .collect();
+            let told = threads
+                .into_iter()
+                .flat_map(|t| t.join().expect("no panic"));
+            told.collect()
+        });
+        told.sort_by_key(|event| event.sequence);
+        let there = reactions(connection, all[0], channel);
+        let log = changes(connection, all[0], channel);
+        assert_eq!(told.len(), log.len());
+        for n in 0..2 {
+            let is_it = |emoji: &str| emoji == self::emoji(n).as_str();
+            let now = there.iter().find(|(_, reaction)| is_it(&reaction.emoji));
+            let count = now.map_or(0, |(_, reaction)| reaction.count);
+            let last = log.iter().rfind(|(_, changed)| is_it(&changed.emoji));
+            assert_eq!(last.expect("one").1.count, count);
+            // As one after the other changed it.
+            let mut has = BTreeSet::new();
+            for event in &told {
+                let Some(EventKind::ReactionChanged(changed)) = &event.kind else {
+                    panic!("{event:?}");
+                };
+                if is_it(&changed.emoji) {
+                    let is_new = if changed.added {
+                        has.insert(changed.user_id)
+                    } else {
+                        has.remove(&changed.user_id)
+                    };
+                    assert!(is_new, "{event:?} says nothing new");
+                    assert_eq!(changed.count as usize, has.len(), "{event:?}");
+                }
+            }
+            assert_eq!(
+                (count, has.len()),
+                (4, 4),
+                "everyone put it there in the end"
+            );
+        }
+        let sql = "SELECT count(*) FROM reactions";
+        let rows = connection.query(sql, &[]).expect("rows");
+        let rows: i64 = rows.get(0).expect("a row").get(0).expect("a number");
+        let counted: u32 = there.iter().map(|(_, reaction)| reaction.count).sum();
+        assert_eq!(rows, i64::from(counted));
+    });
+}
+
+/// None is left under it.
+#[test]
+fn nobody_reacts_to_a_message_that_is_being_deleted() {
+    in_database!("duydas_m_react_gone", |config| {
+        let connection = &mut open(config);
+        let [ada, bob] = users(connection, [("ada", MANAGE), ("bob", MANAGE)]);
+        let channel = store::create_channel(connection, ada, "genel").expect("a channel");
+        store::add_member(connection, channel, bob).expect("in");
+        write(connection, ada, channel, 1);
+        let mut other = connection.begin(Isolation::ReadCommitted).expect("begun");
+        for sql in [
+            "UPDATE channels SET last_sequence = 2 WHERE id = $1",
+            "UPDATE messages SET content = NULL, deleted_at = now(), deleted_by = author_id
+             WHERE channel_id = $1",
+            "INSERT INTO events VALUES ($1, 2, 2)",
+            "INSERT INTO deletions VALUES ($1, 2, 1)",
+        ] {
+            other.execute(sql, &[channel.into()]).expect(sql);
+        }
+        thread::scope(|scope| {
+            let react = || manage::react(&mut open(config), bob, channel, 1, emoji(0), true);
+            let react = scope.spawn(react);
+            waiting(config, LOCKED);
+            other.commit().expect("deleted");
+            assert_eq!(react.join().expect("no panic").expect("done"), None);
+        });
+        assert_eq!(reactions(connection, ada, channel), []);
+        assert_eq!(changes(connection, ada, channel), []);
+        assert_eq!(write(connection, ada, channel, 2), 3);
     });
 }
 

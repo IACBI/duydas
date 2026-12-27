@@ -103,3 +103,4 @@ Each ADR records one decision: context, decision, consequences. Copy [`template.
 | [0097](0097-changing-the-password-in-the-app.md) | Changing the password in the app | Accepted |
 | [0098](0098-replies.md) | Replies: a message says which one it answers | Accepted |
 | [0099](0099-replies-in-the-app.md) | Replies in the app | Accepted |
+| [0100](0100-reactions.md) | Reactions: an emoji under a message | Accepted |

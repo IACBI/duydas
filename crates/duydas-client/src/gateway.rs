@@ -28,6 +28,8 @@ mod tests;
 /// For how many channels the server looks at where the client is. The others begin with a
 /// [`Update::Resync`] each time.
 const POSITIONS: usize = 1000;
+/// The longest emoji under a message, in bytes. Longer ones than any there is would be something else.
+pub(crate) const LONGEST_EMOJI: usize = 64;
 /// A server that has more channels for one user than this makes no sense.
 const MOST_CHANNELS: usize = if cfg!(test) { 1500 } else { 100_000 };
 
@@ -75,6 +77,21 @@ pub enum Update {
         sequence: u64,
         /// The number of the message. If it is the same, the message was gone before it came here.
         message: u64,
+    },
+    /// Someone put an emoji under a message or took it back.
+    Reacted {
+        /// Where.
+        channel_id: u64,
+        /// The number of this in the channel.
+        sequence: u64,
+        /// The number of the message. The app may not have it, or it may be deleted by now.
+        message: u64,
+        /// Which.
+        emoji: String,
+        /// How many have put it there. With 0 it is gone.
+        count: u32,
+        /// Whether this user has it there now, if it was they who did this.
+        mine: Option<bool>,
     },
     /// Something happened in the channel that this version does not know. The app has to remember
     /// that: once it is updated, it loads the channel anew.
@@ -530,16 +547,23 @@ impl Gateway {
                         (1..=sequence).contains(&deleted.sequence)
                     }
                     Some(EventKind::MessageCreated(message)) => message.reply_to < sequence,
-                    _ => true,
+                    Some(EventKind::ReactionChanged(changed)) => {
+                        (1..sequence).contains(&changed.sequence)
+                            && (1..=LONGEST_EMOJI).contains(&changed.emoji.len())
+                    }
+                    None => true,
                 };
                 if !is_possible {
                     return broken();
                 }
                 *position = sequence;
-                if let (Some(EventKind::MessageCreated(message)), Stage::Ready { user_id, .. }) =
-                    (&event.kind, stage)
+                let own = match stage {
+                    Stage::Ready { user_id, .. } => Some(*user_id),
+                    _ => None,
+                };
+                if let Some(EventKind::MessageCreated(message)) = &event.kind
                     // Everyone in the channel knows its send_id by now, and may use it too.
-                    && message.author_id == *user_id
+                    && own == Some(message.author_id)
                 {
                     outbox.written(&message.send_id, channel_id);
                 }
@@ -554,6 +578,17 @@ impl Gateway {
                         sequence,
                         message: deleted.sequence,
                     },
+                    Some(EventKind::ReactionChanged(changed)) => {
+                        let is_mine = own == Some(changed.user_id);
+                        Update::Reacted {
+                            channel_id,
+                            sequence,
+                            message: changed.sequence,
+                            emoji: changed.emoji,
+                            count: changed.count,
+                            mine: is_mine.then_some(changed.added),
+                        }
+                    }
                     None => Update::Unknown {
                         channel_id,
                         sequence,
