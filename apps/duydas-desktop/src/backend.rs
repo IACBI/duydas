@@ -381,6 +381,8 @@ pub(crate) enum Event {
         /// It answers one of the user's.
         is_answer: bool,
     },
+    /// The user is not in this channel any more. The others come next.
+    Left(u64),
     /// A message is not there any more, in whichever channel.
     Deleted {
         channel_id: u64,
@@ -702,10 +704,14 @@ fn run(
         // A folder that cannot be written to does not keep anybody from signing in.
         Some(Err(_)) | None => None,
     };
-    if let Some(folder) = folder.map(Path::to_owned) {
-        let _ = std::thread::Builder::new()
-            .name("settings".to_owned())
-            .spawn(move || keep(folder));
+    match folder.map(Path::to_owned) {
+        Some(folder) => {
+            let _ = std::thread::Builder::new()
+                .name("settings".to_owned())
+                .spawn(move || keep(folder));
+        }
+        // Or the app's end would wait for it.
+        None => drop(keep),
     }
     let mut worker = Worker {
         folder,
@@ -926,6 +932,15 @@ mod tests {
     const PATIENCE: Duration = Duration::from_secs(30);
 
     /// The thread with the session waits for a server that does not answer, and the app closes.
+    #[test]
+    fn without_a_folder_the_end_waits_for_nothing() {
+        let commands = start_in(None, Keeping::Nothing, |_| {}).expect("started");
+        commands.send(Command::Resume);
+        let start = Instant::now();
+        drop(commands);
+        assert!(start.elapsed() < KEEP_WITHIN);
+    }
+
     #[test]
     fn settings_are_kept_whatever_else_goes_on() {
         let folder = std::env::temp_dir().join(format!("duydas-kept-{}", std::process::id()));

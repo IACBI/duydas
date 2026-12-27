@@ -1091,6 +1091,7 @@ fn notices() {
             text: "selam".to_owned(),
             count,
             is_quiet,
+            is_only_count: false,
         };
         assert_eq!(badge(), None);
         cx.notify(Some(&notice(1, false)));

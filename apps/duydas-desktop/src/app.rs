@@ -11,7 +11,8 @@ use duydas_toolkit::widgets::{
     scrollable, text, vertical_rule,
 };
 use duydas_toolkit::{
-    self as toolkit, Alignment, AppCx, ColorScheme, Element, Length, Settings, Theme, Weight,
+    self as toolkit, Alignment, AppCx, ColorScheme, Element, Length, Notice, Settings, Theme,
+    Weight,
 };
 use duydas_ui::tokens::{space, text as type_scale};
 
@@ -19,7 +20,7 @@ use crate::backend::{Account, Command, Event, Private, Problem};
 use crate::perf::Probe;
 use crate::settings::{Notices as Shown, Settings as Kept};
 use conversation::Conversation;
-use notices::{Item, Notices};
+use notices::{Change, Item, Notices};
 use sign_in::Form;
 
 pub(crate) mod conversation;
@@ -153,8 +154,13 @@ impl App {
     }
 
     /// Brings the notice up to date.
-    fn notify(&mut self, is_quiet: bool, cx: &mut AppCx<'_, Message>) {
-        cx.notify(self.notices.notice(&self.l10n, self.kept.notices, is_quiet));
+    fn notify(&mut self, is_quiet: bool, change: Change, cx: &mut AppCx<'_, Message>) {
+        let notice = self.notices.notice(&self.l10n, self.kept.notices);
+        cx.notify(notice.map(|notice| Notice {
+            is_quiet,
+            is_only_count: change == Change::Count,
+            ..notice
+        }));
     }
 
     /// The notice that is there may say something else now.
@@ -164,7 +170,7 @@ impl App {
             self.notices.clear();
         }
         if is_there {
-            self.notify(true, cx);
+            self.notify(true, Change::Message, cx);
         }
     }
 
@@ -193,7 +199,7 @@ impl App {
         };
         if self.notices.arrived(item) {
             let is_quiet = self.notices.is_quiet(Instant::now());
-            self.notify(is_quiet, cx);
+            self.notify(is_quiet, Change::Message, cx);
         }
     }
 
@@ -214,8 +220,9 @@ impl App {
     }
 
     fn hear(&mut self, event: Event, cx: &mut AppCx<'_, Message>) {
-        let is_gone = match &event {
-            Event::SignedOut(_) | Event::NewLogs => self.notices.clear(),
+        let change = match &event {
+            Event::SignedOut(_) | Event::NewLogs => self.notices.clear().then_some(Change::Message),
+            Event::Left(id) => self.notices.take_back(|item| item.channel_id == *id),
             Event::Deleted {
                 channel_id,
                 sequence,
@@ -233,10 +240,10 @@ impl App {
                 self.notices
                     .take_back(|item| was_there(item.channel_id) && !is_there(item.channel_id))
             }
-            _ => false,
+            _ => None,
         };
-        if is_gone {
-            self.notify(true, cx);
+        if let Some(change) = change {
+            self.notify(true, change, cx);
         }
         match event {
             Event::Arrived {
@@ -365,7 +372,7 @@ impl App {
             }
             _ => {
                 if self.notices.clear() {
-                    self.notify(true, cx);
+                    self.notify(true, Change::Message, cx);
                 }
                 self.ask(Command::SignOut, cx);
                 return;
@@ -564,7 +571,7 @@ impl toolkit::App for App {
             }
             Message::Focused(is_focused) => {
                 if self.notices.focus(is_focused) {
-                    self.notify(true, cx);
+                    self.notify(true, Change::Message, cx);
                 }
             }
             Message::NoticeChosen => self.follow_notice(cx),

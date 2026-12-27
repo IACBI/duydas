@@ -292,7 +292,8 @@ fn a_channel_that_is_gone_is_not_shown_any_more() {
     hands.until_shown(3);
     chat.close(3);
     let events = hands.until(|news| matches!(news, News::Update(Update::Gone { .. })));
-    assert!(matches!(&*events, [Event::Channels(channels)] if channels.len() == 1));
+    let is_told = matches!(&*events, [Event::Left(3), Event::Channels(it)] if it.len() == 1);
+    assert!(is_told, "{events:?}");
     hands.live.older();
     assert_eq!(hands.live.shown, None);
     assert!(hands.has_no_question());

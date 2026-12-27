@@ -1086,6 +1086,7 @@ impl Handler for Told {
             text: "selam".to_owned(),
             count: 1,
             is_quiet,
+            is_only_count: false,
         };
         // A new taskbar has no icon.
         let renew_taskbar = || {
@@ -1104,6 +1105,11 @@ impl Handler for Told {
                         cx.notify(None);
                         cx.notify(Some(&notice("Ayşe", false)));
                         cx.notify(Some(&notice("Can", true)));
+                        // It would come up once more.
+                        cx.notify(Some(&Notice {
+                            is_only_count: true,
+                            ..notice("Can", true)
+                        }));
                     }
                     1 => {
                         choose(POPUP_OPEN);
@@ -1201,6 +1207,7 @@ impl Handler for Hung {
             text: "selam".to_owned(),
             count: 1,
             is_quiet: false,
+            is_only_count: false,
         };
         let hung = |cx: &mut Context, next: Option<&Notice>| {
             cx.notify(Some(&notice("Ayşe")));
@@ -1226,6 +1233,46 @@ impl Handler for Hung {
     }
 }
 
+/// The taskbar does not answer when the notice goes, and says that it is new right after that.
+#[derive(Default)]
+struct Renewed {
+    is_told: bool,
+}
+
+impl Handler for Renewed {
+    fn event(&mut self, cx: &mut Context, event: Event) {
+        match event {
+            Event::Resized { .. } if !std::mem::replace(&mut self.is_told, true) => {
+                cx.notify(Some(&Notice {
+                    title: "Ayşe".to_owned(),
+                    text: "selam".to_owned(),
+                    count: 1,
+                    is_quiet: false,
+                    is_only_count: false,
+                }));
+                notice::tests::TOLD.set(None);
+                cx.notify(None);
+                notice::tests::TOLD.set(Some(Vec::new()));
+                let message = STATE.with(|state| state.new_taskbar.get());
+                // SAFETY: plain values.
+                unsafe { ffi::PostMessageW(cx.imp.hwnd(), message, 0, 0) };
+                cx.proxy().wake();
+            }
+            Event::Wake => {
+                assert_eq!(notice::tests::told(), ["remove"]);
+                cx.exit();
+            }
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn an_icon_is_not_forgotten_with_a_new_taskbar() {
+    window::run(WindowOptions::default(), Renewed::default()).expect("run");
+    assert_eq!(notice::tests::told(), Vec::<String>::new());
+}
+
 #[test]
 fn no_icon_stays_after_the_taskbar_hung() {
     let hung = window::run(WindowOptions::default(), Hung::default()).expect("run");
@@ -1247,6 +1294,7 @@ impl Handler for Shown {
             text: "Bu bir deneme.".to_owned(),
             count: 1,
             is_quiet: true,
+            is_only_count: false,
         };
         cx.notify(Some(&notice));
         let has_icon = || STATE.with(|state| state.has_icon.get());

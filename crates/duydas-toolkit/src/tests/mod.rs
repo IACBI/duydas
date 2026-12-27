@@ -2122,6 +2122,7 @@ impl App for Teller {
             text: String::new(),
             count: 1,
             is_quiet: false,
+            is_only_count: false,
         };
         if message == Some(false) {
             cx.notify(Some(notice("first")));

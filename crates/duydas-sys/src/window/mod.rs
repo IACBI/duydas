@@ -467,6 +467,49 @@ pub struct Notice {
     pub count: u32,
     /// Makes no sound, as far as the system lets the app say so.
     pub is_quiet: bool,
+    /// Says what the one before said, but for how many things there are. Where the system would show
+    /// all of it once more for that, it stays as it is.
+    pub is_only_count: bool,
+}
+
+/// The notice that is told next. Only the newest one is, but it has what the user would miss of
+/// those before.
+#[derive(Debug, Default)]
+pub struct NextNotice {
+    next: Option<Option<Notice>>,
+    /// One with a sound went before the user was told of it.
+    owes_sound: bool,
+}
+
+impl NextNotice {
+    /// `None` takes the one before back. Says whether another one was waiting already.
+    pub fn put(&mut self, mut notice: Option<Notice>) -> bool {
+        let before = self.next.as_ref();
+        let has_sound = |it: &Option<Notice>| it.as_ref().is_some_and(|it| !it.is_quiet);
+        self.owes_sound |= before.is_some_and(has_sound);
+        if let Some(new) = &mut notice {
+            let is_told = before.is_none_or(|it| it.as_ref().is_some_and(|it| it.is_only_count));
+            new.is_only_count &= is_told;
+            if !new.is_only_count {
+                new.is_quiet &= !std::mem::take(&mut self.owes_sound);
+            }
+        }
+        self.next.replace(notice).is_some()
+    }
+
+    /// The one to tell now, or `None` in it if the one before is to go.
+    pub fn take(&mut self) -> Option<Option<Notice>> {
+        self.next.take()
+    }
+
+    /// The one that was taken last was not told, and goes in front of one that came since.
+    #[cfg(target_os = "linux")]
+    fn put_back(&mut self, notice: Option<Notice>) {
+        let since = self.next.replace(notice);
+        if let Some(since) = since {
+            self.put(since);
+        }
+    }
 }
 
 impl fmt::Debug for Notice {

@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::Duration;
 
-use super::Notice;
+use super::{NextNotice, Notice};
 use crate::dbus::{self, BUS, Body, Connection, Incoming, Message, Target};
 
 const NOTIFICATIONS: Target<'static> = Target {
@@ -37,9 +37,8 @@ pub(super) struct Notices {
 
 #[derive(Default)]
 struct State {
-    /// What is to be told next. Only the newest counts, so that nothing piles up if the desktop is
-    /// slow.
-    next: Option<Option<Notice>>,
+    /// Nothing piles up here if the desktop is slow.
+    next: NextNotice,
     /// The notification that is there. 0 is none.
     shown: u32,
     /// The one that the user may still choose, also from the desktop's list of old ones.
@@ -50,7 +49,7 @@ struct State {
     chosen: Option<Chosen>,
     /// The connection, to end it from another thread.
     stream: Option<UnixStream>,
-    /// The window is gone.
+    /// The window goes.
     is_over: bool,
 }
 
@@ -107,14 +106,8 @@ impl Notices {
         }
     }
 
-    pub(super) fn tell(&self, mut notice: Option<Notice>) {
-        let mut state = lock(&self.state);
-        if let (Some(new), Some(Some(old))) = (&mut notice, &state.next) {
-            // It makes the sound of the one that it takes the place of.
-            new.is_quiet &= old.is_quiet;
-        }
-        let is_known = state.next.replace(notice).is_some();
-        drop(state);
+    pub(super) fn tell(&self, notice: Option<Notice>) {
+        let is_known = lock(&self.state).next.put(notice);
         if let Some(to) = self.to.as_ref().filter(|_| !is_known) {
             let _ = to.send(());
         }
@@ -128,12 +121,15 @@ impl Notices {
 
 impl Drop for Notices {
     fn drop(&mut self) {
+        // Nobody is told of what still waits.
+        let mut state = lock(&self.state);
+        state.is_over = true;
+        state.next = NextNotice::default();
+        drop(state);
         self.to = None;
         let _ = self.end.recv_timeout(END);
         // The desktop may not answer. Both threads end with the connection.
-        let mut state = lock(&self.state);
-        state.is_over = true;
-        state.hang_up();
+        lock(&self.state).hang_up();
     }
 }
 
@@ -146,13 +142,24 @@ fn run(
 ) {
     let mut desktop = None;
     while notices.recv().is_ok() {
-        let Some(notice) = lock(state).next.take() else {
+        let Some(mut notice) = lock(state).next.take() else {
             continue;
         };
         // The desktop's notifications may start later than the app, or anew.
         if desktop.is_none() && notice.is_some() {
             let opened = connect().and_then(|bus| Desktop::open(bus, state, nudge.clone()));
             desktop = opened.map_err(|_| lock(state).hang_up()).ok();
+            // That may have taken long, and the user may be back by now.
+            let mut state = lock(state);
+            if desktop.is_none() || state.is_over {
+                continue;
+            }
+            state.next.put_back(notice);
+            notice = state.next.take().flatten();
+        }
+        // Some desktops show the whole of it once more.
+        if notice.as_ref().is_some_and(|notice| notice.is_only_count) {
+            continue;
         }
         if let Some(it) = &mut desktop
             && it.tell(app, notice.as_ref()).is_err()
@@ -407,6 +414,7 @@ pub(super) mod tests {
             text: "1 < 2 & <b>3</b>".to_owned(),
             count: 1,
             is_quiet,
+            is_only_count: false,
         })
     }
 
@@ -538,6 +546,60 @@ pub(super) mod tests {
         assert_eq!(notified(&mut desktop, 10).0, 0);
     }
 
+    /// The desktop may take long to start. The user came back meanwhile, or wants no text any more.
+    #[test]
+    fn only_what_holds_by_then_is_told() {
+        let Some(bus) = Bus::start() else {
+            return;
+        };
+        let mut desktop = desktop(&bus);
+        let (notices, _news) = start(&bus);
+        notices.tell(notice("Ayşe", false));
+        let asked = desktop.serve();
+        assert_eq!(asked.member.as_deref(), Some("GetCapabilities"));
+        notices.tell(None);
+        notices.tell(notice("Can", true));
+        let names = Body::with("as", |w| {
+            w.array("s", |w| w.str("body"));
+        });
+        desktop.answer(&asked, Ok(&names)).expect("answered");
+        // With the sound that nobody heard.
+        let (_, title, _, is_quiet) = notified(&mut desktop, 7);
+        assert_eq!((title.as_str(), is_quiet), ("Can", false));
+        // Nothing is shown again for its number.
+        let fewer = notice("Can", true).map(|notice| Notice {
+            is_only_count: true,
+            ..notice
+        });
+        notices.tell(fewer);
+        notices.tell(None);
+        assert_eq!(closed(&mut desktop), 7);
+    }
+
+    #[test]
+    fn nothing_is_told_once_the_window_goes() {
+        let Some(bus) = Bus::start() else {
+            return;
+        };
+        let mut desktop = desktop(&bus);
+        let (notices, _news) = start(&bus);
+        notices.tell(notice("Ayşe", false));
+        let asked = desktop.serve();
+        let state = Arc::clone(&notices.state);
+        let end = thread::spawn(move || drop(notices));
+        while !lock(&state).is_over {
+            thread::yield_now();
+        }
+        let names = Body::with("as", |w| w.array("s", |_| {}));
+        desktop.answer(&asked, Ok(&names)).expect("answered");
+        end.join().expect("the end");
+        // This is of the next one.
+        let (notices, _news) = start(&bus);
+        notices.tell(notice("Can", false));
+        capabilities(&mut desktop, &[]);
+        assert_eq!(notified(&mut desktop, 7).1, "Can");
+    }
+
     /// Such as one that starts later than the app.
     #[test]
     fn nothing_is_told_until_the_desktop_says_what_it_can() {
@@ -611,7 +673,7 @@ pub(super) mod tests {
             notices.tell(notice("Can", false));
         }
         notices.tell(notice("Deniz", true));
-        let next = lock(&notices.state).next.clone().flatten();
+        let next = lock(&notices.state).next.take().flatten();
         assert_eq!(next, notice("Deniz", false));
         drop(notices);
         // Both threads are over.

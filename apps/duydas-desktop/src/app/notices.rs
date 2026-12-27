@@ -28,6 +28,14 @@ pub(super) struct Item {
     pub(super) is_answer: bool,
 }
 
+/// What is another in a notice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Change {
+    Message,
+    /// Only how many there are.
+    Count,
+}
+
 #[derive(Debug, Default)]
 pub(super) struct Notices {
     /// The window has the keyboard.
@@ -97,15 +105,16 @@ impl Notices {
         self.leads_to = self.told().map(|at| self.items[at].channel_id);
     }
 
-    /// Nobody can read those that `is_gone` says any more. Says whether the notice changes with that.
-    pub(super) fn take_back(&mut self, is_gone: impl Fn(&Item) -> bool) -> bool {
+    /// Nobody can read those that `is_gone` says any more. Says what changes in the notice with that.
+    pub(super) fn take_back(&mut self, is_gone: impl Fn(&Item) -> bool) -> Option<Change> {
         let before = self.items.len();
+        let is_other = self.told().is_some_and(|at| is_gone(&self.items[at]));
         self.items.retain(|item| !is_gone(item));
-        let is_other = self.items.len() < before;
         if is_other {
             self.lead();
+            return Some(Change::Message);
         }
-        is_other
+        (self.items.len() < before).then_some(Change::Count)
     }
 
     /// The channel that the last notice was about, if the user can go there.
@@ -125,7 +134,7 @@ impl Notices {
     }
 
     /// `None` if there is nothing to tell any more.
-    pub(super) fn notice(&self, l: &Localizer, shown: Shown, is_quiet: bool) -> Option<Notice> {
+    pub(super) fn notice(&self, l: &Localizer, shown: Shown) -> Option<Notice> {
         if !self.is_there() || shown == Shown::Nothing {
             return None;
         }
@@ -152,7 +161,8 @@ impl Notices {
             title,
             text,
             count: self.count(),
-            is_quiet,
+            is_quiet: true,
+            is_only_count: false,
         })
     }
 }

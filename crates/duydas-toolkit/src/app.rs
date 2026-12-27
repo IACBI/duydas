@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use duydas_render::{Canvas, Renderer, Scene};
 use duydas_sys::window::{
-    self, ColorScheme, Context, Cursor, Frame, Handler, Notice, Proxy, WindowOptions,
+    self, ColorScheme, Context, Cursor, Frame, Handler, NextNotice, Notice, Proxy, WindowOptions,
 };
 
 use crate::fonts::{Fonts, FontsError};
@@ -80,7 +80,7 @@ pub struct AppCx<'a, M> {
     pub(crate) language: &'a mut Option<String>,
     pub(crate) copied: &'a mut Option<Copied<M>>,
     pub(crate) choose: &'a mut Option<(String, Chosen<M>)>,
-    pub(crate) notice: &'a mut Option<Option<Notice>>,
+    pub(crate) notice: &'a mut NextNotice,
 }
 
 impl<M> AppCx<'_, M> {
@@ -128,12 +128,8 @@ impl<M> AppCx<'_, M> {
 
     /// Tells the user something outside of the window, in the system's own way, in place of the notice
     /// before. `None` takes that one back.
-    pub fn notify(&mut self, mut notice: Option<Notice>) {
-        // The one before may not have got to the system yet, and its sound goes on to this one.
-        if let (Some(new), Some(Some(old))) = (&mut notice, &*self.notice) {
-            new.is_quiet &= old.is_quiet;
-        }
-        *self.notice = Some(notice);
+    pub fn notify(&mut self, notice: Option<Notice>) {
+        self.notice.put(notice);
     }
 }
 

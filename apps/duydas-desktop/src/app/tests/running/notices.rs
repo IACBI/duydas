@@ -154,6 +154,7 @@ fn what_nobody_can_read_any_more_is_not_told() {
         text: "text 10".to_owned(),
         count: 1,
         is_quiet: true,
+        is_only_count: false,
     };
     assert_eq!(notice, expected);
 
@@ -365,6 +366,47 @@ fn many_messages_are_counted_and_not_all_kept() {
     focus(&mut ui, false);
     hear(&mut ui, arrived(3, 251, false));
     assert_eq!(told(&mut ui).flatten().map(|(.., count)| count), Some(1));
+}
+
+/// Some systems would show all of it once more.
+#[test]
+fn a_notice_says_when_only_its_number_is_another() {
+    let (mut ui, _commands) = away();
+    let is_only_count = |ui: &mut Ui| ui.take_notice().flatten().map(|it| it.is_only_count);
+    for sequence in 8..=10 {
+        hear(&mut ui, arrived(3, sequence, false));
+    }
+    assert_eq!(is_only_count(&mut ui), Some(false));
+    hear(&mut ui, deleted(3, 8));
+    assert_eq!(is_only_count(&mut ui), Some(true));
+    hear(&mut ui, deleted(3, 10));
+    assert_eq!(is_only_count(&mut ui), Some(false));
+    // The message before it did not get to the system yet.
+    hear(&mut ui, arrived(3, 11, false));
+    hear(&mut ui, deleted(3, 9));
+    assert_eq!(is_only_count(&mut ui), Some(false));
+}
+
+#[test]
+fn a_sound_that_nobody_heard_is_made_up_for() {
+    let (mut ui, _commands) = away();
+    hear(&mut ui, arrived(3, 8, false));
+    hear(&mut ui, deleted(3, 8));
+    assert_eq!(told(&mut ui), Some(None));
+    hear(&mut ui, arrived(3, 9, false));
+    assert!(sounds(&mut ui));
+    hear(&mut ui, arrived(3, 10, false));
+    assert!(!sounds(&mut ui));
+}
+
+/// They were taken in and out again before the list with it came.
+#[test]
+fn the_notice_goes_with_a_channel_that_was_in_no_list() {
+    let (mut ui, _commands) = away();
+    hear(&mut ui, arrived(4, 1, false));
+    assert!(sounds(&mut ui));
+    hear(&mut ui, Event::Left(4));
+    assert_eq!(told(&mut ui), Some(None));
 }
 
 #[test]

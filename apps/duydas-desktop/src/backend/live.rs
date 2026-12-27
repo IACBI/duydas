@@ -975,6 +975,7 @@ impl Live {
                     self.cache.show(None);
                 }
                 self.tell_pending(None, tell);
+                tell(Event::Left(channel_id));
                 tell(Event::Channels(self.cache.channels().to_vec()));
             }
             Update::Offline { reason, .. } => tell(Event::Offline(offline(reason))),

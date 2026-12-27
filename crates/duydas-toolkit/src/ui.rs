@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use duydas_render::{IRect, Scene};
 use duydas_sys::access::{self, Action, NodeId, Tree};
-use duydas_sys::window::{self, Cursor, ImeEvent, Key, Modifiers, Notice};
+use duydas_sys::window::{self, Cursor, ImeEvent, Key, Modifiers, NextNotice, Notice};
 use duydas_text::shaping::Language;
 
 use crate::access::{AccessCx, node_id, to_window};
@@ -120,7 +120,7 @@ struct Core<M> {
     /// What becomes of the files, from then until the dialog is closed.
     chosen: Option<Chosen<M>>,
     /// What the user is to be told outside of the window, or that they are not any more.
-    notice: Option<Option<Notice>>,
+    notice: NextNotice,
     /// The widget that asked for the clipboard's text.
     paste: Option<Requester>,
     /// The scan codes of the keys whose presses the input method consumed, until their release.
@@ -180,7 +180,7 @@ impl<A: App> UserInterface<A> {
                 copied: None,
                 choose: None,
                 chosen: None,
-                notice: None,
+                notice: NextNotice::default(),
                 paste: None,
                 ime_keys: Vec::new(),
                 named_keys: Vec::new(),

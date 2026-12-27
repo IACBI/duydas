@@ -1078,8 +1078,13 @@ fn handle(state: &State, hwnd: Handle, msg: u32, wparam: usize, lparam: isize) -
         }
         _ if msg == state.new_taskbar.get() && msg != 0 && !state.destroyed.get() => {
             let title = state.notice.borrow().clone();
-            let has_icon = title.is_some_and(|title| notice::add(hwnd, &title));
-            state.has_icon.set(has_icon);
+            // Windows says this after other changes too, with the icon still there. An icon that may be
+            // there has to be known, or nobody would take it away.
+            match title {
+                Some(title) if notice::add(hwnd, &title) => state.has_icon.set(true),
+                None if state.has_icon.get() => state.has_icon.set(!notice::remove(hwnd)),
+                _ => {}
+            }
             None
         }
         WM_APP_EXIT => {
@@ -1374,6 +1379,9 @@ impl Context {
 
     pub(crate) fn notify(&mut self, notice: Option<&Notice>) {
         if !self.alive() {
+            return;
+        }
+        if notice.is_some_and(|notice| notice.is_only_count) {
             return;
         }
         let title = notice.map(|notice| notice.title.clone());
