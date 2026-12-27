@@ -1,0 +1,678 @@
+//! Clients and the server on a simulated network, with the real transports at both ends.
+
+use std::collections::BTreeMap;
+use std::sync::OnceLock;
+
+use duydas_voice::rtp::{Form, Header};
+use duydas_voice::transport::State;
+
+use super::*;
+
+const HOST: &str = "203.0.113.5:3478";
+const WAY: Duration = Duration::from_millis(20);
+const FRAME: Duration = Duration::from_millis(20);
+
+fn at(text: &str) -> SocketAddr {
+    text.parse().expect("an address")
+}
+
+/// They take milliseconds to make.
+fn certificates() -> &'static [Arc<Certificate>; 2] {
+    static MADE: OnceLock<[Arc<Certificate>; 2]> = OnceLock::new();
+    MADE.get_or_init(|| [(), ()].map(|()| Arc::new(Certificate::generate().expect("one"))))
+}
+
+/// SplitMix64.
+struct Random(u64);
+
+impl Random {
+    fn below(&mut self, end: u64) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        (z ^ (z >> 31)) % end
+    }
+}
+
+struct Client {
+    place: Place,
+    address: SocketAddr,
+    transport: Transport,
+    sequence: u16,
+    /// What it heard, as it came.
+    voice: Vec<Vec<u8>>,
+    reports: Vec<Vec<u8>>,
+}
+
+struct Datagram {
+    at: Instant,
+    from: SocketAddr,
+    to: SocketAddr,
+    data: Vec<u8>,
+}
+
+struct Net {
+    start: Instant,
+    now: Instant,
+    sfu: Sfu,
+    clients: BTreeMap<PeerId, Client>,
+    flight: Vec<Datagram>,
+    events: Vec<Event>,
+    /// How many of a hundred datagrams are lost.
+    loss: u64,
+    random: Random,
+    ports: u16,
+}
+
+fn options() -> Options {
+    Options {
+        hosts: vec![at(HOST)],
+        most_in_room: 25,
+        most: 100,
+    }
+}
+
+impl Net {
+    fn new(options: Options) -> Self {
+        let now = Instant::now();
+        Self {
+            start: now,
+            now,
+            sfu: Sfu::new(Arc::clone(&certificates()[0]), options),
+            clients: BTreeMap::new(),
+            flight: Vec::new(),
+            events: Vec::new(),
+            loss: 0,
+            random: Random(1),
+            ports: 40_000,
+        }
+    }
+
+    fn try_join(&mut self, room: u64) -> Result<PeerId, JoinError> {
+        self.ports += 1;
+        self.join_from(room, SocketAddr::new(at("192.0.2.10:1").ip(), self.ports))
+    }
+
+    fn join(&mut self, room: u64) -> PeerId {
+        self.try_join(room).expect("a place")
+    }
+
+    fn join_from(&mut self, room: u64, address: SocketAddr) -> Result<PeerId, JoinError> {
+        let own = Credentials::generate().expect("credentials");
+        let agent = Agent::new(Mode::Full, own, &[address], Config::default(), self.now)?;
+        let mut transport = Transport::new(agent, Arc::clone(&certificates()[1]));
+        let own = transport.agent().credentials().clone();
+        let fingerprint = transport.fingerprint();
+        let place = self.sfu.join(self.now, room, &own, &fingerprint)?;
+        transport.set_remote(
+            &place.credentials,
+            &place.candidates,
+            &place.fingerprint,
+            self.now,
+        )?;
+        let id = place.peer;
+        let client = Client {
+            place,
+            address,
+            transport,
+            sequence: 0,
+            voice: Vec::new(),
+            reports: Vec::new(),
+        };
+        self.clients.insert(id, client);
+        Ok(id)
+    }
+
+    fn with_sfu(&mut self, act: impl FnOnce(&mut Sfu, Instant, &mut Vec<Datagram>)) {
+        let mut sent = Vec::new();
+        act(&mut self.sfu, self.now, &mut sent);
+        self.post(sent);
+        self.events
+            .extend(std::iter::from_fn(|| self.sfu.poll_event()));
+    }
+
+    fn post(&mut self, sent: Vec<Datagram>) {
+        for datagram in sent {
+            if self.random.below(100) >= self.loss {
+                self.flight.push(datagram);
+            }
+        }
+    }
+
+    fn leave(&mut self, id: PeerId) {
+        self.with_sfu(|sfu, now, sent| sfu.leave(now, id, &mut into(sent, now)));
+    }
+
+    /// The client's program ends without a word.
+    fn vanish(&mut self, id: PeerId) -> Client {
+        self.clients.remove(&id).expect("a client")
+    }
+
+    /// Goes on for that long, a millisecond at a time.
+    fn run(&mut self, time: Duration) {
+        let end = self.now + time;
+        while self.now < end {
+            self.now += Duration::from_millis(1);
+            let now = self.now;
+            let (come, still) = self.flight.drain(..).partition(|it| it.at <= now);
+            self.flight = still;
+            for datagram in come {
+                self.deliver(&datagram);
+            }
+            if self.sfu.poll_timeout().is_some_and(|at| at <= now) {
+                self.with_sfu(|sfu, now, sent| sfu.handle_timeout(now, &mut into(sent, now)));
+                let next = self.sfu.poll_timeout();
+                assert!(next.is_none_or(|at| at > now), "it would never rest");
+            }
+            let mut sent = Vec::new();
+            for client in self.clients.values_mut() {
+                let transport = &mut client.transport;
+                if transport.poll_timeout().is_some_and(|at| at <= now) {
+                    transport.handle_timeout(now);
+                }
+                while let Some(it) = transport.poll_transmit() {
+                    into(&mut sent, now)(it.local, it.remote, &it.data);
+                }
+            }
+            self.post(sent);
+        }
+    }
+
+    fn deliver(&mut self, it: &Datagram) {
+        if it.to == at(HOST) {
+            self.with_sfu(|sfu, now, sent| {
+                sfu.receive(now, it.to, it.from, &it.data, &mut into(sent, now));
+            });
+            return;
+        }
+        let mut clients = self.clients.values_mut();
+        // The newest, if two were at the same address one after the other.
+        let Some(client) = clients.rfind(|client| client.address == it.to) else {
+            return;
+        };
+        match client.transport.receive(self.now, it.to, it.from, &it.data) {
+            Some(Received::Rtp(packet)) => client.voice.push(packet.to_vec()),
+            Some(Received::Rtcp(packet)) => client.reports.push(packet.to_vec()),
+            None => {}
+        }
+    }
+
+    /// Sends this as it is, whatever it says.
+    fn send(&mut self, id: PeerId, packet: &[u8]) {
+        let client = self.clients.get_mut(&id).expect("a client");
+        let mut out = Vec::new();
+        let sent = if Protocol::of(packet) == Some(Protocol::Rtcp) {
+            client.transport.send_rtcp(self.now, packet, &mut out)
+        } else {
+            client.transport.send_rtp(self.now, packet, &mut out)
+        };
+        let path = sent.expect("connected");
+        let mut sent = Vec::new();
+        into(&mut sent, self.now)(path.local, path.remote, &out);
+        self.post(sent);
+    }
+
+    /// A packet of voice, as a client makes it.
+    fn voice(&mut self, id: PeerId) -> Vec<u8> {
+        let client = self.clients.get_mut(&id).expect("a client");
+        client.sequence += 1;
+        voice(client.place.ssrc, client.sequence)
+    }
+
+    fn say(&mut self, id: PeerId) -> Vec<u8> {
+        let packet = self.voice(id);
+        self.send(id, &packet);
+        packet
+    }
+
+    fn heard(&mut self, id: PeerId) -> Vec<Vec<u8>> {
+        std::mem::take(&mut self.clients.get_mut(&id).expect("a client").voice)
+    }
+
+    fn told(&mut self, id: PeerId) -> Vec<Vec<u8>> {
+        std::mem::take(&mut self.clients.get_mut(&id).expect("a client").reports)
+    }
+
+    /// That many clients in a room, all connected.
+    fn room(&mut self, room: u64, count: usize) -> Vec<PeerId> {
+        let ids: Vec<_> = (0..count).map(|_| self.join(room)).collect();
+        self.run(Duration::from_millis(400));
+        for id in &ids {
+            assert!(self.events.contains(&Event::Connected(*id)));
+            assert_eq!(self.clients[id].transport.state(), State::Connected);
+        }
+        self.events.clear();
+        ids
+    }
+
+    fn is_empty(&self) -> bool {
+        let sfu = &self.sfu;
+        sfu.peers.is_empty()
+            && sfu.rooms.is_empty()
+            && sfu.fragments.is_empty()
+            && sfu.paths.is_empty()
+            && sfu.ssrcs.is_empty()
+            && sfu.timers.is_empty()
+            && sfu.ended.is_empty()
+    }
+}
+
+fn into(sent: &mut Vec<Datagram>, now: Instant) -> impl Send + '_ {
+    move |from, to, data: &[u8]| {
+        sent.push(Datagram {
+            at: now + WAY,
+            from,
+            to,
+            data: data.to_vec(),
+        });
+    }
+}
+
+fn voice(ssrc: u32, sequence: u16) -> Vec<u8> {
+    let header = Header {
+        marker: sequence == 1,
+        payload_type: PAYLOAD_TYPE,
+        sequence,
+        timestamp: u32::from(sequence) * 960,
+        ssrc,
+    };
+    let mut packet = Vec::new();
+    rtp::write(&header, &[], &[], Form::OneByte, &[7; 80], &mut packet).expect("a packet");
+    packet
+}
+
+fn report(ssrc: u32) -> Vec<u8> {
+    let mut packet = Vec::new();
+    rtcp::write_receiver_report(&mut packet, ssrc, &[]).expect("a report");
+    rtcp::write_cname(&mut packet, ssrc, "abc").expect("a name");
+    packet
+}
+
+fn goodbye(ssrc: u32) -> Vec<u8> {
+    let mut packet = Vec::new();
+    rtcp::write_receiver_report(&mut packet, ssrc, &[]).expect("a report");
+    rtcp::write_goodbye(&mut packet, &[ssrc], None).expect("a goodbye");
+    packet
+}
+
+const SOON: Duration = Duration::from_millis(100);
+
+#[test]
+fn voice_goes_to_the_others_in_the_room() {
+    let mut net = Net::new(options());
+    let here = net.room(1, 3);
+    let elsewhere = net.room(2, 2);
+    let mut said = Vec::new();
+    for _ in 0..50 {
+        said.push(net.say(here[0]));
+        net.run(FRAME);
+    }
+    net.run(SOON);
+    assert_eq!(net.heard(here[1]), said);
+    assert_eq!(net.heard(here[2]), said);
+    for id in [here[0], elsewhere[0], elsewhere[1]] {
+        assert_eq!(net.heard(id).len(), 0, "{id:?}");
+    }
+    let ssrc = net.clients[&here[1]].place.ssrc;
+    net.send(here[1], &report(ssrc));
+    net.run(SOON);
+    assert_eq!(net.told(here[0]), [report(ssrc)]);
+    assert_eq!(net.told(here[2]), [report(ssrc)]);
+    assert_eq!(net.told(here[1]).len(), 0);
+    assert_eq!(net.told(elsewhere[0]).len(), 0);
+    assert_eq!(net.events, []);
+}
+
+/// What another client gets is what this one sent, so it may only be what a client sends.
+#[test]
+fn only_what_a_client_sends_is_passed_on() {
+    let mut net = Net::new(options());
+    let ids = net.room(1, 2);
+    let (own, other) = (
+        net.clients[&ids[0]].place.ssrc,
+        net.clients[&ids[1]].place.ssrc,
+    );
+    let changed = |at: usize, value: u8| {
+        let mut packet = voice(own, 1);
+        packet[at] = value;
+        packet
+    };
+    let mut long = voice(own, 1);
+    long.resize(LONGEST + 1, 7);
+    let mut extended = voice(own, 1);
+    extended[0] |= 0x10;
+    extended.splice(12..12, [0xBE, 0xDE, 0, 1, 0x10, 5, 0, 0]);
+    let mut contributing = voice(own, 1);
+    contributing[0] |= 1;
+    contributing.splice(12..12, other.to_be_bytes());
+    let mut padded = voice(own, 1);
+    padded[0] |= 0x20;
+    padded.push(1);
+    let mut receiver = Vec::new();
+    rtcp::write_receiver_report(&mut receiver, other, &[]).expect("a report");
+    let mut sender = Vec::new();
+    let info = rtcp::SenderInfo {
+        ntp: rtcp::NtpTime(1),
+        rtp_timestamp: 1,
+        packets: 1,
+        octets: 1,
+    };
+    rtcp::write_sender_report(&mut sender, other, &info, &[]).expect("a report");
+    let mut two = report(own);
+    rtcp::write_goodbye(&mut two, &[other], None).expect("a goodbye");
+    let mut endless = report(own);
+    while endless.len() <= LONGEST {
+        endless.extend(report(own));
+    }
+    let mut unknown = report(own);
+    unknown.extend([0x80, 204, 0, 1, 0, 0, 0, 0]);
+    let mut cut = report(own);
+    cut.extend([0x80, 201, 0, 9]);
+    let mut named = Vec::new();
+    rtcp::write_receiver_report(&mut named, own, &[]).expect("a report");
+    rtcp::write_cname(&mut named, other, "abc").expect("a name");
+    let refused = [
+        voice(other, 1),
+        changed(1, 0),
+        voice(own, 1)[..12].to_vec(),
+        long,
+        extended,
+        contributing,
+        padded,
+        receiver,
+        sender,
+        two,
+        endless,
+        unknown,
+        cut,
+        named,
+    ];
+    for (number, mut packet) in refused.into_iter().enumerate() {
+        if Protocol::of(&packet) == Some(Protocol::Rtp) {
+            // The client's own SRTP takes each number once.
+            packet[3] = number as u8 + 1;
+        }
+        net.send(ids[0], &packet);
+        net.run(SOON);
+        assert_eq!(net.heard(ids[1]).len(), 0, "{number}");
+        assert_eq!(net.told(ids[1]).len(), 0, "{number}");
+    }
+    // What is refused uses up nothing.
+    net.send(ids[0], &voice(own, 1000));
+    net.send(ids[0], &goodbye(own));
+    net.run(SOON);
+    assert_eq!(net.heard(ids[1]), [voice(own, 1000)]);
+    assert_eq!(net.told(ids[1]), [goodbye(own)]);
+}
+
+#[test]
+fn nobody_can_flood_the_others() {
+    let mut net = Net::new(options());
+    let ids = net.room(1, 2);
+    // A second's worth at once, as after a stall, and then as always.
+    for _ in 0..50 {
+        net.say(ids[0]);
+    }
+    for _ in 0..100 {
+        net.run(FRAME);
+        net.say(ids[0]);
+    }
+    net.run(SOON);
+    assert_eq!(net.heard(ids[1]).len(), 150);
+    // Many small ones.
+    net.run(Duration::from_secs(3));
+    for _ in 0..1000 {
+        net.say(ids[0]);
+    }
+    net.run(SOON);
+    assert_eq!(net.heard(ids[1]).len(), 150);
+    // A few long ones.
+    net.run(Duration::from_secs(3));
+    let mut long = net.voice(ids[0]);
+    long.resize(LONGEST, 7);
+    for sequence in 5000u16..5100 {
+        long[2..4].copy_from_slice(&sequence.to_be_bytes());
+        net.send(ids[0], &long);
+    }
+    net.run(SOON);
+    assert_eq!(net.heard(ids[1]).len(), 24_000 / LONGEST);
+    let own = net.clients[&ids[0]].place.ssrc;
+    for _ in 0..100 {
+        net.send(ids[0], &report(own));
+    }
+    net.run(SOON);
+    assert_eq!(net.told(ids[1]).len(), 5);
+    // The other one is not held back by it.
+    let said = net.say(ids[1]);
+    net.run(SOON);
+    assert_eq!(net.heard(ids[0]), [said]);
+}
+
+#[test]
+fn whoever_is_taken_out_neither_speaks_nor_hears() {
+    let mut net = Net::new(options());
+    let ids = net.room(1, 3);
+    net.say(ids[0]);
+    net.run(SOON);
+    net.heard(ids[1]);
+    net.leave(ids[0]);
+    net.leave(ids[0]);
+    net.say(ids[0]);
+    let said = net.say(ids[1]);
+    net.run(SOON);
+    assert_eq!(net.heard(ids[1]).len(), 0);
+    assert_eq!(net.heard(ids[0]).len(), 0);
+    assert_eq!(net.heard(ids[2]).last(), Some(&said));
+    let ssrc = net.clients[&ids[0]].place.ssrc;
+    assert_eq!(net.told(ids[1]), [goodbye(ssrc)]);
+    // It hears of it with its next check.
+    net.run(Duration::from_secs(7));
+    assert_eq!(net.clients[&ids[0]].transport.state(), State::Disconnected);
+    assert!(net.sfu.peers.contains_key(&ids[0]));
+    net.run(Duration::from_secs(7));
+    assert!(!net.sfu.peers.contains_key(&ids[0]));
+    assert_eq!(net.sfu.peers.len(), 2);
+    assert_eq!(net.events, []);
+    net.leave(ids[0]);
+
+    // Of one that never said a word nobody has to be told.
+    net.leave(ids[2]);
+    net.run(SOON);
+    assert_eq!(net.told(ids[1]).len(), 0);
+}
+
+#[test]
+fn whoever_vanishes_is_gone_after_a_while() {
+    let mut net = Net::new(options());
+    let ids = net.room(1, 2);
+    let client = net.vanish(ids[0]);
+    let ssrc = net.clients[&ids[1]].place.ssrc;
+    net.say(ids[1]);
+    // It never said anything, so nobody has to be told.
+    for _ in 0..8 {
+        net.run(Duration::from_secs(5));
+        net.send(ids[1], &report(ssrc));
+    }
+    assert_eq!(net.events, [Event::Gone(ids[0], Gone::Disconnected)]);
+    assert_eq!(net.told(ids[1]).len(), 0);
+    net.events.clear();
+
+    // The same address again, for another client.
+    let again = net.join_from(1, client.address).expect("a place");
+    net.run(Duration::from_millis(400));
+    assert_eq!(net.events, [Event::Connected(again)]);
+    net.say(again);
+    net.run(SOON);
+    assert_eq!(net.heard(ids[1]).len(), 1);
+    let gone = net.vanish(again).place.ssrc;
+    for _ in 0..8 {
+        net.run(Duration::from_secs(5));
+        net.send(ids[1], &report(ssrc));
+    }
+    assert_eq!(net.told(ids[1]), [goodbye(gone)]);
+}
+
+#[test]
+fn whoever_comes_back_from_the_same_address_is_heard() {
+    let mut net = Net::new(options());
+    let ids = net.room(1, 2);
+    net.leave(ids[0]);
+    let address = net.vanish(ids[0]).address;
+    let again = net.join_from(1, address).expect("a place");
+    net.run(Duration::from_millis(400));
+    // Also in the moment in which the place from before is forgotten.
+    for _ in 0..750 {
+        net.say(again);
+        net.run(FRAME);
+    }
+    net.run(SOON);
+    assert_eq!(net.sfu.peers.len(), 2);
+    assert_eq!(net.heard(ids[1]).len(), 750);
+}
+
+#[test]
+fn whoever_never_comes_is_given_up() {
+    let mut net = Net::new(options());
+    let id = net.join(1);
+    net.vanish(id);
+    net.run(Duration::from_secs(39));
+    assert_eq!(net.events, []);
+    net.run(Duration::from_secs(2));
+    let failed = Gone::Failed(Failure::NoPath);
+    assert_eq!(net.events, [Event::Gone(id, failed)]);
+    net.run(Duration::from_secs(14));
+    assert!(net.is_empty(), "{:?}", net.sfu);
+}
+
+/// Someone who has a place at the server sends from an address that is another client's.
+#[test]
+fn nobody_takes_the_address_of_another() {
+    let mut net = Net::new(options());
+    let ids = net.room(1, 2);
+    let address = net.clients[&ids[0]].address;
+    // The answers go to the newest client there, as if it were that one's network.
+    let thief = net.join_from(2, address).expect("a place");
+    net.run(Duration::from_millis(100));
+    net.vanish(thief);
+    let said = net.say(ids[0]);
+    net.run(SOON);
+    assert_eq!(net.heard(ids[1]), [said]);
+}
+
+#[test]
+fn there_is_an_end_to_the_places() {
+    let mut net = Net::new(Options {
+        most_in_room: 2,
+        most: 3,
+        ..options()
+    });
+    let ids = net.room(1, 2);
+    assert_eq!(net.try_join(1), Err(JoinError::RoomFull));
+    net.join(2);
+    assert_eq!(net.try_join(2), Err(JoinError::ServerFull));
+    net.leave(ids[0]);
+    assert_eq!(net.try_join(1), Err(JoinError::ServerFull));
+    net.run(Duration::from_secs(14));
+    net.join(1);
+}
+
+#[test]
+fn junk_changes_nothing() {
+    let mut net = Net::new(options());
+    let ids = net.room(1, 2);
+    let from = [net.clients[&ids[0]].address, at("198.51.100.7:9")];
+    let fragment = net.clients[&ids[0]].place.credentials.ufrag().to_owned();
+    for _ in 0..3000 {
+        let length = net.random.below(200) as usize;
+        let mut data: Vec<u8> = (0..length).map(|_| net.random.below(256) as u8).collect();
+        match net.random.below(3) {
+            0 => {}
+            1 => {
+                let transaction = stun::new_transaction().expect("one");
+                let mut check =
+                    stun::Writer::new(stun::Class::Request, 1, transaction).expect("a check");
+                check.username(&format!("{fragment}:abcd")).expect("a name");
+                data = check.finish(None).expect("a message");
+            }
+            _ => data.splice(..0, [0x80, 111]).for_each(drop),
+        }
+        let from = from[net.random.below(2) as usize];
+        net.with_sfu(|sfu, now, sent| {
+            sfu.receive(now, at(HOST), from, &data, &mut into(sent, now));
+        });
+    }
+    let said = net.say(ids[0]);
+    net.run(SOON);
+    assert_eq!(net.heard(ids[1]), [said]);
+    assert_eq!(net.events, []);
+}
+
+/// Clients come, speak, go and vanish as they like, on a network that loses some of it. Nobody
+/// hears a room that they are not in, or anything that was not said there.
+#[test]
+fn rooms_stay_apart_whatever_happens() {
+    // Without this, it could be that nobody ever heard anything.
+    let mut heard = 0;
+    for seed in 0..12 {
+        let mut net = Net::new(options());
+        net.random = Random(seed);
+        net.loss = seed % 3 * 10;
+        // Who is in which room, and what was said there.
+        let mut rooms: BTreeMap<PeerId, u64> = BTreeMap::new();
+        let mut said: BTreeMap<u64, Vec<Vec<u8>>> = BTreeMap::new();
+        let mut check = |net: &mut Net, id: PeerId, room: u64, said: &[Vec<u8>]| {
+            let own = net.clients[&id].place.ssrc;
+            for packet in net.heard(id) {
+                let ssrc = rtp::Packet::parse(&packet).expect("voice").header.ssrc;
+                assert!(ssrc != own && said.contains(&packet), "{seed}: {room}");
+                heard += 1;
+            }
+        };
+        for _ in 0..600 {
+            let room = net.random.below(3);
+            let who = net.random.below(rooms.len().max(1) as u64) as usize;
+            let who = rooms.keys().nth(who).copied();
+            match (net.random.below(30), who) {
+                (0..=2, _) => {
+                    if let Ok(id) = net.try_join(room) {
+                        rooms.insert(id, room);
+                    }
+                }
+                (way @ (3 | 4), Some(id)) => {
+                    let room = rooms.remove(&id).expect("a room");
+                    check(&mut net, id, room, said.entry(room).or_default());
+                    if way == 3 {
+                        net.leave(id);
+                    }
+                    net.vanish(id);
+                }
+                (_, Some(id)) => {
+                    if net.clients[&id].transport.state() == State::Connected {
+                        let packet = net.say(id);
+                        said.entry(rooms[&id]).or_default().push(packet);
+                    }
+                }
+                (_, None) => {}
+            }
+            let time = net.random.below(60);
+            net.run(Duration::from_millis(time));
+        }
+        net.run(SOON);
+        for (id, room) in &rooms {
+            check(&mut net, *id, *room, said.entry(*room).or_default());
+        }
+        for id in rooms.keys() {
+            net.leave(*id);
+        }
+        net.clients.clear();
+        net.run(Duration::from_secs(60));
+        assert!(
+            net.is_empty(),
+            "{seed}: {:?} {:?}",
+            net.sfu,
+            net.now - net.start
+        );
+    }
+    assert!(heard > 1500, "{heard}");
+}
