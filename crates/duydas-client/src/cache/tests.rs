@@ -294,13 +294,16 @@ fn reactions_are_as_the_server_told_last() {
     // One for nothing is no harm.
     cache.apply(&reacted(17, 11, "c", 0, Some(false)));
     assert_eq!(under(&cache, 11), [is("b", 1, false)]);
+    // No page will bring this one, as it would be here already.
+    cache.apply(&reacted(18, 12, "a", 1, None));
+    assert!(cache.reacted.is_empty());
 
     // These are not here yet. The page was read before.
-    cache.apply(&reacted(18, 9, "a", 3, Some(true)));
-    cache.apply(&reacted(19, 9, "a", 4, None));
-    cache.apply(&reacted(20, 9, "b", 0, None));
-    cache.apply(&reacted(21, 9, "c", 1, None));
-    cache.apply(&reacted(22, 8, "a", 1, None));
+    cache.apply(&reacted(19, 9, "a", 3, Some(true)));
+    cache.apply(&reacted(20, 9, "a", 4, None));
+    cache.apply(&reacted(21, 9, "b", 0, None));
+    cache.apply(&reacted(22, 9, "c", 1, None));
+    cache.apply(&reacted(23, 8, "a", 1, None));
     let mut page = page(11, 2);
     let reaction = |emoji: &str, count, mine| Reaction {
         emoji: emoji.to_owned(),
