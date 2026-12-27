@@ -128,8 +128,12 @@ fn messages_are_found_by_their_words() {
         assert_eq!(names, ["Fatura-Şubat.pdf", "it's.txt"]);
         assert_eq!(message.author_name, common::name_of(connection, ada));
 
-        // Only where they are.
+        // Only where they are, also if the newest messages are enough for a page.
         assert_eq!(found(connection, bob, "kitap"), [(one, 1)]);
+        let newest = find(connection, bob, "kitap", None, None, 1).expect("a page");
+        assert_eq!(newest[0].place.1, one);
+        let newest = find(connection, ada, "kitap", Some(one), None, 1).expect("a page");
+        assert_eq!(newest[0].place.1, one);
         let elsewhere = find(connection, bob, "kitap", Some(two), None, 5);
         assert!(matches!(elsewhere, Err(StoreError::NotAllowed)));
         let elsewhere = find(connection, ada, "kitap", Some(one), None, 5).expect("a page");
@@ -177,6 +181,9 @@ fn every_message_can_be_written() {
             let last = send(connection, ada, channel, &many, &["全文検索機能.txt"]);
             assert_eq!(found(connection, ada, "検索機能")[0], (channel, last));
         }
+        // Its parts, but not one after the other.
+        let apart = send(connection, ada, channel, "索機 機能 検索", &[]);
+        assert!(!found(connection, ada, "検索機能").contains(&(channel, apart)));
     });
 }
 
