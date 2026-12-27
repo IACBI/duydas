@@ -287,6 +287,16 @@ Files that people send are in the database, and only those get them who are in t
 
 The server does not look at what is in a file, and does not search it for viruses. To have nobody send any, set `DUYDAS_LARGEST_FILE_MB=0`, or take `attach-files` from the roles.
 
+## Deleted messages
+
+The text of a deleted message is gone from the tables, and its place in the files of the database is used again after a while. But the index that the search uses keeps words that were only in that message ([ADR 0112](adr/0112-searching-messages.md)). Nobody finds them with the app, and `pg_dump` does not have them, but whoever can read the files of the database can. To take such words out of there too, such as a password that someone sent by mistake, have the index made anew. The server may be running:
+
+```sh
+sudo -u postgres psql --dbname=duydas --command='REINDEX INDEX CONCURRENTLY messages_words_idx'
+```
+
+It needs as much room again as the index has while it runs. Older backups still have the message. Whoever wrote a password into a channel should change it in any case.
+
 ## Upgrades and backups
 
 There is no way to undo a change to the tables, and an older server does not start on a newer database. So stop the server and make a backup before each upgrade. To go back, restore that backup and start the older version.

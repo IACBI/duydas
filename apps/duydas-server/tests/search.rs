@@ -258,8 +258,10 @@ fn old_messages_are_filled_in() {
         manage::delete_message(connection, ada, channel, 2).expect("deleted");
         let old = "ALTER TABLE messages DROP COLUMN words; DROP INDEX messages_created_at_channel_id_sequence_idx";
         connection.batch(old).expect("as before");
-        let last = store::MIGRATIONS.last().expect("one").sql;
-        connection.batch(last).expect("the update");
+        let mut updates = store::MIGRATIONS.iter();
+        let update = updates.find(|update| update.sql.contains("words tsvector"));
+        let update = update.expect("the update").sql;
+        connection.batch(update).expect("the update");
         assert_eq!(found(connection, ada, "şey"), []);
         // The newest first.
         assert_eq!(search::fill_in(connection, 2).expect("filled in"), 2);

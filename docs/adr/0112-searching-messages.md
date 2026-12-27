@@ -32,7 +32,7 @@ This is about the server and the protocol. The page of the app is decided on its
 
 **The channel is in the index too,** as a word that nobody can write. So for a rare word the database does not even read the messages of other channels that have it. That makes such a search faster, and its time says less about what others write there (see the limits).
 
-**The words go with the text,** in the same transaction. When a message is deleted, they go too, and the database refuses anything else.
+**The words go with the text,** in the same transaction. When a message is deleted, they go too, and the database refuses anything else. Only the index keeps a word that nobody else wrote, although it leads nowhere any more (see the limits).
 
 **Messages from before are done in the background,** the newest first, for half a second at a time with a second between. If the database cannot do as many at once as usual, the server tries fewer. Until that is over, the oldest ones are not found. If the rules change, a change to the tables takes the words away, and the same happens again.
 
@@ -58,12 +58,13 @@ This is about the server and the protocol. The page of the app is decided on its
 - **What was everywhere once and then stopped takes longest,** since the last 10,000 messages do not have it and the index has much of it. If that takes more than five seconds, the search fails.
 - **The time of an answer says something about other channels.** The index has the words of all of them. Someone in an empty channel waited 12 ms for a word that is nowhere, and 32 ms for one that is in very many messages elsewhere. With enough tries, whoever has an account can learn that a word is common on the server, but not where, when or from whom. The limit on searches makes this slow. Only an index for each channel would end it.
 - **The update takes longer than usual,** as the database reads all messages a few times and makes three indexes. The old messages are written anew after that, so the table can take twice the room for a while, and PostgreSQL uses the rest for new ones.
-- **The words of a message are in the database a second time.** With backups, that is as before: they have what was there.
+- **The words of a message are in the database two more times,** beside the text and in the index. The more different words, the more room: 3,000 of the longest messages there can be, of random Chinese characters, are 47 MB and took 903 MB. The limit on messages holds for these too, but whoever wants to fill the disk gets there sooner than before.
+- **The index forgets no word by itself.** PostgreSQL takes out where a word was, but not the word. So one that was only in a deleted message, such as a password that was sent by mistake, stays in the files of the database until the index is made anew. The search does not find it, and it is not in backups that `pg_dump` makes, but whoever can read the files can. [Self-hosting](../self-hosting.md#deleted-messages) has the command. The server does not do it by itself, as it takes long and needs the room of a second index.
 
 ## How it was tested
 
 - **The rules, without a database:** both languages with and without their marks, endings and changed letters, both kinds of kana, narrow characters, scripts without spaces, what is not found, and every character of Unicode. That the marks of letters come from Unicode's data is checked in CI, as for the other tables.
-- **Against PostgreSQL 15 and 19:** words and names of files, channels of others, a user who is taken out, deleted messages, texts that look like the database's own language, a quarter of all characters that can be looked for, the longest message, pages of common and rare words among 25,000 messages, two that were written at the same time, and messages from before the update.
+- **Against PostgreSQL 15 and 19:** words and names of files, channels of others, a user who is taken out, deleted messages, texts that look like the database's own language, a quarter of all characters that can be looked for, the longest message, pages of common and rare words among 25,000 messages, two that were written at the same time, and messages from before the update. That a deleted word stays in the index, and that the command takes it out, was looked up in the index's pages.
 - **Over HTTPS:** pages, refusals, the limits, and places that no message can have.
 - **How long it takes**, with `apps/duydas-server/examples/search.rs`: a million messages of made-up words in 20 channels, 19 of which the user is in, and PostgreSQL 19 in Docker on the same computer. Other programs kept it busy, so these are rather too high than too low. A page of 26:
 

@@ -230,6 +230,12 @@ fn fold(text: &str) -> Vec<char> {
             *last = voiced(*last, c);
             continue;
         }
+        if let Some(last) = folded.last_mut()
+            && let Some(syllable) = syllable(*last, c)
+        {
+            *last = syllable;
+            continue;
+        }
         // Capital letters first: `ı` and `ſ` have one that is also another letter's.
         for c in c.to_uppercase().flat_map(char::to_lowercase) {
             match c {
@@ -264,6 +270,25 @@ fn wide(c: char) -> char {
         '\u{ff66}'..='\u{ff9f}' => NARROW[c as usize - 0xff66],
         _ => c,
     }
+}
+
+/// A Korean syllable from a part and the next one, as macOS writes the names of files. Unicode has
+/// all of them in the order of their parts.
+fn syllable(first: char, next: char) -> Option<char> {
+    const LEADS: u32 = 0x1100;
+    const VOWELS: u32 = 0x1161;
+    /// Before the first one, as a syllable can do without.
+    const TAILS: u32 = 0x11a7;
+    const SYLLABLES: u32 = 0xac00;
+    let (first, next) = (u32::from(first), u32::from(next));
+    let number = match (first, next) {
+        (0x1100..=0x1112, 0x1161..=0x1175) => ((first - LEADS) * 21 + next - VOWELS) * 28,
+        (SYLLABLES..=0xd7a3, 0x11a8..=0x11c2) if (first - SYLLABLES).is_multiple_of(28) => {
+            first - SYLLABLES + next - TAILS
+        }
+        _ => return None,
+    };
+    char::from_u32(SYLLABLES + number)
 }
 
 /// A Hiragana with the mark that follows it, if there is such a one.
