@@ -691,6 +691,8 @@ pub struct HistoryMessage {
     pub author_name: String,
     /// As in MessageCreated.
     pub reply_to: u64,
+    /// Each emoji once, ordered by its bytes.
+    pub reactions: Vec<Reaction>,
 }
 
 impl Message for HistoryMessage {
@@ -717,6 +719,9 @@ impl Message for HistoryMessage {
         if self.reply_to != 0 {
             len += wire::number_len(7, self.reply_to);
         }
+        for value in &self.reactions {
+            len += wire::message_len(8, value);
+        }
         len
     }
 
@@ -742,6 +747,9 @@ impl Message for HistoryMessage {
         if self.reply_to != 0 {
             wire::put_number(out, 7, self.reply_to);
         }
+        for value in &self.reactions {
+            wire::put_message(out, 8, value);
+        }
     }
 
     fn merge_field(&mut self, number: u32, value: Value<'_>) -> Result<(), DecodeError> {
@@ -753,6 +761,7 @@ impl Message for HistoryMessage {
             (5, Value::Bytes(value)) => self.send_id = value.to_vec(),
             (6, Value::Bytes(value)) => self.author_name = wire::text(value)?,
             (7, Value::Varint(value)) => self.reply_to = value,
+            (8, Value::Bytes(value)) => self.reactions.push(Reaction::decode(value)?),
             _ => {}
         }
         Ok(())
@@ -769,7 +778,56 @@ impl fmt::Debug for HistoryMessage {
             .field("send_id", &self.send_id)
             .field("author_name", &self.author_name)
             .field("reply_to", &self.reply_to)
+            .field("reactions", &self.reactions)
             .finish()
+    }
+}
+
+/// An emoji under a message.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Reaction {
+    pub emoji: String,
+    /// How many have put it there.
+    pub count: u32,
+    /// Whether the user who asks is one of them.
+    pub mine: bool,
+}
+
+impl Message for Reaction {
+    fn encoded_len(&self) -> usize {
+        let mut len = 0;
+        if !self.emoji.is_empty() {
+            len += wire::bytes_len(1, self.emoji.len());
+        }
+        if self.count != 0 {
+            len += wire::number_len(2, u64::from(self.count));
+        }
+        if self.mine {
+            len += wire::number_len(3, u64::from(self.mine));
+        }
+        len
+    }
+
+    fn encode_to(&self, out: &mut Vec<u8>) {
+        if !self.emoji.is_empty() {
+            wire::put_bytes(out, 1, self.emoji.as_bytes());
+        }
+        if self.count != 0 {
+            wire::put_number(out, 2, u64::from(self.count));
+        }
+        if self.mine {
+            wire::put_number(out, 3, u64::from(self.mine));
+        }
+    }
+
+    fn merge_field(&mut self, number: u32, value: Value<'_>) -> Result<(), DecodeError> {
+        match (number, value) {
+            (1, Value::Bytes(value)) => self.emoji = wire::text(value)?,
+            (2, Value::Varint(value)) => self.count = value as u32,
+            (3, Value::Varint(value)) => self.mine = value != 0,
+            _ => {}
+        }
+        Ok(())
     }
 }
 

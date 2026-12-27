@@ -7,13 +7,15 @@
 //! Those that act for a user look themselves whether the user may. A channel that is not there
 //! and one that the user is not in give the same answer.
 
+use std::collections::HashMap;
 use std::fmt;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use duydas_core::permissions::Permissions;
-use duydas_core::{ChannelNameError, ContentError, check_channel_name, check_content};
+use duydas_core::{ChannelNameError, ContentError, Emoji, check_channel_name, check_content};
 use duydas_postgres::{Connection, Error, Isolation, Migration, Row, Rows, Transaction};
-use duydas_proto::v1::{Event, EventKind, MessageCreated, MessageDeleted};
+use duydas_proto::requests::Reaction;
+use duydas_proto::v1::{Event, EventKind, MessageCreated, MessageDeleted, ReactionChanged};
 
 use crate::ban;
 use crate::record::{self, What};
@@ -65,6 +67,10 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "replies",
         sql: include_str!("store/011_replies.sql"),
     },
+    Migration {
+        name: "reactions",
+        sql: include_str!("store/012_reactions.sql"),
+    },
 ];
 
 /// The name of the server's event logs. Positions in them mean something only together with it.
@@ -73,6 +79,36 @@ pub type LogId = [u8; 16];
 /// The kinds of events in the log. The numbers are in the database and never change.
 const MESSAGE_CREATED: i16 = 1;
 const MESSAGE_DELETED: i16 = 2;
+const REACTION_CHANGED: i16 = 3;
+
+/// What [`events`] reads of the event `e`, its message `m` and its reaction `r`.
+macro_rules! event_columns {
+    () => {
+        "e.sequence, e.kind, m.author_id, m.created_at, m.content, m.send_id,
+             (SELECT name FROM users WHERE id = m.author_id), m.reply_to,
+             CASE WHEN e.kind = 2 THEN (
+                 SELECT message FROM deletions
+                 WHERE channel_id = e.channel_id AND sequence = e.sequence
+             ) END,
+             r.message, r.emoji, r.user_id, r.has"
+    };
+}
+
+/// The reaction `r` that the event `e` is about, and whether it is there now.
+macro_rules! join_reaction {
+    () => {
+        "LEFT JOIN LATERAL (
+             SELECT i.message, i.emoji, i.user_id, EXISTS (
+                 SELECT 1 FROM reactions
+                 WHERE channel_id = i.channel_id AND message = i.message AND emoji = i.emoji
+                     AND user_id = i.user_id
+             ) AS has
+             FROM reaction_events AS i
+             WHERE e.kind = 3 AND i.channel_id = e.channel_id AND i.sequence = e.sequence
+             LIMIT 1
+         ) AS r ON true "
+    };
+}
 
 /// The most events or messages that are read at once. More would make a large answer of long
 /// messages, and the database would rather read a whole channel than look for each.
@@ -339,12 +375,10 @@ pub fn events_after(
     let end = after.saturating_add(i64::from(most.clamp(1, LONGEST_PAGE)));
     // A member gets at least one row, without an event if there is none.
     let rows = connection.query(
-        "SELECT e.sequence, e.kind, m.author_id, m.created_at, m.content, m.send_id,
-             (SELECT name FROM users WHERE id = m.author_id), m.reply_to,
-             CASE WHEN e.kind = 2 THEN (
-                 SELECT message FROM deletions
-                 WHERE channel_id = e.channel_id AND sequence = e.sequence
-             ) END
+        concat!(
+            "SELECT ",
+            event_columns!(),
+            "
          FROM channel_members AS c
          LEFT JOIN events AS e
              ON e.channel_id = c.channel_id AND e.sequence > $3 AND e.sequence <= $4
@@ -352,14 +386,19 @@ pub fn events_after(
              SELECT * FROM messages
              WHERE channel_id = c.channel_id AND sequence = e.sequence AND content IS NOT NULL
              LIMIT 1
-         ) AS m ON true
-         WHERE c.channel_id = $1 AND c.user_id = $2 ORDER BY e.sequence",
+         ) AS m ON true ",
+            join_reaction!(),
+            "WHERE c.channel_id = $1 AND c.user_id = $2 ORDER BY e.sequence"
+        ),
         &[channel.into(), user.into(), after.into(), end.into()],
     )?;
     if rows.is_empty() {
         return Err(StoreError::NotAllowed);
     }
-    events(channel, &rows)
+    let mut events = events(channel, &rows)?;
+    drop(rows);
+    count_reactions(connection, channel, (after, end), &mut events)?;
+    Ok(events)
 }
 
 /// The last number of a channel, and what comes after `after`, if that is there. It is for the
@@ -389,22 +428,26 @@ pub(crate) fn log_after(
     };
     let end = after.saturating_add(i64::from(most.clamp(1, LONGEST_PAGE)));
     let rows = connection.query(
-        "SELECT e.sequence, e.kind, m.author_id, m.created_at, m.content, m.send_id,
-             (SELECT name FROM users WHERE id = m.author_id), m.reply_to,
-             CASE WHEN e.kind = 2 THEN (
-                 SELECT message FROM deletions
-                 WHERE channel_id = e.channel_id AND sequence = e.sequence
-             ) END
+        concat!(
+            "SELECT ",
+            event_columns!(),
+            "
          FROM events AS e
          LEFT JOIN LATERAL (
              SELECT * FROM messages
              WHERE channel_id = e.channel_id AND sequence = e.sequence AND content IS NOT NULL
              LIMIT 1
-         ) AS m ON true
-         WHERE e.channel_id = $1 AND e.sequence > $2 AND e.sequence <= $3 ORDER BY e.sequence",
+         ) AS m ON true ",
+            join_reaction!(),
+            "WHERE e.channel_id = $1 AND e.sequence > $2 AND e.sequence <= $3
+             ORDER BY e.sequence"
+        ),
         &[channel.into(), after.into(), end.into()],
     )?;
-    Ok(Some((last, events(channel, &rows)?)))
+    let mut events = events(channel, &rows)?;
+    drop(rows);
+    count_reactions(connection, channel, (after, end), &mut events)?;
+    Ok(Some((last, events)))
 }
 
 fn events(channel: i64, rows: &Rows) -> Result<Vec<Event>, StoreError> {
@@ -418,6 +461,16 @@ fn events(channel: i64, rows: &Rows) -> Result<Vec<Event>, StoreError> {
             MESSAGE_CREATED if there => Some(EventKind::MessageCreated(message(&row, 2)?)),
             MESSAGE_CREATED => Some(deleted(sequence)),
             MESSAGE_DELETED => row.get::<Option<i64>>(8)?.map(deleted),
+            REACTION_CHANGED if row.get::<Option<i64>>(9)?.is_some() => {
+                Some(EventKind::ReactionChanged(ReactionChanged {
+                    sequence: row.get::<i64>(9)?.cast_unsigned(),
+                    emoji: row.get(10)?,
+                    // `count_reactions` knows.
+                    count: 0,
+                    user_id: row.get::<i64>(11)?.cast_unsigned(),
+                    added: row.get(12)?,
+                }))
+            }
             // One that a newer server wrote goes out as one that the client does not know. It must
             // not keep the client from those after it.
             _ => None,
@@ -474,6 +527,8 @@ pub(crate) fn delete_message(
     if transaction.execute(sql, &[channel.into(), message.into(), by.into()])? == 0 {
         return Ok(None);
     }
+    let sql = "DELETE FROM reactions WHERE channel_id = $1 AND message = $2";
+    transaction.execute(sql, &[channel.into(), message.into()])?;
     let sql = "WITH next AS (
              UPDATE channels SET last_sequence = last_sequence + 1 WHERE id = $1
              RETURNING last_sequence
@@ -486,6 +541,162 @@ pub(crate) fn delete_message(
     let values = [channel.into(), MESSAGE_DELETED.into(), message.into()];
     let sequence = transaction.query_optional(sql, &values, |row| row.get(0))?;
     Ok(Some(sequence.ok_or(Error::Count)?))
+}
+
+/// Puts into the events after one number up to another how many reactions there are now. Each kind is
+/// counted once, however many of the events are about it: many people may have put the same emoji
+/// under the same message.
+fn count_reactions(
+    connection: &mut Connection,
+    channel: i64,
+    (after, end): (i64, i64),
+    events: &mut [Event],
+) -> Result<(), StoreError> {
+    let changed = events.iter_mut().filter_map(|event| match &mut event.kind {
+        Some(EventKind::ReactionChanged(changed)) => Some(changed),
+        _ => None,
+    });
+    let mut changed = changed.peekable();
+    if changed.peek().is_none() {
+        return Ok(());
+    }
+    let sql = "SELECT i.message, i.emoji, (
+             SELECT count(*) FROM reactions
+             WHERE channel_id = $1 AND message = i.message AND emoji = i.emoji
+         ) FROM (
+             SELECT DISTINCT message, emoji FROM reaction_events
+             WHERE channel_id = $1 AND sequence > $2 AND sequence <= $3
+         ) AS i";
+    let rows = connection.query(sql, &[channel.into(), after.into(), end.into()])?;
+    let count = |row: Row<'_>| {
+        let message = row.get::<i64>(0)?.cast_unsigned();
+        Ok(((message, row.get::<String>(1)?), how_many(row.get(2)?)))
+    };
+    let counts: Result<HashMap<_, _>, Error> = rows.iter().map(count).collect();
+    let counts = counts?;
+    for changed in changed {
+        let key = (changed.sequence, std::mem::take(&mut changed.emoji));
+        changed.count = counts.get(&key).copied().unwrap_or(0);
+        changed.emoji = key.1;
+    }
+    Ok(())
+}
+
+fn how_many(count: i64) -> u32 {
+    u32::try_from(count).unwrap_or(u32::MAX)
+}
+
+/// Puts a reaction of `user` under a message, or takes it back, and writes that to the channel's
+/// log. This gives the event, or `None` if it was so already or the message is not there. Who may do
+/// this is not looked at here.
+pub(crate) fn change_reaction(
+    transaction: &mut Transaction<'_>,
+    user: i64,
+    (channel, message): (i64, i64),
+    emoji: Emoji,
+    add: bool,
+) -> Result<Option<Event>, Error> {
+    let emoji = emoji.as_str();
+    let values = [channel.into(), message.into(), emoji.into(), user.into()];
+    // Whoever asks for the same again and again does not hold up those who write.
+    let there = "SELECT 1 FROM reactions
+         WHERE channel_id = $1 AND message = $2 AND emoji = $3 AND user_id = $4";
+    if transaction.query(there, &values)?.is_empty() != add {
+        return Ok(None);
+    }
+    // As for a deletion, the channel's row is locked first, and until the end. So none comes under a
+    // message that is just being deleted, and nobody else changes how many there are.
+    let lock = "SELECT 1 FROM channels WHERE id = $1 FOR NO KEY UPDATE";
+    transaction.query(lock, &[channel.into()])?;
+    let sql = if add {
+        "INSERT INTO reactions (channel_id, message, emoji, user_id)
+             SELECT channel_id, sequence, $3, $4 FROM messages
+             WHERE channel_id = $1 AND sequence = $2 AND content IS NOT NULL
+             ON CONFLICT DO NOTHING"
+    } else {
+        "DELETE FROM reactions
+             WHERE channel_id = $1 AND message = $2 AND emoji = $3 AND user_id = $4"
+    };
+    if transaction.execute(sql, &values)? == 0 {
+        return Ok(None);
+    }
+    let sql = "WITH next AS (
+             UPDATE channels SET last_sequence = last_sequence + 1 WHERE id = $1
+             RETURNING last_sequence
+         ), event AS (
+             INSERT INTO events (channel_id, sequence, kind)
+             SELECT $1, last_sequence, $5 FROM next
+         )
+         INSERT INTO reaction_events (channel_id, sequence, message, emoji, user_id)
+         SELECT $1, last_sequence, $2, $3, $4 FROM next
+         RETURNING sequence, (
+             SELECT count(*) FROM reactions
+             WHERE channel_id = $1 AND message = $2 AND emoji = $3
+         )";
+    let values = [
+        channel.into(),
+        message.into(),
+        emoji.into(),
+        user.into(),
+        REACTION_CHANGED.into(),
+    ];
+    let written =
+        transaction.query_optional(sql, &values, |row| Ok((row.get::<i64>(0)?, row.get(1)?)))?;
+    let (sequence, count) = written.ok_or(Error::Count)?;
+    let changed = ReactionChanged {
+        sequence: message.cast_unsigned(),
+        emoji: emoji.to_owned(),
+        count: how_many(count),
+        user_id: user.cast_unsigned(),
+        added: add,
+    };
+    Ok(Some(Event {
+        channel_id: channel.cast_unsigned(),
+        sequence: sequence.cast_unsigned(),
+        kind: Some(EventKind::ReactionChanged(changed)),
+    }))
+}
+
+/// The reactions to the messages of a channel from one number to another, each with its message.
+///
+/// # Errors
+///
+/// - [`StoreError::NotAllowed`] if the user is not in the channel.
+/// - [`StoreError::Database`] if the database fails.
+pub fn reactions(
+    connection: &mut Connection,
+    user: i64,
+    channel: i64,
+    (first, last): (i64, i64),
+) -> Result<Vec<(i64, Reaction)>, StoreError> {
+    // A member gets at least one row, without a reaction if there is none.
+    let sql = "SELECT r.message, r.emoji, r.count, r.mine FROM channel_members AS c
+         LEFT JOIN LATERAL (
+             SELECT message, emoji, count(*) AS count, bool_or(user_id = $2) AS mine
+             FROM reactions
+             WHERE channel_id = $1 AND message >= $3 AND message <= $4
+             GROUP BY message, emoji
+         ) AS r ON true
+         WHERE c.channel_id = $1 AND c.user_id = $2
+         ORDER BY r.message, r.emoji COLLATE \"C\"";
+    let values = [channel.into(), user.into(), first.into(), last.into()];
+    let rows = connection.query(sql, &values)?;
+    if rows.is_empty() {
+        return Err(StoreError::NotAllowed);
+    }
+    let reaction = |row: Row<'_>| {
+        let Some(message) = row.get::<Option<i64>>(0)? else {
+            return Ok(None);
+        };
+        let reaction = Reaction {
+            emoji: row.get(1)?,
+            count: how_many(row.get(2)?),
+            mine: row.get(3)?,
+        };
+        Ok(Some((message, reaction)))
+    };
+    let all = rows.iter().filter_map(|row| reaction(row).transpose());
+    all.collect()
 }
 
 /// Up to `most` messages of a channel before `before`, the newest first, each with its sequence.

@@ -664,12 +664,25 @@ fn a_commit_that_comes_late_is_told() {
         let mut late = other.begin(Isolation::ReadCommitted).expect("begun");
         for (sql, values) in [
             (
-                "UPDATE channels SET last_sequence = 1 WHERE id = $1",
+                "UPDATE channels SET last_sequence = 2 WHERE id = $1",
                 &[channel.into()][..],
             ),
-            ("INSERT INTO events VALUES ($1, 1, 1)", &[channel.into()]),
+            (
+                "INSERT INTO events VALUES ($1, 1, 1), ($1, 2, 3)",
+                &[channel.into()],
+            ),
             (
                 "INSERT INTO messages VALUES ($1, 1, $2, gen_random_uuid(), now(), 'geç')",
+                &[channel.into(), ada.into()],
+            ),
+            (
+                "INSERT INTO reactions (channel_id, message, emoji, user_id)
+                 VALUES ($1, 1, '❤️', $2)",
+                &[channel.into(), ada.into()],
+            ),
+            (
+                "INSERT INTO reaction_events (channel_id, sequence, message, emoji, user_id)
+                 VALUES ($1, 2, 1, '❤️', $2)",
                 &[channel.into(), ada.into()],
             ),
         ] {
@@ -686,8 +699,17 @@ fn a_commit_that_comes_late_is_told() {
         // The gateway looks at the log, and has to wait for it.
         waiting(config, waits);
         late.commit().expect("done");
-        assert_eq!(event(&mut reader), (1, "geç".to_owned()));
-        assert_eq!(event(&mut writer), (1, "geç".to_owned()));
+        for wire in [&mut reader, &mut writer] {
+            assert_eq!(event(wire), (1, "geç".to_owned()));
+            let Ok(ServerFrameKind::Event(event)) = wire.next() else {
+                panic!("no event");
+            };
+            let Some(EventKind::ReactionChanged(change)) = event.kind else {
+                panic!("{:?}", event.kind);
+            };
+            assert_eq!((event.sequence, change.sequence, change.count), (2, 1, 1));
+            assert!(change.added);
+        }
     });
 }
 

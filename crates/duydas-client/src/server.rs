@@ -10,12 +10,13 @@ use duydas_net::tls::ClientConfig;
 use duydas_net::websocket::Offer;
 use duydas_proto::Message;
 use duydas_proto::requests::{
-    ChangePassword, Channels, Messages, Record, Refresh, SignIn, SignUp, Tokens,
+    ChangePassword, Channels, Messages, Reaction, Record, Refresh, SignIn, SignUp, Tokens,
 };
 use duydas_proto::v1::{self, ErrorCode};
 use duydas_sys::crypto::{self, wipe};
 
 use crate::address::Address;
+use crate::gateway::LONGEST_EMOJI;
 use crate::secret::{Secret, append, wipe_text};
 use crate::session::VaultError;
 use crate::wire::{ConnectError, Interrupt, Wire};
@@ -286,6 +287,7 @@ impl Server {
             && messages.is_sorted_by(|a, b| a.sequence > b.sequence)
             // This is also what says that no message has the number 0.
             && messages.iter().all(|message| message.reply_to < message.sequence)
+            && messages.iter().all(|message| are_reactions(&message.reactions))
             && messages
                 .first()
                 .is_none_or(|first| before.is_none_or(|before| first.sequence < before))
@@ -632,6 +634,15 @@ fn refusal(answer: &Answer) -> Error {
         code,
         retry_after: answer.retry_after,
     }
+}
+
+/// The server gives each emoji once, in the order of their bytes, and only those that someone put
+/// there. The app finds them by the emoji.
+fn are_reactions(reactions: &[Reaction]) -> bool {
+    reactions.is_sorted_by(|a, b| a.emoji < b.emoji)
+        && reactions
+            .iter()
+            .all(|r| (1..=LONGEST_EMOJI).contains(&r.emoji.len()) && r.count > 0)
 }
 
 fn done(answer: &Answer) -> Result<(), Error> {
