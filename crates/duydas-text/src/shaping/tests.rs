@@ -2640,3 +2640,151 @@ const COMPARISON: [&str; 26] = [
     "Hello, \u{5E2}\u{5D5}\u{5DC}\u{5DD}! (\u{2018}x\u{2019}) \u{2039}y\u{203A}",
     "\u{627}\u{644}\u{639}\u{631}\u{628}\u{64A}\u{629} \u{710}\u{712}\u{730} \u{7C0}\u{7CA}\u{7EB}",
 ];
+
+/// A font for emoji with these tables too. 1 is a person, 2 a heart, 3 a flag, 4 a color, 9 a joiner,
+/// and 10 a selector and a space.
+fn emoji_font(more: &[(&[u8; 4], Vec<u8>)]) -> Font {
+    let groups = [
+        (0x20, 0x20, 10),
+        (0x200D, 0x200D, 9),
+        (0x2764, 0x2764, 2),
+        (0xFE0F, 0xFE0F, 10),
+        (0x1F308, 0x1F308, 4),
+        (0x1F3F3, 0x1F3F3, 3),
+        (0x1F468, 0x1F468, 1),
+    ];
+    let cmap = cmap_table(&[(3, 10, format12(&groups))]);
+    let tables = [&[(b"cmap", cmap)], more].concat();
+    let metrics: Vec<_> = (0..25).map(|glyph| (800 + glyph, 0)).collect();
+    let data = tt_font(&vec![Vec::new(); 25], &metrics, &tables);
+    Font::from_data(data, 0).expect("the font parses")
+}
+
+/// Apple's font for emoji has `morx` in place of GSUB. The glyphs, clusters and advances are those of
+/// HarfBuzz 15.0.0 on the same font.
+#[test]
+fn a_font_with_apples_table_joins_emoji() {
+    use crate::font::layout::morx::tests::{joined, only};
+    let shaped = |font: &Font, text: &str| -> Vec<_> {
+        let glyphs = run(font, text, &latin()).into_iter();
+        glyphs
+            .map(|g| (g.glyph.0, g.cluster, g.x_advance))
+            .collect()
+    };
+    let morx = only(0x2000_0002, &joined());
+    let with = emoji_font(&[(b"morx", morx.clone())]);
+    let family = "\u{1F468}\u{200D}\u{2764} \u{1F3F3}\u{1F308}";
+    assert_eq!(
+        shaped(&with, family),
+        [(22, 0, 822), (10, 10, 810), (23, 11, 823)]
+    );
+    // What does not become part of another glyph stays unseen.
+    let apart = "\u{1F468}\u{FE0F}\u{2764}\u{200D}";
+    let expected = [(1, 0, 801), (10, 0, 0), (2, 7, 802), (10, 7, 0)];
+    assert_eq!(shaped(&with, apart), expected);
+    // With GSUB, which has no lookups here, `morx` is left alone, and so is one that is older.
+    let gsub = |version| -> Vec<u8> {
+        let gsub = [version, 0, 10, 12, 14, 0, 0, 0_u16];
+        gsub.iter().flat_map(|value| value.to_be_bytes()).collect()
+    };
+    let both = emoji_font(&[(b"GSUB", gsub(1)), (b"morx", morx.clone())]);
+    let mut older = morx.clone();
+    older[1] = 1;
+    let older = emoji_font(&[(b"morx", older)]);
+    let without = emoji_font(&[]);
+    assert_eq!(shaped(&without, family).len(), 6);
+    for font in [both, older] {
+        assert_eq!(shaped(&font, family), shaped(&without, family));
+    }
+    // GSUB of a version that is not known is as none, and version 3 of `morx` has more at the end of
+    // each chain, which the length covers.
+    let unknown = emoji_font(&[(b"GSUB", gsub(2)), (b"morx", morx.clone())]);
+    let mut newer = morx;
+    newer[1] = 3;
+    newer[15] += 4;
+    newer.extend([0; 4]);
+    let newer = emoji_font(&[(b"morx", newer)]);
+    for font in [unknown, newer] {
+        assert_eq!(shaped(&font, family), shaped(&with, family));
+    }
+}
+
+/// As above, from HarfBuzz too.
+#[test]
+fn a_font_with_apples_table_is_read_in_both_directions() {
+    use crate::font::layout::morx::tests::{joined, only};
+    let tables = |coverage| [(b"morx", only(coverage, &joined()))];
+    let (layout, logical) = (emoji_font(&tables(2)), emoji_font(&tables(0x1000_0002)));
+    let text = "\u{1F468}\u{2764}\u{1F468}\u{200D}\u{2764}\u{1F468}";
+    // Latin text from right to left is shaped from left to right, and turned around at the end.
+    let turned = [(1, 17), (22, 7), (2, 4), (1, 0)].to_vec();
+    let backward = [(21, 4), (10, 4), (21, 4), (1, 0)].to_vec();
+    let forward = [(1, 17), (22, 7), (21, 0)].to_vec();
+    for (font, letter, expected) in [
+        (&layout, 'a', &turned),
+        (&logical, 'a', &turned),
+        (&layout, '\u{5D0}', &backward),
+        (&logical, '\u{5D0}', &forward),
+    ] {
+        let options = ShapeOptions {
+            script: Script::of(letter),
+            direction: Direction::RightToLeft,
+            ..ShapeOptions::default()
+        };
+        let glyphs = run(font, text, &options).into_iter();
+        let glyphs: Vec<_> = glyphs.map(|g| (g.glyph.0, g.cluster)).collect();
+        assert_eq!(glyphs, *expected, "{letter}");
+    }
+}
+
+/// What a glyph stood for that is gone goes to one next to it. Which one depends on whether that is
+/// done before or after right-to-left text is turned around. This is from HarfBuzz too.
+#[test]
+fn a_glyph_goes_later_without_gpos() {
+    use crate::font::layout::morx::tests::only;
+    let bytes = |values: &[u16]| -> Vec<u8> {
+        let bytes = values.iter().flat_map(|value| value.to_be_bytes());
+        bytes.collect()
+    };
+    let morx = (b"morx", only(0x2000_0004, &bytes(&[8, 2, 1, 0xFFFF])));
+    // GPOS for Hebrew with nothing in it.
+    let hebr = [0x6865, 0x6272];
+    let gpos = [&[1, 0, 10, 22, 24, 1][..], &hebr, &[8, 0, 0, 0, 0]].concat();
+    let gpos = (b"GPOS", bytes(&gpos));
+    let options = ShapeOptions {
+        script: Script::of('\u{5D0}'),
+        direction: Direction::RightToLeft,
+        ..ShapeOptions::default()
+    };
+    for (tables, last) in [(vec![morx.clone()], 4), (vec![gpos, morx], 7)] {
+        let glyphs = run(&emoji_font(&tables), "\u{1F468}\u{2764}\u{1F3F3}", &options);
+        let glyphs: Vec<_> = glyphs.iter().map(|g| (g.glyph.0, g.cluster)).collect();
+        assert_eq!(glyphs, [(3, last), (1, 0)]);
+    }
+}
+
+/// The second half of a couple is a mark in Apple's font. In Latin text this is as in HarfBuzz, and in
+/// Hebrew text, where it would leave an empty place, as in CoreText.
+#[test]
+fn the_halves_of_a_couple_take_the_room_of_one() {
+    use crate::font::layout::morx::tests::{joined, only};
+    // In GDEF, 21 and 22 are marks. A flag and a color become 23, and a person and a heart 22.
+    let gdef = [1, 0, 12, 0, 0, 0, 2, 1, 21, 22, 3_u16];
+    let gdef = gdef.iter().flat_map(|value| value.to_be_bytes()).collect();
+    let font = emoji_font(&[(b"GDEF", gdef), (b"morx", only(0x1000_0002, &joined()))]);
+    let couple = "\u{1F3F3}\u{1F308}\u{1F468}\u{200D}\u{2764}";
+    let shaped = |letter, direction| -> Vec<_> {
+        let options = ShapeOptions {
+            script: Script::of(letter),
+            direction,
+            ..ShapeOptions::default()
+        };
+        let glyphs = run(&font, couple, &options).into_iter();
+        glyphs
+            .map(|g| (g.glyph.0, g.x_advance, g.x_offset))
+            .collect()
+    };
+    let (first, second) = ((23, 823, 0), (22, 0, 0));
+    assert_eq!(shaped('a', Direction::LeftToRight), [first, second]);
+    assert_eq!(shaped('\u{5D0}', Direction::RightToLeft), [second, first]);
+}

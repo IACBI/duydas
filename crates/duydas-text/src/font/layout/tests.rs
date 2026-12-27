@@ -443,6 +443,8 @@ fn run_gsub(table: &[u8], gdef: &[u8], info: &mut Vec<GlyphInfo>) -> Limits {
         gsub: Some(table),
         gpos: None,
         kern: None,
+        morx: None,
+        num_glyphs: 100,
         cache: None,
     };
     let lookups = select(table, true, &[], None, &all_features(table)).gsub;
@@ -478,6 +480,8 @@ fn gpos(
         gsub: None,
         gpos: Some(table),
         kern: None,
+        morx: None,
+        num_glyphs: 100,
         cache: None,
     };
     let lookups = select(table, true, &[], None, &all_features(table)).gsub;

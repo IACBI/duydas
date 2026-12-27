@@ -16,6 +16,8 @@ pub struct GlyphPicture<'a> {
     pub left: f32,
     /// How far the top edge is above the baseline, in ems.
     pub top: f32,
+    /// Whether its left and right are to be exchanged, without moving its edges.
+    pub is_mirrored: bool,
     /// How many of its pixels an em has.
     pub pixels_per_em: u16,
 }
@@ -26,8 +28,8 @@ pub(super) enum Pictures {
     Cbdt { places: Span, data: Span },
 }
 
-/// A glyph in `sbix` can say that it looks as another one, which can say so too. This is how many
-/// glyphs are asked at most.
+/// A glyph in `sbix` can say that it looks as another one or as its mirror image, and that one can say
+/// so too. This is how many glyphs are asked at most.
 const MOST_DUPES: usize = 4;
 
 /// How many entries of lists in `CBLC` are looked at to find one glyph. All sizes can share one long
@@ -56,7 +58,7 @@ impl Font {
             Some((u16_at(strike, 0)?, strike))
         });
         best(strikes, size, |pixels_per_em, strike| {
-            let (x, y, png) = in_strike(strike, glyph.0)?;
+            let ([x, y], png, is_mirrored) = in_strike(strike, self.num_glyphs, glyph.0)?;
             let em = f32::from(pixels_per_em);
             let (left, bottom) = self.corner(glyph);
             let height = u32_at(png, 20)? as f32;
@@ -64,6 +66,7 @@ impl Font {
                 png,
                 left: left + f32::from(x) / em,
                 top: bottom + (f32::from(y) + height) / em,
+                is_mirrored,
                 pixels_per_em,
             })
         })
@@ -113,18 +116,29 @@ fn best<S, T>(
     best.map(|(_, found)| found)
 }
 
-/// The place of the left and of the lower edge, in pixels, and the PNG file.
-fn in_strike(strike: &[u8], mut glyph: u16) -> Option<(i16, i16, &[u8])> {
+/// The place of the left and of the lower edge, in pixels, the PNG file, and whether it is mirrored.
+fn in_strike(strike: &[u8], num_glyphs: u16, mut glyph: u16) -> Option<([i16; 2], &[u8], bool)> {
+    let mut is_mirrored = false;
     for _ in 0..MOST_DUPES {
+        // Pictures follow the list of places.
+        if glyph >= num_glyphs {
+            return None;
+        }
         let at = 4 + 4 * usize::from(glyph);
         let (start, end) = (u32_at(strike, at)?, u32_at(strike, at + 4)?);
         let record = strike.get(start as usize..end as usize)?;
         let data = record.get(8..)?;
         match &record[4..8] {
-            b"png " => return Some((i16_at(record, 0)?, i16_at(record, 2)?, data)),
-            b"dupe" => glyph = u16_at(data, 0)?,
+            b"png " => {
+                let place = [i16_at(record, 0)?, i16_at(record, 2)?];
+                return Some((place, data, is_mirrored));
+            }
+            b"dupe" => {}
+            // Not in the specification, but in Apple's font for emoji.
+            b"flip" => is_mirrored = !is_mirrored,
             _ => return None,
         }
+        glyph = u16_at(data, 0)?;
     }
     None
 }
@@ -165,6 +179,7 @@ fn cbdt<'a>(places: &[u8], data: &'a [u8], glyph: u16, size: f32) -> Option<Glyp
             png,
             left: f32::from(x.cast_signed()) / em,
             top: f32::from(y.cast_signed()) / em,
+            is_mirrored: false,
             pixels_per_em,
         })
     })

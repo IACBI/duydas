@@ -117,6 +117,38 @@ fn glyphs_that_look_as_each_other_come_to_an_end() {
     assert_eq!(look(&font, 4, 20.0), None);
 }
 
+#[test]
+fn a_glyph_can_look_as_the_mirror_image_of_another_one() {
+    let as_other = |kind, of| Some((9, 9, kind, vec![0, of]));
+    let png = Some((1, 2, b"png ", png(18, 1)));
+    let glyphs = [
+        as_other(b"flip", 4),
+        as_other(b"flip", 0),
+        as_other(b"dupe", 0),
+        as_other(b"flip", 3),
+        png,
+    ];
+    let font = font(&[(b"sbix", sbix(&[(20, &glyphs)]))]);
+    let picture = |glyph| font.picture(GlyphId(glyph), 20.0);
+    // As the other one it is where that one is, and twice mirrored it is as before.
+    for (glyph, is_mirrored) in [(4, false), (0, true), (1, false), (2, true)] {
+        assert_eq!(look(&font, glyph, 20.0), Some((1, 50, 1000)), "{glyph}");
+        assert_eq!(picture(glyph).expect("one").is_mirrored, is_mirrored);
+    }
+    assert_eq!(picture(3), None);
+}
+
+#[test]
+fn a_glyph_that_the_font_does_not_have_has_no_picture_to_share() {
+    // The list has six, and the font five.
+    let as_other = |of| Some((0, 0, b"dupe", vec![0, of]));
+    let one = |pixels| Some((0, 0, b"png ", png(20, pixels)));
+    let table = sbix(&[(20, &[as_other(4), as_other(5), None, None, one(1), one(2)])]);
+    let font = font(&[(b"sbix", table)]);
+    assert_eq!(look(&font, 0, 20.0).expect("one").0, 1);
+    assert_eq!(look(&font, 1, 20.0), None);
+}
+
 /// The start of a list of glyphs in `CBLC`, whose pictures have this format and place in `CBDT`.
 fn header(kind: u16, format: u16, start: u32) -> Vec<u8> {
     let mut out = [kind.to_be_bytes(), format.to_be_bytes()].concat();
@@ -306,14 +338,17 @@ fn a_glyph_that_is_not_there_is_soon_given_up() {
     assert!(taken < std::time::Duration::from_secs(1), "{taken:?}");
 }
 
-/// Text can be read without colors.
+/// Text can be read without colors, and without joined emoji.
 #[test]
-fn a_table_for_colors_that_is_not_all_there_is_left_out() {
+fn a_table_that_text_does_not_need_can_be_cut_off() {
     let last = Some((0, 0, b"png ", png(20, 1)));
     let whole = tt_font(
         &vec![Vec::new(); 5],
         &[(500, 0); 5],
-        &[(b"sbix", sbix(&[(20, &[None, last])]))],
+        &[
+            (b"morx", vec![0; 8]),
+            (b"sbix", sbix(&[(20, &[None, last])])),
+        ],
     );
     let with = |name: &[u8; 4], length: u32| {
         let mut font = whole.clone();
@@ -327,6 +362,7 @@ fn a_table_for_colors_that_is_not_all_there_is_left_out() {
         let font = with(b"sbix", length).expect("it parses");
         assert!(!font.is_colored());
         assert_eq!(font.glyph_count(), 5);
+        assert!(with(b"morx", length).is_ok_and(|font| font.is_colored()));
         let error = with(b"cmap", length).expect_err("nothing can be read without it");
         assert_eq!(error, FontError::Malformed("table directory"));
     }
