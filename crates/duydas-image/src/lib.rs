@@ -1,8 +1,8 @@
 //! Decoding pictures.
 //!
 //! What is decoded here comes from other people, so none of it is trusted: every number is checked
-//! before it is used, the memory that a picture takes is known before it is taken, and whatever is
-//! damaged gives an [`Error`] and no half of a picture.
+//! before it is used, the memory that a picture takes is known before it is taken, and damage to what
+//! the picture is made of gives an [`Error`] and no half of a picture.
 
 mod inflate;
 pub mod png;

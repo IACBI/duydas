@@ -82,8 +82,9 @@ const DISTANCES: [(u16, u8); 30] = [
     (24577, 13),
 ];
 
-/// Unpacks what has to give exactly `length` bytes. The memory for it grows with what comes out of
-/// `input`, so a wrong `length` costs nothing, and it never has more room than `length`.
+/// Unpacks what has to give exactly `length` bytes. The memory for it is at first at most four times
+/// that of `input`, and then grows with what comes out, so a wrong `length` costs little. It never has
+/// more room than `length`.
 pub(crate) fn zlib(input: &[u8], length: usize) -> Result<Vec<u8>, Error> {
     let [method, flags, rest @ ..] = input else {
         return Err(Error::CutOff);
@@ -326,6 +327,7 @@ fn codes(bits: &mut Bits<'_>) -> Result<(Code, Code), Error> {
     let literals = bits.take(5)? + 257;
     let distances = bits.take(5)? + 1;
     let given = bits.take(4)? + 4;
+    // There could be 32 distances, but the last two mean nothing, and zlib refuses them too.
     if literals > 257 + LENGTHS.len() || distances > DISTANCES.len() {
         return Err(Error::Damaged);
     }

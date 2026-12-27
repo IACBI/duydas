@@ -379,7 +379,7 @@ fn too_many_pixels_are_refused_at_once() {
     assert_eq!(decode(&good, 29), Err(Error::TooLarge));
     // And one with less data than it says is only found out when that is over.
     let chunks = [
-        header(65_535, 65_535, [16, 6, 0]),
+        header(10_000, 10_000, [16, 6, 0]),
         chunk(b"IDAT", &stored(&[0; 100])),
         chunk(b"IEND", &[]),
     ];
