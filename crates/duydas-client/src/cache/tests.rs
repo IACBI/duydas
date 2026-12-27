@@ -302,8 +302,9 @@ fn reactions_are_as_the_server_told_last() {
     cache.apply(&reacted(19, 9, "a", 3, Some(true)));
     cache.apply(&reacted(20, 9, "a", 4, None));
     cache.apply(&reacted(21, 9, "b", 0, None));
-    cache.apply(&reacted(22, 9, "c", 1, None));
-    cache.apply(&reacted(23, 8, "a", 1, None));
+    cache.apply(&reacted(22, 9, "c", 2, Some(true)));
+    cache.apply(&reacted(23, 9, "c", 1, Some(false)));
+    cache.apply(&reacted(24, 8, "a", 1, None));
     let mut page = page(11, 2);
     let reaction = |emoji: &str, count, mine| Reaction {
         emoji: emoji.to_owned(),
@@ -755,7 +756,13 @@ fn nothing_stays_of_the_logs_from_before() {
     // The same name once more changes nothing about it.
     cache.apply(&Update::NewLog { log_id: [1; 16] });
     assert_eq!(cache.unsent(), [unsent(1, "bekler")]);
+    cache.apply(&resync(3, 11));
+    cache.apply(&resync(4, 11));
+    cache.apply(&reacted(12, 5, "a", 1, None));
+    cache.apply(&deleted(4, 12, 5));
+    assert_eq!((cache.reacted.len(), cache.deleted.len()), (1, 1));
     cache.apply(&Update::NewLog { log_id: [2; 16] });
+    assert_eq!((cache.reacted.len(), cache.deleted.len()), (0, 0));
     let check = |cache: &Cache| {
         assert_eq!(cache.log_id(), Some([2; 16]));
         assert_eq!(cache.positions().count(), 0);

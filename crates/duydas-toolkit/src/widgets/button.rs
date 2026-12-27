@@ -21,6 +21,9 @@ pub enum ButtonStyle {
     Primary,
     /// A surface with a border.
     Secondary,
+    /// As [`Secondary`](Self::Secondary), with border and text in the accent: one of several that is
+    /// on. What is in it keeps its colors, which the fill of [`Primary`](Self::Primary) may hide.
+    Chosen,
     /// Text only, until hovered.
     Text,
     /// As [`Text`](Self::Text), and as quiet as a caption until hovered or focused: for something
@@ -41,6 +44,8 @@ pub struct Button<'a, M> {
     label: Option<Cow<'a, str>>,
     focus: Option<u64>,
     in_row: bool,
+    names_row: bool,
+    checked: Option<bool>,
 }
 
 /// A button around `content`.
@@ -55,6 +60,8 @@ pub fn button<'a, M>(content: impl Into<Element<'a, M>>) -> Button<'a, M> {
         label: None,
         focus: None,
         in_row: false,
+        names_row: false,
+        checked: None,
     }
 }
 
@@ -142,6 +149,23 @@ impl<'a, M> Button<'a, M> {
         self.in_row = in_row;
         self
     }
+
+    /// Has what a row is called say the text in it, although it is [in that row](Self::in_row): for
+    /// what is not the same in each row.
+    #[must_use]
+    pub fn names_row(mut self, names_row: bool) -> Self {
+        self.names_row = names_row;
+        self
+    }
+
+    /// Something that is on or off, and that a press changes. Assistive technology is told which, as
+    /// of a [`Checkbox`](super::Checkbox). What is seen has to say it too, such as the
+    /// [`style`](Self::style).
+    #[must_use]
+    pub fn checked(mut self, is_checked: bool) -> Self {
+        self.checked = Some(is_checked);
+        self
+    }
 }
 
 impl<M: Clone> Widget<M> for Button<'_, M> {
@@ -178,6 +202,7 @@ impl<M: Clone> Widget<M> for Button<'_, M> {
             hover: enabled,
             focusable: enabled,
             in_row: self.in_row,
+            names_row: self.names_row,
             in_current_row: false,
             inherits_focus: false,
             ime: false,
@@ -196,6 +221,7 @@ impl<M: Clone> Widget<M> for Button<'_, M> {
         let (fill, text) = match self.style {
             ButtonStyle::Primary => (Some(theme.primary), theme.on_primary),
             ButtonStyle::Secondary => (Some(theme.surface), theme.text),
+            ButtonStyle::Chosen => (Some(theme.surface), theme.primary),
             ButtonStyle::Text => (None, theme.primary),
             ButtonStyle::Quiet if hovered || pressed || cx.shows_focus(node) => {
                 (None, theme.primary)
@@ -222,8 +248,17 @@ impl<M: Clone> Widget<M> for Button<'_, M> {
         if let Some(color) = background {
             cx.fill_rounded(bounds, RADIUS, color);
         }
-        if self.style == ButtonStyle::Secondary {
-            cx.stroke(bounds, RADIUS, 1.0, theme.border);
+        match self.style {
+            ButtonStyle::Secondary => cx.stroke(bounds, RADIUS, 1.0, theme.border),
+            ButtonStyle::Chosen => {
+                let edge = if enabled {
+                    theme.primary
+                } else {
+                    mix(theme.primary, theme.background, 0.45)
+                };
+                cx.stroke(bounds, RADIUS, 2.0, edge);
+            }
+            ButtonStyle::Primary | ButtonStyle::Text | ButtonStyle::Quiet => {}
         }
         if cx.shows_focus(node) {
             cx.stroke(bounds.expand(3.0), RADIUS + 3.0, 2.0, theme.focus);
@@ -328,9 +363,14 @@ impl<M: Clone> Widget<M> for Button<'_, M> {
             Some(label) => label.clone().into_owned(),
             None => label(node),
         };
+        let role = match self.checked {
+            Some(_) => Role::CheckBox,
+            None => Role::Button,
+        };
         let button = AccessNode {
             disabled: self.on_press.is_none(),
-            ..AccessNode::new(Role::Button).name(name)
+            checked: self.checked,
+            ..AccessNode::new(role).name(name)
         };
         cx.add_with(node, button, |cx| {
             cx.naming(|cx| cx.forward(std::slice::from_ref(&self.content), node));
@@ -370,7 +410,7 @@ mod tests {
             let pairs = [
                 (theme.primary, theme.on_primary),
                 (theme.surface, theme.text),
-                // A text button fills only while hovered or pressed.
+                // A chosen one, and a text button while hovered or pressed.
                 (theme.surface, theme.primary),
             ];
             for (fill, label) in pairs {

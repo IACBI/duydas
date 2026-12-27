@@ -2,7 +2,7 @@
 //! font, 24 px a line.
 
 use duydas_render::Scene;
-use duydas_sys::access::{Event as AccessEvent, Node as AccessNode};
+use duydas_sys::access::{Event as AccessEvent, Node as AccessNode, NodeId};
 use duydas_sys::window::{self, ImeEvent, Key};
 
 use super::{Harness, Msg, fonts, key, label, log};
@@ -466,6 +466,74 @@ fn tab_stops_at_a_button_in_a_row_only_from_that_row() {
     assert_eq!(focused(&mut ui, Key::Tab, false), is(Role::Button, "Last"));
 }
 
+/// Also if the keys did not bring the focus there.
+#[test]
+fn whoever_is_at_a_button_in_a_row_is_at_the_row() {
+    const ROWS: [u32; 3] = [0, 1, 2];
+    let view = |_: &()| {
+        let rows = virtual_list(
+            &ROWS,
+            |number| *number,
+            |number| {
+                let one = |name: &str, says: String| {
+                    let one = button(label("x")).label(format!("{name} {number}"));
+                    Element::from(one.on_press(Msg::Toggle("x")).in_row(true)).key(says)
+                };
+                let count = button(text(format!("+{number}")))
+                    .in_row(true)
+                    .names_row(true);
+                let said = text(format!("row {number}"));
+                let first = one("First", "first".to_owned());
+                row([
+                    said.into(),
+                    first,
+                    one("Second", "second".to_owned()),
+                    count.into(),
+                ])
+                .into()
+            },
+        );
+        rows.browsable(true).label("History").into()
+    };
+    type GetThere = fn(&mut UserInterface<Harness<()>>, NodeId);
+    let asks: [GetThere; 2] = [
+        |ui, id| ask(ui, id, AccessAction::Focus),
+        |ui, id| {
+            let at = self::tree(ui).get(id).expect("a button").bounds;
+            super::click(ui, at.x + 3, at.y + 3);
+        },
+    ];
+    for get_there in asks {
+        let mut ui = super::ui((), view);
+        ui.event(window::Event::Access(AccessEvent::Activated));
+        for number in [1, 0, 2] {
+            let there = tree(&mut ui);
+            get_there(
+                &mut ui,
+                find(&there, Role::Button, &format!("First {number}")),
+            );
+            key(&mut ui, Key::Tab, false);
+            let there = tree(&mut ui);
+            let next = there
+                .focus()
+                .and_then(|id| there.get(id))
+                .expect("the focus");
+            assert_eq!(next.name, format!("Second {number}"));
+        }
+        // Back in the list, the arrow keys go on from that row. What differs from row to row is
+        // part of its name.
+        key(&mut ui, Key::Tab, true);
+        key(&mut ui, Key::Tab, true);
+        key(&mut ui, Key::ArrowUp, false);
+        let there = tree(&mut ui);
+        let row = there
+            .focus()
+            .and_then(|id| there.get(id))
+            .expect("the focus");
+        assert_eq!((row.role, row.name.as_str()), (Role::ListItem, "row 1 +1"));
+    }
+}
+
 /// The app sends the user to a row, and the arrow keys and Tab go on from there.
 #[test]
 fn the_keys_go_on_from_the_row_that_the_list_went_to() {
@@ -828,6 +896,23 @@ fn a_check_box_says_whether_it_is_on_and_turns_with_a_click_a_key_and_when_asked
     }
     key(&mut ui, Key::Space, false);
     assert_eq!(is_on(&mut ui), Some(false));
+
+    // So does a button that is on or off.
+    let app = Harness {
+        state: false,
+        view: |&on: &bool| {
+            let turn = button(super::label("Write")).checked(on).label("May write");
+            turn.on_press(Msg::Toggle("write")).into()
+        },
+        update: toggled,
+        log: Vec::new(),
+    };
+    let mut other = UserInterface::new(app, fonts(), (400, 300), 1.0);
+    other.event(window::Event::Access(AccessEvent::Activated));
+    assert_eq!(is_on(&mut other), Some(false));
+    let id = find(&tree(&mut other), Role::CheckBox, "May write");
+    ask(&mut other, id, AccessAction::Press);
+    assert_eq!(is_on(&mut other), Some(true));
 
     // One that cannot be turned says so, and does not react.
     let fixed = node(&tree(&mut ui), Role::CheckBox, "Reads");

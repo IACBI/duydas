@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 
 use duydas_client::outbox::SendId;
+use duydas_core::Emoji;
 use duydas_core::permissions::Permissions;
 use duydas_i18n::{Key, LocalTime, Localizer, args, local_time};
 use duydas_proto::requests::{Channel, HistoryMessage};
@@ -17,6 +18,10 @@ use duydas_ui::tokens::{radius, space, text as type_scale};
 use super::Message as AppMessage;
 use super::manage::{self, Page, Pages, Place, in_row, labelled};
 use crate::backend::{Account, Command, Draft, Event, Manage, Offline, Pending, Refusal, State};
+
+mod reactions;
+#[cfg(test)]
+pub(super) use reactions::name as emoji_name;
 
 /// Upper bound for the composer before it scrolls internally, so a large paste cannot squeeze
 /// the history pane away.
@@ -41,6 +46,12 @@ pub(crate) enum Message {
     GoTo(u64),
     /// The message with the first number answers an older one with the second.
     LookUp(u64, u64),
+    /// Opens or closes the choice of emoji below this message.
+    Choose(u64),
+    /// Takes one from there.
+    Pick(u64, Emoji),
+    /// Puts one under a message, or takes it back.
+    React(u64, Emoji),
     /// The first message that is here has come into view.
     Older,
     Retry(SendId),
@@ -137,6 +148,8 @@ enum Alert {
     Replying(u64),
     /// It is known by now what the message says that another one answers.
     LookedUp(u64),
+    /// The user put it there, or took it back.
+    Reacted(Emoji, bool),
 }
 
 pub(crate) struct Conversation {
@@ -165,6 +178,9 @@ pub(crate) struct Conversation {
     replies: HashMap<u64, u64>,
     /// Older messages of the channel that is shown.
     looked_up: HashMap<u64, LookedUp>,
+    /// Below which message the user chooses an emoji.
+    choosing: Option<u64>,
+    reacting: Vec<reactions::Asked>,
     /// For the channel that is shown while there is none.
     nothing: Content,
     /// The last draft that could not be sent from here, where, and why.
@@ -208,6 +224,8 @@ impl Conversation {
             drafts: HashMap::new(),
             replies: HashMap::new(),
             looked_up: HashMap::new(),
+            choosing: None,
+            reacting: Vec::new(),
             nothing: Content::new(),
             not_taken: None,
             left: None,
@@ -302,6 +320,9 @@ impl Conversation {
                 self.pages.send_keys_to_message(from);
                 Some(Command::LookUp(sequence))
             }
+            Message::Choose(sequence) => self.choose(sequence),
+            Message::Pick(sequence, emoji) => self.pick(sequence, emoji),
+            Message::React(sequence, emoji) => self.react(sequence, emoji),
             Message::Older => {
                 let can_ask = self.older.is_some() && !self.is_asking && self.has_written();
                 can_ask.then(|| {
@@ -331,6 +352,7 @@ impl Conversation {
     fn close(&mut self) {
         if self.pages.page != Page::Messages {
             self.visits += 1;
+            self.stop_choosing();
         }
         self.pages.close();
         self.stay();
@@ -500,6 +522,11 @@ impl Conversation {
                 channel_id,
                 sequence,
             } => self.take_away(channel_id, sequence),
+            Event::Reactions {
+                channel_id,
+                sequence,
+                reactions,
+            } if self.shown == Some(channel_id) => self.hear_reactions(sequence, reactions),
             Event::LookedUp {
                 channel_id,
                 sequence,
@@ -518,6 +545,7 @@ impl Conversation {
                 self.logs += 1;
                 self.replies.clear();
                 self.looked_up.clear();
+                self.forget_reacting();
             }
             Event::Pending(pending) => {
                 self.set_pending(pending);
@@ -544,7 +572,11 @@ impl Conversation {
                     self.replies.entry(channel_id).or_insert(reply_to);
                 }
             }
-            Event::Me(me) => self.pages.know(me),
+            Event::Me(me) => {
+                self.pages.know(me);
+                self.know_rights();
+            }
+            Event::Managed(what @ Manage::React { .. }, answer) => self.reacted(what, answer),
             Event::Managed(what, answer) => {
                 // The live connection tells of it too, but it may be a moment later, or gone.
                 if let (
@@ -578,6 +610,7 @@ impl Conversation {
             let mut all = self.take_written();
             all.retain(|written| written.message.sequence != sequence);
             self.set_written(all);
+            self.choosing = self.choosing.filter(|id| *id != sequence);
         }
     }
 
@@ -586,6 +619,7 @@ impl Conversation {
         self.set_written(messages.into_iter().map(Written::from).collect());
         self.is_asking = false;
         self.looked_up.clear();
+        self.choosing = None;
         self.pages.forget_message();
         self.go_to_end();
     }
@@ -721,6 +755,15 @@ impl Conversation {
             Alert::Opened(title) => title,
             Alert::Replying(sequence) => self.say_answered(l, sequence, Key::Replying),
             Alert::LookedUp(sequence) => self.say_answered(l, sequence, Key::Answers),
+            Alert::Reacted(emoji, add) => {
+                let key = if add {
+                    Key::ReactionAdded
+                } else {
+                    Key::ReactionTakenBack
+                };
+                let name = reactions::name(l, emoji);
+                l.tr_args(key, &args!(emoji = name.as_str()))
+            }
         };
         let mut said: Vec<String> = alerts.into_iter().map(say).collect();
         // Only what the screen offers now. The others have their turn once this one is dealt with.
@@ -948,13 +991,16 @@ impl Conversation {
                 let reply = AppMessage::Conversation(Message::Reply(message.sequence));
                 self.pages.reply_button(l, message, reply).key("reply")
             });
+            let react = written.and_then(|message| self.choice_button(l, message));
+            let react = react.map(|react| react.key("react"));
             let delete = offered.map(|message| self.pages.delete_button(l, message).key("delete"));
             // A long name takes more lines, and no room from the buttons.
             let head = duydas_toolkit::widgets::row([head.into()].into_iter().chain(time))
                 .spacing(space::SM)
                 .align_items(Alignment::Center)
                 .width(Length::Fill);
-            let head = [head.into()].into_iter().chain(reply).chain(delete);
+            let head = [head.into()].into_iter().chain(reply).chain(react);
+            let head = head.chain(delete);
             let head = duydas_toolkit::widgets::row(head)
                 .spacing(space::SM)
                 .align_items(Alignment::Center);
@@ -971,7 +1017,10 @@ impl Conversation {
             let parts = [Element::from(head)].into_iter().chain(quote);
             let parts = parts.chain([body.into()]);
             let parts = parts.chain(state.map(Element::from));
-            container(column(parts.chain(question)))
+            let reactions = written.and_then(|message| self.reactions(l, &theme, message));
+            let choice = written.and_then(|message| self.choice(l, message));
+            let parts = parts.chain(reactions).chain(choice).chain(question);
+            container(column(parts))
                 .padding(space::SM)
                 .width(Length::Fill)
                 .style(style)

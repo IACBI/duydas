@@ -182,6 +182,10 @@ enum Keys {
     Ask(u64),
     /// The button that answers this message.
     Reply(u64),
+    /// The button that opens the choice of emoji below this message.
+    Choice(u64),
+    /// The first emoji of the choice.
+    Emoji(u64),
     /// The button that saves a role without a field for its name.
     Save,
     /// The button for a new role.
@@ -763,9 +767,31 @@ impl Pages {
         self.send_keys(Keys::Reply(sequence));
     }
 
+    /// To the button on a message that opens the choice of emoji.
+    pub(super) fn send_keys_to_choice(&mut self, sequence: u64) {
+        self.send_keys(Keys::Choice(sequence));
+    }
+
+    /// To the first emoji of the choice below a message.
+    pub(super) fn send_keys_to_emoji(&mut self, sequence: u64) {
+        self.send_keys(Keys::Emoji(sequence));
+    }
+
+    pub(super) fn forget_outcome(&mut self) {
+        self.outcome = None;
+    }
+
+    /// Something that is not waited for did not work.
+    pub(super) fn not_done(&mut self, what: Manage, why: Unmanaged) {
+        self.tell(Outcome::Not(what, why));
+    }
+
     /// The messages are others, and one may have the number of the one that was to get the keys.
     pub(super) fn forget_message(&mut self) {
-        if matches!(self.keys.0, Keys::Reply(_)) {
+        if matches!(
+            self.keys.0,
+            Keys::Reply(_) | Keys::Choice(_) | Keys::Emoji(_)
+        ) {
             self.keep_keys();
         }
     }
@@ -1597,6 +1623,9 @@ impl Pages {
                 (Unmanaged::NotAllowed, Manage::DeleteMessage { .. }) => {
                     Key::MessageDeleteNotAllowed
                 }
+                (Unmanaged::NotAllowed, Manage::React { .. }) => Key::ReactionNotAllowed,
+                // Elsewhere it would seem to be about what is done there.
+                (_, Manage::React { .. }) if self.page != Page::Messages => Key::ReactionUncertain,
                 (Unmanaged::NotAllowed, Manage::CreateInvite { .. }) => Key::InviteNotAllowed,
                 (Unmanaged::NotAllowed, Manage::RemoveInvite(_)) => Key::InviteGone,
                 (Unmanaged::NotAllowed, Manage::GiveRole { .. }) => Key::RoleGiveNotAllowed,

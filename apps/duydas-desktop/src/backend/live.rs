@@ -580,7 +580,24 @@ impl Live {
                     self.fill();
                 }
             }
-            Update::Reacted { .. } | Update::Unknown { .. } => self.tell_pending(None, tell),
+            Update::Reacted {
+                channel_id,
+                message: sequence,
+                ..
+            } => {
+                self.tell_pending(None, tell);
+                if self.shown == Some(channel_id)
+                    && let Some(timeline) = self.cache.timeline(channel_id)
+                    && let Some(message) = timeline.messages().find(|m| m.sequence == sequence)
+                {
+                    tell(Event::Reactions {
+                        channel_id,
+                        sequence,
+                        reactions: message.reactions.clone(),
+                    });
+                }
+            }
+            Update::Unknown { .. } => self.tell_pending(None, tell),
             Update::Resync { channel_id, .. } => {
                 // It may be a new one, whose name nobody knows here.
                 self.gone.retain(|gone| *gone != channel_id);
@@ -885,6 +902,14 @@ fn manage(session: &mut Session, what: &Manage) -> Result<Managed, Error> {
             sequence,
         } => session
             .delete_message(*channel_id, *sequence)
+            .map(|()| Managed::Done),
+        Manage::React {
+            channel_id,
+            sequence,
+            emoji,
+            add,
+        } => session
+            .react(*channel_id, *sequence, *emoji, *add)
             .map(|()| Managed::Done),
         Manage::RemoveUser { user_id, .. } => session.remove_user(*user_id).map(|()| Managed::Done),
         Manage::Ban { user_id, .. } => session.ban(*user_id).map(|()| Managed::Done),

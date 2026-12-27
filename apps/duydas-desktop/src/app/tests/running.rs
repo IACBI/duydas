@@ -11,6 +11,7 @@ use crate::backend::{Manage, Managed, Unmanaged};
 
 mod moderation;
 mod password;
+mod reactions;
 mod replies;
 mod roles;
 mod second_step;
@@ -319,6 +320,7 @@ fn what_a_button_is_called_begins_with_what_it_shows() {
                 l.tr_args(Key::InviteRemoveLabel, &invite),
             ),
             (Key::MessageReply, l.tr_args(Key::MessageReplyLabel, &start)),
+            (Key::MessageReact, l.tr_args(Key::MessageReactLabel, &start)),
             (Key::Cancel, l.tr_args(Key::CancelAsked, &question)),
             (Key::AnsweredGoTo, l.tr_args(Key::AnsweredGoToLabel, &start)),
             (Key::AnsweredShow, l.tr_args(Key::AnsweredShowLabel, &start)),
