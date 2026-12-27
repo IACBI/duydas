@@ -69,7 +69,10 @@ session.call_sync(
 )
 Atspi.init()
 listener = Atspi.EventListener.new(listen)
-for kind in ("object:children-changed", "object:text-changed", "object:state-changed",
+# Not all changes of a state: libatspi says of each object that it is defunct while it is being freed,
+# and to look at the object then can crash Python.
+for kind in ("object:children-changed", "object:text-changed", "object:state-changed:focused",
+             "object:state-changed:expanded", "object:state-changed:collapsed",
              "object:property-change:accessible-name", "object:text-caret-moved"):
     listener.register(kind)
 
