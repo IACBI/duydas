@@ -4,7 +4,9 @@
 use duydas_core::permissions::Permissions;
 use duydas_i18n::{Key, LocalTime, Localizer, args, local_time};
 use duydas_proto::requests::{Act, Ban, Entry, HistoryMessage, Member};
-use duydas_toolkit::widgets::{ButtonStyle, button, column, container, row, text, virtual_list};
+use duydas_toolkit::widgets::{
+    Button, ButtonStyle, button, column, container, row, text, virtual_list,
+};
 use duydas_toolkit::{Alignment, Element, Length, Padding, Theme};
 use duydas_ui::tokens::{space, text as type_scale};
 
@@ -13,7 +15,7 @@ use super::{Keys, List, Message, Outcome, Page, Pages, act, card, failed, manage
 use crate::backend::{Command, Manage, Managed, Unmanaged};
 
 /// Makes the button as high as what is easy to hit, and no higher.
-const DELETE_PADDING: f32 = 3.0;
+const BUTTON_PADDING: f32 = 3.0;
 
 /// What can be done to someone in the list of a channel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,6 +43,20 @@ impl Out {
             Self::Ban => Key::PersonBan,
         }
     }
+}
+
+/// A small button on a message.
+pub(crate) fn in_row<'a>(says: String) -> Button<'a, AppMessage> {
+    button(text(says).size(type_scale::CAPTION))
+        .style(ButtonStyle::Quiet)
+        .padding(Padding::symmetric(BUTTON_PADDING, space::XS))
+        .in_row(true)
+}
+
+/// What a button does, and enough of the message to know to which one.
+pub(crate) fn labelled(l: &Localizer, key: Key, message: &HistoryMessage) -> String {
+    let start: String = message.content.chars().take(40).collect();
+    l.tr_args(key, &args!(start = start.as_str()))
 }
 
 /// What these pages show.
@@ -127,17 +143,21 @@ impl Pages {
     ) -> Element<'a, AppMessage> {
         let id = message.sequence;
         let ask = (!self.is_waiting).then(|| manage(Message::Ask(id)));
-        // Enough to know which one it is.
-        let start: String = message.content.chars().take(40).collect();
-        let label = l.tr_args(Key::MessageDeleteLabel, &args!(start = start.as_str()));
-        let delete = text(l.tr(Key::MessageDelete)).size(type_scale::CAPTION);
-        let delete = button(delete)
-            .style(ButtonStyle::Quiet)
-            .on_press_maybe(ask)
-            .padding(Padding::symmetric(DELETE_PADDING, space::XS))
-            .label(label)
-            .in_row(true);
-        self.with_keys(delete, Keys::Ask(id))
+        let label = labelled(l, Key::MessageDeleteLabel, message);
+        let delete = in_row(l.tr(Key::MessageDelete)).on_press_maybe(ask);
+        self.with_keys(delete.label(label), Keys::Ask(id))
+    }
+
+    /// The button on a message that answers it.
+    pub(in super::super) fn reply_button<'a>(
+        &self,
+        l: &Localizer,
+        message: &HistoryMessage,
+        reply: AppMessage,
+    ) -> Element<'a, AppMessage> {
+        let label = labelled(l, Key::MessageReplyLabel, message);
+        let button = in_row(l.tr(Key::MessageReply)).on_press(reply);
+        self.with_keys(button.label(label), Keys::Reply(message.sequence))
     }
 
     pub(in super::super) fn delete_question<'a>(

@@ -64,6 +64,7 @@ fn server() -> chat::Chat {
 #[cfg(any(windows, target_os = "linux"))]
 fn check(server: &chat::Chat) {
     assert_eq!(server.contents(3)[60..], ["Merhaba dünya, 日本語"]);
+    assert_eq!(server.answers(3), [(61, 60)]);
     // The only message there was deleted.
     assert_eq!(server.contents(9), [""; 0]);
     // The channel that was made, with the one who was added to it, and the invite into two.
@@ -112,7 +113,7 @@ fn a_screen_reader_reads_writes_and_sends() {
         .output()
         .expect("PowerShell runs");
     let said = String::from_utf8_lossy(&output.stdout) + String::from_utf8_lossy(&output.stderr);
-    assert!(output.status.success(), "{said}");
+    assert!(output.status.success(), "{}: {said}", output.status);
     check(&server);
 }
 
@@ -130,13 +131,15 @@ fn a_screen_reader_reads_writes_and_sends() {
     let app = start();
     let server = server();
     let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/screen_reader.py");
+    // If Python crashes in libatspi, this says where.
     let output = Command::new("python3")
+        .args(["-X", "faulthandler"])
         .arg(script)
         .arg(app.0.id().to_string())
         .arg(&server.address)
         .output()
         .expect("Python runs");
     let said = String::from_utf8_lossy(&output.stdout) + String::from_utf8_lossy(&output.stderr);
-    assert!(output.status.success(), "{said}");
+    assert!(output.status.success(), "{}: {said}", output.status);
     check(&server);
 }

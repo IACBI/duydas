@@ -20,6 +20,7 @@ use super::Message as AppMessage;
 use super::conversation;
 use crate::backend::{Command, Manage, Managed, Unmanaged};
 use moderation::{Moderation, Out};
+pub(super) use moderation::{in_row, labelled};
 use password::NewPassword;
 pub(crate) use password::PasswordMessage;
 use roles::{RoleMessage, Roles};
@@ -179,6 +180,8 @@ enum Keys {
     Keep,
     /// The button that asked about it.
     Ask(u64),
+    /// The button that answers this message.
+    Reply(u64),
     /// The button that saves a role without a field for its name.
     Save,
     /// The button for a new role.
@@ -755,16 +758,33 @@ impl Pages {
         }
     }
 
+    /// To the button on a message that answers it.
+    pub(super) fn send_keys_to_message(&mut self, sequence: u64) {
+        self.send_keys(Keys::Reply(sequence));
+    }
+
+    /// The messages are others, and one may have the number of the one that was to get the keys.
+    pub(super) fn forget_message(&mut self) {
+        if matches!(self.keys.0, Keys::Reply(_)) {
+            self.keep_keys();
+        }
+    }
+
     /// The user types, so what comes later does not take the keys away.
     pub(super) fn keep_keys(&mut self) {
         self.keys.0 = Keys::Stay;
     }
 
+    /// Whether the keys were last sent to a question, or to where they wait for its answer.
+    pub(super) fn has_question_keys(&self) -> bool {
+        matches!(self.keys.0, Keys::Ask(_) | Keys::Keep | Keys::Close)
+    }
+
     /// A question that was answered goes away, and the button with the keys goes with it. The user
-    /// may have gone on to a field by then.
+    /// may have gone on to something else by then.
     fn close_question(&mut self) {
         if let Some(id) = self.asked.take() {
-            if self.keys.0 != Keys::Stay {
+            if self.has_question_keys() {
                 self.send_keys(Keys::Ask(id));
             }
             self.revision += 1;

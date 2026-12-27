@@ -219,6 +219,8 @@ pub struct Interest {
     pub in_row: bool,
     /// The keys are on that row.
     pub(crate) in_current_row: bool,
+    /// It takes the focus of what goes away inside it.
+    pub(crate) inherits_focus: bool,
     /// It takes text from input methods while focused.
     pub ime: bool,
     /// What is typed into it is a secret.

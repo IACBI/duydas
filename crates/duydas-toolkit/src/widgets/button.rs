@@ -179,6 +179,7 @@ impl<M: Clone> Widget<M> for Button<'_, M> {
             focusable: enabled,
             in_row: self.in_row,
             in_current_row: false,
+            inherits_focus: false,
             ime: false,
             secret: false,
             cursor: enabled.then_some(Cursor::Pointer),

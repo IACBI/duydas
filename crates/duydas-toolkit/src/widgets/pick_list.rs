@@ -170,6 +170,7 @@ where
             focusable: true,
             in_row: false,
             in_current_row: false,
+            inherits_focus: false,
             ime: false,
             secret: false,
             cursor: Some(Cursor::Pointer),
