@@ -1783,6 +1783,7 @@ fn a_picture_comes_as_small_as_it_is_shown() {
     // Two pieces, of which the first says how large they are.
     let huge = png_with(4097, 4096, &[0; 300_000]);
     let long = png_with(16_385, 1, &[0; 300_000]);
+    let tall = png_with(1, 16_385, &[0; 300_000]);
     let mut damaged = png(4, 4, red);
     let last = damaged.len() - 20;
     damaged[last] ^= 1;
@@ -1796,6 +1797,7 @@ fn a_picture_comes_as_small_as_it_is_shown() {
             ("text.png", b"no picture"),
             ("huge.png", &huge),
             ("long.png", &long),
+            ("tall.png", &tall),
             ("damaged.png", &damaged),
         ],
     );
@@ -1805,6 +1807,7 @@ fn a_picture_comes_as_small_as_it_is_shown() {
         Ok((720, 50, red)),
         Ok((50, 480, red)),
         Ok((720, 1, red)),
+        Err(NoPicture::Not),
         Err(NoPicture::Not),
         Err(NoPicture::Not),
         Err(NoPicture::Not),
@@ -1824,7 +1827,7 @@ fn a_picture_comes_as_small_as_it_is_shown() {
             .filter(|it| **it == format!("GET {target}"))
             .count()
     };
-    for file in &files[5..7] {
+    for file in &files[5..8] {
         assert_eq!((asked(file, 0), asked(file, 1)), (1, 0), "{}", file.name);
     }
     let gone = v1::File {
@@ -1891,6 +1894,8 @@ fn only_pictures_that_are_still_wanted_come() {
     hands.act(|live, tell| live.update(Update::NewLog { log_id }, &tell));
     let old = files.clone();
     hands.act(|live, tell| live.want_pictures(old, live.logs - 1, &tell));
+    // It was too late to stop that one.
+    assert!(!late(&mut hands).iter().any(is_picture));
     let events = hands.until(|news| matches!(news, News::Picture(..)));
     let is_picture = |event: &Event| matches!(event, Event::Picture(..));
     assert!(!events.iter().any(is_picture), "{events:?}");

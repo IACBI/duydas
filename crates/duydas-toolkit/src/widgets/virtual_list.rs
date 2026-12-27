@@ -845,7 +845,7 @@ impl<'a, T, M: Clone> Widget<M> for VirtualList<'a, T, M> {
             let may_fit = content <= 2.0 * viewport || laid.len() == state.keys.len();
             let next = if gutter == 0.0 && want == GUTTER {
                 Some(GUTTER)
-            } else if gutter == GUTTER && !tried_without && !known && (want == 0.0 || may_fit) {
+            } else if gutter == GUTTER && !tried_without && !known && may_fit {
                 tried_without = true;
                 Some(0.0)
             } else {

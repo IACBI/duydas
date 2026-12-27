@@ -345,6 +345,41 @@ fn a_parent_that_lays_a_list_out_twice_does_not_move_what_is_read() {
     assert_eq!(first(&mut ui, 1081), 20);
 }
 
+/// The view can end up in what is below the last row's text, or below that row.
+#[test]
+fn the_last_row_is_the_first_in_view_where_nothing_comes_after_it() {
+    fn below_text(chat: &Chat) -> Element<'_, Msg> {
+        let padding = Padding {
+            bottom: 400.0,
+            ..Padding::ZERO
+        };
+        virtual_list(
+            &chat.rows,
+            |row| row.0,
+            move |_| container(text("x")).padding(padding).into(),
+        )
+        .into()
+    }
+    fn below_row(chat: &Chat) -> Element<'_, Msg> {
+        let padding = Padding {
+            bottom: 400.0,
+            ..Padding::ZERO
+        };
+        virtual_list(&chat.rows, |row| row.0, |_| text("x").into())
+            .padding(padding)
+            .into()
+    }
+    for view in [below_text as fn(&Chat) -> Element<'_, Msg>, below_row] {
+        let mut ui = twice_ui(chat(3, 20.0, false), view);
+        ui.layout_tree();
+        wheel(&mut ui, 10, 150, -100.0);
+        ui.layout_tree();
+        let end = ui.layout_tree().children()[0].bounds();
+        ui.update(Msg::Toggle("nothing"));
+        assert_eq!(ui.layout_tree().children()[0].bounds(), end);
+    }
+}
+
 /// Pictures are taller the more room they have.
 #[test]
 fn the_bars_column_stays_when_rows_only_fit_beside_it() {
@@ -359,9 +394,12 @@ fn the_bars_column_stays_when_rows_only_fit_beside_it() {
     };
     // 400 px tall at a width of 400, and 390 at 390.
     let mut ui = UserInterface::new(app, fonts(), (400, 395), 1.0);
-    for _ in 0..3 {
+    for frame in 0..3 {
+        SQUARES.set(0);
         let root = ui.layout_tree();
         assert_eq!(root.children()[0].size(), Size::new(390.0, 390.0));
+        // What was found out once is not tried again.
+        assert_eq!(SQUARES.get(), if frame == 0 { 2 } else { 1 });
         ui.update(Msg::Toggle("nothing"));
     }
     // With more room it goes, and with less the bar comes.
@@ -370,6 +408,11 @@ fn the_bars_column_stays_when_rows_only_fit_beside_it() {
         let root = ui.layout_tree();
         assert_eq!(root.children()[0].size().width, width, "{height}");
     }
+}
+
+thread_local! {
+    /// How often a [`Square`] was laid out.
+    static SQUARES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
 /// As tall as it is wide.
@@ -383,6 +426,7 @@ impl Widget<Msg> for Square {
         }
     }
     fn layout(&self, _cx: &mut LayoutCx<'_>, limits: &Limits) -> Node {
+        SQUARES.set(SQUARES.get() + 1);
         let width = limits.max().width;
         Node::new(Size::new(width, width))
     }
