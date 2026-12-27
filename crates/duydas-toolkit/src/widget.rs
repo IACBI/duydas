@@ -192,6 +192,7 @@ pub struct LayoutCx<'a> {
     pub(crate) text: &'a mut TextSystem,
     pub(crate) scale: f32,
     pub(crate) reveal: Option<Id>,
+    pub(crate) focused: Option<Id>,
     /// The window's size or scale changed since the last layout.
     pub(crate) resizing: bool,
     /// A widget settled for a cheaper layout during a resize and wants another pass once it
@@ -261,6 +262,11 @@ impl LayoutCx<'_> {
     /// view.
     pub fn reveal(&self) -> Option<Id> {
         self.reveal
+    }
+
+    /// The widget with the keyboard focus.
+    pub(crate) fn focused(&self) -> Option<Id> {
+        self.focused
     }
 
     /// The ids of these children: by key where they have one, else by position. A key repeated

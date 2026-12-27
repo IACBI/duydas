@@ -215,8 +215,10 @@ pub struct Interest {
     pub focusable: bool,
     /// Tab goes past it, unless the keys are on the row of a
     /// [browsable list](crate::widgets::VirtualList::browsable) that it is in. What the row is called
-    /// says nothing of it either.
+    /// says nothing of it either, but for [`names_row`](Self::names_row).
     pub in_row: bool,
+    /// The text in it is part of what the row is called all the same.
+    pub names_row: bool,
     /// The keys are on that row.
     pub(crate) in_current_row: bool,
     /// It takes the focus of what goes away inside it.

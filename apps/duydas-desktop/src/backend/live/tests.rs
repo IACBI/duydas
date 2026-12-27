@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use duydas_client::secret::Secret;
 use duydas_client::server::Server;
 use duydas_client::session::{Vault, VaultError};
+use duydas_core::Emoji;
 use duydas_core::permissions::Permissions;
 
 use super::*;
@@ -1195,6 +1196,90 @@ fn messages_are_deleted_and_people_removed_and_banned() {
     };
     assert_eq!(record(&mut hands, None), (vec![4, 3, 2, 1], false));
     assert_eq!(record(&mut hands, Some(3)), (vec![2, 1], false));
+}
+
+/// An emoji, how many people put it there, and whether the user did.
+type Under<'a> = (&'a str, u32, bool);
+
+/// What the interface hears of what is under a message, with the channel and its number.
+fn under(events: &[Event]) -> Vec<(u64, u64, Vec<Under<'_>>)> {
+    let under = events.iter().filter_map(|event| match event {
+        Event::Reactions {
+            channel_id,
+            sequence,
+            reactions,
+        } => {
+            let reactions = reactions.iter();
+            let reactions = reactions.map(|one| (&*one.emoji, one.count, one.mine));
+            Some((*channel_id, *sequence, reactions.collect()))
+        }
+        _ => None,
+    });
+    under.collect()
+}
+
+#[test]
+fn reactions_are_told_where_the_user_looks() {
+    let chat = Chat::new(&[(3, "genel", 80), (9, "oyun", 2)]);
+    let mut hands = Hands::sign_in(&chat);
+    hands.until_shown(3);
+    let is_it = |news: &News| matches!(news, News::Update(Update::Reacted { .. }));
+    chat.react(3, 79, "👍", true);
+    let events = hands.until(is_it);
+    assert_eq!(under(&events), [(3, 79, vec![("👍", 1, false)])]);
+    let own = |emoji, add| Manage::React {
+        channel_id: 3,
+        sequence: 79,
+        emoji: Emoji::new(emoji).expect("one of ours"),
+        add,
+    };
+    let add = own("👍", true);
+    assert_eq!(hands.manage(&add), Err(Unmanaged::NotAllowed));
+    chat.permit(Permissions::SEND_MESSAGES.bits());
+    // It comes over the live connection too, before the answer or after it.
+    let done = |hands: &mut Hands, what: &Manage| {
+        hands.live.manage(what.clone());
+        let (mut is_answered, mut is_told, mut events) = (false, false, Vec::new());
+        while !(is_answered && is_told) {
+            let news = hands.next();
+            is_answered |= matches!(news, News::Managed(..));
+            is_told |= is_it(&news);
+            events.extend(hands.hear(news));
+        }
+        let answer = Event::Managed(what.clone(), Ok(Managed::Done));
+        assert!(events.contains(&answer), "{events:?}");
+        events
+    };
+    let events = done(&mut hands, &add);
+    assert_eq!(under(&events), [(3, 79, vec![("👍", 2, true)])]);
+    assert_eq!(chat.reactions(3, 79), [("👍".to_owned(), 2, true)]);
+    let events = done(&mut hands, &own("🎉", true));
+    let both = vec![("👍", 2, true), ("🎉", 1, true)];
+    assert_eq!(under(&events), [(3, 79, both)]);
+    let events = done(&mut hands, &own("👍", false));
+    let both = vec![("👍", 1, false), ("🎉", 1, true)];
+    assert_eq!(under(&events), [(3, 79, both)]);
+
+    // Nothing is told of a message that is not here, or of a channel that is not shown.
+    for (channel_id, sequence) in [(3, 5), (9, 1)] {
+        chat.react(channel_id, sequence, "👍", true);
+        assert_eq!(under(&hands.until(is_it)), []);
+    }
+    // But it is there once the user looks.
+    hands.act(|live, tell| live.show(Some(9), &tell));
+    let events = hands.until(|news| matches!(news, News::Older { page: Ok(_), .. }));
+    let shown = events.iter().find_map(|event| match event {
+        Event::Shown { messages, .. } | Event::Older { messages, .. } => {
+            Some(&messages[0].reactions)
+        }
+        _ => None,
+    });
+    let one = shown.and_then(|reactions| reactions.first());
+    assert_eq!(one.map(|one| (&*one.emoji, one.count)), Some(("👍", 1)));
+    // Nor is it told of a message that is here, once they look elsewhere.
+    hands.act(|live, tell| live.show(Some(3), &tell));
+    chat.react(9, 1, "🎉", true);
+    assert_eq!(under(&hands.until(is_it)), []);
 }
 
 /// The user may have had the role, and the app offers what they may do.

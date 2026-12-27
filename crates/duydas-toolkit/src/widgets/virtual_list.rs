@@ -882,6 +882,7 @@ impl<'a, T, M: Clone> Widget<M> for VirtualList<'a, T, M> {
                 (offset, window) = self.cover(cx, &mut laid, &mut visits, aim, viewport, width);
             }
         }
+        let focused = cx.focused();
         let state = cx.state::<State>();
         state.offset = offset;
         state.overflowed = overflows(state.content, viewport);
@@ -983,6 +984,13 @@ impl<'a, T, M: Clone> Widget<M> for VirtualList<'a, T, M> {
             viewport,
             top: state.top,
         };
+        // Whoever is at something in a row is at the row, however they got there.
+        if self.browsable
+            && let Some(focused) = focused
+            && let Some(row) = nodes.iter().position(|row| row.find(focused).is_some())
+        {
+            state.current = state.keys.get(items[row]).copied();
+        }
         let browsed = state.browsed(metrics).filter(|_| self.browsable);
         if let Some(row) = browsed.and_then(|browsed| items.iter().position(|&i| i == browsed)) {
             nodes[row].let_tab_in();

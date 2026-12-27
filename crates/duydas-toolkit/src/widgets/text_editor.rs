@@ -477,6 +477,7 @@ impl<M: Clone> Widget<M> for TextEditor<'_, M> {
                 hover: enabled,
                 focusable: enabled,
                 in_row: false,
+                names_row: false,
                 in_current_row: false,
                 inherits_focus: false,
                 ime: enabled && !self.content.is_secret(),

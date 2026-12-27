@@ -105,3 +105,36 @@ answered-show-label = Show message answered by: { $start }
 #   $author (String) - who wrote the message
 #   $start (String) - the beginning of the message
 replying = Replying to { $author }: { $start }
+# A button on a message, which opens a row of emoji to put under it. The second one is what screen
+# readers say, and has to begin with the same words.
+# Variables:
+#   $start (String) - the beginning of the message
+message-react = React
+message-react-label = React: { $start }
+# An emoji under a message, and how many people put it there. Screen readers say it with the emoji's
+# name in place of the emoji.
+# Variables:
+#   $emoji (String) - the emoji, or its name
+#   $count (Number) - how many people
+reaction = { $emoji } { $count }
+# Said by screen readers after the user put an emoji under a message, or took it back.
+# Variables:
+#   $emoji (String) - the emoji's name
+reaction-added = Added: { $emoji }
+reaction-taken-back = Taken back: { $emoji }
+reaction-not-allowed = You cannot react to this message any more.
+# When something went wrong and the user is not at the messages any more.
+reaction-uncertain = Your reaction to a message may not have been changed.
+# What screen readers call each emoji.
+emoji-thumbs-up = Thumbs up
+emoji-thumbs-down = Thumbs down
+emoji-heart = Heart
+emoji-tears-of-joy = Laughing
+emoji-party = Party
+emoji-surprised = Surprised
+emoji-crying = Crying
+emoji-folded-hands = Folded hands
+emoji-fire = Fire
+emoji-eyes = Eyes
+emoji-check-mark = Check mark
+emoji-cross-mark = Cross mark
