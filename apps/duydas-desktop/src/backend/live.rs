@@ -195,6 +195,14 @@ struct Asked {
     has_failed: bool,
 }
 
+/// A picture that is on its way.
+struct GoingPicture {
+    file: v1::File,
+    stop: Interrupt,
+    /// The connection was away meanwhile. If the picture does not come, that may be why.
+    had_break: bool,
+}
+
 pub(super) struct Live {
     /// Which one it is. News of an earlier one still come after its end.
     pub(super) number: u64,
@@ -207,8 +215,8 @@ pub(super) struct Live {
     uploads_told: Arc<AtomicBool>,
     /// The pictures that are on the screen and not here yet.
     pictures: VecDeque<v1::File>,
-    /// The one that is on its way, and what stops it.
-    picture: Option<(u64, Interrupt)>,
+    /// The one that is on its way.
+    picture: Option<GoingPicture>,
     /// The files to be saved after the one that is.
     saves: VecDeque<v1::File>,
     /// The number of that one, and what ends it.
@@ -517,12 +525,12 @@ impl Live {
         }
         let is_going = |id| {
             let going = self.picture.as_ref();
-            going.is_some_and(|(it, stop)| *it == id && !stop.is_stopped())
+            going.is_some_and(|it| it.file.id == id && !it.stop.is_stopped())
         };
         let is_kept = files.iter().any(|file| is_going(file.id));
         self.pictures = files.into_iter().filter(|f| !is_going(f.id)).collect();
-        if !is_kept && let Some((_, stop)) = &self.picture {
-            stop.stop();
+        if !is_kept && let Some(going) = &self.picture {
+            going.stop.stop();
         }
         self.next_picture(tell);
     }
@@ -533,24 +541,28 @@ impl Live {
         {
             let stop = Interrupt::new();
             let (session, work) = (Arc::clone(&self.session), self.work.clone());
-            let (number, interrupt, file_id) = (self.number, stop.clone(), file.id);
+            let (number, interrupt, theirs) = (self.number, stop.clone(), file.clone());
             let look = move || {
-                let picture = pictures::picture(&session, &interrupt, &file);
-                said(&work, number, News::Picture(file_id, picture));
+                let picture = pictures::picture(&session, &interrupt, &theirs);
+                said(&work, number, News::Picture(theirs.id, picture));
             };
             let thread = std::thread::Builder::new().name("picture".to_owned());
             if thread.spawn(look).is_ok() {
-                self.picture = Some((file_id, stop));
+                self.picture = Some(GoingPicture {
+                    file,
+                    stop,
+                    had_break: false,
+                });
             } else {
-                tell(Event::Picture(file_id, Err(NoPicture::NotNow)));
+                tell(Event::Picture(file.id, Err(NoPicture::NotNow)));
             }
         }
     }
 
     fn stop_pictures(&mut self) {
         self.pictures.clear();
-        if let Some((_, stop)) = &self.picture {
-            stop.stop();
+        if let Some(going) = &self.picture {
+            going.stop.stop();
         }
     }
 
@@ -620,11 +632,14 @@ impl Live {
                 self.save_next(tell);
             }
             News::Picture(file_id, picture) => {
-                let going = self.picture.take();
-                // The number may be that of another file by now.
-                let is_wanted = going.is_some_and(|(_, stop)| !stop.is_stopped());
-                if let Some(picture) = picture.filter(|_| is_wanted) {
-                    tell(Event::Picture(file_id, picture));
+                // If it was stopped, the number may be that of another file by now.
+                let going = self.picture.take().filter(|it| !it.stop.is_stopped());
+                match (going, picture) {
+                    (Some(going), Some(Err(NoPicture::NotNow))) if going.had_break => {
+                        self.pictures.push_front(going.file);
+                    }
+                    (Some(_), Some(picture)) => tell(Event::Picture(file_id, picture)),
+                    _ => {}
                 }
                 self.next_picture(tell);
             }
@@ -783,9 +798,11 @@ impl Live {
     /// The app ends, or something else ended the session. What waits is stopped.
     pub(super) fn stop(&self) {
         self.uploads_stop.stop();
-        let picture = self.picture.as_ref();
-        for (_, stop) in self.saving.iter().chain(picture) {
+        if let Some((_, stop)) = &self.saving {
             stop.stop();
+        }
+        if let Some(going) = &self.picture {
+            going.stop.stop();
         }
         self.gateway_stop.stop();
         self.session_stop.stop();
@@ -837,8 +854,9 @@ impl Live {
                 max_file_bytes,
                 ..
             } => {
-                // It may be waiting out the break. Who still wants it says so after this.
-                self.stop_pictures();
+                if let Some(going) = &mut self.picture {
+                    going.had_break = true;
+                }
                 let longest = usize::try_from(max_content_bytes).unwrap_or(usize::MAX);
                 tell(Event::Online {
                     longest,

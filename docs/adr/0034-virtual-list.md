@@ -36,7 +36,7 @@ ADR 0031 left the port of that prototype to the in-house toolkit for later. The 
   - Heights go with their keys when rows are added, removed or moved.
 
 - **What stays put** (findings 1 and 3).
-  - The list keeps an anchor, the first row in view and how far its top is below the view's top. When the view's top is in the gap after a row, the anchor is the next row. Since ADR 0110 it is the next row too when the view's top cuts a row and the next one starts in view.
+  - The list keeps an anchor, the first row in view and how far its top is below the view's top. When the view's top is in the gap after a row, the anchor is the next row. Since ADR 0110 the list also keeps what is at the view's top within that row.
   - Every layout places the view from that anchor. Rows added or removed elsewhere, rows measured, and a new width leave the anchored row where it was.
   - A list that follows its end stays at the end while it is exactly there. A short list that follows its end sits at the view's bottom.
   - A jump happens once for each new revision. A jump to a key no row has leaves the view where it would have been.

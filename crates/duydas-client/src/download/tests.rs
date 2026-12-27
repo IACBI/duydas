@@ -443,7 +443,12 @@ fn a_file_is_read_without_saving_it() {
     });
     assert!(matches!(got, Err(SaveError::Stopped)), "{got:?}");
     assert_eq!(times, 1);
-    interrupt.stop();
-    let got = read(&session, &interrupt, &file, &mut |_| true);
+    // It may be stopped while the last piece comes.
+    let got = read(&session, &interrupt, &file, &mut |there| {
+        if there.len() == content.len() {
+            interrupt.stop();
+        }
+        true
+    });
     assert!(matches!(got, Err(SaveError::Stopped)), "{got:?}");
 }

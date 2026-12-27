@@ -746,6 +746,15 @@ fn nobody_waits_for_pictures_that_are_not_shown() {
     ui.update(to(3));
     hear(&mut ui, picture());
     assert_eq!(wanted(&mut ui, &commands), one);
+    // Both before the next frame: what was asked for is still to be stopped.
+    hear(&mut ui, channels(&[3]));
+    ui.update(Message::Backend(channels(&[3, 4])));
+    ui.update(Message::Backend(channels(&[4])));
+    assert_eq!(wanted(&mut ui, &commands), none);
+    hear(&mut ui, channels(&[3, 4]));
+    ui.update(to(3));
+    hear(&mut ui, picture());
+    assert_eq!(wanted(&mut ui, &commands), one);
     // A list with nothing new changes nothing.
     hear(&mut ui, Event::Picture(7, Err(NoPicture::NotNow)));
     hear(&mut ui, channels(&[3, 4]));
@@ -781,6 +790,72 @@ fn pictures_are_asked_for_when_the_user_scrolls_to_them() {
     let (then, _) = wanted(&mut ui, &commands).expect("others");
     assert!(then.last() < Some(&99) && then[0] < first[first.len() - 1]);
     assert!(then.is_sorted_by(|a, b| a < b), "{then:?}");
+}
+
+/// The buttons do not move away from the pointer, and neither does the text that is being read.
+#[test]
+fn a_message_that_the_top_cuts_stays_where_it_is() {
+    let (mut ui, _commands) = at_files();
+    let messages = (1..100).map(|sequence| {
+        let file = File {
+            id: sequence,
+            name: format!("{sequence}.png"),
+            bytes: 9,
+        };
+        HistoryMessage {
+            files: vec![file],
+            ..written(sequence)
+        }
+    });
+    let shown = Event::Shown {
+        channel_id: 3,
+        messages: messages.collect(),
+        older: None,
+    };
+    hear(&mut ui, shown);
+    let save = |ui: &mut Ui, id: u64| {
+        let name = named(Key::FileSaveLabel, &format!("{id}.png"));
+        let node = walk(ui, |node| node.role == Role::Button && node.name == name)?;
+        (!node.offscreen).then_some((node.bounds.y, node.bounds.height))
+    };
+    turn(&mut ui, 30.0);
+    // The top cuts another part of a message each time.
+    for step in 0..20 {
+        hear(&mut ui, Event::NewLogs);
+        turn(&mut ui, 0.13);
+        // The second message whose button for its file can be seen, as the first may be cut.
+        let mut seen = (1..100).filter(|id| save(&mut ui, *id).is_some());
+        let (first, second) = (seen.next().expect("one"), seen.next().expect("two"));
+        // Nothing of the one two above can be seen. The own button stays above the own picture.
+        for (id, stays) in [(first - 2, second), (first, first), (second, second)] {
+            let before = save(&mut ui, stays);
+            hear(&mut ui, Event::Picture(id, Ok(image(300, 200))));
+            assert_eq!(save(&mut ui, stays), before, "{step}: {id}");
+        }
+        // The choice of emoji opens below the button that opens it, if there is room for it.
+        hear(&mut ui, Event::NewLogs);
+        let react = |ui: &mut Ui, id: u64| {
+            let start = format!("text {id}");
+            let name = Localizer::new(UiLocale::SHIPPED[0]).tr_args(
+                Key::MessageReactLabel,
+                &duydas_i18n::args!(start = start.as_str()),
+            );
+            let node = walk(ui, |node| node.role == Role::Button && node.name == name)?;
+            (!node.offscreen).then_some(node.bounds.y)
+        };
+        let id = (1..100)
+            .find(|id| react(&mut ui, *id).is_some())
+            .expect("one");
+        let before = react(&mut ui, id);
+        assert!(before < Some(300), "{before:?}");
+        for _ in 0..2 {
+            say_to(&mut ui, Say::Choose(id));
+            // Fractions of a pixel may be rounded otherwise.
+            let after = react(&mut ui, id);
+            let is_same = after.zip(before).is_some_and(|(a, b)| a.abs_diff(b) <= 1);
+            assert!(is_same, "{step}: {id} {before:?} {after:?}");
+        }
+    }
 }
 
 #[test]
@@ -851,17 +926,27 @@ fn pictures_on_the_screen_stay_however_many_they_are() {
 fn what_is_no_picture_is_not_remembered_for_ever() {
     let (mut ui, commands) = at_files();
     let of = |id| with_files(&[(id, "a.png", 9)], "");
+    for id in [0, 1] {
+        hear(&mut ui, of(id));
+        assert_eq!(wanted(&mut ui, &commands), Some((vec![id], 0)));
+        hear(&mut ui, Event::Picture(id, Err(NoPicture::Not)));
+    }
     hear(&mut ui, of(0));
-    assert_eq!(wanted(&mut ui, &commands), Some((vec![0], 0)));
-    hear(&mut ui, Event::Picture(0, Err(NoPicture::Not)));
+    assert_eq!(wanted(&mut ui, &commands), None);
+    // There is room for all the pictures that come now, but not for so many others besides. 0 is
+    // the only one that was not on the screen just now.
+    let picture = image(720, 480);
     hear(&mut ui, of(1));
-    assert_eq!(wanted(&mut ui, &commands), Some((vec![1], 0)));
-    // Many others.
-    let mut picture = |id| {
-        let event = Event::Picture(id, Ok(image(720, 480)));
-        hear(&mut ui, event);
-    };
-    (2..52).for_each(&mut picture);
+    assert_eq!(wanted(&mut ui, &commands), None);
+    for id in 2..50 {
+        ui.update(Message::Backend(Event::Picture(
+            id,
+            Ok(Arc::clone(&picture)),
+        )));
+    }
+    for id in 50..850 {
+        ui.update(Message::Backend(Event::Picture(id, Err(NoPicture::Not))));
+    }
     hear(&mut ui, of(0));
     assert_eq!(wanted(&mut ui, &commands), Some((vec![0], 0)));
 }

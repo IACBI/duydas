@@ -9,7 +9,7 @@ use duydas_sys::window::{self, Key};
 
 use super::{Harness, Msg, click, fonts, key, log, wheel};
 use crate::event::{Event, Status};
-use crate::widgets::{Jump, Space, button, column, text, virtual_list};
+use crate::widgets::{Jump, Space, button, column, container, text, virtual_list};
 use crate::*;
 
 #[derive(Debug, Default)]
@@ -214,25 +214,67 @@ fn rows_added_while_scrolled_up_leave_the_view_alone() {
     assert_eq!(row_at(&mut ui, 295), bottom);
 }
 
+/// Rows of which each has 50 px of space with a button of 20 px in it, which stays where it is
+/// drawn whatever the row gets above or below it.
 #[test]
-fn a_row_that_the_views_top_cuts_grows_out_of_the_view() {
-    let mut ui = list_ui(chat(100, 50.0, true));
-    for _ in 0..1000 {
-        wheel(&mut ui, 10, 150, 0.3);
-        if row_at(&mut ui, 0) == Some(1080) {
-            break;
-        }
+fn what_is_at_the_views_top_stays_when_its_row_grows() {
+    fn view(chat: &Chat) -> Element<'_, Msg> {
+        let row = |&(id, height): &(u32, f32)| {
+            let grown = if id == 1080 { height } else { 15.0 };
+            let (above, below) = if chat.ask {
+                (grown, 15.0)
+            } else {
+                (15.0, grown)
+            };
+            let button = button(Space::new(200.0, 20.0)).padding(0.0);
+            let padding = Padding {
+                top: above,
+                bottom: below,
+                ..Padding::ZERO
+            };
+            container(button.on_press(Msg::Press(id)))
+                .padding(padding)
+                .into()
+        };
+        virtual_list(&chat.rows, |row| row.0, row)
+            .estimate(50.0)
+            .follow_end(true)
+            .into()
     }
-    let top = |ui: &mut UserInterface<Harness<Chat>>| {
-        (0..300)
-            .find(|y| row_at(ui, *y) == Some(1081))
-            .expect("it is in view")
-    };
-    let before = top(&mut ui);
-    assert!((1..50).contains(&before), "{before}");
-    for change in ["grow 1080", "shrink 1080"] {
-        ui.update(Msg::Toggle(change));
-        assert_eq!(top(&mut ui), before, "{change}");
+    // How far the row is above the view's top, and what of it grows.
+    for (cut, is_above, stays) in [
+        (4.0, true, 1080),
+        (4.0, false, 1080),
+        (30.0, true, 1080),
+        (30.0, false, 1080),
+        // Of what is left there, nobody sees anything.
+        (34.8, true, 1081),
+        (40.0, false, 1081),
+        (40.0, true, 1081),
+    ] {
+        let mut state = chat(100, 15.0, true);
+        state.ask = is_above;
+        let app = Harness {
+            state,
+            view,
+            update: apply,
+            log: Vec::new(),
+        };
+        let mut ui = UserInterface::new(app, fonts(), (400, 300), 1.0);
+        ui.layout_tree();
+        // The row is 1000 px above the content's end, the view 300 px high, and a notch 48.
+        wheel(&mut ui, 10, 150, (1000.0 - 300.0 - cut) / 48.0);
+        let top = |ui: &mut UserInterface<Harness<Chat>>| {
+            let pixels = &mut (0..300);
+            let top = pixels.find(|y| row_at(ui, *y) == Some(stays));
+            (top, pixels.find(|y| row_at(ui, *y) != Some(stays)))
+        };
+        let before = top(&mut ui);
+        assert!(before.0.is_some(), "{cut}");
+        for change in ["grow 1080", "shrink 1080"] {
+            ui.update(Msg::Toggle(change));
+            assert_eq!(top(&mut ui), before, "{cut} {is_above} {change}");
+        }
     }
 }
 

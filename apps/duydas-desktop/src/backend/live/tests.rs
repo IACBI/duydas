@@ -1844,7 +1844,7 @@ fn only_pictures_that_are_still_wanted_come() {
         panic!("{files:?}");
     };
     chat.slow_down(Duration::from_millis(300));
-    let going = |hands: &Hands| hands.live.picture.as_ref().map(|(id, _)| *id);
+    let going = |hands: &Hands| hands.live.picture.as_ref().map(|it| it.file.id);
     // The one that is on its way goes on if it is still wanted, wherever it is.
     hands.want(&[a.clone(), b.clone()]);
     hands.want(&[c.clone(), a.clone()]);
@@ -1860,8 +1860,8 @@ fn only_pictures_that_are_still_wanted_come() {
     hands.want(std::slice::from_ref(a));
     hands.want(std::slice::from_ref(b));
     assert_eq!(hands.picture().0, b.id);
-    // One that waits out a break does not hold up the others after it.
-    hands.want(&[a.clone(), b.clone()]);
+    // One that is on its way goes on when the connection comes back.
+    hands.want(std::slice::from_ref(a));
     let online = Update::Online {
         user_id: 1,
         max_content_bytes: 100,
@@ -1873,11 +1873,18 @@ fn only_pictures_that_are_still_wanted_come() {
             .live
             .picture
             .as_ref()
-            .is_some_and(|(_, stop)| stop.is_stopped())
+            .is_some_and(|it| !it.stop.is_stopped())
     );
-    assert!(hands.live.pictures.is_empty());
-    hands.want(std::slice::from_ref(c));
-    assert_eq!(hands.picture().0, c.id);
+    // If it still fails, that may be from before, and it is tried once more.
+    let late = |hands: &mut Hands| hands.hear(News::Picture(a.id, Some(Err(NoPicture::NotNow))));
+    let is_picture = |event: &Event| matches!(event, Event::Picture(..));
+    assert!(!late(&mut hands).iter().any(is_picture));
+    assert_eq!(going(&hands), Some(a.id));
+    let told = late(&mut hands);
+    assert!(
+        matches!(told[..], [Event::Picture(id, Err(NoPicture::NotNow))] if id == a.id),
+        "{told:?}"
+    );
     // With other logs, the numbers are those of other files.
     hands.want(&[a.clone(), b.clone()]);
     let log_id = [9; 16];
@@ -1892,7 +1899,7 @@ fn only_pictures_that_are_still_wanted_come() {
     hands.want(std::slice::from_ref(a));
     hands.live.stop();
     let picture = hands.live.picture.as_ref();
-    assert!(picture.is_some_and(|(_, stop)| stop.is_stopped()));
+    assert!(picture.is_some_and(|it| it.stop.is_stopped()));
 }
 
 #[test]

@@ -408,10 +408,9 @@ impl Conversation {
         };
         let line = [named(&file.name, said, color), button.into()];
         let line = row(line).spacing(space::SM).align_items(Alignment::Center);
-        match self.picture_of(file) {
-            Some(picture) => column([line.into(), picture]).spacing(space::XS).into(),
-            None => line.into(),
-        }
+        // The same without a picture, so that the line stays the same one when that comes.
+        let all = [line.into()].into_iter().chain(self.picture_of(file));
+        column(all).spacing(space::XS).into()
     }
 
     /// The same for a message that the server does not have yet.

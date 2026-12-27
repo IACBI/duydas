@@ -73,9 +73,10 @@ impl Jump {
 ///   Each row is identified by `key`, so its state follows it as rows come and go above it.
 ///   Keys must be unique across the whole list.
 /// - **What stays put.** The view keeps the row at its top where it is when rows are added or
-///   removed elsewhere, when rows are measured, and when the width changes. A list that
-///   [follows its end](Self::follow_end) stays at the end while it is there, as a chat does when
-///   messages arrive.
+///   removed elsewhere, when rows are measured, and when the width changes. If the view's top
+///   cuts that row, what is there in the row stays, whether the row grows above it or below. A
+///   list that [follows its end](Self::follow_end) stays at the end while it is there, as a chat
+///   does when messages arrive.
 /// - **Pixels.** The rows' content coordinates are pinned to one row, so adding rows before or
 ///   after the ones in view moves no pixel the renderer has: scrolling blits, and a page of
 ///   older history costs only its own rows.
@@ -345,9 +346,10 @@ struct State {
     estimate: f32,
     /// The scroll offset from the top of the content, in logical pixels.
     offset: f64,
-    /// The first row whose top is in view, or the one that fills it, and how far its top is below
-    /// the view's top.
+    /// The row at the top of the view and how far its top is below the view's top.
     anchor: Option<(u64, f32)>,
+    /// What is at the view's top in that row, and how far its top is below the row's.
+    part: Option<(Id, f32)>,
     /// The view is at the end and stays there.
     follow: bool,
     /// The list was laid out before.
@@ -431,27 +433,49 @@ impl State {
         let offset = offset.clamp(0.0, self.max_offset());
         let moved = offset != self.offset;
         self.offset = offset;
-        self.settle(follow_end);
+        self.settle(follow_end, |_| None);
         moved
     }
 
-    /// Records what keeps the view where it is: the first row whose top is in view, or the one that
-    /// fills it, and whether the view is at the end. When the row above that one grows, it does so
-    /// out of the view, and what is read stays.
-    fn settle(&mut self, follow_end: bool) {
+    /// Records what keeps the view where it is: the first row in view, by its top, and whether
+    /// the view is at the end. If the view's top cuts the row, `laid` tells what is there in it, if
+    /// it was laid out.
+    fn settle<'n>(&mut self, follow_end: bool, laid: impl Fn(usize) -> Option<&'n Node>) {
         self.follow = follow_end && self.offset >= self.max_offset();
+        self.part = None;
         self.anchor = (!self.keys.is_empty()).then(|| {
             let mut i = self.row_at(self.offset);
+            let cut = self.offset - self.row_top(i);
+            let is_last = i + 1 == self.keys.len();
             // The view's top in the space after a row: the next row is the first in view.
-            let is_past = self.offset >= self.row_top(i) + self.row_height(i);
-            let is_cut = self.offset > self.row_top(i);
-            let is_next_in_view = self.row_top(i + 1) < self.offset + self.viewport;
-            if i + 1 < self.keys.len() && (is_past || is_cut && is_next_in_view) {
+            if !is_last && cut >= self.row_height(i) {
                 i += 1;
+            } else if cut > 0.0
+                && let Some(row) = laid(i)
+            {
+                self.part = part_at(row, cut as f32);
+                // Only space is left of the row. What it gets now, it gets above the view.
+                if !is_last && self.part.is_none() {
+                    i += 1;
+                }
             }
             (self.keys[i], (self.row_top(i) - self.offset) as f32)
         });
     }
+}
+
+/// The first part of a row without parts of its own that is seen below `y`, and its top. Both are
+/// from the top of `node`.
+fn part_at(node: &Node, y: f32) -> Option<(Id, f32)> {
+    node.children().iter().find_map(|child| {
+        let bounds = child.bounds();
+        if !child.children().is_empty() && child.clip.is_none() {
+            let (id, top) = part_at(child, y - bounds.y)?;
+            return Some((id, top + bounds.y));
+        }
+        // Less than half a pixel is none.
+        (bounds.bottom() > y + 0.5).then_some((child.id?, bounds.y))
+    })
 }
 
 /// The track and thumb, when the content overflows.
@@ -834,6 +858,16 @@ impl<'a, T, M: Clone> Widget<M> for VirtualList<'a, T, M> {
         };
         let width = (size.width - gutter - padding.horizontal()).max(0.0);
         let (mut offset, mut window) = placed;
+        // What was at the view's top stays there if the row changed above it.
+        if let Aim::Anchor(i, below) = aim
+            && let Some((part, top)) = cx.state::<State>().part
+            && let Some((_, row)) = laid.get(&i)
+            && let Some(now) = row.find(part)
+            && now.y != top
+        {
+            let aim = Aim::Anchor(i, below - (now.y - top));
+            (offset, window) = self.cover(cx, &mut laid, &mut visits, aim, viewport, width);
+        }
         // Keyboard focus moved into a built row: bring it into view, with a physical pixel to
         // spare on each side where it fits, so it shows whole as drawn. Without room for the
         // spare, its top goes to the view's top, which is the same pixel however it rounds.
@@ -887,7 +921,7 @@ impl<'a, T, M: Clone> Widget<M> for VirtualList<'a, T, M> {
         let state = cx.state::<State>();
         state.offset = offset;
         state.column = gutter == GUTTER;
-        state.settle(follow_end);
+        state.settle(follow_end, |i| laid.get(&i).map(|(_, node)| node));
         if aim == Aim::End && !revealed {
             // Asked for the end: it holds even if the last measurements moved it.
             state.follow = follow_end;
