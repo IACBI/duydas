@@ -15,9 +15,10 @@ use duydas_core::permissions::Permissions;
 use duydas_core::{ChannelNameError, ContentError, Emoji, check_channel_name, check_content};
 use duydas_postgres::{Connection, Error, Isolation, Migration, Row, Rows, Transaction};
 use duydas_proto::requests::Reaction;
-use duydas_proto::v1::{Event, EventKind, MessageCreated, MessageDeleted, ReactionChanged};
+use duydas_proto::v1::{Event, EventKind, File, MessageCreated, MessageDeleted, ReactionChanged};
 
 use crate::ban;
+use crate::file;
 use crate::record::{self, What};
 use crate::role;
 
@@ -70,6 +71,10 @@ pub const MIGRATIONS: &[Migration] = &[
     Migration {
         name: "reactions",
         sql: include_str!("store/012_reactions.sql"),
+    },
+    Migration {
+        name: "files",
+        sql: include_str!("store/013_files.sql"),
     },
 ];
 
@@ -128,6 +133,8 @@ pub enum StoreError {
     Content(ContentError),
     /// There never was a message with the number that this one answers.
     NothingToAnswer,
+    /// Not all of the files are the author's, there as a whole, and in no message.
+    NoFile,
     /// The channel's name cannot be one.
     ChannelName(ChannelNameError),
     /// The database did not do it, or the connection broke. If it broke while a change was being
@@ -142,6 +149,7 @@ impl fmt::Display for StoreError {
             Self::NoRole => f.write_str("no role of the user allows this"),
             Self::Banned => f.write_str("the user is banned"),
             Self::NothingToAnswer => f.write_str("there is no such message to answer"),
+            Self::NoFile => f.write_str("a file is not there, or in a message already"),
             Self::Content(error) => error.fmt(f),
             Self::ChannelName(error) => error.fmt(f),
             Self::Database(error) => error.fmt(f),
@@ -152,7 +160,11 @@ impl fmt::Display for StoreError {
 impl std::error::Error for StoreError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::NotAllowed | Self::NoRole | Self::Banned | Self::NothingToAnswer => None,
+            Self::NotAllowed
+            | Self::NoRole
+            | Self::Banned
+            | Self::NothingToAnswer
+            | Self::NoFile => None,
             Self::Content(error) => Some(error),
             Self::ChannelName(error) => Some(error),
             Self::Database(error) => Some(error),
@@ -178,6 +190,31 @@ pub struct Sent {
     pub author_name: String,
 }
 
+/// A message to be written.
+#[derive(Clone, Copy)]
+pub struct Draft<'a> {
+    pub author: i64,
+    pub channel: i64,
+    pub send_id: [u8; 16],
+    pub content: &'a str,
+    /// The message of the same channel that this one answers. That may be deleted by now.
+    pub reply_to: Option<i64>,
+    /// What the author uploaded for it. With files the content may be empty.
+    pub files: &'a [i64],
+}
+
+impl fmt::Debug for Draft<'_> {
+    /// Without what people write.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Draft")
+            .field("author", &self.author)
+            .field("channel", &self.channel)
+            .field("content", &format_args!("{} bytes", self.content.len()))
+            .field("files", &self.files)
+            .finish_non_exhaustive()
+    }
+}
+
 /// Writes a message and its entry in the channel's log, and gives it the channel's next number.
 ///
 /// For each author and `send_id` there is one message. If there is one already, this gives that
@@ -198,31 +235,49 @@ pub fn send_message(
     content: &str,
     longest: usize,
 ) -> Result<Sent, StoreError> {
-    send_reply(connection, author, channel, send_id, content, None, longest)
+    let draft = Draft {
+        author,
+        channel,
+        send_id,
+        content,
+        reply_to: None,
+        files: &[],
+    };
+    send(connection, draft, longest).map(|(sent, _)| sent)
 }
 
-/// Like [`send_message`], and says which message of the same channel this one answers. That may be
-/// deleted by now.
+/// Like [`send_message`], for one that can answer another one and have files. This gives those too,
+/// if it wrote the message.
 ///
 /// # Errors
 ///
-/// Those of [`send_message`], and [`StoreError::NothingToAnswer`] if there never was such a message.
-pub fn send_reply(
+/// - Those of [`send_message`]. If there are files, [`StoreError::NoRole`] also if no role lets the
+///   author send any.
+/// - [`StoreError::NothingToAnswer`] if there never was the message that this one answers.
+/// - [`StoreError::NoFile`] if one of the files cannot be in it.
+pub fn send(
     connection: &mut Connection,
-    author: i64,
-    channel: i64,
-    send_id: [u8; 16],
-    content: &str,
-    reply_to: Option<i64>,
+    draft: Draft<'_>,
     longest: usize,
-) -> Result<Sent, StoreError> {
+) -> Result<(Sent, Vec<File>), StoreError> {
+    let Draft {
+        author,
+        channel,
+        send_id,
+        content,
+        reply_to,
+        files,
+    } = draft;
     loop {
         // It is undone wherever this returns without a commit.
         let mut transaction = connection.begin(Isolation::ReadCommitted)?;
         if let Some(sent) = sent_before(&mut transaction, author, send_id)? {
-            return Ok(sent);
+            return Ok((sent, Vec::new()));
         }
-        check_content(content, longest).map_err(StoreError::Content)?;
+        match check_content(content, longest) {
+            Err(ContentError::Empty) if !files.is_empty() => {}
+            checked => checked.map_err(StoreError::Content)?,
+        }
         // Whoever takes the author out of the channel waits until this is done, or this waits and
         // then finds nothing. Of several connections of one author, only one at a time gets this
         // lock. With one that they can share (FOR SHARE), they could keep the other out for ever.
@@ -231,9 +286,14 @@ pub fn send_reply(
         let is_member = !transaction
             .query(member, &[channel.into(), author.into()])?
             .is_empty();
+        let needed = if files.is_empty() {
+            Permissions::SEND_MESSAGES
+        } else {
+            Permissions::SEND_MESSAGES | Permissions::ATTACH_FILES
+        };
         let refused = if !is_member {
             Some(StoreError::NotAllowed)
-        } else if !role::of_user(&mut transaction, author)?.allows(Permissions::SEND_MESSAGES) {
+        } else if !role::of_user(&mut transaction, author)?.allows(needed) {
             Some(StoreError::NoRole)
         } else {
             None
@@ -241,7 +301,8 @@ pub fn send_reply(
         if let Some(refused) = refused {
             // It may have been written by another connection, and the author taken out or their
             // role taken, since this looked.
-            return sent_before(&mut transaction, author, send_id)?.ok_or(refused);
+            let sent = sent_before(&mut transaction, author, send_id)?.ok_or(refused)?;
+            return Ok((sent, Vec::new()));
         }
         // Rows of messages never go, so it is still there when this one is written.
         let answered = "SELECT 1 FROM messages WHERE channel_id = $1 AND sequence = $2";
@@ -251,9 +312,20 @@ pub fn send_reply(
                 .is_empty()
         {
             // As above, another connection may have written it.
-            return sent_before(&mut transaction, author, send_id)?
-                .ok_or(StoreError::NothingToAnswer);
+            let sent = sent_before(&mut transaction, author, send_id)?
+                .ok_or(StoreError::NothingToAnswer)?;
+            return Ok((sent, Vec::new()));
         }
+        let there = if files.is_empty() {
+            Some(Vec::new())
+        } else {
+            file::lock(&mut transaction, author, files)?
+        };
+        let Some(there) = there else {
+            // If another connection wrote it, the files are in it.
+            let sent = sent_before(&mut transaction, author, send_id)?;
+            return Ok((sent.ok_or(StoreError::NoFile)?, Vec::new()));
+        };
         // The channel's row stays locked until the end, so the next number is given out only once
         // this one is there for all to see, and is given out again if this fails. It is one
         // statement, as others wait for the lock. The time is not `now()`, which is when the
@@ -288,8 +360,11 @@ pub fn send_reply(
             })
         })?;
         if let Some(sent) = written {
+            if !files.is_empty() {
+                file::attach(&mut transaction, files, (channel, sent.sequence))?;
+            }
             transaction.commit()?;
-            return Ok(sent);
+            return Ok((sent, there));
         }
         // Another connection wrote it since this looked, and it is there now.
     }
@@ -398,6 +473,7 @@ pub fn events_after(
     let mut events = events(channel, &rows)?;
     drop(rows);
     count_reactions(connection, channel, (after, end), &mut events)?;
+    add_files(connection, channel, &mut events)?;
     Ok(events)
 }
 
@@ -447,7 +523,20 @@ pub(crate) fn log_after(
     let mut events = events(channel, &rows)?;
     drop(rows);
     count_reactions(connection, channel, (after, end), &mut events)?;
+    add_files(connection, channel, &mut events)?;
     Ok(Some((last, events)))
+}
+
+fn add_files(
+    connection: &mut Connection,
+    channel: i64,
+    events: &mut [Event],
+) -> Result<(), StoreError> {
+    let created = events.iter_mut().filter_map(|event| match &mut event.kind {
+        Some(EventKind::MessageCreated(message)) => Some((event.sequence.cast_signed(), message)),
+        _ => None,
+    });
+    Ok(file::add_to(connection, channel, created)?)
 }
 
 fn events(channel: i64, rows: &Rows) -> Result<Vec<Event>, StoreError> {
@@ -529,6 +618,7 @@ pub(crate) fn delete_message(
     }
     let sql = "DELETE FROM reactions WHERE channel_id = $1 AND message = $2";
     transaction.execute(sql, &[channel.into(), message.into()])?;
+    file::detach(transaction, (channel, message))?;
     let sql = "WITH next AS (
              UPDATE channels SET last_sequence = last_sequence + 1 WHERE id = $1
              RETURNING last_sequence
@@ -742,6 +832,9 @@ pub fn messages_before(
         };
         messages.push((sequence, message(&row, 1)?));
     }
+    drop(rows);
+    let all = messages.iter_mut();
+    file::add_to(connection, channel, all.map(|(at, message)| (*at, message)))?;
     Ok(messages)
 }
 
@@ -755,6 +848,8 @@ fn message(row: &Row<'_>, at: usize) -> Result<MessageCreated, Error> {
         send_id: row.get::<[u8; 16]>(at + 3)?.to_vec(),
         author_name: row.get(at + 4)?,
         reply_to: row.get::<Option<i64>>(at + 5)?.unwrap_or(0).cast_unsigned(),
+        // They are in a table of their own.
+        files: Vec::new(),
     })
 }
 
@@ -878,8 +973,8 @@ fn place(connection: &mut Connection) -> Result<String, Error> {
     place.ok_or(Error::Count)
 }
 
-/// Gives the logs a new name. Clients load everything anew then. For a backup that nobody can tell
-/// from the database it was made of.
+/// Gives the logs a new name. Clients load everything anew then, and uploads that were under way
+/// are over. For a backup that nobody can tell from the database it was made of.
 ///
 /// # Errors
 ///
@@ -889,8 +984,12 @@ pub fn new_log(connection: &mut Connection) -> Result<LogId, StoreError> {
     let sql = "INSERT INTO logs (id, place) VALUES (gen_random_uuid(), $1)
          ON CONFLICT (single) DO UPDATE SET id = excluded.id, place = excluded.place
          RETURNING id";
-    let id = connection.query_optional(sql, &[place.as_str().into()], |row| row.get(0))?;
-    Ok(id.ok_or(Error::Count)?)
+    let mut transaction = connection.begin(Isolation::ReadCommitted)?;
+    file::begin_anew(&mut transaction)?;
+    let id = transaction.query_optional(sql, &[place.as_str().into()], |row| row.get(0))?;
+    let id = id.ok_or(Error::Count)?;
+    transaction.commit()?;
+    Ok(id)
 }
 
 /// Makes a channel with `user` in it, and gives its number.

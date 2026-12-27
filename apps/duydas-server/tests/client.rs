@@ -26,13 +26,19 @@ use duydas_net::tls::{ClientConfig, ServerConfig};
 use duydas_postgres::{Config, Connection, Isolation};
 use duydas_proto::requests::Act;
 use duydas_proto::v1::ErrorCode;
+use duydas_server::file::Room;
 use duydas_server::serve::{News, Rules};
 use duydas_server::{account, invite, role, store};
 use duydas_sys::crypto::issue::{Request, issue};
 
+const ROOM: Room = Room {
+    longest: 1 << 20,
+    all: 1 << 30,
+};
 const RULES: Rules = Rules {
     sign_up: true,
     behind_proxy: false,
+    room: ROOM,
 };
 const FIRST: &str = "bir uzun parola, evet";
 const SECOND: &str = "başka bir uzun parola";

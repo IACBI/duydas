@@ -13,6 +13,7 @@ use duydas_net::tls::ClientConfig;
 use duydas_postgres::{Config, Host, Password};
 use duydas_sys::crypto::wipe;
 
+use crate::file::Room;
 use crate::serve::Rules;
 
 const PREFIX: &str = "DUYDAS_";
@@ -22,6 +23,8 @@ const TLS_CERTIFICATE: &str = "DUYDAS_TLS_CERTIFICATE";
 const TLS_KEY: &str = "DUYDAS_TLS_KEY";
 const BEHIND_PROXY: &str = "DUYDAS_BEHIND_PROXY";
 const SIGN_UP: &str = "DUYDAS_SIGN_UP";
+const LARGEST_FILE: &str = "DUYDAS_LARGEST_FILE_MB";
+const ALL_FILES: &str = "DUYDAS_ALL_FILES_MB";
 const DATABASE_HOST: &str = "DUYDAS_DATABASE_HOST";
 const DATABASE_PORT: &str = "DUYDAS_DATABASE_PORT";
 const DATABASE_NAME: &str = "DUYDAS_DATABASE_NAME";
@@ -32,12 +35,14 @@ const DATABASE_TLS: &str = "DUYDAS_DATABASE_TLS";
 const DATABASE_AUTHORITY: &str = "DUYDAS_DATABASE_AUTHORITY";
 const DATABASE_CONNECTIONS: &str = "DUYDAS_DATABASE_CONNECTIONS";
 
-const NAMES: [&str; 14] = [
+const NAMES: [&str; 16] = [
     LISTEN,
     TLS_CERTIFICATE,
     TLS_KEY,
     BEHIND_PROXY,
     SIGN_UP,
+    LARGEST_FILE,
+    ALL_FILES,
     DATABASE_HOST,
     DATABASE_PORT,
     DATABASE_NAME,
@@ -52,6 +57,11 @@ const NAMES: [&str; 14] = [
 /// The gateway and the requests use so many of the pool's connections at once.
 const FEWEST_CONNECTIONS: usize = 18;
 const MOST_CONNECTIONS: usize = 1000;
+
+/// In MB of 1,048,576 bytes, here and in the settings.
+const MB: u64 = 1 << 20;
+const LARGEST_MOST: u64 = 10_000;
+const ALL_MOST: u64 = 100_000_000;
 
 /// What is wrong with the settings, for the operator. It never says what a password is.
 #[derive(Debug, PartialEq, Eq)]
@@ -158,7 +168,15 @@ impl Settings {
             (Some(_), None) => return wrong(format!("{TLS_CERTIFICATE} needs {TLS_KEY}")),
             (None, Some(_)) => return wrong(format!("{TLS_KEY} needs {TLS_CERTIFICATE}")),
         };
+        let mut room = Room::default();
+        if let Some(largest) = values.number(LARGEST_FILE, 0, LARGEST_MOST)? {
+            room.longest = largest * MB;
+        }
+        if let Some(all) = values.number(ALL_FILES, 0, ALL_MOST)? {
+            room.all = all * MB;
+        }
         let rules = Rules {
+            room,
             sign_up: values.yes_or_no(SIGN_UP)?.unwrap_or(false),
             behind_proxy: values.yes_or_no(BEHIND_PROXY)?.unwrap_or(false),
         };

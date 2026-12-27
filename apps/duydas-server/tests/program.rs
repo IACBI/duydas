@@ -19,8 +19,10 @@ use duydas_proto::v1::{
 };
 use duydas_server::account::{self, AccountError, Attempt, Token};
 use duydas_server::authenticator::Given;
+use duydas_server::file::{self, Room};
 use duydas_server::manage;
 use duydas_server::serve::GATEWAY;
+use duydas_server::store::{self, Draft};
 
 const PASSWORD: &str = "bir uzun parola, evet";
 const OTHER: &str = "başka bir uzun parola";
@@ -214,6 +216,7 @@ fn write(wire: &mut Wire, channel: u64, send_id: u8, content: &str) {
         send_id: vec![send_id; 16],
         content: content.to_owned(),
         reply_to: 0,
+        files: Vec::new(),
     };
     wire.send(ClientFrameKind::SendMessage(message))
         .expect("sent");
@@ -538,7 +541,7 @@ fn an_operator_decides_who_writes() {
     let channel = done(config, &["channel", "add", "Duyurular", "ada"], "");
     done(config, &["channel", "join", channel.trim(), "bob"], "");
     let role = |rest: &[&str]| done(config, &[&["role"], rest].concat(), "");
-    assert_eq!(role(&["list"]), "2\tsend-messages\teveryone\n");
+    assert_eq!(role(&["list"]), "2\tsend-messages attach-files\teveryone\n");
     assert_eq!(role(&["set", "everyone", "none"]), "done\n");
     assert_eq!(role(&["add", "Çay ekibi", "send-messages"]), "done\n");
     assert_eq!(role(&["give", "Çay ekibi", "ada"]), "done\n");
@@ -557,6 +560,7 @@ fn an_operator_decides_who_writes() {
             send_id: vec![id; 16],
             content: "çay hazır".to_owned(),
             reply_to: 0,
+            files: Vec::new(),
         }))
         .expect("sent");
         loop {
@@ -952,6 +956,66 @@ fn read_on(server: &Serving, log_id: &[u8], channel_id: u64, sequence: u64) -> (
     (ready.log_id, first)
 }
 
+/// The content of files goes a while after their message, and an upload that the server does not take
+/// any more goes too.
+#[test]
+fn a_running_server_deletes_what_is_left_of_files() {
+    let Some(config) = &empty_database!("duydas_p_files") else {
+        return;
+    };
+    drop(Serving::new(&mut program(config)));
+    let typed = &format!("{PASSWORD}\n");
+    done(config, &["user", "add", "ada"], typed);
+    done(config, &["channel", "add", "genel", "ada"], "");
+    let database = &mut open(config);
+    let ids = database.query("SELECT u.id, c.id FROM users u, channels c", &[]);
+    let ids = ids.expect("rows");
+    let ids = ids.get(0).expect("a row");
+    let [ada, channel] = [0, 1].map(|at| ids.get::<i64>(at).expect("a number"));
+    let mut upload = |id: u8, content: &[u8]| {
+        let bytes = content.len() as u64;
+        let begun = file::begin(database, ada, [id; 16], "a", bytes, Room::default());
+        let file = begun.expect("begun").file;
+        file::add_piece(database, ada, file, 0, content).expect("taken");
+        file
+    };
+    let megabyte = 1 << 20;
+    let [gone, stays] = [upload(1, b"gone"), upload(2, b"stays")];
+    let long = file::begin(database, ada, [3; 16], "a", megabyte + 1, Room::default());
+    long.expect("begun");
+    let mut command = program(config);
+    command.env("DUYDAS_LARGEST_FILE_MB", "1");
+    let _server = Serving::new(&mut command);
+    for (id, file) in [(1, gone), (2, stays)] {
+        let draft = Draft {
+            author: ada,
+            channel,
+            send_id: [id; 16],
+            content: "",
+            reply_to: None,
+            files: &[file],
+        };
+        store::send(database, draft, 100).expect("sent");
+    }
+    manage::delete_message(database, ada, channel, 1).expect("deleted");
+    let begun = Instant::now();
+    let left = "SELECT (SELECT count(*) FROM files), (SELECT count(*) FROM file_pieces)";
+    loop {
+        let rows = database.query(left, &[]).expect("rows");
+        let row = rows.get(0).expect("a row");
+        if [0, 1].map(|at| row.get::<i64>(at).expect("a number")) == [1, 1] {
+            break;
+        }
+        assert!(
+            begun.elapsed() < PATIENCE,
+            "the server does not delete them"
+        );
+        thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let there = file::piece(database, ada, stays, 0).expect("there");
+    assert_eq!(there, b"stays");
+}
+
 /// With `pg_dump` and `pg_restore` where the environment names the database's container, or else
 /// with the database's own way to copy one.
 #[test]
@@ -1073,7 +1137,7 @@ fn a_backup_that_is_restored_has_other_logs() {
     // One from before an upgrade: no server may serve it with its old name.
     open(config)
         .batch(
-            "DROP TABLE reactions, reaction_events, logs, invites, invite_channels, roles, user_roles, deletions,
+            "DROP TABLE file_pieces, files, file_room, reactions, reaction_events, logs, invites, invite_channels, roles, user_roles, deletions,
                  moderation, recovery_codes, authenticators;
              ALTER TABLE users DROP COLUMN banned_at, DROP COLUMN banned_by;
              ALTER TABLE channels DROP COLUMN made_by;

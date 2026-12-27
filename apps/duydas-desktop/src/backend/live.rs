@@ -589,6 +589,7 @@ impl Live {
                         author_name: message.author_name,
                         reply_to: message.reply_to,
                         reactions: Vec::new(),
+                        files: message.files,
                     };
                     tell(Event::Message {
                         channel_id,

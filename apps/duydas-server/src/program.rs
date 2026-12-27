@@ -64,8 +64,8 @@ Usage: duydas-server [--settings FILE] COMMAND
   invite remove NUMBER      take an invite back. Whoever used it before stays
   role add NAME PERMISSION ...
                             make a role with these permissions, or none: send-messages;
-                            manage-messages, to delete the messages of those who may do less than
-                            oneself; manage-channels, to make channels, to take users into those that
+                            attach-files, to send files with them; manage-messages, to delete the
+                            messages of those who may do less than oneself; manage-channels, to make channels, to take users into those that
                             one is in, and those who may do less than oneself out of them;
                             create-invites, to invite into those; kick-members, to do as `user
                             remove` to those who may do less than oneself; ban-members, for `user
@@ -641,7 +641,8 @@ fn serve(settings: Settings) -> Result<(), Failure> {
     let chores = thread::Builder::new().name("keeper".to_owned());
     let tell_why = Arc::clone(&why);
     chores.spawn(move || {
-        if let Some(reason) = look_after(keeper, identity, &handle, &end) {
+        let longest = rules.room.longest;
+        if let Some(reason) = look_after(keeper, identity, longest, &handle, &end) {
             let _ = tell_why.set(reason);
             handle.stop();
         }
@@ -719,12 +720,14 @@ impl Seldom {
 fn look_after(
     mut keeper: Keeper,
     mut identity: Option<Identity>,
+    longest_file: u64,
     handle: &Handle<News>,
     end: &Receiver<()>,
 ) -> Option<&'static str> {
     let (mut cleared, mut renewed) = (None::<Instant>, Instant::now());
     let mut trouble = Trouble::new("what commands change is noticed again");
     let mut other = Trouble::new("no other server is running on the database");
+    let mut left = Trouble::new("files of deleted messages are deleted again");
     while end.recv_timeout(LOOK_EVERY) == Err(RecvTimeoutError::Timeout) {
         let looked = keeper.look(|user| {
             let _ = handle.send(News::changed(user));
@@ -755,6 +758,12 @@ fn look_after(
                     "cannot clear old sessions, invites and entries of the record: {error}"
                 ));
             }
+        }
+        if !trouble.is_there() {
+            let swept = keeper.sweep(longest_file);
+            left.now(swept.err().map(|error| {
+                format!("cannot delete the files of deleted messages and old uploads: {error}")
+            }));
         }
         if let Some(identity) = &mut identity
             && renewed.elapsed() >= RENEW_EVERY

@@ -17,6 +17,7 @@ use std::hash::Hash;
 use std::mem;
 use std::time::{Duration, Instant};
 
+use duydas_core::MOST_FILES;
 use duydas_net::websocket::Code;
 use duydas_proto::v1::{
     ChannelGone, ClientFrame, ClientFrameKind, Error, ErrorCode, Event, Hello, MessageSent, Ready,
@@ -127,6 +128,7 @@ pub(crate) struct Write<C> {
     pub send_id: [u8; 16],
     pub content: String,
     pub reply_to: Option<i64>,
+    pub files: Vec<i64>,
 }
 
 impl<C: fmt::Debug> fmt::Debug for Write<C> {
@@ -348,6 +350,8 @@ enum Reader<C> {
 pub(crate) struct Gateway<C> {
     /// What clients' positions have to be from.
     log: LogId,
+    /// The longest file that the server takes.
+    longest_file: u64,
     entering: HashMap<C, Entering>,
     entered: u64,
     peers: HashMap<C, Peer>,
@@ -375,9 +379,10 @@ pub(crate) struct Gateway<C> {
 }
 
 impl<C: Copy + Eq + Hash> Gateway<C> {
-    pub(crate) fn new(log: LogId) -> Self {
+    pub(crate) fn new(log: LogId, longest_file: u64) -> Self {
         Self {
             log,
+            longest_file,
             entering: HashMap::new(),
             entered: 0,
             peers: HashMap::new(),
@@ -599,6 +604,7 @@ impl<C: Copy + Eq + Hash> Gateway<C> {
             user_id: peer.user.cast_unsigned(),
             max_content_bytes: LONGEST_CONTENT as u32,
             log_id: self.log.to_vec(),
+            max_file_bytes: self.longest_file,
         };
         self.send(connection, ServerFrameKind::Ready(ready));
         self.want(connection);
@@ -650,6 +656,10 @@ impl<C: Copy + Eq + Hash> Gateway<C> {
             self.error(connection, code, Some(send_id), Some(wait));
             return;
         }
+        if message.files.len() > MOST_FILES {
+            self.error(connection, ErrorCode::INVALID, Some(send_id), None);
+            return;
+        }
         // No channel has the number 0. The message may be there already, in another one, so the
         // database is asked all the same.
         let id = i64::try_from(message.channel_id).unwrap_or(0);
@@ -674,6 +684,10 @@ impl<C: Copy + Eq + Hash> Gateway<C> {
             content: message.content,
             // No message has the number 0, so that is one that is not there.
             reply_to: (message.reply_to != 0).then(|| i64::try_from(message.reply_to).unwrap_or(0)),
+            // Nor has a file.
+            files: (message.files.iter())
+                .map(|file| i64::try_from(file.id).unwrap_or(0))
+                .collect(),
         };
         let (lane, ready) = (*lane, &mut self.ready);
         let waiting = self.lanes.entry(lane).or_insert_with(|| {

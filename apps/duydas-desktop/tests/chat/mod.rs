@@ -466,6 +466,7 @@ fn event(channel_id: u64, message: HistoryMessage) -> ServerFrameKind {
             send_id: message.send_id,
             author_name: message.author_name,
             reply_to: message.reply_to,
+            files: message.files,
         })),
     })
 }
@@ -1152,6 +1153,7 @@ fn welcome(data: &mut Data, hello: &Hello) -> Vec<u8> {
         user_id: USER,
         max_content_bytes: 4000,
         log_id: vec![data.log; 16],
+        max_file_bytes: 0,
     }));
     for known in &hello.positions {
         if !data.rooms.iter().any(|room| room.id == known.channel_id) {
@@ -1186,6 +1188,7 @@ fn take(data: &mut Data, message: SendMessage) -> ServerFrameKind {
         send_id,
         content,
         reply_to,
+        files: _,
     } = message;
     let refusal = match data.room(channel_id) {
         Some(_) => data.refusal.take(),

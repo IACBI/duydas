@@ -77,11 +77,12 @@ struct World {
 }
 
 const LOG: LogId = [6; 16];
+const LARGEST_FILE: u64 = 7 << 20;
 
 impl World {
     fn new(seed: u64) -> Self {
         Self {
-            gateway: Gateway::new(LOG),
+            gateway: Gateway::new(LOG, LARGEST_FILE),
             now: Instant::now(),
             random: Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1),
             logs: (1..=3).map(|channel| (channel, Vec::new())).collect(),
@@ -121,6 +122,7 @@ impl World {
                 send_id: send_id.to_vec(),
                 author_name: format!("user{author}"),
                 reply_to: 0,
+                files: Vec::new(),
             })),
         };
         log.push(event.clone());
@@ -527,6 +529,7 @@ impl World {
             send_id: send_id.to_vec(),
             content: format!("{send_id:?}"),
             reply_to: 0,
+            files: Vec::new(),
         };
         self.say(connection, ClientFrameKind::SendMessage(message));
     }
@@ -805,6 +808,7 @@ fn a_message() -> ClientFrameKind {
         send_id: vec![1; 16],
         content: "selam".to_owned(),
         reply_to: 0,
+        files: Vec::new(),
     })
 }
 
@@ -1466,7 +1470,7 @@ fn a_new_token_makes_the_server_look_again() {
 fn only_so_many_jobs_at_once() {
     let (mut world, all) = World::with(&[], &(0..12).collect::<Vec<_>>()[..]);
     assert_eq!(all.len(), 12);
-    let mut gateway = Gateway::<u32>::new(LOG);
+    let mut gateway = Gateway::<u32>::new(LOG, LARGEST_FILE);
     for n in 0..20 {
         gateway.enter(n, token(1, 1));
     }
@@ -1487,6 +1491,7 @@ fn only_so_many_jobs_at_once() {
             send_id: [lane as u8; 16],
             content: String::new(),
             reply_to: None,
+            files: Vec::new(),
         };
         peers.insert(write.lane, VecDeque::from([write]));
         lanes.push_back(Lane::User(100 + lane));
@@ -1817,4 +1822,45 @@ fn a_session_in_doubt_is_looked_at() {
     world.settle();
     assert_eq!(world.closed, Some((all[0], close::UNAUTHORIZED)));
     world.check();
+}
+
+#[test]
+fn only_so_many_files_are_in_a_message() {
+    let (mut world, all) = World::with(&[(1, 2)], &[1]);
+    let files = |many| {
+        ClientFrameKind::SendMessage(SendMessage {
+            channel_id: 1,
+            send_id: vec![1; 16],
+            files: vec![duydas_proto::v1::FileId { id: u64::MAX }; many],
+            ..SendMessage::default()
+        })
+    };
+    let client = world.clients.get_mut(&all[0]).expect("a client");
+    client.waiting.insert([1; 16]);
+    world.say(all[0], files(MOST_FILES + 1));
+    let error = world.error.take().expect("an error");
+    assert_eq!(error.code, ErrorCode::INVALID);
+    assert_eq!(error.send_id, Some(vec![1; 16]));
+    world.say(all[0], files(MOST_FILES));
+    assert_eq!(world.error, None);
+    let lanes = world.jobs.iter();
+    let asked = lanes.filter_map(|job| match job {
+        Job::Write(write) => Some(&write.files),
+        _ => None,
+    });
+    // A number that cannot be one is none, and no other file.
+    assert_eq!(asked.collect::<Vec<_>>(), [&vec![0; MOST_FILES]]);
+
+    // Nobody can go on with it without an end.
+    let codes = (0..30).map(|_| {
+        let client = world.clients.get_mut(&all[0]).expect("a client");
+        client.waiting.insert([1; 16]);
+        world.say(all[0], files(MOST_FILES + 1));
+        world.error.take().expect("an error").code
+    });
+    assert!(
+        codes
+            .into_iter()
+            .any(|code| code == ErrorCode::RATE_LIMITED)
+    );
 }

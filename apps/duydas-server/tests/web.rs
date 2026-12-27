@@ -11,30 +11,37 @@ use std::time::{Duration, Instant};
 
 use common::codes::code;
 use common::wire::{Browser, Reply, Running, Status, Wire, hear_after_the_end};
-use common::{NO_COMMIT, PATIENCE, in_database, open, waiting};
+use common::{NO_COMMIT, PATIENCE, in_database, open, reply, waiting};
 use duydas_core::permissions::Permissions;
 use duydas_net::tls::{ClientConfig, ServerConfig};
 use duydas_postgres::{Config, Isolation};
 use duydas_proto::requests::{
     Act, Authenticator, Bans, ChangePassword, Channel, ChannelId, Channels, ConfirmAuthenticator,
-    Invites, MadeInvite, Me, Members, Messages, NewAuthenticator, NewChannel, NewInvite, NewMember,
-    NewRole, Reaction, Record, RecoveryCodes, Refresh, RemoveAuthenticator, Role, Roles, SignIn,
-    SignUp, Tokens,
+    Invites, MadeInvite, Me, Members, Messages, NewAuthenticator, NewChannel, NewFile, NewInvite,
+    NewMember, NewRole, Reaction, Record, RecoveryCodes, Refresh, RemoveAuthenticator, Role, Roles,
+    SignIn, SignUp, Tokens, Upload,
 };
 use duydas_proto::v1::{
     ClientFrameKind, Error, ErrorCode, EventKind, Hello, ReactionChanged, ServerFrameKind,
 };
 use duydas_proto::{Message, close};
 use duydas_server::account;
+use duydas_server::file::Room;
 use duydas_server::invite;
 use duydas_server::password::Stored;
 use duydas_server::serve::{GATEWAY, Rules};
-use duydas_server::{role, store};
+use duydas_server::store::Draft;
+use duydas_server::{manage, role, store};
 use duydas_sys::crypto::issue::{Request, issue};
 
+const ROOM: Room = Room {
+    longest: 1 << 20,
+    all: 3 << 20,
+};
 const OPEN: Rules = Rules {
     sign_up: true,
     behind_proxy: false,
+    room: ROOM,
 };
 const PROTOBUF: (&str, &str) = ("Content-Type", "application/x-protobuf");
 const FIRST: &str = "bir uzun parola, evet";
@@ -112,7 +119,7 @@ fn roles_are_given_over_https() {
             (bob_id.cast_unsigned(), "bob")
         );
         let me = Me::decode(&ask(browser, "GET", "/v1/me", &bob).body).expect("me");
-        let may = invite | Permissions::SEND_MESSAGES;
+        let may = invite | Permissions::SEND_MESSAGES | Permissions::ATTACH_FILES;
         assert_eq!(me.permissions, may.bits());
 
         let bearer = format!("Bearer {ada}");
@@ -134,7 +141,11 @@ fn roles_are_given_over_https() {
         assert_eq!(
             list.iter().map(of).collect::<Vec<_>>(),
             [
-                (true, 2, Permissions::SEND_MESSAGES.bits()),
+                (
+                    true,
+                    2,
+                    (Permissions::SEND_MESSAGES | Permissions::ATTACH_FILES).bits()
+                ),
                 (false, 1, Permissions::ADMINISTRATOR.bits()),
                 (false, 1, Permissions::MANAGE_CHANNELS.bits()),
             ]
@@ -292,7 +303,7 @@ fn someone_signs_up_reads_and_signs_out() {
         let other = store::create_channel(database, ada, "日本語").expect("a channel");
         for n in 0..120_u8 {
             let reply_to = (n > 0).then_some(i64::from(n));
-            store::send_reply(
+            reply(
                 database,
                 ada,
                 genel,
@@ -1192,7 +1203,7 @@ fn channels_and_invites_are_made_over_https() {
         );
         assert_eq!(
             me.permissions,
-            (manager | Permissions::SEND_MESSAGES).bits()
+            (manager | Permissions::SEND_MESSAGES | Permissions::ATTACH_FILES).bits()
         );
 
         let wire = &mut connect(&server, &bob);
@@ -1794,5 +1805,138 @@ fn a_deletion_of_which_nobody_knows_is_looked_for() {
                 assert_eq!(deleted(wire), event);
             }
         }
+    });
+}
+
+#[test]
+fn files_go_over_https() {
+    in_database!("duydas_w_files", |config| {
+        let server = Running::with(config, None, OPEN);
+        let browser = &mut Browser::new(server.address);
+        let ada = tokens(&sign_up(browser, "ada")).access_token;
+        let bob = tokens(&sign_up(browser, "bob")).access_token;
+        let ada_id = user_of(config, "ada");
+        let content: Vec<u8> = (0..256 * 1024 + 9).map(|at| (at / 3) as u8).collect();
+        let new = |id: u8, bytes: usize| NewFile {
+            upload_id: vec![id; 16],
+            name: "tatil.html".to_owned(),
+            bytes: bytes as u64,
+        };
+        // Whoever is in no channel has nobody to send one to.
+        let nobody = post(browser, "/v1/files", Some(&ada), &new(1, content.len()));
+        refused(&nobody, 403, ErrorCode::NOT_ALLOWED);
+        for name in ["ada", "bob"] {
+            let user = user_of(config, name);
+            store::create_channel(&mut open(config), user, "kendi").expect("a channel");
+        }
+        let begun = post(browser, "/v1/files", Some(&ada), &new(1, content.len()));
+        assert_eq!(begun.status, 200);
+        let upload = Upload::decode(&begun.body).expect("an upload");
+        assert_eq!(upload.pieces, 0);
+
+        let path = |number: usize| format!("/v1/files/{}/pieces/{number}", upload.file_id);
+        let add = |browser: &mut Browser, token: &str, number, kind, piece: &[u8]| {
+            let bearer = format!("Bearer {token}");
+            let fields = [("Content-Type", kind), ("Authorization", &*bearer)];
+            browser.say("PUT", &path(number), &fields, piece);
+            browser.hear().expect("an answer")
+        };
+        let bytes = "application/octet-stream";
+        let pieces: Vec<&[u8]> = content.chunks(256 * 1024).collect();
+        let wrong = add(browser, &ada, 0, PROTOBUF.1, b"");
+        refused(&wrong, 415, ErrorCode::INVALID);
+        let early = add(browser, &ada, 1, bytes, pieces[1]);
+        refused(&early, 400, ErrorCode::INVALID);
+        refused(
+            &add(browser, &bob, 0, bytes, pieces[0]),
+            404,
+            ErrorCode::NOT_ALLOWED,
+        );
+        for (number, piece) in pieces.iter().enumerate() {
+            let done = add(browser, &ada, number, bytes, piece);
+            assert_eq!((done.status, done.body.len()), (204, 0));
+        }
+        let again = post(browser, "/v1/files", Some(&ada), &new(1, content.len()));
+        let again = Upload::decode(&again.body).expect("an upload");
+        assert_eq!((again.file_id, again.pieces), (upload.file_id, 2));
+        // Nothing longer than a piece is read.
+        let mut other = Browser::new(server.address);
+        let long = add(&mut other, &ada, 0, bytes, &content);
+        assert_eq!(long.status, 413);
+
+        let get =
+            |browser: &mut Browser, number, token: &str| ask(browser, "GET", &path(number), token);
+        refused(&get(browser, 0, &bob), 404, ErrorCode::NOT_ALLOWED);
+        let database = &mut open(config);
+        let channel = store::create_channel(database, ada_id, "genel").expect("a channel");
+        store::add_member(database, channel, user_of(config, "bob")).expect("in");
+        let draft = Draft {
+            author: ada_id,
+            channel,
+            send_id: [1; 16],
+            content: "",
+            reply_to: None,
+            files: &[upload.file_id.cast_signed()],
+        };
+        store::send(database, draft, 100).expect("sent");
+        for (number, piece) in pieces.iter().enumerate() {
+            let there = get(browser, number, &bob);
+            assert_eq!(there.status, 200);
+            assert!(there.body == *piece);
+            // A browser that is led here does not show it, and nobody on the way keeps it.
+            assert_eq!(there.field("content-type"), Some(bytes));
+            assert_eq!(there.field("x-content-type-options"), Some("nosniff"));
+            assert_eq!(there.field("cache-control"), Some("no-store"));
+        }
+        refused(&get(browser, 2, &bob), 404, ErrorCode::NOT_ALLOWED);
+        let history = ask(
+            browser,
+            "GET",
+            &format!("/v1/channels/{channel}/messages"),
+            &bob,
+        );
+        let history = Messages::decode(&history.body).expect("messages").messages;
+        let file = &history[0].files[0];
+        assert_eq!(
+            (file.id, &*file.name, file.bytes),
+            (upload.file_id, "tatil.html", content.len() as u64)
+        );
+        manage::delete_message(database, ada_id, channel, 1).expect("deleted");
+        refused(&get(browser, 0, &bob), 404, ErrorCode::NOT_ALLOWED);
+
+        // What does not fit, and what makes no sense.
+        let mut begin = |new: &NewFile| post(browser, "/v1/files", Some(&bob), new);
+        refused(&begin(&new(1, (1 << 20) + 1)), 413, ErrorCode::TOO_LONG);
+        let no_id = NewFile {
+            upload_id: vec![1; 15],
+            ..new(1, 1)
+        };
+        refused(&begin(&no_id), 400, ErrorCode::INVALID);
+        let bad_name = NewFile {
+            name: "a/b".to_owned(),
+            ..new(1, 1)
+        };
+        refused(&begin(&bad_name), 400, ErrorCode::INVALID);
+        for id in 1..=2 {
+            assert_eq!(begin(&new(id, 1 << 20)).status, 200);
+        }
+        refused(&begin(&new(3, 1 << 20)), 409, ErrorCode::NO_ROOM);
+        for id in 3..=20 {
+            assert_eq!(begin(&new(id, 0)).status, 200, "{id}");
+        }
+        refused(&begin(&new(21, 0)), 409, ErrorCode::TOO_MANY);
+        let last = Upload::decode(&begin(&new(20, 0)).body).expect("an upload");
+        let last = format!("/v1/files/{}", last.file_id);
+        let browser = &mut Browser::new(server.address);
+        let no = ask(browser, "DELETE", &last, &ada);
+        refused(&no, 404, ErrorCode::NOT_ALLOWED);
+        assert_eq!(ask(browser, "DELETE", &last, &bob).status, 204);
+        let mut begin = |new: &NewFile| post(browser, "/v1/files", Some(&bob), new);
+        assert_eq!(begin(&new(21, 0)).status, 200);
+        role::set(database, "everyone", Permissions::SEND_MESSAGES).expect("set");
+        refused(&begin(&new(1, 0)), 403, ErrorCode::NOT_ALLOWED);
+        let browser = &mut Browser::new(server.address);
+        let piece = add(browser, &bob, 0, bytes, pieces[0]);
+        refused(&piece, 403, ErrorCode::NOT_ALLOWED);
     });
 }

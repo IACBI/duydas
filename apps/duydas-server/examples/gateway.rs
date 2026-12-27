@@ -85,6 +85,7 @@ fn measure(config: &Config, channel: i64, tokens: &[String], secure: bool) -> Re
             send_id: (n | u128::from(secure) << 64).to_be_bytes().to_vec(),
             content: TEXT.to_owned(),
             reply_to: 0,
+            files: Vec::new(),
         }))?;
         while !matches!(peers[0].next()?, ServerFrameKind::MessageSent(_)) {}
         answers.push(begin.elapsed());

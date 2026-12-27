@@ -166,7 +166,7 @@ pub fn server(
     }
     let handle = Arc::new(OnceLock::new());
     let site = Site {
-        gateway: Gateway::new(log),
+        gateway: Gateway::new(log, rules.room.longest),
         web: Web::new(rules),
         pool,
         passwords,
@@ -648,6 +648,8 @@ impl Site {
                         (used, goes_on)
                     }
                     Err(error) => {
+                        // What came of it takes the place of another one's piece.
+                        *asked = None;
                         http.refuse(&mut out, SystemTime::now(), error.status());
                         (input.len(), false)
                     }
@@ -856,7 +858,10 @@ impl Service for Site {
         }
         let mut out = Vec::new();
         match &mut visitor.talk {
-            Talk::Http(http, _) => http.time_out(&mut out, SystemTime::now()),
+            Talk::Http(http, asked) => {
+                *asked = None;
+                http.time_out(&mut out, SystemTime::now());
+            }
             Talk::Entering(..) | Talk::Working(_) | Talk::Gone => {}
             Talk::WebSocket(websocket) => {
                 if self.gateway.deadline(id).is_some_and(|at| at <= now) {

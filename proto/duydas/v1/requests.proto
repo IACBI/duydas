@@ -4,7 +4,8 @@
 // A body is one message, with the type application/x-protobuf. An answer other than 2xx has an
 // Error of gateway.proto as its body, unless the request was refused before it was read to its
 // end, such as one that is no HTTP, takes too long, or has a body of more than 4096 bytes, or any
-// body with GET or DELETE. The same rules for compatibility hold as there.
+// body with GET or DELETE. The pieces of files are the exception, and are sent as they are. The same
+// rules for compatibility hold as there.
 //
 // RATE_LIMITED can be the answer to anything, and says how long to wait.
 //
@@ -16,6 +17,8 @@
 syntax = "proto3";
 
 package duydas.v1;
+
+import "duydas/v1/gateway.proto";
 
 // POST /v1/accounts: makes a user and begins a session. The answer is Tokens, NAME_TAKEN, or
 // NOT_ALLOWED if the server does not let people sign up without an invite, or INVITE_NOT_VALID. If
@@ -152,6 +155,8 @@ message HistoryMessage {
   uint64 reply_to = 7;
   // Each emoji once, ordered by its bytes.
   repeated Reaction reactions = 8;
+  // As in MessageCreated.
+  repeated File files = 9;
 }
 
 // An emoji under a message.
@@ -168,6 +173,36 @@ message Reaction {
 // UTF-8 in percent-encoding. The answer is empty, also if it was so already, or NOT_ALLOWED, or
 // INVALID for an emoji that the server does not take. Whoever may not write in the channel can only
 // take back.
+
+// POST /v1/files, with an access token: begins to upload a file for a message, or goes on with it.
+// The answer is Upload, NOT_ALLOWED, also if the user is in no channel, TOO_LONG if the server does
+// not take files of that length, TOO_MANY if the user has too many that are in no message, or
+// NO_ROOM.
+message NewFile {
+  // 16 random bytes made by the client. The same ones give the same upload again, as long as the
+  // file is in no message.
+  bytes upload_id = 1;
+  // 1 to 255 bytes, as File says.
+  string name = 2 [debug_redact = true];
+  uint64 bytes = 3;
+}
+
+// PUT /v1/files/{file_id}/pieces/{number}, with an access token and the type
+// application/octet-stream: the next piece of an upload. The first has the number 0. Each has
+// 262144 bytes, and the last one what is left. The answer is empty, also if the piece was there
+// already, INVALID if the one before it is missing or the length is another, or NOT_ALLOWED. An
+// upload is deleted if no piece came for a day, or for an hour if there is none yet.
+//
+// GET of the same path gives a piece with that type, or NOT_ALLOWED. Only those get one who may read
+// the message that the file is in, and as long as it is there, or its author before that.
+//
+// DELETE /v1/files/{file_id}, with an access token: gives up a file of the user's that is in no
+// message. The answer is empty, or NOT_ALLOWED if there is no such one.
+message Upload {
+  uint64 file_id = 1;
+  // How many pieces are there already, which is the number of the next one.
+  uint64 pieces = 2;
+}
 
 // The answer to GET /v1/me, with an access token.
 message Me {

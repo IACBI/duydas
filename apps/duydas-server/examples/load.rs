@@ -167,6 +167,7 @@ fn write_and_read(peers: &mut [Peer], channel: i64) -> Result<(), Failure> {
             send_id: n.to_be_bytes().to_vec(),
             content: TEXT.to_owned(),
             reply_to: 0,
+            files: Vec::new(),
         }))?;
         while !matches!(peers[0].next()?, ServerFrameKind::MessageSent(_)) {}
         let answered = Instant::now();

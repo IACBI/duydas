@@ -339,6 +339,7 @@ pub struct KeptMessage {
     /// The sequence of the message that it answers, or 0.
     pub reply_to: u64,
     pub reactions: Vec<KeptReaction>,
+    pub files: Vec<KeptFile>,
 }
 
 impl Message for KeptMessage {
@@ -368,6 +369,9 @@ impl Message for KeptMessage {
         for value in &self.reactions {
             len += wire::message_len(8, value);
         }
+        for value in &self.files {
+            len += wire::message_len(9, value);
+        }
         len
     }
 
@@ -396,6 +400,9 @@ impl Message for KeptMessage {
         for value in &self.reactions {
             wire::put_message(out, 8, value);
         }
+        for value in &self.files {
+            wire::put_message(out, 9, value);
+        }
     }
 
     fn merge_field(&mut self, number: u32, value: Value<'_>) -> Result<(), DecodeError> {
@@ -408,6 +415,7 @@ impl Message for KeptMessage {
             (6, Value::Bytes(value)) => self.author_name = wire::text(value)?,
             (7, Value::Varint(value)) => self.reply_to = value,
             (8, Value::Bytes(value)) => self.reactions.push(KeptReaction::decode(value)?),
+            (9, Value::Bytes(value)) => self.files.push(KeptFile::decode(value)?),
             _ => {}
         }
         Ok(())
@@ -425,6 +433,62 @@ impl fmt::Debug for KeptMessage {
             .field("author_name", &self.author_name)
             .field("reply_to", &self.reply_to)
             .field("reactions", &self.reactions)
+            .field("files", &self.files)
+            .finish()
+    }
+}
+
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct KeptFile {
+    pub id: u64,
+    pub name: String,
+    pub bytes: u64,
+}
+
+impl Message for KeptFile {
+    fn encoded_len(&self) -> usize {
+        let mut len = 0;
+        if self.id != 0 {
+            len += wire::number_len(1, self.id);
+        }
+        if !self.name.is_empty() {
+            len += wire::bytes_len(2, self.name.len());
+        }
+        if self.bytes != 0 {
+            len += wire::number_len(3, self.bytes);
+        }
+        len
+    }
+
+    fn encode_to(&self, out: &mut Vec<u8>) {
+        if self.id != 0 {
+            wire::put_number(out, 1, self.id);
+        }
+        if !self.name.is_empty() {
+            wire::put_bytes(out, 2, self.name.as_bytes());
+        }
+        if self.bytes != 0 {
+            wire::put_number(out, 3, self.bytes);
+        }
+    }
+
+    fn merge_field(&mut self, number: u32, value: Value<'_>) -> Result<(), DecodeError> {
+        match (number, value) {
+            (1, Value::Varint(value)) => self.id = value,
+            (2, Value::Bytes(value)) => self.name = wire::text(value)?,
+            (3, Value::Varint(value)) => self.bytes = value,
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+impl fmt::Debug for KeptFile {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("KeptFile")
+            .field("id", &self.id)
+            .field("name", &wire::Redacted(self.name.len()))
+            .field("bytes", &self.bytes)
             .finish()
     }
 }

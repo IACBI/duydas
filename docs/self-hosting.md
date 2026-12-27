@@ -39,6 +39,8 @@ They are in the environment, or `NAME=value` lines in a file that you name with 
 | `DUYDAS_TLS_KEY` | A file with its private key, in PEM (`privkey.pem`) | No TLS |
 | `DUYDAS_BEHIND_PROXY` | `yes` if all clients come through a reverse proxy | `no` |
 | `DUYDAS_SIGN_UP` | `yes` if anyone who reaches the server may make an account, also without an [invite](#invites) | `no` |
+| `DUYDAS_LARGEST_FILE_MB` | The largest file that can be sent, in MB of 1,048,576 bytes, up to 10000. With `0` nobody can send files | `25` |
+| `DUYDAS_ALL_FILES_MB` | How much all [files](#files) together may have, in the same MB | `10240` |
 | `DUYDAS_DATABASE_HOST` | A name or an address, or the folder of a Unix socket, such as `/run/postgresql` | `localhost` |
 | `DUYDAS_DATABASE_PORT` | | `5432` |
 | `DUYDAS_DATABASE_NAME` | | `duydas` |
@@ -237,7 +239,7 @@ It prints a code that begins with `duydas_i_`. Give it to those you invite, toge
 
 ## Roles
 
-Someone reads the channels that they are in. What they may do there is said by roles. Everyone has the role `everyone`, which at first lets them write. To have only some people write, take that from everyone and give it to a role of its own:
+Someone reads the channels that they are in. What they may do there is said by roles. Everyone has the role `everyone`, which at first lets them write and send files. To have only some people write, take that from everyone and give it to a role of its own:
 
 ```sh
 sudo -u duydas /usr/local/bin/duydas-server --settings /etc/duydas/server.conf role set everyone none
@@ -245,13 +247,14 @@ sudo -u duydas /usr/local/bin/duydas-server --settings /etc/duydas/server.conf r
 sudo -u duydas /usr/local/bin/duydas-server --settings /etc/duydas/server.conf role give Writers ada
 ```
 
-This holds for all channels, from the next message on. One that was on its way may still arrive. `role set` replaces all permissions of a role, so `role set everyone send-messages` puts it back. `role list` shows how many users have each role, and its permissions.
+This holds for all channels, from the next message on. One that was on its way may still arrive. `role set` replaces all permissions of a role, so `role set everyone send-messages attach-files` puts it back. `role list` shows how many users have each role, and its permissions.
 
 These are the permissions so far:
 
 | | |
 |---|---|
 | `send-messages` | Write in the channels that one is in |
+| `attach-files` | Send files with one's messages. This also needs `send-messages` |
 | `manage-messages` | Delete the messages of those who may do less than oneself, in the channels that one is in. Everyone can delete their own |
 | `manage-channels` | Make channels, take users into those that one is in, and take those who may do less than oneself out of them |
 | `kick-members` | Take those who may do less than oneself out of all channels at once, with their roles and invites |
@@ -278,6 +281,12 @@ sudo -u duydas /usr/local/bin/duydas-server --settings /etc/duydas/server.conf u
 
 `record`, and in the app the page that administrators have for it, shows what users and these commands did to others, the newest first: messages of others that were deleted, who was taken into a channel or out of one, roles that were given and taken, and who was removed, banned and let back. `-` in place of a name is a command; the app says so in words. Everything in it is deleted after a year.
 
+## Files
+
+Files that people send are in the database, and only those get them who are in the channel ([ADR 0106](adr/0106-files-in-messages.md)). Its disk needs room for `DUYDAS_ALL_FILES_MB`, which is 10 GiB if you do not set it, and as much again for each backup. Leave a third more free: what is deleted is used again only once the database has cleaned up, and its log takes some too. Each file counts as at least 4 KiB. Once that is used up, nobody can send files until messages with files are deleted. Text still goes through.
+
+The server does not look at what is in a file, and does not search it for viruses. To have nobody send any, set `DUYDAS_LARGEST_FILE_MB=0`, or take `attach-files` from the roles.
+
 ## Upgrades and backups
 
 There is no way to undo a change to the tables, and an older server does not start on a newer database. So stop the server and make a backup before each upgrade. To go back, restore that backup and start the older version.
@@ -288,6 +297,8 @@ This makes a backup, with the date in its name. The server may be running. The c
 umask 077     # only you may read it
 sudo -u postgres pg_dump --format=custom duydas > "duydas-$(date +%F-%H%M).dump"
 ```
+
+The files that people sent are in it. With `--exclude-table-data=file_pieces` it stays small, but if you restore it, nobody can open those files any more. They do not count for `DUYDAS_ALL_FILES_MB` then.
 
 To restore one, **stop the server first**, whichever way you restore. Then make an empty database in place of the old one, and put the backup into it. The second line deletes what is in the database now, so make a backup of that too if it can still be read:
 
@@ -306,7 +317,7 @@ sudo -u duydas /usr/local/bin/duydas-server --settings /etc/duydas/server.conf r
 
 After any restored backup ([ADR 0083](adr/0083-restored-backups.md)):
 
-- Messages from after the backup are gone, on the apps' side too.
+- Messages from after the backup are gone, on the apps' side too. So are uploads that were not finished.
 - Whoever used the app for a while since the backup has to sign in again, and loses messages that were not sent yet.
 - Passwords, members of channels, roles, sessions and invites are as they were then. If you changed a password because someone else knew it, took someone out of a channel, banned someone, or took a role or an invite back, do it again before you start the server for everyone. Messages that were deleted since the backup are there again too, with their text and for everyone, and have to be deleted again.
 - Codes from authenticator apps are as they were then too. Whoever turned them on since needs none, and has to turn them on again. For whoever turned them off, or set them up on another phone, the old app is asked for again; `user drop-authenticator` helps. Recovery codes that were used since are good again.

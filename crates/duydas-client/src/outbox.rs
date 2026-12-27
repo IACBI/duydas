@@ -292,6 +292,7 @@ impl Outbox {
                     send_id: entry.message.send_id.to_vec(),
                     content: entry.message.content.clone(),
                     reply_to: entry.message.reply_to,
+                    files: Vec::new(),
                 });
             }
         }

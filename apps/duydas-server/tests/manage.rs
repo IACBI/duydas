@@ -102,7 +102,7 @@ fn whoever_may_makes_channels_and_takes_people_in() {
         );
         let me = |name: &str, permissions| Me {
             name: name.to_owned(),
-            permissions: Permissions::SEND_MESSAGES | permissions,
+            permissions: Permissions::SEND_MESSAGES | Permissions::ATTACH_FILES | permissions,
             has_authenticator: false,
         };
         assert_eq!(
@@ -1310,7 +1310,7 @@ fn a_role_that_only_a_newer_server_knows_stays_as_it_is() {
         );
         let role = roles::create(connection, root, "yeni", INVITE).expect("made");
         roles::give(connection, root, role, "bob").expect("given");
-        let newer = "UPDATE roles SET permissions = 1024 WHERE name = 'yeni'";
+        let newer = "UPDATE roles SET permissions = 1099511627776 WHERE name = 'yeni'";
         assert_eq!(connection.execute(newer, &[]).expect("changed"), 1);
         for no in [
             roles::give(connection, ada, role, "bob").map(drop),

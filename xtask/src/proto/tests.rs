@@ -1,9 +1,9 @@
-use super::{SOURCES, generate, parse};
+use super::{SOURCES, Schema, generate, parse, read};
 
 const HEAD: &str = "syntax = \"proto3\";\npackage duydas.v1;\n";
 
 fn refused(body: &str) -> String {
-    match parse(&format!("{HEAD}{body}"), "duydas.v1") {
+    match parse(&format!("{HEAD}{body}"), "duydas.v1", None) {
         Ok(schema) => panic!("taken: {body}\n{schema:?}"),
         Err(error) => error,
     }
@@ -15,7 +15,7 @@ fn the_schemas_are_taken() {
     for source in &SOURCES {
         let path = crate::workspace_root().join(source.schema);
         let text = std::fs::read_to_string(path).expect("the schema");
-        let schema = parse(&text, source.package).expect("parsed");
+        let schema = read(&crate::workspace_root(), source).expect("parsed");
         // Nothing is left out. A schema need not have an enum.
         let count = |word: &str| text.lines().filter(|line| line.starts_with(word)).count();
         assert_eq!(
@@ -39,7 +39,7 @@ fn comments_labels_and_numbers_reach_the_types() {
          repeated string names = 4;\n  Colour colour = 536870911;\n  Other other = 5;\n}}\n\
          message Other {{}}\nenum Colour {{\n  COLOUR_UNSPECIFIED = 0;\n  COLOUR_DARK_RED = 7;\n}}\n"
     );
-    let schema = parse(&text, "duydas.v1").expect("parsed");
+    let schema = parse(&text, "duydas.v1", None).expect("parsed");
     let types = generate(&schema, &SOURCES[0]);
     for part in [
         "/// A thing.\n/// Two lines.\n#[derive(Clone, Debug, Default, PartialEq, Eq)]\npub struct Thing",
@@ -216,7 +216,14 @@ fn what_the_types_do_not_know_is_refused() {
              message B { optional A a = 1; }",
             "a message holds itself, among A, B, C",
         ),
-        ("import \"other.proto\";", "import is not known here"),
+        (
+            "import \"other.proto\";",
+            "\"other.proto\" cannot be imported",
+        ),
+        (
+            "message A {}\nimport \"a.proto\";",
+            "import is not known here",
+        ),
         (
             "message A { bool a = 1; // after\n}",
             "a comment goes above",
@@ -228,6 +235,32 @@ fn what_the_types_do_not_know_is_refused() {
         let got = refused(body);
         assert!(got.contains(error), "{body}: {got}");
     }
-    assert!(parse("syntax = \"proto2\";", "duydas.v1").is_err());
-    assert!(parse("syntax = \"proto3\";\npackage other.v1;", "duydas.v1").is_err());
+    assert!(parse("syntax = \"proto2\";", "duydas.v1", None).is_err());
+    assert!(parse("syntax = \"proto3\";\npackage other.v1;", "duydas.v1", None).is_err());
+}
+
+#[test]
+fn another_schema_can_be_imported() {
+    let other = "message Thing {}\nenum E { E_UNSPECIFIED = 0; }";
+    let other = parse(&format!("{HEAD}{other}"), "duydas.v1", None).expect("parsed");
+    let parsed = |body: &str| -> Result<Schema, String> {
+        let text = format!("{HEAD}import \"a/b.proto\";\n{body}");
+        parse(&text, "duydas.v1", Some(("a/b.proto", &other)))
+    };
+    let schema = parsed("message A { repeated Thing a = 1; }").expect("taken");
+    let types = generate(&schema, &SOURCES[1]);
+    assert!(types.contains("use crate::v1::{Thing};"), "{types}");
+    assert!(types.contains("pub a: Vec<Thing>,"), "{types}");
+    // What it does not use is not there.
+    let schema = parsed("message A { bool a = 1; }").expect("taken");
+    assert!(!generate(&schema, &SOURCES[1]).contains("crate::v1"));
+    for (body, error) in [
+        ("message Thing {}", "the name Thing is taken"),
+        ("message E {}", "the name E is taken"),
+        ("message A { E a = 1; }", "there is no E"),
+        ("import \"a/b.proto\";", "import is not known here"),
+    ] {
+        let got = parsed(body).err().unwrap_or_default();
+        assert!(got.contains(error), "{body}: {got}");
+    }
 }

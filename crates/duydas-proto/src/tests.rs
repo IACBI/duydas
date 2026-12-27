@@ -1,7 +1,7 @@
 use crate::v1::{
     ChannelGone, ChannelPosition, ClientFrame, ClientFrameKind, Error, ErrorCode, Event, EventKind,
-    Hello, MessageCreated, MessageSent, Ready, Renew, Resync, SendMessage, ServerFrame,
-    ServerFrameKind,
+    File, FileId, Hello, MessageCreated, MessageSent, Ready, Renew, Resync, SendMessage,
+    ServerFrame, ServerFrameKind,
 };
 use crate::{DecodeError, Message};
 
@@ -62,9 +62,10 @@ fn the_bytes_are_those_of_protobuf() {
             send_id: (0..16).collect(),
             content: "Merhaba, dünya 日本 🎉".into(),
             reply_to: 0,
+            files: vec![FileId { id: 300 }, FileId { id: 1 }],
         })),
-        "123108071210000102030405060708090a0b0c0d0e0f1a1b4d6572686162612c2064c3bc6e796120e697a5e69c\
-         ac20f09f8e89",
+        "123a08071210000102030405060708090a0b0c0d0e0f1a1b4d6572686162612c2064c3bc6e796120e697a5e69c\
+         ac20f09f8e892a0308ac022a020801",
     );
     check(
         &client(ClientFrameKind::Renew(Renew {
@@ -79,8 +80,9 @@ fn the_bytes_are_those_of_protobuf() {
             user_id: 42,
             max_content_bytes: 8000,
             log_id: vec![1, 2, 3],
+            max_file_bytes: 25 << 20,
         })),
-        "0a1308031205302e322e30182a20c03e2a03010203",
+        "0a1808031205302e322e30182a20c03e2a03010203308080c00c",
     );
     // A message without anything in it still says which one it is.
     check(&server(ServerFrameKind::Ready(Ready::default())), "0a00");
@@ -115,10 +117,15 @@ fn the_bytes_are_those_of_protobuf() {
                 send_id: (0..16).collect(),
                 author_name: "ada".into(),
                 reply_to: 0,
+                files: vec![File {
+                    id: 9,
+                    name: "a.png".into(),
+                    bytes: 300,
+                }],
             })),
         })),
-        "122e080710ad021a27082a10fbe08ee6a9341a0573656c616d2210000102030405060708090a0b0c0d0e0f\
-         2a03616461",
+        "123c080710ad021a35082a10fbe08ee6a9341a0573656c616d2210000102030405060708090a0b0c0d0e0f\
+         2a036164613a0c08091205612e706e6718ac02",
     );
     // An optional field is there even with the value that would otherwise be left out.
     check(
@@ -363,15 +370,20 @@ fn what_users_write_stays_out_of_debug_output() {
         send_id: vec![1],
         content: "sır".into(),
         reply_to: 6,
+        files: vec![FileId { id: 7 }],
     };
     let shown = format!("{:?}", client(ClientFrameKind::SendMessage(send)));
     assert_eq!(
         shown,
         "ClientFrame { kind: Some(SendMessage(SendMessage { channel_id: 7, send_id: [1], \
-         content: <4 bytes>, reply_to: 6 })) }"
+         content: <4 bytes>, reply_to: 6, files: [FileId { id: 7 }] })) }"
     );
     let created = MessageCreated {
         content: "sır".into(),
+        files: vec![File {
+            name: "sır".into(),
+            ..File::default()
+        }],
         ..MessageCreated::default()
     };
     assert!(!format!("{created:?}").contains("sır"));

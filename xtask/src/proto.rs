@@ -14,6 +14,16 @@ struct Source {
     package: &'static str,
     title: &'static str,
     output: &'static str,
+    /// Another schema of the same package whose messages it may use, as Protobuf's tools find it,
+    /// with the module of its types.
+    import: Option<Import>,
+}
+
+#[derive(Clone, Copy)]
+struct Import {
+    path: &'static str,
+    schema: &'static str,
+    module: &'static str,
 }
 
 const SOURCES: [Source; 4] = [
@@ -22,24 +32,32 @@ const SOURCES: [Source; 4] = [
         package: "duydas.v1",
         title: "The messages of protocol version 1.",
         output: "crates/duydas-proto/src/v1.rs",
+        import: None,
     },
     Source {
         schema: "proto/duydas/v1/requests.proto",
         package: "duydas.v1",
         title: "The bodies of the requests over HTTPS, and of their answers, in protocol version 1.",
         output: "crates/duydas-proto/src/requests.rs",
+        import: Some(Import {
+            path: "duydas/v1/gateway.proto",
+            schema: "proto/duydas/v1/gateway.proto",
+            module: "v1",
+        }),
     },
     Source {
         schema: "proto/duydas/device/record.proto",
         package: "duydas.device",
         title: "What the client keeps on the device.",
         output: "crates/duydas-proto/src/device.rs",
+        import: None,
     },
     Source {
         schema: "crates/duydas-proto/src/tests/shapes.proto",
         package: "duydas.shapes",
         title: "Messages that try the generator.",
         output: "crates/duydas-proto/src/tests/shapes.rs",
+        import: None,
     },
 ];
 
@@ -75,9 +93,8 @@ pub(crate) fn run(root: &Path, args: &[String]) -> Result<(), String> {
         _ => return Err("proto-gen takes only --check".into()),
     };
     for source in &SOURCES {
-        let (path, output) = (source.schema, source.output);
-        let text = std::fs::read_to_string(root.join(path)).map_err(|e| format!("{path}: {e}"))?;
-        let schema = parse(&text, source.package).map_err(|e| format!("{path}:{e}"))?;
+        let output = source.output;
+        let schema = read(root, source)?;
         let generated = rustfmt(root, &generate(&schema, source))?;
         let file = root.join(output);
         if check {
@@ -94,6 +111,25 @@ pub(crate) fn run(root: &Path, args: &[String]) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+fn read(root: &Path, source: &Source) -> Result<Schema, String> {
+    let read = |path: &str| {
+        std::fs::read_to_string(root.join(path)).map_err(|error| format!("{path}: {error}"))
+    };
+    let other = match source.import {
+        Some(import) => {
+            let other = parse(&read(import.schema)?, source.package, None);
+            Some((
+                import.path,
+                other.map_err(|e| format!("{}:{e}", import.schema))?,
+            ))
+        }
+        None => None,
+    };
+    let other = other.as_ref().map(|(path, schema)| (*path, schema));
+    parse(&read(source.schema)?, source.package, other)
+        .map_err(|e| format!("{}:{e}", source.schema))
 }
 
 fn rustfmt(root: &Path, source: &str) -> Result<String, String> {
@@ -119,6 +155,8 @@ fn rustfmt(root: &Path, source: &str) -> Result<String, String> {
 struct Schema {
     messages: Vec<Message>,
     enums: Vec<Enum>,
+    /// The messages of the other schema that it uses.
+    imported: BTreeSet<String>,
 }
 
 #[derive(Debug)]
@@ -498,7 +536,9 @@ impl Used {
     }
 }
 
-fn parse(source: &str, package: &str) -> Result<Schema, String> {
+/// `other` is a schema that may be imported, and the path under which it is. That may not import
+/// another one itself.
+fn parse(source: &str, package: &str, other: Option<(&str, &Schema)>) -> Result<Schema, String> {
     let mut parser = Parser {
         tokens: tokens(source)?.into_iter().peekable(),
         line: 1,
@@ -508,6 +548,25 @@ fn parse(source: &str, package: &str) -> Result<Schema, String> {
     }
     let mut schema = Schema::default();
     let mut names = Used::default();
+    let mut there = BTreeSet::new();
+    if parser.accept("import") {
+        let path = parser.next()?.text;
+        let known = other.filter(|(known, _)| path == format!("\"{known}\""));
+        let (_, other) =
+            known.ok_or_else(|| parser.error(&format!("{path} cannot be imported here")))?;
+        parser.expect(";")?;
+        // They share the package, so no name can be in both.
+        for message in &other.messages {
+            names.name(&message.name)?;
+            there.insert(message.name.clone());
+        }
+        for item in &other.enums {
+            names.name(&item.name)?;
+            for (value, ..) in &item.values {
+                names.name(value)?;
+            }
+        }
+    }
     while parser.tokens.peek().is_some() {
         let token = parser.next()?;
         let name = match token.text.as_str() {
@@ -538,12 +597,13 @@ fn parse(source: &str, package: &str) -> Result<Schema, String> {
             .name(&name.unwrap_or_default())
             .map_err(|e| parser.error(&e))?;
     }
-    resolve(&mut schema)?;
+    resolve(&mut schema, &there)?;
     Ok(schema)
 }
 
-/// Tells enums from messages, and refuses what the types cannot express.
-fn resolve(schema: &mut Schema) -> Result<(), String> {
+/// Tells enums from messages, and refuses what the types cannot express. `there` are the messages
+/// of the other schema.
+fn resolve(schema: &mut Schema, there: &BTreeSet<String>) -> Result<(), String> {
     let enums: BTreeSet<String> = schema.enums.iter().map(|e| e.name.clone()).collect();
     let messages: BTreeSet<String> = schema.messages.iter().map(|m| m.name.clone()).collect();
     let mut uses: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
@@ -557,6 +617,9 @@ fn resolve(schema: &mut Schema) -> Result<(), String> {
                     uses.entry(message.name.clone())
                         .or_default()
                         .insert(name.clone());
+                } else if there.contains(name) {
+                    // Those do not know the messages here, so none can hold itself through them.
+                    schema.imported.insert(name.clone());
                 } else {
                     return error(format!("there is no {name}"));
                 }
@@ -726,8 +789,18 @@ fn generate(schema: &Schema, source: &Source) -> String {
          //! Generated by `cargo xtask proto-gen` from `{path}`: do not edit.\n\n\
          #![allow(unused_mut, unused_variables, clippy::let_and_return, \
          clippy::match_single_binding, clippy::single_match)]\n\n\
-         use std::fmt;\n\nuse crate::wire::{{self, DecodeError, Message, Value}};\n"
+         use std::fmt;\n\n"
     );
+    if let (Some(import), false) = (source.import, schema.imported.is_empty()) {
+        let names: Vec<&str> = schema.imported.iter().map(String::as_str).collect();
+        let _ = writeln!(
+            out,
+            "use crate::{}::{{{}}};",
+            import.module,
+            names.join(", ")
+        );
+    }
+    out.push_str("use crate::wire::{self, DecodeError, Message, Value};\n");
     for message in &schema.messages {
         generate_message(&mut out, message);
     }

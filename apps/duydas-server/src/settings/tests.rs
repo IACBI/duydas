@@ -52,6 +52,8 @@ fn little_has_to_be_set() {
     assert_eq!(settings.tls, None);
     assert_eq!(settings.rules, Rules::default());
     assert!(!settings.rules.sign_up && !settings.rules.behind_proxy);
+    let room = settings.rules.room;
+    assert_eq!((room.longest, room.all), (25 << 20, 10 << 30));
     assert_eq!(settings.connections, 20);
     let database = settings.database;
     assert_eq!(database.host, Host::Tcp("localhost".to_owned(), 5432));
@@ -67,6 +69,8 @@ fn all_can_be_set() {
         (TLS_KEY, "key.pem"),
         (SIGN_UP, "yes"),
         (BEHIND_PROXY, "yes"),
+        (LARGEST_FILE, "7"),
+        (ALL_FILES, "100000000"),
         (DATABASE_HOST, "db.example"),
         (DATABASE_PORT, "5433"),
         (DATABASE_NAME, "sohbet"),
@@ -82,6 +86,8 @@ fn all_can_be_set() {
     };
     assert_eq!(settings.tls, Some(files));
     assert!(settings.rules.sign_up && settings.rules.behind_proxy);
+    let room = settings.rules.room;
+    assert_eq!((room.longest, room.all), (7 << 20, 100_000_000 << 20));
     assert_eq!(settings.connections, 18);
     let database = settings.database;
     assert_eq!(database.host, Host::Tcp("db.example".to_owned(), 5433));
@@ -239,4 +245,18 @@ fn a_file_with_a_mistake_is_refused() {
     }
     let error = read_with(Some(Path::new("no such file")), &[]).expect_err("no file");
     assert!(error.to_string().contains("no such file"));
+}
+
+#[test]
+fn files_have_sizes_that_make_sense() {
+    let none = taken(&[(LARGEST_FILE, "0")]).rules.room;
+    assert_eq!((none.longest, none.all), (0, Room::default().all));
+    for (name, wrong) in [
+        (LARGEST_FILE, "10001"),
+        (LARGEST_FILE, "-1"),
+        (LARGEST_FILE, "25 MB"),
+        (ALL_FILES, "100000001"),
+    ] {
+        assert!(refused(&[(name, wrong)]).contains(name), "{wrong}");
+    }
 }

@@ -12,6 +12,7 @@
 
 use std::fmt;
 
+use crate::v1::File;
 use crate::wire::{self, DecodeError, Message, Value};
 
 /// POST /v1/accounts: makes a user and begins a session. The answer is Tokens, NAME_TAKEN, or
@@ -693,6 +694,8 @@ pub struct HistoryMessage {
     pub reply_to: u64,
     /// Each emoji once, ordered by its bytes.
     pub reactions: Vec<Reaction>,
+    /// As in MessageCreated.
+    pub files: Vec<File>,
 }
 
 impl Message for HistoryMessage {
@@ -722,6 +725,9 @@ impl Message for HistoryMessage {
         for value in &self.reactions {
             len += wire::message_len(8, value);
         }
+        for value in &self.files {
+            len += wire::message_len(9, value);
+        }
         len
     }
 
@@ -750,6 +756,9 @@ impl Message for HistoryMessage {
         for value in &self.reactions {
             wire::put_message(out, 8, value);
         }
+        for value in &self.files {
+            wire::put_message(out, 9, value);
+        }
     }
 
     fn merge_field(&mut self, number: u32, value: Value<'_>) -> Result<(), DecodeError> {
@@ -762,6 +771,7 @@ impl Message for HistoryMessage {
             (6, Value::Bytes(value)) => self.author_name = wire::text(value)?,
             (7, Value::Varint(value)) => self.reply_to = value,
             (8, Value::Bytes(value)) => self.reactions.push(Reaction::decode(value)?),
+            (9, Value::Bytes(value)) => self.files.push(File::decode(value)?),
             _ => {}
         }
         Ok(())
@@ -779,6 +789,7 @@ impl fmt::Debug for HistoryMessage {
             .field("author_name", &self.author_name)
             .field("reply_to", &self.reply_to)
             .field("reactions", &self.reactions)
+            .field("files", &self.files)
             .finish()
     }
 }
@@ -825,6 +836,117 @@ impl Message for Reaction {
             (1, Value::Bytes(value)) => self.emoji = wire::text(value)?,
             (2, Value::Varint(value)) => self.count = value as u32,
             (3, Value::Varint(value)) => self.mine = value != 0,
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+/// POST /v1/files, with an access token: begins to upload a file for a message, or goes on with it.
+/// The answer is Upload, NOT_ALLOWED, also if the user is in no channel, TOO_LONG if the server does
+/// not take files of that length, TOO_MANY if the user has too many that are in no message, or
+/// NO_ROOM.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct NewFile {
+    /// 16 random bytes made by the client. The same ones give the same upload again, as long as the
+    /// file is in no message.
+    pub upload_id: Vec<u8>,
+    /// 1 to 255 bytes, as File says.
+    pub name: String,
+    pub bytes: u64,
+}
+
+impl Message for NewFile {
+    fn encoded_len(&self) -> usize {
+        let mut len = 0;
+        if !self.upload_id.is_empty() {
+            len += wire::bytes_len(1, self.upload_id.len());
+        }
+        if !self.name.is_empty() {
+            len += wire::bytes_len(2, self.name.len());
+        }
+        if self.bytes != 0 {
+            len += wire::number_len(3, self.bytes);
+        }
+        len
+    }
+
+    fn encode_to(&self, out: &mut Vec<u8>) {
+        if !self.upload_id.is_empty() {
+            wire::put_bytes(out, 1, &self.upload_id);
+        }
+        if !self.name.is_empty() {
+            wire::put_bytes(out, 2, self.name.as_bytes());
+        }
+        if self.bytes != 0 {
+            wire::put_number(out, 3, self.bytes);
+        }
+    }
+
+    fn merge_field(&mut self, number: u32, value: Value<'_>) -> Result<(), DecodeError> {
+        match (number, value) {
+            (1, Value::Bytes(value)) => self.upload_id = value.to_vec(),
+            (2, Value::Bytes(value)) => self.name = wire::text(value)?,
+            (3, Value::Varint(value)) => self.bytes = value,
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+impl fmt::Debug for NewFile {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("NewFile")
+            .field("upload_id", &self.upload_id)
+            .field("name", &wire::Redacted(self.name.len()))
+            .field("bytes", &self.bytes)
+            .finish()
+    }
+}
+
+/// PUT /v1/files/{file_id}/pieces/{number}, with an access token and the type
+/// application/octet-stream: the next piece of an upload. The first has the number 0. Each has
+/// 262144 bytes, and the last one what is left. The answer is empty, also if the piece was there
+/// already, INVALID if the one before it is missing or the length is another, or NOT_ALLOWED. An
+/// upload is deleted if no piece came for a day, or for an hour if there is none yet.
+///
+/// GET of the same path gives a piece with that type, or NOT_ALLOWED. Only those get one who may read
+/// the message that the file is in, and as long as it is there, or its author before that.
+///
+/// DELETE /v1/files/{file_id}, with an access token: gives up a file of the user's that is in no
+/// message. The answer is empty, or NOT_ALLOWED if there is no such one.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Upload {
+    pub file_id: u64,
+    /// How many pieces are there already, which is the number of the next one.
+    pub pieces: u64,
+}
+
+impl Message for Upload {
+    fn encoded_len(&self) -> usize {
+        let mut len = 0;
+        if self.file_id != 0 {
+            len += wire::number_len(1, self.file_id);
+        }
+        if self.pieces != 0 {
+            len += wire::number_len(2, self.pieces);
+        }
+        len
+    }
+
+    fn encode_to(&self, out: &mut Vec<u8>) {
+        if self.file_id != 0 {
+            wire::put_number(out, 1, self.file_id);
+        }
+        if self.pieces != 0 {
+            wire::put_number(out, 2, self.pieces);
+        }
+    }
+
+    fn merge_field(&mut self, number: u32, value: Value<'_>) -> Result<(), DecodeError> {
+        match (number, value) {
+            (1, Value::Varint(value)) => self.file_id = value,
+            (2, Value::Varint(value)) => self.pieces = value,
             _ => {}
         }
         Ok(())
