@@ -9,6 +9,7 @@
 mod access;
 mod app;
 pub mod editor;
+mod emoji;
 mod event;
 mod fonts;
 mod geometry;

@@ -897,7 +897,8 @@ impl ShapedText {
     }
 
     /// The extent of a line above and below its baseline: the largest of the first font's
-    /// (CSS's strut) and of the fonts on the line.
+    /// (CSS's strut) and of the fonts on the line, except those for emoji. Emoji fit into a line
+    /// of text, and one with them is not to be further from the others.
     fn line_box(&self, fonts: &[usize]) -> (f32, f32) {
         let height = |content: f32| {
             match self.line_height {
@@ -913,7 +914,8 @@ impl ShapedText {
         }
         let mut above = f32::NEG_INFINITY;
         let mut below = f32::NEG_INFINITY;
-        for &font in std::iter::once(&0).chain(fonts) {
+        let others = fonts.iter().filter(|font| !self.fonts[**font].is_colored());
+        for &font in std::iter::once(&0).chain(others) {
             let m = self.fonts[font].metrics();
             let scale = self.scale(font);
             // A broken font's ascender below the baseline, or descender above it, gives no

@@ -4,7 +4,8 @@ use std::ops::Range;
 
 use crate::font::Font;
 use crate::shaping_tables::{
-    DEFAULT_IGNORABLE, SCRIPT_CODES, SCRIPT_COMMON, SCRIPT_INHERITED, SCRIPT_UNKNOWN, char_info,
+    CAN_BE_EMOJI, DEFAULT_IGNORABLE, EMOJI_PRESENTATION, SCRIPT_CODES, SCRIPT_COMMON,
+    SCRIPT_INHERITED, SCRIPT_UNKNOWN, char_info,
 };
 
 use super::normalize::{Shaper, decomposition, is_variation_selector, normalize, space_kind};
@@ -279,7 +280,9 @@ pub struct Run {
 /// covers it. A cluster no font covers goes to the first font that has its first character,
 /// so a letter keeps its font when only a mark after it is missing; failing that, it stays
 /// with the font before it (the first font at the start), and shows the missing-glyph box
-/// for what the font lacks. The fallback order is the caller's policy: put the
+/// for what the font lacks. An emoji (a character that is one by itself, or one that can be and
+/// that U+FE0F follows) goes to the first font with colored glyphs that covers it, if there is one, and
+/// what follows it stays with the font before it. The fallback order is the caller's policy: put the
 /// font whose shapes the text should take first, such as a Japanese font before a Chinese
 /// one for Japanese text.
 ///
@@ -319,8 +322,14 @@ pub fn itemize_with(text: &str, fonts: &[&Font], direction: Direction) -> Vec<Ru
         // Coverage counts what `shape` maps for this script: Hangul jamo compose there, and
         // Hebrew points into presentation forms.
         let tag = script.opentype_tag();
-        let font = previous
-            .filter(|&f| neutral && covers(fonts[f], grapheme, tag, rtl))
+        let colored = || {
+            let covers = |f: &&Font| f.is_colored() && covers(f, grapheme, tag, rtl);
+            fonts.iter().position(covers)
+        };
+        let font = is_emoji(grapheme)
+            .then(colored)
+            .flatten()
+            .or_else(|| previous.filter(|&f| neutral && covers(fonts[f], grapheme, tag, rtl)))
             .or_else(|| fonts.iter().position(|f| covers(f, grapheme, tag, rtl)))
             .or_else(|| {
                 let base = grapheme.chars().next()?;
@@ -328,7 +337,10 @@ pub fn itemize_with(text: &str, fonts: &[&Font], direction: Direction) -> Vec<Ru
             })
             .or(previous)
             .unwrap_or(0);
-        previous = Some(font);
+        // A font for emoji may have digits and a space too, but they are not what text looks like.
+        if !fonts[font].is_colored() {
+            previous = Some(font);
+        }
         match runs.last_mut() {
             Some(run) if run.font == font && run.script == script => run.range.end = range.end,
             _ => runs.push(Run {
@@ -339,6 +351,18 @@ pub fn itemize_with(text: &str, fonts: &[&Font], direction: Direction) -> Vec<Ru
         }
     }
     runs
+}
+
+/// Whether it is to be shown in color.
+fn is_emoji(grapheme: &str) -> bool {
+    let mut before = 0;
+    let is_colored = |c| {
+        let info = char_info(c);
+        let is_asked_for = c == '\u{FE0F}' && before & CAN_BE_EMOJI != 0;
+        before = info;
+        is_asked_for || info & EMOJI_PRESENTATION != 0
+    };
+    !grapheme.contains('\u{FE0E}') && grapheme.chars().any(is_colored)
 }
 
 /// Splits `text` into runs of one script. Common and Inherited characters take the script

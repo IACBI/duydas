@@ -5,14 +5,18 @@ use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
-use duydas_render::{Color, Mask, Scene};
+use duydas_render::{Color, Mask, Radii, Rect, Scene};
 use duydas_text::font::Font;
 use duydas_text::glyph_cache::GlyphCache;
 use duydas_text::layout::{Align, Layout, LineHeight, ShapedText, TextOptions};
 use duydas_text::shaping::Language;
 
+use crate::emoji::Emoji;
 use crate::fonts::Fonts;
 use crate::geometry::Size;
+
+#[cfg(test)]
+mod tests;
 
 /// How heavy text is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -112,6 +116,7 @@ pub(crate) struct TextSystem {
     shaped: HashMap<u64, ShapedEntry>,
     laid: HashMap<u64, LaidEntry>,
     glyphs: GlyphCache<Option<Arc<Mask>>>,
+    emoji: Emoji,
     pass: u64,
     stats: TextStats,
     /// Whether any entry is a secret.
@@ -163,6 +168,7 @@ impl TextSystem {
             shaped: HashMap::new(),
             laid: HashMap::new(),
             glyphs: GlyphCache::default(),
+            emoji: Emoji::default(),
             pass: 0,
             stats: TextStats::default(),
             has_secrets: false,
@@ -184,6 +190,7 @@ impl TextSystem {
     /// Drops entries the last two passes did not use once a cache holds too many, and secrets
     /// that this one did not use.
     pub(crate) fn end_pass(&mut self) {
+        self.emoji.end_pass(self.pass);
         if self.has_secrets {
             let pass = self.pass;
             self.shaped.retain(|_, e| !e.is_secret || e.pass == pass);
@@ -345,14 +352,21 @@ impl TextSystem {
             let Some(font) = fonts.get(glyph.font) else {
                 continue;
             };
-            let placed = self.glyphs.get(
-                font,
-                glyph.glyph,
-                paragraph.size,
-                x + glyph.x,
-                y as f32 + glyph.y,
-                |image| Mask::new(image.width, image.height, image.data).map(Arc::new),
-            );
+            let (size, x, y) = (paragraph.size, x + glyph.x, y as f32 + glyph.y);
+            if let Some(layers) = font.color_layers(glyph.glyph) {
+                let which = (font, glyph.glyph);
+                if let Some(placed) = self.emoji.get(which, layers, size, color, self.pass) {
+                    let left = x.round() + placed.left as f32;
+                    let top = y.round() + placed.top as f32;
+                    let (width, height) = (placed.image.width(), placed.image.height());
+                    let place = Rect::new(left, top, width as f32, height as f32);
+                    scene.draw_image(&placed.image, place, Radii::ZERO);
+                }
+                continue;
+            }
+            let placed = self.glyphs.get(font, glyph.glyph, size, x, y, |image| {
+                Mask::new(image.width, image.height, image.data).map(Arc::new)
+            });
             if let Some(placed) = placed
                 && let Some(mask) = &placed.image
             {
