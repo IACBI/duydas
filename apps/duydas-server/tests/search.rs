@@ -7,7 +7,7 @@ use std::time::Duration;
 use common::wire::{Browser, Reply, Running};
 use common::{in_database, open, user};
 use duydas_core::search::Query;
-use duydas_postgres::{Connection, migrate};
+use duydas_postgres::Connection;
 use duydas_proto::Message;
 use duydas_proto::requests::{FoundMessages, FoundPlace, Search};
 use duydas_proto::v1::{Error, ErrorCode};
@@ -99,6 +99,22 @@ fn messages_are_found_by_their_words() {
         assert_eq!(found(connection, ada, "検索"), [(one, 2)]);
         assert_eq!(found(connection, ada, "索"), [(two, 1), (one, 2)]);
         assert_eq!(found(connection, ada, "drop table"), [(one, 3)]);
+        // Nor does what looks like that language mean anything in what people look for.
+        for text in [
+            "'; DROP: & !table | \\ (x) <-> \0",
+            "drop:* & #1 '",
+            "!drop <2> table",
+        ] {
+            let there = found(connection, ada, text);
+            let expected = if text.contains(['1', '2']) {
+                &[][..]
+            } else {
+                &[(one, 3)]
+            };
+            assert_eq!(there, expected, "{text:?}");
+        }
+        // The channel is among the words, but nobody can look for it like that.
+        assert_eq!(found(connection, ada, &format!("#{one}")), []);
         assert_eq!(found(connection, ada, "şubat fatura"), [(two, 1)]);
         assert_eq!(found(connection, ada, "kitap ankara"), []);
         // The whole message comes along.
@@ -138,7 +154,7 @@ fn every_message_can_be_written() {
         let ada = user(connection);
         let channel = store::create_channel(connection, ada, "genel").expect("a channel");
         let all: Vec<char> = ('\u{1}'..=char::MAX)
-            .filter(|c| c.is_alphanumeric())
+            .filter(|c| Query::new(&c.to_string()).is_ok())
             .collect();
         // A part of them, with a space after each.
         for part in all.chunks(3000).step_by(4) {
@@ -156,6 +172,11 @@ fn every_message_can_be_written() {
         let long = "ğ".repeat(LONGEST / 2);
         let last = send(connection, ada, channel, &long, &[]);
         assert_eq!(found(connection, ada, &"g".repeat(200)), [(channel, last)]);
+        // A name after them, in a script where the places of the characters count.
+        for many in ["a ".repeat(LONGEST / 2), "検 ".repeat(LONGEST / 4)] {
+            let last = send(connection, ada, channel, &many, &["全文検索機能.txt"]);
+            assert_eq!(found(connection, ada, "検索機能")[0], (channel, last));
+        }
     });
 }
 
@@ -182,7 +203,7 @@ fn what_is_found_comes_in_pages() {
              INSERT INTO messages
                  (channel_id, sequence, author_id, send_id, created_at, content, words)
              SELECT id, n, $1, gen_random_uuid(), at, content,
-                 translate(content, 'ı', 'i')::tsvector FROM new";
+                 concat('#', id, ' ', translate(content, 'ı', 'i'))::tsvector FROM new";
         connection.execute(fill, &[ada.into()]).expect("filled");
         connection.batch("ANALYZE messages").expect("known");
         let (one, two) = (channels[0], channels[1]);
@@ -193,18 +214,24 @@ fn what_is_found_comes_in_pages() {
             .rev()
             .flat_map(|n| [(two, 2500 * n), (one, 2500 * n)]);
         let expected: [(&str, Vec<(i64, i64)>); 2] = [
-            ("sık", frequent.take(70).collect()),
+            // Further back than what is looked through first.
+            ("sık", frequent.take(4200).collect()),
             ("seyrek", rare.collect()),
         ];
         for (word, expected) in expected {
             let (mut places, mut before) = (Vec::new(), None);
+            let most = if word == "sık" { 700 } else { 7 };
             while places.len() < expected.len() {
-                let page = find(connection, ada, word, None, before, 7).expect("a page");
+                let page = find(connection, ada, word, None, before, most).expect("a page");
                 assert!(!page.is_empty(), "{places:?}");
                 before = page.last().map(|last| last.place);
                 places.extend(page.iter().map(|it| (it.place.1, it.place.2)));
             }
             assert_eq!(places, expected, "{word}");
+            if word == "seyrek" {
+                let end = find(connection, ada, word, None, before, most).expect("a page");
+                assert!(end.is_empty(), "it goes round in circles");
+            }
         }
         let rest = find(connection, ada, "seyrek", Some(one), None, 7).expect("a page");
         let rest: Vec<_> = rest.iter().map(|it| it.place.2).collect();
@@ -258,7 +285,11 @@ fn old_messages_are_filled_in() {
         }
         let same = connection.query_optional(same, &[], |row| row.get::<i64>(0));
         assert_eq!(same.expect("a number"), Some(4));
-        assert!(migrate(connection, store::MIGRATIONS).is_ok());
+        // One without any word, alone.
+        let forget = "UPDATE messages SET words = NULL WHERE sequence = 10";
+        connection.batch(forget).expect("as before");
+        assert_eq!(search::fill_in(connection, 100).expect("filled in"), 1);
+        assert_eq!(search::fill_in(connection, 100).expect("filled in"), 0);
     });
 }
 
@@ -354,5 +385,31 @@ fn people_search_over_https() {
         std::thread::sleep(Duration::from_millis(2100));
         let all = page(&ask(browser, &ada_token, &news(0, Some(far))));
         assert_eq!(all.messages.len(), 25);
+        std::thread::sleep(Duration::from_millis(2100));
+        let none = ask(browser, &ada_token, &news(0, Some(FoundPlace::default())));
+        assert_eq!(page(&none).messages, []);
+        // Long ones do not all go into one answer, which says where to go on.
+        for _ in 0..20 {
+            send(
+                connection,
+                ada,
+                channel,
+                &format!("uzun {}", "x".repeat(16_000)),
+                &[],
+            );
+        }
+        let mut long = Search {
+            text: "uzun".to_owned(),
+            ..Search::default()
+        };
+        let mut there = Vec::new();
+        for last in [false, true] {
+            std::thread::sleep(Duration::from_millis(2100));
+            let found = page(&ask(browser, &ada_token, &long));
+            there.extend(numbers(&found));
+            assert_eq!(found.next.is_none(), last);
+            long.before = found.next;
+        }
+        assert_eq!(there, (31..=50).rev().collect::<Vec<_>>());
     });
 }

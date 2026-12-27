@@ -2,17 +2,14 @@ use super::*;
 
 /// The words of a text, with a line where they do not follow each other.
 fn split(text: &str) -> String {
-    let mut last = 0;
+    let mut last = None;
     let mut out = String::new();
     for word in words([text]) {
-        if last != 0 {
-            out += if word.position == last + 1 {
-                " "
-            } else {
-                " | "
-            };
+        if let Some(last) = last {
+            let follows = word.position.is_some() && word.position == last;
+            out += if follows { " " } else { " | " };
         }
-        last = word.position;
+        last = Some(word.position.map(|position| position + 1));
         out += &word.text;
     }
     out
@@ -29,10 +26,9 @@ fn finds(query: &str, texts: &[&str]) -> bool {
         Term::Is(it) => words.iter().any(|word| word.text == *it),
         Term::Follow(parts) => words.iter().any(|first| {
             (0..).zip(parts).all(|(n, part)| {
-                let position = first.position + n;
-                words
-                    .iter()
-                    .any(|word| word.position == position && word.text == *part)
+                let position = first.position.map(|position| position + n);
+                let mut there = words.iter().filter(|word| word.position.is_some());
+                there.any(|word| word.position == position && word.text == *part)
             })
         }),
     })
@@ -54,7 +50,8 @@ fn words_are_folded() {
             "Straße STRASSE STRAẞE ﬁn",
             "strasse | strasse | strasse | fin",
         ),
-        ("ΣΊΣΥΦΟΣ", "σίσυφοσ"),
+        ("ΣΊΣΥΦΟΣ α\u{301}ά ΐ ᾶ", "σισυφοσ | αα | ι | α"),
+        ("Йод и\u{306}од ёж", "иод | иод | еж"),
         ("İzmir'deki 3.5 a_b", "izmir | deki | 3 | 5 | a | b"),
         ("ＡＢＣ１２３", "abc123"),
         ("co\u{ad}op 🎉 👩\u{200d}💻", "coop"),
@@ -80,6 +77,9 @@ fn text_without_spaces_is_split_into_every_two_characters() {
             "がぎ ぎ | がぎ ぎ | がぎ ぎ",
         ),
         ("パ ﾊﾟ ヴ ｳﾞ あ\u{3099}", "ぱ | ぱ | ゔ | ゔ | あ"),
+        ("ヾ ヽ\u{3099} ゝ\u{3099}", "ゞ | ゞ | ゞ"),
+        ("ヷ ﾜﾞ ワ\u{3099} ヸ ヰ\u{3099}", "ヷ | ヷ | ヷ | ヸ | ヸ"),
+        ("ヹ ヱ\u{3099} ヺ ｦﾞ", "ヹ | ヹ | ヺ | ヺ"),
         ("Rustで3年", "rust | で | 3 | 年"),
         ("佐々木", "佐々 々木 木"),
         // One of the forms of a character, as in names.
@@ -148,6 +148,8 @@ fn a_query_says_something_and_is_short() {
     let word = "a".repeat(100);
     assert!(finds(&word, &[&word]));
     assert_eq!(words([&*word])[0].text.len(), LONGEST_WORD);
+    let start = "a".repeat(LONGEST_WORD - 1);
+    assert!(finds(&format!("{start}p"), &[&format!("{start}bak")]));
 }
 
 #[test]
@@ -156,6 +158,17 @@ fn letters_are_in_order_and_go_all_the_way() {
     for (letter, base) in LETTERS {
         let is_base = LETTERS.binary_search_by_key(&base, |(it, _)| *it).is_err();
         assert!(is_base && letter != base, "{letter}");
+    }
+}
+
+/// PostgreSQL has places up to 16383.
+#[test]
+fn the_longest_message_has_few_enough_places() {
+    let name = "\u{e01}".repeat(85);
+    for text in ["検 ".repeat(4096), "検索".repeat(2730), "a ".repeat(8192)] {
+        let texts = [&*text].into_iter().chain([&*name; 10]);
+        let last = words(texts).last().and_then(|word| word.position);
+        assert!(last.is_some_and(|last| last < 16383), "{last:?}");
     }
 }
 

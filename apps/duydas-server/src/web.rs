@@ -51,6 +51,8 @@ pub(crate) const LONGEST_BODY: usize = 4096;
 const RUNNING: usize = 4;
 /// How many of these may be searches, which can take far longer than anything else.
 const SEARCHING: usize = 2;
+/// Searches that may wait. They have to leave room for other requests too.
+const SEARCHES_WAITING: usize = 100;
 /// Messages that a search finds at once.
 const FOUND: u32 = 25;
 const WAITING: usize = 1000;
@@ -296,8 +298,8 @@ pub(crate) struct Ticket {
     /// For its old password, and for its refresh token.
     session: Option<SessionId>,
     refresh: Option<SessionId>,
-    /// The database looks for messages now.
-    searches: bool,
+    /// The database looks for messages for this user now.
+    searches: Option<i64>,
 }
 
 /// Bytes that are wiped when they are dropped.
@@ -528,14 +530,30 @@ pub(crate) enum Manage {
 }
 
 impl Step {
-    /// Whether this makes a session, of which only the client that asked for it can know.
-    pub(crate) fn begins_session(&self) -> bool {
+    /// Whether this is nothing without a client that waits for it: it makes a session, of which only
+    /// that one can know, or it looks for messages, which takes long.
+    pub(crate) fn needs_client(&self) -> bool {
         matches!(
             self,
             Self::Check { .. }
                 | Self::Hash { .. }
-                | Self::Database(Query::Begin { .. } | Query::Create { .. } | Query::Change { .. })
+                | Self::Database(
+                    Query::Begin { .. }
+                        | Query::Create { .. }
+                        | Query::Change { .. }
+                        | Query::Search { .. }
+                )
         )
+    }
+}
+
+impl Query {
+    /// The user for whom this looks for messages.
+    fn searcher(&self) -> Option<i64> {
+        match self {
+            Self::Search { user, .. } => *user,
+            _ => None,
+        }
     }
 }
 
@@ -754,7 +772,8 @@ pub(crate) struct Web<C> {
     pieces: Vec<(Place, Weak<()>)>,
     waiting: VecDeque<(C, Ticket, Query)>,
     running: usize,
-    searching: usize,
+    /// Whose searches are among these.
+    searching: Vec<i64>,
 }
 
 impl<C> Web<C> {
@@ -777,11 +796,11 @@ impl<C> Web<C> {
             pieces: Vec::new(),
             waiting: VecDeque::new(),
             running: 0,
-            searching: 0,
+            searching: Vec::new(),
         }
     }
 
-    /// What becomes of a step that would begin a session for a client that has gone. It keeps what
+    /// What becomes of a step that is nothing without its client, once that has gone. It keeps what
     /// it took, or going away would make everything free, but not if its password was right.
     pub(crate) fn left(&mut self, ticket: &mut Ticket, step: Step, now: Instant) -> Answer {
         let right = !matches!(step, Step::Check { .. });
@@ -1274,35 +1293,43 @@ impl<C> Web<C> {
         ticket: Ticket,
         query: Query,
     ) -> Result<(), (C, Ticket)> {
-        if self.waiting.len() >= WAITING {
+        let mut waiting = self.waiting.iter().map(|(.., query)| query.searcher());
+        let is_full = self.waiting.len() >= WAITING
+            || (query.searcher().is_some()
+                && waiting.by_ref().flatten().count() >= SEARCHES_WAITING);
+        if is_full {
             return Err((connection, ticket));
         }
         self.waiting.push_back((connection, ticket, query));
         Ok(())
     }
 
-    /// The next request that the database may have.
+    /// The next request that the database may have. Of each user it looks for one thing at a time, so
+    /// nobody takes all the searches.
     pub(crate) fn next(&mut self) -> Option<(C, Ticket, Query)> {
         if self.running >= RUNNING {
             return None;
         }
-        let may_search = self.searching < SEARCHING;
-        let searches = |query: &Query| matches!(query, Query::Search { user: Some(_), .. });
-        let place = self
-            .waiting
-            .iter()
-            .position(|(.., query)| may_search || !searches(query))?;
+        let searching = &self.searching;
+        let may = |query: &Query| {
+            query
+                .searcher()
+                .is_none_or(|user| searching.len() < SEARCHING && !searching.contains(&user))
+        };
+        let place = self.waiting.iter().position(|(.., query)| may(query))?;
         let (connection, mut ticket, query) = self.waiting.remove(place)?;
         self.running += 1;
-        ticket.searches = searches(&query);
-        self.searching += usize::from(ticket.searches);
+        ticket.searches = query.searcher();
+        self.searching.extend(ticket.searches);
         Some((connection, ticket, query))
     }
 
     /// The database is done with one.
     pub(crate) fn done(&mut self, ticket: &mut Ticket) {
         self.running -= 1;
-        self.searching -= usize::from(std::mem::take(&mut ticket.searches));
+        if let Some(user) = ticket.searches.take() {
+            self.searching.retain(|searching| *searching != user);
+        }
     }
 
     /// The request is done.
@@ -1837,10 +1864,10 @@ fn step(query: Query, database: &mut Connection) -> Result<Step, Answer> {
             user,
             search,
         } => {
-            // What cannot be found costs the user nothing.
-            let query = words::Query::new(&search.text).map_err(|_| Answer::invalid())?;
             let is_counted = user.is_some();
             let user = user_of(database, &token)?;
+            // What cannot be found costs the user nothing.
+            let query = words::Query::new(&search.text).map_err(|_| Answer::invalid())?;
             if !is_counted {
                 let user = Some(user);
                 return Ok(Step::Database(Query::Search {
@@ -2117,14 +2144,15 @@ fn found_messages(mut found: Vec<search::Found>) -> FoundMessages {
     let fit = fitting(found.iter().map(|it| &it.message), FOUND);
     let more = fit < found.len();
     found.truncate(fit);
-    let next = found.last().filter(|_| more).map(|last| {
+    let next = found.last().filter(|_| more).and_then(|last| {
         let (time, channel, sequence) = last.place;
-        let since = time.duration_since(SystemTime::UNIX_EPOCH);
-        FoundPlace {
-            created_at_us: since.unwrap_or_default().as_micros() as u64,
+        // A clock that was so wrong has no place to go on from, or that would be the same for ever.
+        let since = time.duration_since(SystemTime::UNIX_EPOCH).ok()?;
+        Some(FoundPlace {
+            created_at_us: since.as_micros() as u64,
             channel_id: channel.cast_unsigned(),
             sequence: sequence.cast_unsigned(),
-        }
+        })
     });
     let messages = found.into_iter().map(|it| {
         let (_, channel, sequence) = it.place;
@@ -2935,7 +2963,8 @@ mod tests {
             search: Search::default(),
         };
         for id in 0..4 {
-            let search = search(Some(id as i64));
+            // The first two are of the same user.
+            let search = search(Some(id.max(1) as i64));
             assert!(web.wait_for_database(id, Ticket::default(), search).is_ok());
         }
         // Whose token it is does not take long.
@@ -2949,7 +2978,7 @@ mod tests {
             web.next().map(|(id, ticket, _)| (id, ticket))
         };
         let mut running = Vec::new();
-        for expected in [0, 1, 4, 5] {
+        for expected in [0, 2, 4, 5] {
             let (id, ticket) = next(None).expect("room");
             assert_eq!(id, expected);
             running.push(ticket);
@@ -2957,9 +2986,18 @@ mod tests {
         assert!(next(None).is_none());
         // One that is no search makes no room for one.
         assert!(next(Some(&mut running[3])).is_none());
-        assert_eq!(next(Some(&mut running[0])).map(|(id, _)| id), Some(2));
+        assert_eq!(next(Some(&mut running[0])).map(|(id, _)| id), Some(1));
         assert_eq!(next(None).map(|(id, _)| id), None);
         assert_eq!(next(Some(&mut running[1])).map(|(id, _)| id), Some(3));
+        // Nor do they take all the room where requests wait.
+        for id in 0..SEARCHES_WAITING {
+            let search = search(Some(id as i64));
+            assert!(web.wait_for_database(id, Ticket::default(), search).is_ok());
+        }
+        let one_more = web.wait_for_database(0, Ticket::default(), search(Some(1)));
+        assert!(one_more.is_err());
+        let other = Query::Channels(token());
+        assert!(web.wait_for_database(0, Ticket::default(), other).is_ok());
     }
 
     #[test]

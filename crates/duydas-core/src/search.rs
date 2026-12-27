@@ -1,10 +1,10 @@
 //! How messages are found by what they say (ADR 0112).
 //!
-//! The server keeps the [words](words) of each message, and looks for those of a [`Query`].
+//! The server keeps the [`words()`] of each message, and looks for those of a [`Query`].
 //! Both go through the same folding, so that people find what they mean however it is written:
 //! `ISPARTA`, `Isparta` and `ısparta`, `şeker` and `seker`, `ニュース` and `にゅーす`.
 //!
-//! Whoever changes what [`words`] gives has to have the server make those of all messages anew.
+//! Whoever changes what [`words()`] gives has to have the server make those of all messages anew.
 
 mod letters;
 
@@ -20,8 +20,9 @@ const LONGEST_WORD: usize = 40;
 pub struct Word {
     /// Folded. It has only letters and digits.
     pub text: String,
-    /// Where it is in the message, from 1 on. What does not follow directly has a gap before it.
-    pub position: u32,
+    /// Where it is among the parts of texts without spaces, from 1 on. What does not follow directly
+    /// has a gap before it. No other word needs a place, and a database has only so many of them.
+    pub position: Option<u32>,
 }
 
 /// Something that a message has to have, to be found.
@@ -64,18 +65,24 @@ impl std::error::Error for QueryError {}
 /// The words of a message and of the names of its files.
 pub fn words<'a>(texts: impl IntoIterator<Item = &'a str>) -> Vec<Word> {
     let mut words: Vec<Word> = Vec::new();
+    let mut next = 1;
     for run in texts.into_iter().flat_map(runs) {
-        // A gap, as something is between them.
-        let mut position = words.last().map_or(1, |last| last.position + 2);
-        let mut add = |text| {
-            words.push(Word { text, position });
-            position += 1;
-        };
         match run {
-            Run::Spaced(word) => add(word),
-            Run::Unspaced(chars) => (0..chars.len())
-                .map(|at| chars[at..].iter().take(2).collect())
-                .for_each(add),
+            Run::Spaced(text) => words.push(Word {
+                text,
+                position: None,
+            }),
+            Run::Unspaced(chars) => {
+                for at in 0..chars.len() {
+                    words.push(Word {
+                        text: chars[at..].iter().take(2).collect(),
+                        position: Some(next),
+                    });
+                    next += 1;
+                }
+                // Something is between this and what comes after it.
+                next += 1;
+            }
         }
     }
     words
@@ -137,9 +144,15 @@ fn spaced(word: String) -> Term {
         return Term::Begins(vec![word]);
     }
     let start = &word[..word.len() - 1];
-    let softened = ['a', 'e', 'i', 'u'].map(|vowel| format!("{start}{softer}{vowel}"));
     let mut begins = vec![word.clone()];
-    begins.extend(softened);
+    for vowel in ['a', 'e', 'i', 'u'] {
+        // As much of it as a message has of a word.
+        let softened = start.chars().chain([softer, vowel]);
+        let softened: String = softened.take(LONGEST_WORD).collect();
+        if !begins.contains(&softened) {
+            begins.push(softened);
+        }
+    }
     Term::Begins(begins)
 }
 
@@ -195,7 +208,7 @@ fn is_unspaced(c: char) -> bool {
         | '\u{1780}'..='\u{17d3}')
 }
 
-/// The text without what people leave out or write differently: case, the marks of Latin letters
+/// The text without what people leave out or write differently: case, the marks of letters
 /// and the dot of `i`, the width of characters, and whether kana are Hiragana or Katakana.
 fn fold(text: &str) -> Vec<char> {
     let mut folded: Vec<char> = Vec::with_capacity(text.len());
@@ -257,10 +270,15 @@ fn wide(c: char) -> char {
 fn voiced(kana: char, mark: char) -> char {
     let up = match (kana, mark) {
         ('う', '\u{3099}') => return 'ゔ',
+        // These have no Hiragana.
+        ('わ', '\u{3099}') => return 'ヷ',
+        ('ゐ', '\u{3099}') => return 'ヸ',
+        ('ゑ', '\u{3099}') => return 'ヹ',
+        ('を', '\u{3099}') => return 'ヺ',
         ('は' | 'ひ' | 'ふ' | 'へ' | 'ほ', '\u{309a}') => 2,
         (
             'か' | 'き' | 'く' | 'け' | 'こ' | 'さ' | 'し' | 'す' | 'せ' | 'そ' | 'た' | 'ち'
-            | 'つ' | 'て' | 'と' | 'は' | 'ひ' | 'ふ' | 'へ' | 'ほ',
+            | 'つ' | 'て' | 'と' | 'は' | 'ひ' | 'ふ' | 'へ' | 'ほ' | 'ゝ',
             '\u{3099}',
         ) => 1,
         _ => 0,

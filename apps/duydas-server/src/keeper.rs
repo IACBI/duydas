@@ -122,7 +122,12 @@ pub(crate) struct Keeper {
     restored: bool,
     /// Whether the lock was away. The server that had it may have taken notes away.
     missed: bool,
+    /// How many messages get their words at once.
+    fills: u32,
 }
+
+/// The most of them.
+const FILLS: u32 = 100;
 
 impl Keeper {
     /// Makes sure that no other server is there, and brings the tables up to date.
@@ -139,6 +144,7 @@ impl Keeper {
             other_since: None,
             replaced: false,
             missed: false,
+            fills: FILLS,
         };
         keeper.config.statement_within = STATEMENT_WITHIN;
         loop {
@@ -252,17 +258,20 @@ impl Keeper {
 
     /// Fills in the words of messages that have none, for a moment at a time.
     pub(crate) fn fill_in(&mut self) -> Result<(), StoreError> {
-        /// So long ones do not take longer than a statement may.
-        const AT_ONCE: u32 = 100;
         if !self.alone {
             return Ok(());
         }
-        let connection = self.connect()?;
         let start = Instant::now();
-        while search::fill_in(connection, AT_ONCE)? == AT_ONCE as usize
-            && start.elapsed() < FILL_FOR
-        {}
-        Ok(())
+        loop {
+            let at_once = self.fills;
+            // If it does not work with so many, they may take longer than a statement may.
+            self.fills = (at_once / 2).max(1);
+            let filled = search::fill_in(self.connect()?, at_once)?;
+            self.fills = (at_once * 2).min(FILLS);
+            if filled < at_once as usize || start.elapsed() >= FILL_FOR {
+                return Ok(());
+            }
+        }
     }
 
     /// Takes away the sessions and invites that ran out, and the oldest of the record.

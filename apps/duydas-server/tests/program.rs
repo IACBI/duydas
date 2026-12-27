@@ -368,6 +368,9 @@ fn a_server_prepares_old_messages_for_the_search() {
         assert!(begun.elapsed() < PATIENCE, "it does not");
         thread::sleep(Duration::from_millis(50));
     }
+    let query = duydas_core::search::Query::new("eski").expect("a word");
+    let found = duydas_server::search::find(connection, user, &query, None, None, 1000);
+    assert_eq!(found.expect("found").len(), 250);
     drop(server);
 }
 

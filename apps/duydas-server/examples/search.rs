@@ -132,7 +132,7 @@ fn measure(config: &Config, most: usize) -> Result<(), Failure> {
     let connection = &mut Connection::open(config)?;
     migrate(connection, store::MIGRATIONS)?;
     let mut user = |name: &str| account::create(connection, name, &Stored::new("none".to_owned()));
-    let (writer, reader) = (user("writer")?, user("reader")?);
+    let (writer, reader, alone) = (user("writer")?, user("reader")?, user("alone")?);
     let mut channels = Vec::new();
     for n in 0..CHANNELS {
         let channel = store::create_channel(connection, writer, &format!("channel{n}"))?;
@@ -142,6 +142,7 @@ fn measure(config: &Config, most: usize) -> Result<(), Failure> {
         }
         channels.push(channel);
     }
+    store::create_channel(connection, alone, "empty")?;
     fill(connection, writer, &channels, most)?;
     connection.batch("VACUUM ANALYZE")?;
 
@@ -202,6 +203,23 @@ fn measure(config: &Config, most: usize) -> Result<(), Failure> {
         if !next.is_empty() {
             tell("  and the next page", next);
         }
+    }
+    println!("For someone in an empty channel, as nobody may learn what others write");
+    for (what, text) in [
+        ("the most common word", &*common),
+        ("a rare word", &rare),
+        ("the first two letters of many words", "ba"),
+        ("what is not there", "wwwwww"),
+    ] {
+        let query = Query::new(text)?;
+        let mut times = Vec::new();
+        for _ in 0..30 {
+            let start = Instant::now();
+            let found = search::find(connection, alone, &query, None, None, PAGE)?;
+            times.push(start.elapsed());
+            assert!(found.is_empty(), "it is not theirs");
+        }
+        tell(what, times);
     }
     println!("A message to the database");
     tell("with its words", send(connection, writer, channels[1])?);

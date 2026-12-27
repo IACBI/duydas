@@ -332,7 +332,7 @@ pub fn send(
             return Ok((sent.ok_or(StoreError::NoFile)?, Vec::new()));
         };
         let names = there.iter().map(|file| &*file.name);
-        let words = search::vector(std::iter::once(content).chain(names));
+        let words = search::vector(channel, std::iter::once(content).chain(names));
         // The channel's row stays locked until the end, so the next number is given out only once
         // this one is there for all to see, and is given out again if this fails. It is one
         // statement, as others wait for the lock. The time is not `now()`, which is when the

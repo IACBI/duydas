@@ -924,8 +924,8 @@ impl Service for Site {
                 }
                 let visitor = connections.get(id);
                 let there = visitor.is_some_and(|(visitor, _)| !visitor.left && !visitor.ending);
-                // Nobody would get the tokens of a session that begins now.
-                let step = if there || !step.begins_session() {
+                // Nobody would get the tokens of a session that begins now, or what is found.
+                let step = if there || !step.needs_client() {
                     step
                 } else {
                     Step::Answer(self.web.left(&mut ticket, step, Instant::now()))
