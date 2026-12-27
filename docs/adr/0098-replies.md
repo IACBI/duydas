@@ -25,7 +25,7 @@ In a channel where several people write at once, nobody can tell what a "yes" be
 
 **A message that waits to be sent keeps it**, in memory and in the encrypted file on the device (ADR 0076, 0077). If it was sent before and the answer was lost, what the server wrote the first time counts, as for the text.
 
-**After a backup was restored, it forgets the number.** The logs are others then (ADR 0083), and the number may belong to another message or to none. It is better that a message answers nothing than that it answers the wrong one. So the client takes the number out of all that waits before it sends any of it, and on the device together with the new name of the logs, in case the app ends right then. If the server gave its logs another name without need, such as after `pg_upgrade`, those messages lose the number too.
+**After a backup was restored, it forgets the number.** The logs are others then (ADR 0083), and the number may belong to another message or to none. It is better that a message answers nothing than that it answers the wrong one. So the client takes the number out of all that waits before it sends any of it, and on the device together with the new name of the logs, in case the app ends right then. The app says with each reply which logs the number is from, for one that is written in that very moment. If the server gave its logs another name without need, such as after `pg_upgrade`, those messages lose the number too.
 
 ## Limits
 

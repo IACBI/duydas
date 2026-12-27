@@ -488,7 +488,7 @@ impl Gateway {
                 if self.log_id != Some(log_id) {
                     self.log_id = Some(log_id);
                     self.positions.clear();
-                    outbox.forget_answered();
+                    outbox.forget_answered(log_id);
                     tell(Update::NewLog { log_id });
                 }
                 *stage = Stage::Ready {

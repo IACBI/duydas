@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use duydas_proto::v1::{ErrorCode, SendMessage};
 use duydas_sys::crypto::{self, fill_random};
 
+use crate::gateway::LogId;
 use crate::wire::Nudge;
 
 #[cfg(test)]
@@ -102,6 +103,8 @@ struct Messages {
     not_before: Option<Instant>,
     /// How often that has been since the server took one.
     pauses: u32,
+    /// Which of the server's logs the messages go to, if they are others than at the start.
+    log_id: Option<LogId>,
     /// Wakes the connection, if there is one.
     nudge: Option<Nudge>,
 }
@@ -168,21 +171,32 @@ impl Outbox {
     ///
     /// See [`Error`]. The message is not here then.
     pub fn add(&self, channel_id: u64, content: String) -> Result<SendId, Error> {
-        self.reply(channel_id, content, 0)
+        self.reply(channel_id, content, 0, None)
     }
 
-    /// The same, for a message that answers the one with the sequence `reply_to` in that channel.
+    /// The same, for a message that answers the one with the sequence `reply_to` in that channel, as
+    /// the logs with the name `log_id` have it. That is what
+    /// [`Cache::log_id`](crate::cache::Cache::log_id) says. If the server has others by now, the
+    /// message answers nothing.
     ///
     /// # Errors
     ///
     /// Those of [`Self::add`].
-    pub fn reply(&self, channel_id: u64, content: String, reply_to: u64) -> Result<SendId, Error> {
+    pub fn reply(
+        &self,
+        channel_id: u64,
+        content: String,
+        reply_to: u64,
+        log_id: Option<LogId>,
+    ) -> Result<SendId, Error> {
         if content.len() > MOST_BYTES {
             return Err(Error::TooLong);
         }
         let mut send_id = SendId::default();
         fill_random(&mut send_id).map_err(Error::Random)?;
         let mut messages = self.lock();
+        let is_of_others = messages.log_id.is_some() && messages.log_id != log_id;
+        let reply_to = if is_of_others { 0 } else { reply_to };
         messages.all.push(Entry::from(Unsent {
             send_id,
             channel_id,
@@ -337,8 +351,10 @@ impl Outbox {
 
     /// The server's logs are others, and so may be the messages with the numbers from before. It is
     /// better to answer nothing than something else.
-    pub(crate) fn forget_answered(&self) {
-        for entry in &mut self.lock().all {
+    pub(crate) fn forget_answered(&self, log_id: LogId) {
+        let mut messages = self.lock();
+        messages.log_id = Some(log_id);
+        for entry in &mut messages.all {
             entry.message.reply_to = 0;
         }
     }

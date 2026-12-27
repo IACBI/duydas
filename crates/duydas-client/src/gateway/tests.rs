@@ -566,7 +566,7 @@ fn what_is_still_to_be_sent_answers_nothing_in_other_logs() {
         })
     });
     let client = Client::start(&stand_in, &[], quick());
-    let reply = client.outbox.reply(3, "x".to_owned(), 7);
+    let reply = client.outbox.reply(3, "x".to_owned(), 7, None);
     reply.expect("random");
     assert_eq!(client.next(), ONLINE);
     client.lost();
