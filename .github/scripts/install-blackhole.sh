@@ -6,7 +6,9 @@ set -euo pipefail
 
 install() {
   local package="$RUNNER_TEMP/$1"
-  curl -fsSL --retry 3 -o "$package" "https://existential.audio/downloads/$1"
+  # The runner sometimes does not find the host for a while. curl waits twice as long each time.
+  curl -fsSL --retry 7 --retry-connrefused --connect-timeout 20 \
+    -o "$package" "https://existential.audio/downloads/$1"
   if ! echo "$2  $package" | shasum -a 256 -c -; then
     echo "$1 changed upstream; check it and update the hash" >&2
     exit 1
