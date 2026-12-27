@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use duydas_client::Interrupt;
 use duydas_client::cache::{Added, Cache, Timeline};
 use duydas_client::gateway::{End, Gateway, Reason, Update};
-use duydas_client::outbox::{self, Outbox, SendId};
+use duydas_client::outbox::{self, New, Outbox, SendId};
 use duydas_client::server::Error;
 use duydas_client::session::Session;
 use duydas_proto::requests::{Channels, HistoryMessage, Me, Messages};
@@ -288,9 +288,13 @@ impl Live {
         }
         let content = draft.content.clone();
         let log_id = self.cache.log_id();
-        let sent = self
-            .outbox
-            .reply(draft.channel_id, content, draft.reply_to, log_id);
+        let sent = self.outbox.send(New {
+            channel_id: draft.channel_id,
+            content,
+            reply_to: draft.reply_to,
+            log_id,
+            files: Vec::new(),
+        });
         match sent {
             Ok(send_id) => self.taken(send_id, draft, tell),
             Err(outbox::Error::TooLong) => tell(Event::NotTaken(draft, Refusal::TooLong)),

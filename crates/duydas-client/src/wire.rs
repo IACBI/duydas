@@ -131,6 +131,48 @@ struct Waiting {
     wakers: Vec<(u64, Waker)>,
 }
 
+/// Wakes one thread that waits without a connection, unless the [`Interrupt`] does.
+#[derive(Clone)]
+pub(crate) struct Bell {
+    interrupt: Interrupt,
+    rung: Arc<AtomicBool>,
+}
+
+impl Bell {
+    pub(crate) fn new(interrupt: &Interrupt) -> Self {
+        Self {
+            interrupt: interrupt.clone(),
+            rung: Arc::default(),
+        }
+    }
+
+    pub(crate) fn ring(&self) {
+        // Under the lock, so that it is not between the last look and the wait.
+        let waiting = self.interrupt.waiting();
+        self.rung.store(true, Ordering::Release);
+        drop(waiting);
+        self.interrupt.0.changed.notify_all();
+    }
+
+    /// Waits so long, or without an end, but not after a ring since the last wait or a stop.
+    pub(crate) fn wait(&self, time: Option<Duration>) {
+        let is_quiet =
+            |_: &mut Waiting| !self.interrupt.is_stopped() && !self.rung.load(Ordering::Acquire);
+        let changed = &self.interrupt.0.changed;
+        let waiting = self.interrupt.waiting();
+        let waiting = if let Some(time) = time {
+            let waited = changed.wait_timeout_while(waiting, time, is_quiet);
+            waited.unwrap_or_else(PoisonError::into_inner).0
+        } else {
+            let waited = changed.wait_while(waiting, is_quiet);
+            waited.unwrap_or_else(PoisonError::into_inner)
+        };
+        // Under the lock too, so that no ring gets lost.
+        self.rung.store(false, Ordering::Release);
+        drop(waiting);
+    }
+}
+
 impl fmt::Debug for Interrupt {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Interrupt")

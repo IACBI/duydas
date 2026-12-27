@@ -241,7 +241,7 @@ fn what_the_types_do_not_know_is_refused() {
 
 #[test]
 fn another_schema_can_be_imported() {
-    let other = "message Thing {}\nenum E { E_UNSPECIFIED = 0; }";
+    let other = "message Thing {}\nenum E { E_UNSPECIFIED = 0; E_F_UNSPECIFIED = 1; }";
     let other = parse(&format!("{HEAD}{other}"), "duydas.v1", None).expect("parsed");
     let parsed = |body: &str| -> Result<Schema, String> {
         let text = format!("{HEAD}import \"a/b.proto\";\n{body}");
@@ -257,6 +257,10 @@ fn another_schema_can_be_imported() {
     for (body, error) in [
         ("message Thing {}", "the name Thing is taken"),
         ("message E {}", "the name E is taken"),
+        (
+            "enum EF { E_F_UNSPECIFIED = 0; }",
+            "the name E_F_UNSPECIFIED is taken",
+        ),
         ("message A { E a = 1; }", "there is no E"),
         ("import \"a/b.proto\";", "import is not known here"),
     ] {

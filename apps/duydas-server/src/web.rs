@@ -2655,6 +2655,9 @@ mod tests {
             asked.push(ask(place, 2, BYTES).expect("room"));
         }
         assert_eq!(ask(200, 3, BYTES).err(), Some(429));
+        asked.pop();
+        asked.push(ask(200, 3, BYTES).expect("room again"));
+        assert_eq!(ask(200, 3, BYTES).err(), Some(429));
         // As long as it waits for the database, it counts too.
         let first = asked.remove(0);
         let mut web = Web::<u8>::new(Rules::default());

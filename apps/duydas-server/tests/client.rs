@@ -14,9 +14,11 @@ use std::time::{Duration, Instant};
 use common::wire::Running;
 use common::{in_database, open, waiting};
 use duydas_client::Interrupt;
+use duydas_client::attached::{Attached, upload};
 use duydas_client::cache::{Added, Cache};
+use duydas_client::download::download;
 use duydas_client::gateway::{End, Gateway, Reason, Update};
-use duydas_client::outbox::Outbox;
+use duydas_client::outbox::{New, Outbox};
 use duydas_client::secret::Secret;
 use duydas_client::server::{Error, Server};
 use duydas_client::session::{Session, Vault, VaultError};
@@ -704,6 +706,97 @@ fn whatever_is_written_arrives_once() {
         drop(session);
         interrupt.stop();
         assert_eq!(client.join().expect("no panic"), End::Stopped);
+    });
+}
+
+/// The connection is cut again and again while files are uploaded. The message arrives once with all
+/// of them, and whoever saves them gets what was sent.
+#[test]
+fn files_go_with_a_message() {
+    in_database!("duydas_client_files", |config| {
+        let site = Site::new(config);
+        let session = site.sign_up(&Shared::default()).expect("a user");
+        let database = &mut open(config);
+        let ada = account::password_of(database, "ada")
+            .expect("read")
+            .expect("a user")
+            .0;
+        let channel = store::create_channel(database, ada, "genel").expect("a channel");
+        let id = u64::try_from(channel).expect("a number");
+        let folder = std::env::temp_dir().join(format!("duydas-e2e-files-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir(&folder).expect("a folder");
+        let contents = [1_000_000, 300_000, 0].map(|bytes: usize| {
+            let all = (0..bytes).map(|at| (at * 7 / 5 + at / 1000) as u8);
+            all.collect::<Vec<_>>()
+        });
+        let files = ["büyük.bin", "日本.png", "boş"].iter().zip(&contents);
+        let files = files.map(|(name, content)| {
+            let path = folder.join(name);
+            std::fs::write(&path, content).expect("written");
+            Attached::new(&path).expect("a file")
+        });
+
+        let outbox = Outbox::default();
+        let new = New {
+            channel_id: id,
+            files: files.collect(),
+            ..New::default()
+        };
+        let send_id = outbox.send(new).expect("random");
+        // As an app has it that ended before it heard anything of its files or its message.
+        let unheard = Outbox::new(outbox.messages());
+        let session = Arc::new(Mutex::new(session));
+        let go = |outbox: &Outbox, most_cuts: u32| {
+            let interrupt = interrupt();
+            thread::scope(|scope| {
+                let gateway = scope.spawn(|| {
+                    let mut gateway = Gateway::new(None, []);
+                    gateway.run(&session, outbox, &interrupt, &mut |_| {})
+                });
+                let uploads = scope.spawn(|| {
+                    let mut cuts = 0;
+                    let mut there = 0;
+                    let is_over = upload(&session, outbox, &interrupt, &mut || {
+                        let now = outbox.uploaded_bytes(&send_id);
+                        if now > there && cuts < most_cuts {
+                            site.between.cut();
+                            cuts += 1;
+                        }
+                        there = now;
+                    });
+                    (is_over, cuts)
+                });
+                let start = Instant::now();
+                while !outbox.messages().is_empty() {
+                    let messages = outbox.messages();
+                    assert!(messages.iter().all(|m| m.refused.is_none()), "{messages:?}");
+                    assert!(start.elapsed() < common::PATIENCE, "it takes for ever");
+                    thread::sleep(Duration::from_millis(5));
+                }
+                interrupt.stop();
+                assert_eq!(gateway.join().expect("no panic"), End::Stopped);
+                assert_eq!(uploads.join().expect("no panic"), (false, most_cuts));
+            })
+        };
+        go(&outbox, 3);
+        go(&unheard, 0);
+
+        let history = session.lock().expect("no panic").history(id, None, 10);
+        let history = history.expect("the history").messages;
+        assert_eq!(history.len(), 1);
+        let interrupt = Interrupt::new();
+        for (file, content) in history[0].files.iter().zip(&contents) {
+            let mut there = 0;
+            let progress = &mut |bytes| there = bytes;
+            let saved = download(&session, &interrupt, file, &folder, progress).expect("saved");
+            // The one that was sent has the name already.
+            let name = saved.file_name().and_then(|name| name.to_str());
+            assert!(name.expect("text").contains(" (1)"), "{name:?}");
+            assert!(&std::fs::read(&saved).expect("there") == content);
+            assert_eq!(there, content.len() as u64);
+        }
+        std::fs::remove_dir_all(&folder).expect("removed");
     });
 }
 

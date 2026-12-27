@@ -6,6 +6,7 @@ use duydas_proto::v1::MessageCreated;
 
 use super::journal::HEAD;
 use super::*;
+use crate::attached::Attached;
 
 fn journal(cache: &Cache) -> &Journal {
     let file = cache.file.as_ref().expect("it has a folder");
@@ -161,12 +162,25 @@ fn page(before: u64, count: u64) -> Messages {
     }
 }
 
+/// A file that goes with a message. The first one is there already.
+fn attached(number: u64) -> Attached {
+    Attached {
+        upload_id: [number as u8 + 1; 16],
+        path: format!("/ev/tatil {number}.png").into(),
+        name: format!("tatil {number}.png"),
+        bytes: number << 33,
+        changed_ns: number + 5,
+        file_id: if number == 0 { 9 } else { 0 },
+    }
+}
+
 fn unsent(number: u8, content: &str) -> Unsent {
     Unsent {
         send_id: [number; 16],
         channel_id: 3,
         content: content.to_owned(),
         reply_to: u64::from(number) * 7,
+        files: (0..u64::from(number % 3)).map(attached).collect(),
         refused: None,
     }
 }
@@ -776,10 +790,10 @@ fn nothing_stays_of_the_logs_from_before() {
         assert_eq!(cache.log_id(), Some([2; 16]));
         assert_eq!(cache.positions().count(), 0);
         assert_eq!(cache.channels().len(), 2);
-        let message = Unsent {
-            reply_to: 0,
-            ..unsent(1, "bekler")
-        };
+        let mut message = unsent(1, "bekler");
+        message.reply_to = 0;
+        // The server's files may be others too.
+        message.files[0].file_id = 0;
         assert_eq!(cache.unsent(), [message]);
     };
     check(&cache);

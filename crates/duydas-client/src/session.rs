@@ -1,7 +1,9 @@
 //! A signed-in user: the tokens, and what can be asked with them (ADR 0069).
 
 use std::fmt;
-use std::sync::Arc;
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use duydas_core::check_user_name;
@@ -14,7 +16,7 @@ use crate::address::Address;
 use crate::cache::Key;
 use crate::secret::Secret;
 use crate::server::{Error, Server};
-use crate::wire::Interrupt;
+use crate::wire::{ConnectError, Interrupt, LOOK_EVERY};
 
 #[cfg(test)]
 mod tests;
@@ -528,6 +530,11 @@ impl Session {
         self.server.another(interrupt)
     }
 
+    /// The server, for a connection beside the session's own that carries files.
+    fn server_for_files(&self, interrupt: &Interrupt) -> Server {
+        self.server.for_files(interrupt)
+    }
+
     /// An access token as [`access_token`](Self::access_token) gives it, and how long it is used.
     pub(crate) fn access(&mut self) -> Result<(Secret, Instant), Error> {
         let token = self.access_token()?;
@@ -642,4 +649,98 @@ impl Session {
             cleared => cleared,
         }
     }
+}
+
+/// Something that asks the server for files over a connection of its own. What the session itself is
+/// asked for meanwhile does not wait for them, only for a new token now and then.
+pub(crate) struct Beside<'a> {
+    session: &'a Arc<Mutex<Session>>,
+    interrupt: &'a Interrupt,
+    open: Option<(Server, Secret, Instant)>,
+    /// The server refused this one, and the session does not know yet.
+    refused: Option<Secret>,
+}
+
+impl<'a> Beside<'a> {
+    pub(crate) fn new(session: &'a Arc<Mutex<Session>>, interrupt: &'a Interrupt) -> Self {
+        Self {
+            session,
+            interrupt,
+            open: None,
+            refused: None,
+        }
+    }
+
+    /// Asks with an access token that holds.
+    pub(crate) fn ask<T>(
+        &mut self,
+        mut ask: impl FnMut(&mut Server, &Secret) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        let mut refusals = 0;
+        loop {
+            let open = match self.open.take() {
+                Some(open) if open.2 > Instant::now() => open,
+                before => {
+                    let (server, token, until) = self.access()?;
+                    // The connection stays, if there is one.
+                    let server = before.map_or(server, |(server, ..)| server);
+                    (server, token, until)
+                }
+            };
+            let (server, token, until) = self.open.insert(open);
+            match ask(server, token) {
+                Err(Error::Refused {
+                    code: ErrorCode::UNAUTHORIZED,
+                    retry_after,
+                }) => {
+                    self.refused = Some(token.clone());
+                    *until = Instant::now();
+                    // As with the session itself, the second may be too old already.
+                    refusals += 1;
+                    if refusals > 2 {
+                        let code = ErrorCode::UNAUTHORIZED;
+                        return Err(Error::Refused { code, retry_after });
+                    }
+                }
+                answer => return answer,
+            }
+        }
+    }
+
+    /// Gets a token from the session on a thread of its own: somebody else may have the session, and
+    /// a new token takes a request. A stop waits for neither.
+    fn access(&mut self) -> Result<(Server, Secret, Instant), Error> {
+        let (give, coming) = mpsc::channel();
+        let (session, interrupt) = (Arc::clone(self.session), self.interrupt.clone());
+        let refused = self.refused.take();
+        let ask = move || {
+            let mut session = lock(&session);
+            if let Some(refused) = refused {
+                session.refused(&refused);
+            }
+            let access = session.access();
+            let access =
+                access.map(|(token, until)| (session.server_for_files(&interrupt), token, until));
+            drop(session);
+            // Nobody may be there any more, and the session has it all the same.
+            let _ = give.send(access);
+        };
+        // Without a thread, the sender is gone, which counts like an answer that did not come.
+        let _ = thread::Builder::new().name("token".to_owned()).spawn(ask);
+        loop {
+            if self.interrupt.is_stopped() {
+                return Err(Error::Connect(ConnectError::Stopped));
+            }
+            match coming.recv_timeout(LOOK_EVERY) {
+                Ok(access) => return access,
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return Err(Error::NoAnswer),
+            }
+        }
+    }
+}
+
+pub(crate) fn lock(session: &Mutex<Session>) -> MutexGuard<'_, Session> {
+    // A session saves before it asks, so whoever panicked with it left nothing half done.
+    session.lock().unwrap_or_else(PoisonError::into_inner)
 }

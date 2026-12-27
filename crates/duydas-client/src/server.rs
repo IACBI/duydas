@@ -4,18 +4,21 @@ use std::fmt;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use duydas_core::{PIECE_BYTES, pieces};
 use duydas_net::http::client::{self, Ask, Client, Event};
 use duydas_net::http::{Misuse, Status};
 use duydas_net::tls::ClientConfig;
 use duydas_net::websocket::Offer;
 use duydas_proto::Message;
 use duydas_proto::requests::{
-    ChangePassword, Channels, Messages, Reaction, Record, Refresh, SignIn, SignUp, Tokens,
+    ChangePassword, Channels, Messages, NewFile, Reaction, Record, Refresh, SignIn, SignUp, Tokens,
+    Upload,
 };
 use duydas_proto::v1::{self, ErrorCode};
 use duydas_sys::crypto::{self, wipe};
 
 use crate::address::Address;
+use crate::attached::Attached;
 use crate::gateway::LONGEST_EMOJI;
 use crate::secret::{Secret, append, wipe_text};
 use crate::session::VaultError;
@@ -25,6 +28,10 @@ use crate::wire::{ConnectError, Interrupt, Wire};
 mod tests;
 
 const PROTOBUF: &str = "application/x-protobuf";
+const BYTES: &str = "application/octet-stream";
+/// How long a piece of a file may take, as it is far longer than other requests: this is enough for
+/// 20 kbit/s.
+const PIECE_WITHIN: Duration = Duration::from_secs(120);
 /// The most messages that a page of the history has.
 pub const LONGEST_PAGE: u32 = 100;
 /// The server goes on with the protocol that it was offered.
@@ -121,6 +128,8 @@ pub struct Server {
     trust: Arc<ClientConfig>,
     interrupt: Interrupt,
     line: Option<Line>,
+    /// How long an answer may take.
+    answer_within: Duration,
 }
 
 #[derive(Debug)]
@@ -133,6 +142,8 @@ struct Answer {
     status: Status,
     /// The body has the type of the server's own answers.
     protobuf: bool,
+    /// It has that of a piece of a file.
+    is_piece: bool,
     retry_after: Option<Duration>,
     body: Vec<u8>,
 }
@@ -163,6 +174,7 @@ impl Server {
             trust,
             interrupt,
             line: None,
+            answer_within: client::Limits::default().answer_within,
         }
     }
 
@@ -353,14 +365,28 @@ impl Server {
         again: Again,
     ) -> Result<(), Error> {
         let mut body = body.encode();
-        let answer = self.ask(method, path, Some(token), Some(&body), SHORT, again);
+        let answer = self.ask(
+            method,
+            path,
+            Some(token),
+            Some((PROTOBUF, &body)),
+            SHORT,
+            again,
+        );
         wipe(&mut body);
         done(&answer?)
     }
 
     /// Has something be so, which may be so already.
     pub(crate) fn put(&mut self, token: &Secret, path: &str) -> Result<(), Error> {
-        done(&self.ask("PUT", path, Some(token), Some(&[]), SHORT, Again::Harmless)?)
+        done(&self.ask(
+            "PUT",
+            path,
+            Some(token),
+            Some((PROTOBUF, &[])),
+            SHORT,
+            Again::Harmless,
+        )?)
     }
 
     pub(crate) fn remove(&mut self, token: &Secret, path: &str) -> Result<(), Error> {
@@ -375,9 +401,64 @@ impl Server {
         again: Again,
     ) -> Result<Answer, Error> {
         let mut body = body.encode();
-        let answer = self.ask("POST", path, token, Some(&body), SHORT, again);
+        let answer = self.ask("POST", path, token, Some((PROTOBUF, &body)), SHORT, again);
         wipe(&mut body);
         answer
+    }
+
+    /// Begins with a file, or goes on with it.
+    pub(crate) fn new_file(&mut self, token: &Secret, file: &Attached) -> Result<Upload, Error> {
+        let new = NewFile {
+            upload_id: file.upload_id.to_vec(),
+            name: file.name.clone(),
+            bytes: file.bytes,
+        };
+        let upload: Upload = read(&self.post("/v1/files", Some(token), &new, Again::Harmless)?)?;
+        // The message would seem to have a file that is not there.
+        if upload.file_id == 0 || upload.pieces > pieces(file.bytes) {
+            return Err(Error::NotDuydas(200));
+        }
+        Ok(upload)
+    }
+
+    pub(crate) fn add_piece(
+        &mut self,
+        token: &Secret,
+        file_id: u64,
+        number: u64,
+        piece: &[u8],
+    ) -> Result<(), Error> {
+        let path = format!("/v1/files/{file_id}/pieces/{number}");
+        let body = Some((BYTES, piece));
+        done(&self.ask("PUT", &path, Some(token), body, SHORT, Again::Harmless)?)
+    }
+
+    pub(crate) fn piece(
+        &mut self,
+        token: &Secret,
+        file_id: u64,
+        number: u64,
+    ) -> Result<Vec<u8>, Error> {
+        let path = format!("/v1/files/{file_id}/pieces/{number}");
+        let harmless = Again::Harmless;
+        let mut answer = self.ask("GET", &path, Some(token), None, PIECE_BYTES, harmless)?;
+        if !answer.is_piece {
+            return Err(Error::NotDuydas(answer.status.0));
+        }
+        Ok(std::mem::take(&mut answer.body))
+    }
+
+    pub(crate) fn give_up_file(&mut self, token: &Secret, file_id: u64) -> Result<(), Error> {
+        let path = format!("/v1/files/{file_id}");
+        done(&self.ask("DELETE", &path, Some(token), None, SHORT, Again::Harmless)?)
+    }
+
+    /// The same server, for connections that something else ends and that carry files.
+    pub(crate) fn for_files(&self, interrupt: &Interrupt) -> Self {
+        Self {
+            answer_within: PIECE_WITHIN,
+            ..self.another(interrupt)
+        }
     }
 
     /// The same server, for connections that something else ends.
@@ -417,18 +498,21 @@ impl Server {
     fn line(&self) -> Result<Line, ConnectError> {
         Ok(Line {
             wire: Wire::open(&self.address, &self.trust, &self.interrupt)?,
-            http: Client::new(client::Limits::default()),
+            http: Client::new(client::Limits {
+                answer_within: self.answer_within,
+                ..client::Limits::default()
+            }),
         })
     }
 
-    /// Asks, and gives the answer if it is one of success. A body of more than `longest` bytes is
+    /// Asks, with a type and a body, and gives the answer if it is one of success. A body of more than `longest` bytes is
     /// not read: a small one can take far more room once it is decoded.
     fn ask(
         &mut self,
         method: &str,
         path: &str,
         token: Option<&Secret>,
-        body: Option<&[u8]>,
+        body: Option<(&str, &[u8])>,
         longest: u64,
         again: Again,
     ) -> Result<Answer, Error> {
@@ -438,9 +522,10 @@ impl Server {
         if let Some(bearer) = &bearer {
             fields.push(("Authorization", bearer.text()));
         }
-        if body.is_some() {
-            fields.push(("Content-Type", PROTOBUF));
+        if let Some((kind, _)) = body {
+            fields.push(("Content-Type", kind));
         }
+        let body = body.map(|(_, body)| body);
         let ask = Ask {
             method,
             host: &host,
@@ -527,6 +612,7 @@ impl Line {
         let mut answer = Answer {
             status: Status(0),
             protobuf: false,
+            is_piece: false,
             retry_after: None,
             body: Vec::new(),
         };
@@ -538,7 +624,8 @@ impl Line {
                 Some(Event::Response(response)) => {
                     answer.status = response.status;
                     let kind = response.fields.get("content-type");
-                    answer.protobuf = kind.is_some_and(is_protobuf);
+                    answer.protobuf = kind.is_some_and(|kind| is(kind, PROTOBUF));
+                    answer.is_piece = kind.is_some_and(|kind| is(kind, BYTES));
                     answer.retry_after = response
                         .fields
                         .get("retry-after")
@@ -602,10 +689,10 @@ fn trouble(error: client::Error, status: Status) -> Trouble {
     }
 }
 
-/// Whether this is the type of the server's bodies, whatever parameters follow it.
-fn is_protobuf(kind: &str) -> bool {
+/// Whether this is that type, whatever parameters follow it.
+fn is(kind: &str, wanted: &str) -> bool {
     let kind = kind.split(';').next().unwrap_or_default();
-    kind.trim().eq_ignore_ascii_case(PROTOBUF)
+    kind.trim().eq_ignore_ascii_case(wanted)
 }
 
 /// What an answer other than success means. Something between the client and the server may have

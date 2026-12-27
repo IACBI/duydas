@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, TryRecvError};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -19,7 +19,7 @@ use duydas_sys::crypto::{fill_random, wipe};
 use crate::outbox::{Next, Outbox, SendId};
 use crate::secret::{Secret, wipe_text};
 use crate::server::{Error, LONGEST_WAIT, Server};
-use crate::session::Session;
+use crate::session::{Session, lock};
 use crate::wire::{Broken, ConnectError, Interrupt, LOOK_EVERY, Nudge, Wire};
 
 #[cfg(test)]
@@ -59,6 +59,8 @@ pub enum Update {
         user_id: u64,
         /// The longest message that the server takes, in bytes.
         max_content_bytes: u32,
+        /// The longest file that it takes, or 0 if it takes none.
+        max_file_bytes: u64,
     },
     /// Someone wrote, maybe this user.
     Message {
@@ -301,11 +303,6 @@ impl fmt::Display for Reason {
     }
 }
 
-fn lock(session: &Mutex<Session>) -> MutexGuard<'_, Session> {
-    // A session saves before it asks, so whoever panicked with it left nothing half done.
-    session.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
 impl Gateway {
     /// Goes on from these: for each channel, the last event that the app has, without one missing
     /// before it. `log_id` comes from the last [`Update::NewLog`]. Without either, each channel
@@ -515,6 +512,7 @@ impl Gateway {
                 tell(Update::Online {
                     user_id: ready.user_id,
                     max_content_bytes: ready.max_content_bytes,
+                    max_file_bytes: ready.max_file_bytes,
                 });
             }
             // Without a message that it is about, it is about the connection, which ends with it.

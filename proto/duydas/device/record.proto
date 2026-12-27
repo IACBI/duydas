@@ -100,4 +100,17 @@ message Unsent {
   optional uint32 refused = 4;
   // The sequence of the message that it answers, or 0.
   uint64 reply_to = 5;
+  repeated UnsentFile files = 6;
+}
+
+// A file on this device that goes with a message.
+message UnsentFile {
+  bytes upload_id = 1;
+  string path = 2 [debug_redact = true];
+  string name = 3 [debug_redact = true];
+  uint64 bytes = 4;
+  // When it was changed last, in nanoseconds since 1970, or 0 if the system does not say.
+  uint64 changed_ns = 5;
+  // Its number on the server once all of it is there, or 0.
+  uint64 file_id = 6;
 }
