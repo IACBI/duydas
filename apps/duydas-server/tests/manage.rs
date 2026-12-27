@@ -563,10 +563,12 @@ fn a_message_is_deleted_by_its_author_or_from_above() {
         assert_eq!(rows, [gone(1, bob), gone(2, ada), gone(4, root)]);
         // The database itself keeps apart what is deleted and what is not.
         for half in [
-            "UPDATE messages SET content = NULL WHERE sequence = 3",
+            "UPDATE messages SET content = NULL, words = NULL WHERE sequence = 3",
             "UPDATE messages SET deleted_at = now(), deleted_by = author_id WHERE sequence = 3",
-            "UPDATE messages SET content = NULL, deleted_at = now() WHERE sequence = 3",
-            "UPDATE messages SET content = NULL, deleted_by = author_id WHERE sequence = 3",
+            "UPDATE messages SET content = NULL, deleted_at = now(), deleted_by = author_id
+             WHERE sequence = 3",
+            "UPDATE messages SET content = NULL, words = NULL, deleted_at = now() WHERE sequence = 3",
+            "UPDATE messages SET content = NULL, words = NULL, deleted_by = author_id WHERE sequence = 3",
         ] {
             let error = connection.batch(half).expect_err(half);
             assert!(error.to_string().contains("23514"), "{half}: {error}");
@@ -833,7 +835,7 @@ fn nobody_reacts_to_a_message_that_is_being_deleted() {
         let mut other = connection.begin(Isolation::ReadCommitted).expect("begun");
         for sql in [
             "UPDATE channels SET last_sequence = 2 WHERE id = $1",
-            "UPDATE messages SET content = NULL, deleted_at = now(), deleted_by = author_id
+            "UPDATE messages SET content = NULL, words = NULL, deleted_at = now(), deleted_by = author_id
              WHERE channel_id = $1",
             "INSERT INTO events VALUES ($1, 2, 2)",
             "INSERT INTO deletions VALUES ($1, 2, 1)",

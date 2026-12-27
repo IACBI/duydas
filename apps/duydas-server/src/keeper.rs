@@ -11,6 +11,7 @@ use crate::account::{self, AccountError};
 use crate::file;
 use crate::invite;
 use crate::record;
+use crate::search;
 use crate::store::{self, LogId, MIGRATIONS, StoreError};
 
 /// The lock that the one server has: "duydas s" in ASCII. Making the tables has another.
@@ -28,6 +29,8 @@ const STATEMENT_WITHIN: Duration = Duration::from_secs(5);
 /// [`QUIET`] together.
 const LOCK_WITHIN: Duration = Duration::from_secs(30);
 const LOCK_AGAIN: Duration = Duration::from_millis(250);
+/// How long words are filled in, before the server looks for changes again.
+const FILL_FOR: Duration = Duration::from_millis(500);
 /// How long a change to the tables may take, and wait for others. Nobody is served meanwhile.
 const MIGRATE_WITHIN: Duration = Duration::from_secs(60 * 60);
 
@@ -244,6 +247,21 @@ impl Keeper {
             return Ok(());
         }
         file::sweep(self.connect()?, file::UPLOAD_WITHIN, longest)?;
+        Ok(())
+    }
+
+    /// Fills in the words of messages that have none, for a moment at a time.
+    pub(crate) fn fill_in(&mut self) -> Result<(), StoreError> {
+        /// So long ones do not take longer than a statement may.
+        const AT_ONCE: u32 = 100;
+        if !self.alone {
+            return Ok(());
+        }
+        let connection = self.connect()?;
+        let start = Instant::now();
+        while search::fill_in(connection, AT_ONCE)? == AT_ONCE as usize
+            && start.elapsed() < FILL_FOR
+        {}
         Ok(())
     }
 

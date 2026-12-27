@@ -115,3 +115,4 @@ Each ADR records one decision: context, decision, consequences. Copy [`template.
 | [0109](0109-files-dropped-on-the-window.md) | Files dropped on the window | Accepted |
 | [0110](0110-pictures-in-the-conversation.md) | Pictures in the conversation | Accepted |
 | [0111](0111-notices-of-new-messages.md) | Notices of new messages | Accepted |
+| [0112](0112-searching-messages.md) | Searching messages, also in Turkish and Japanese | Accepted |

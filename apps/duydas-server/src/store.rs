@@ -21,6 +21,7 @@ use crate::ban;
 use crate::file;
 use crate::record::{self, What};
 use crate::role;
+use crate::search;
 
 /// The server's tables, for [`migrate`](duydas_postgres::migrate).
 pub const MIGRATIONS: &[Migration] = &[
@@ -75,6 +76,10 @@ pub const MIGRATIONS: &[Migration] = &[
     Migration {
         name: "files",
         sql: include_str!("store/013_files.sql"),
+    },
+    Migration {
+        name: "words of messages",
+        sql: include_str!("store/014_words.sql"),
     },
 ];
 
@@ -326,6 +331,8 @@ pub fn send(
             let sent = sent_before(&mut transaction, author, send_id)?;
             return Ok((sent.ok_or(StoreError::NoFile)?, Vec::new()));
         };
+        let names = there.iter().map(|file| &*file.name);
+        let words = search::vector(std::iter::once(content).chain(names));
         // The channel's row stays locked until the end, so the next number is given out only once
         // this one is there for all to see, and is given out again if this fails. It is one
         // statement, as others wait for the lock. The time is not `now()`, which is when the
@@ -338,8 +345,9 @@ pub fn send(
                  SELECT $1, last_sequence, $2 FROM next
              )
              INSERT INTO messages
-                 (channel_id, sequence, author_id, send_id, created_at, content, reply_to)
-             SELECT $1, last_sequence, $3, $4, clock_timestamp(), $5, $6 FROM next
+                 (channel_id, sequence, author_id, send_id, created_at, content, reply_to, words)
+             SELECT $1, last_sequence, $3, $4, clock_timestamp(), $5, $6, $7::text::tsvector
+             FROM next
              ON CONFLICT (author_id, send_id) DO NOTHING
              RETURNING sequence, created_at, (SELECT name FROM users WHERE id = $3)";
         let values = [
@@ -349,6 +357,7 @@ pub fn send(
             send_id.into(),
             content.into(),
             reply_to.into(),
+            (&words).into(),
         ];
         let written = transaction.query_optional(write, &values, |row| {
             Ok(Sent {
@@ -533,10 +542,12 @@ fn add_files(
     events: &mut [Event],
 ) -> Result<(), StoreError> {
     let created = events.iter_mut().filter_map(|event| match &mut event.kind {
-        Some(EventKind::MessageCreated(message)) => Some((event.sequence.cast_signed(), message)),
+        Some(EventKind::MessageCreated(message)) => {
+            Some(((channel, event.sequence.cast_signed()), message))
+        }
         _ => None,
     });
-    Ok(file::add_to(connection, channel, created)?)
+    Ok(file::add_to(connection, created)?)
 }
 
 fn events(channel: i64, rows: &Rows) -> Result<Vec<Event>, StoreError> {
@@ -611,7 +622,7 @@ pub(crate) fn delete_message(
     let lock = "SELECT 1 FROM channels WHERE id = $1 FOR NO KEY UPDATE";
     transaction.query(lock, &[channel.into()])?;
     let sql = "UPDATE messages
-         SET content = NULL, reply_to = NULL, deleted_at = clock_timestamp(), deleted_by = $3
+         SET content = NULL, reply_to = NULL, words = NULL, deleted_at = clock_timestamp(), deleted_by = $3
          WHERE channel_id = $1 AND sequence = $2 AND content IS NOT NULL";
     if transaction.execute(sql, &[channel.into(), message.into(), by.into()])? == 0 {
         return Ok(None);
@@ -834,13 +845,14 @@ pub fn messages_before(
     }
     drop(rows);
     let all = messages.iter_mut();
-    file::add_to(connection, channel, all.map(|(at, message)| (*at, message)))?;
+    let all = all.map(|(at, message)| ((channel, *at), message));
+    file::add_to(connection, all)?;
     Ok(messages)
 }
 
 /// The author, the time, the content, the `send_id`, the author's name and what it answers, from
 /// the column `at` on.
-fn message(row: &Row<'_>, at: usize) -> Result<MessageCreated, Error> {
+pub(crate) fn message(row: &Row<'_>, at: usize) -> Result<MessageCreated, Error> {
     Ok(MessageCreated {
         author_id: row.get::<i64>(at)? as u64,
         created_at_ms: milliseconds(row.get(at + 1)?),

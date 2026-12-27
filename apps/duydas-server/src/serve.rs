@@ -918,13 +918,13 @@ impl Service for Site {
                 }
             }
             Inner::Step(id, ticket, step, database) => {
+                let mut ticket = ticket;
                 if database {
-                    self.web.done();
+                    self.web.done(&mut ticket);
                 }
                 let visitor = connections.get(id);
                 let there = visitor.is_some_and(|(visitor, _)| !visitor.left && !visitor.ending);
                 // Nobody would get the tokens of a session that begins now.
-                let mut ticket = ticket;
                 let step = if there || !step.begins_session() {
                     step
                 } else {

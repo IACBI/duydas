@@ -16,6 +16,7 @@ pub mod password;
 pub mod program;
 pub mod record;
 pub mod role;
+pub mod search;
 pub mod serve;
 mod settings;
 pub mod store;

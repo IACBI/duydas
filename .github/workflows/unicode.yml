@@ -8,6 +8,7 @@ on:
     paths:
       - xtask/src/main.rs
       - xtask/src/unicode.rs
+      - crates/duydas-core/src/search/letters.rs
       - crates/duydas-text/src/tables.rs
       - crates/duydas-text/src/shaping_tables.rs
       - crates/duydas-text/src/bidi_tables.rs
