@@ -32,6 +32,8 @@ pub enum Role {
     Text,
     /// Text that heads what follows it, with its level from 1 to 9.
     Heading(u8),
+    /// A picture, with what it shows as its name.
+    Image,
     /// A button.
     Button,
     /// Something that is on or off.

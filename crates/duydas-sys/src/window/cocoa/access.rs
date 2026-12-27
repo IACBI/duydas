@@ -412,6 +412,7 @@ fn role_name(tree: &Tree, id: NodeId, node: &Node) -> &'static str {
         Role::Window => "AXGroup",
         Role::Text => "AXStaticText",
         Role::Heading(_) => "AXHeading",
+        Role::Image => "AXImage",
         Role::Button => "AXButton",
         Role::CheckBox => "AXCheckBox",
         Role::TextInput if node.protected => "AXTextField",

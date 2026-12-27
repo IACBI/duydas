@@ -28,7 +28,7 @@ The server can ask for a code from an authenticator app when someone signs in (A
 
 ## Limits
 
-- **The key has to be typed or pasted into the other app.** A code to scan would be easier on a phone, and comes later.
+- **The key has to be typed or pasted into the other app.** ADR 0096 adds a code to scan.
 - **What is copied is on the clipboard like any other text.** Programs that keep a history of the clipboard keep it too, and some systems pass it on to the user's other devices.
 - **Closing the window takes recovery codes that were not saved with it,** without a question.
 - **Whoever signs out while the first code is on its way** can find it turned on without having seen the recovery codes. The operator can turn it off.

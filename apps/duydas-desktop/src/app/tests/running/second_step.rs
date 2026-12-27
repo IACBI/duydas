@@ -83,6 +83,16 @@ fn it_is_turned_on_and_off_in_every_language_and_size() {
             let said = [l.tr(Key::SecondStepKeyHint)];
             assert_eq!(ui.take_announcements(), said);
             assert!(is_in_tree(&mut ui, SHOWN));
+            let picture = in_tree(&mut ui, &l.tr(Key::SecondStepPicture));
+            assert!(!picture.offscreen && picture.role == Role::Image);
+            let turn_on = in_tree(&mut ui, &l.tr(Key::SecondStepTurnOn));
+            // The longer words of the pseudo-locale can be scrolled to.
+            let is_shipped = UiLocale::SHIPPED.contains(&locale);
+            let copy = in_tree(&mut ui, &l.tr(Key::CopyKey));
+            // Not only its upper edge. Where it is can make it a pixel taller.
+            let is_whole = turn_on.bounds.height + 1 >= copy.bounds.height;
+            let is_there = !turn_on.offscreen && is_whole;
+            assert!(is_there || !is_shipped, "{locale:?} {size:?}");
             push(&mut ui, &l.tr(Key::CopyKey));
             assert_eq!(clipboard(&mut ui).as_deref(), Some(KEY));
             type_text(&mut ui, " 123456 ");
@@ -351,6 +361,13 @@ fn whoever_did_not_get_the_recovery_codes_is_told_until_there_are_others() {
     assert!(is_in_tree(&mut ui, &words(Key::SecondStepIsOn)));
     assert!(!is_in_tree(&mut ui, &lost));
 
+    // Nothing is lost if it may have been turned off.
+    let (mut ui, _commands) = at_step(true);
+    answer(&mut ui, turn_off("geheim", "1"), Err(Unmanaged::MayBeDone));
+    hear(&mut ui, me(true));
+    open_page(&mut ui, Page::SecondStep);
+    assert!(!is_in_tree(&mut ui, &lost));
+
     // It was not turned on after all, and later it is from somewhere else.
     let (mut ui, _commands) = with_key();
     answer(&mut ui, confirm("123456"), Err(Unmanaged::MayBeDone));
@@ -456,6 +473,15 @@ fn what_is_turned_off_on_another_device_is_off_here() {
         }
         assert!(has_button(&mut ui, &words(Key::SecondStepBegin)));
     }
+
+    // Nor does it say where the codes are if they came to another page.
+    let (mut ui, _commands) = with_key();
+    push(&mut ui, &words(Key::PageClose));
+    answer(&mut ui, confirm("123456"), codes());
+    let ready = words(Key::SecondStepCodesReady);
+    assert!(is_in_tree(&mut ui, &ready));
+    hear(&mut ui, me(false));
+    assert!(!is_in_tree(&mut ui, &ready));
 
     // Whoever was typing the code does not press a button with it.
     let (mut ui, commands) = at_step(true);

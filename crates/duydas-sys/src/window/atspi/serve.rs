@@ -39,6 +39,7 @@ mod role {
     pub(super) const CHECK_BOX: u32 = 7;
     pub(super) const COMBO_BOX: u32 = 11;
     pub(super) const FRAME: u32 = 23;
+    pub(super) const IMAGE: u32 = 27;
     pub(super) const LABEL: u32 = 29;
     pub(super) const LIST: u32 = 31;
     pub(super) const LIST_ITEM: u32 = 32;
@@ -249,6 +250,7 @@ fn role_of(tree: &Tree, target: &Target<'_>) -> (u32, &'static str) {
         Role::Window => (role::FRAME, "frame"),
         Role::Text => (role::LABEL, "label"),
         Role::Heading(_) => (role::HEADING, "heading"),
+        Role::Image => (role::IMAGE, "image"),
         Role::Button => (role::BUTTON, "push button"),
         Role::CheckBox => (role::CHECK_BOX, "check box"),
         Role::TextInput if target.node.protected => (role::PASSWORD_TEXT, "password text"),

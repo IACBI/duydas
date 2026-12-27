@@ -3,7 +3,8 @@
 second-step-heading = 2 段階認証
 second-step-about = サインインのときに、パスワードに加えてスマートフォンのアプリに表示されるコードが必要になります。パスワードを知られても、それだけではサインインできません。
 second-step-begin = 設定する
-second-step-key-hint = このキーを認証アプリに追加してから、アプリに表示されるコードを入力してください。
+second-step-key-hint = 認証アプリでQRコードを読み取るか、キーを入力してください。そのあと、アプリに表示される6桁の数字を入力してください。
+second-step-picture = キーのQRコード
 second-step-key = キー
 copy-key = コピー: キー
 second-step-turn-on = 有効にする

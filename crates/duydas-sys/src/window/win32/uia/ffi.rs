@@ -279,6 +279,7 @@ pub(super) const BUTTON: i32 = 50000;
 pub(super) const CHECK_BOX: i32 = 50002;
 pub(super) const COMBO_BOX: i32 = 50003;
 pub(super) const EDIT: i32 = 50004;
+pub(super) const IMAGE: i32 = 50006;
 pub(super) const LIST_ITEM: i32 = 50007;
 pub(super) const LIST: i32 = 50008;
 pub(super) const TEXT: i32 = 50020;

@@ -434,6 +434,7 @@ impl Element {
             ffi::CONTROL_TYPE => Variant::int(match node.role {
                 Role::Window => ffi::WINDOW,
                 Role::Text | Role::Heading(_) => ffi::TEXT,
+                Role::Image => ffi::IMAGE,
                 Role::Button => ffi::BUTTON,
                 Role::CheckBox => ffi::CHECK_BOX,
                 Role::TextInput => ffi::EDIT,
