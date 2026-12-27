@@ -4,9 +4,11 @@
 //! Checked against the Windows SDK headers (unknwnbase.h, guiddef.h, libloaderapi.h,
 //! combaseapi.h).
 
-use std::ffi::{CStr, c_void};
+use std::ffi::{CStr, OsString, c_void};
 use std::marker::PhantomData;
-use std::ptr::NonNull;
+use std::os::windows::ffi::OsStringExt;
+use std::path::PathBuf;
+use std::ptr::{self, NonNull};
 
 pub(crate) type Hresult = i32;
 /// An interface pointer: a pointer to a pointer to the interface's table of methods.
@@ -148,3 +150,62 @@ macro_rules! functions {
     };
 }
 pub(crate) use functions;
+
+const COINIT_APARTMENTTHREADED: u32 = 0x2;
+const COINIT_DISABLE_OLE1DDE: u32 = 0x4;
+
+#[link(name = "ole32")]
+unsafe extern "system" {
+    fn CoInitializeEx(reserved: *mut c_void, kind: u32) -> Hresult;
+    fn CoUninitialize();
+    fn CoTaskMemFree(memory: *mut c_void);
+}
+
+unsafe extern "C" {
+    /// Of the C library, which Rust's own links too.
+    fn wcslen(text: *const u16) -> usize;
+}
+
+/// COM on this thread, as the shell wants it, until dropped.
+pub(crate) struct Apartment(PhantomData<*const ()>);
+
+impl Apartment {
+    pub(crate) fn enter() -> Option<Self> {
+        let kind = COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE;
+        // SAFETY: the reserved argument has to be null.
+        let entered = unsafe { CoInitializeEx(ptr::null_mut(), kind) };
+        // Entering twice is a success too, and has to be undone as well.
+        (entered >= 0).then_some(Self(PhantomData))
+    }
+}
+
+impl Drop for Apartment {
+    fn drop(&mut self) {
+        // SAFETY: undoes one successful entry on the same thread, as the type is not `Send`.
+        unsafe { CoUninitialize() };
+    }
+}
+
+/// Whether a call succeeded.
+pub(crate) fn done(result: Hresult) -> Option<()> {
+    (result >= 0).then_some(())
+}
+
+/// The path that a call gave to be freed, if it gave one.
+///
+/// # Safety
+/// `text` is null, or ends with a zero, was allocated by the system for the caller, and is not used
+/// any more.
+pub(crate) unsafe fn take_path(text: *mut u16) -> Option<PathBuf> {
+    if text.is_null() {
+        return None;
+    }
+    // SAFETY: the caller says that it ends with a zero.
+    let length = unsafe { wcslen(text) };
+    // SAFETY: so many characters are before the zero, and nobody changes them.
+    let units = unsafe { std::slice::from_raw_parts(text, length) };
+    let path = PathBuf::from(OsString::from_wide(units));
+    // SAFETY: the caller hands it over, and it is freed once.
+    unsafe { CoTaskMemFree(text.cast()) };
+    Some(path)
+}

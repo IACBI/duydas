@@ -203,6 +203,37 @@ fn nothing_is_left_of_what_does_not_come() {
     assert!(matches!(not, Err(SaveError::Disk(_))), "{not:?}");
 }
 
+/// As a virus scanner may do, but this one does not let go.
+#[cfg(windows)]
+#[test]
+fn a_name_that_was_taken_in_vain_is_given_back() {
+    use std::os::windows::fs::OpenOptionsExt;
+    const READ_AND_WRITE: u32 = 1 | 2;
+    let stand_in = server(3, |_, _| None);
+    let folder = Folder::new();
+    let part = folder.0.join("a.txt.part");
+    let mut holds = None;
+    let mut open = |_| {
+        let file = OpenOptions::new()
+            .read(true)
+            .share_mode(READ_AND_WRITE)
+            .open(&part);
+        holds = Some(file.expect("it is there"));
+    };
+    let interrupt = Interrupt::new();
+    let session = session(&stand_in);
+    let not = download(
+        &session,
+        &interrupt,
+        &file("a.txt", 3),
+        &folder.0,
+        &mut open,
+    );
+    assert!(matches!(not, Err(SaveError::Disk(_))), "{not:?}");
+    assert_eq!(folder.names(), ["a.txt.part"]);
+    drop(holds);
+}
+
 #[test]
 fn whoever_saves_can_stop() {
     let interrupt = Interrupt::new();

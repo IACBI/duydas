@@ -1,7 +1,9 @@
 //! What someone who is signed in sees: their channels, and the messages of one of them.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 
+use duydas_client::attached::UploadId;
 use duydas_client::outbox::SendId;
 use duydas_core::Emoji;
 use duydas_core::permissions::Permissions;
@@ -17,8 +19,11 @@ use duydas_ui::tokens::{radius, space, text as type_scale};
 
 use super::Message as AppMessage;
 use super::manage::{self, Page, Pages, Place, in_row, labelled};
-use crate::backend::{Account, Command, Draft, Event, Manage, Offline, Pending, Refusal, State};
+use crate::backend::{
+    Account, Command, Draft, Event, Manage, Offline, Pending, Refusal, State, Unsaved,
+};
 
+pub(crate) mod files;
 mod reactions;
 #[cfg(test)]
 pub(super) use reactions::name as emoji_name;
@@ -56,6 +61,15 @@ pub(crate) enum Message {
     Older,
     Retry(SendId),
     Discard(SendId),
+    /// The user wants to choose files for the message that they write.
+    Attach,
+    /// What came of that: none if they changed their mind, and `None` if there was no dialog.
+    Chosen(Option<Vec<PathBuf>>),
+    Detach(UploadId),
+    /// Saves the file with this number.
+    Save(u64),
+    StopSaving(u64),
+    ShowInFolder(u64),
     Manage(manage::Message),
     /// Back to the messages.
     Close,
@@ -150,6 +164,13 @@ enum Alert {
     LookedUp(u64),
     /// The user put it there, or took it back.
     Reacted(Emoji, bool),
+    /// So many files go with the message that the user writes.
+    Attached(usize),
+    /// The message has to wait for its files.
+    Attaching,
+    NotChosen(files::NotChosen),
+    /// The file with this name is saved, or why it is not.
+    Saved(String, Option<Unsaved>),
 }
 
 pub(crate) struct Conversation {
@@ -181,6 +202,7 @@ pub(crate) struct Conversation {
     /// Below which message the user chooses an emoji.
     choosing: Option<u64>,
     reacting: Vec<reactions::Asked>,
+    files: files::Files,
     /// For the channel that is shown while there is none.
     nothing: Content,
     /// The last draft that could not be sent from here, where, and why.
@@ -226,6 +248,7 @@ impl Conversation {
             looked_up: HashMap::new(),
             choosing: None,
             reacting: Vec::new(),
+            files: files::Files::default(),
             nothing: Content::new(),
             not_taken: None,
             left: None,
@@ -339,6 +362,18 @@ impl Conversation {
                 self.send_keys_to_composer();
                 Some(Command::Discard(send_id))
             }
+            Message::Attach => {
+                self.ask_for_files();
+                None
+            }
+            Message::Chosen(paths) => self.chosen(paths),
+            Message::Detach(upload_id) => {
+                self.detach(upload_id);
+                None
+            }
+            Message::Save(file_id) => self.save(file_id),
+            Message::StopSaving(file_id) => self.stop_saving(file_id),
+            Message::ShowInFolder(file_id) => self.show_in_folder(file_id),
         }
     }
 
@@ -379,9 +414,15 @@ impl Conversation {
 
     fn send(&mut self) -> Option<Command> {
         let channel_id = self.shown?;
-        let content = self.draft().text().trim_end();
-        if content.trim_start().is_empty() {
+        if !self.are_files_ready(channel_id) {
             return None;
+        }
+        let mut content = self.draft().text().trim_end();
+        if content.trim_start().is_empty() {
+            if !self.has_files(channel_id) {
+                return None;
+            }
+            content = "";
         }
         if self.longest.is_some_and(|longest| content.len() > longest) {
             self.do_not_take(channel_id, Refusal::TooLong);
@@ -396,6 +437,7 @@ impl Conversation {
             content,
             reply_to: self.replies.remove(&channel_id).unwrap_or_default(),
             logs: self.logs,
+            files: self.take_files(channel_id),
         }))
     }
 
@@ -450,7 +492,11 @@ impl Conversation {
 
     fn take(&mut self, event: Event) -> Option<Command> {
         match event {
-            Event::Online { longest } => {
+            Event::Online {
+                longest,
+                longest_file,
+            } => {
+                self.takes_files_of(longest_file);
                 self.status = Status::Online;
                 self.longest = Some(longest);
             }
@@ -464,6 +510,8 @@ impl Conversation {
                 let is_here = |id: &u64| self.channels.iter().any(|channel| channel.id == *id);
                 self.drafts.retain(|id, _| is_here(id));
                 self.replies.retain(|id, _| is_here(id));
+                let here: Vec<u64> = self.channels.iter().map(|channel| channel.id).collect();
+                self.keep_files_of(|id| here.contains(&id));
                 self.pages.channels_are(&self.channels, self.shown);
                 if let Some(command) = self.go_to_made() {
                     return Some(command);
@@ -546,6 +594,7 @@ impl Conversation {
                 self.replies.clear();
                 self.looked_up.clear();
                 self.forget_reacting();
+                self.forget_saves();
             }
             Event::Pending(pending) => {
                 self.set_pending(pending);
@@ -557,21 +606,30 @@ impl Conversation {
                     channel_id,
                     mut content,
                     reply_to,
+                    files,
                     ..
                 },
                 why,
             ) => {
                 self.do_not_take(channel_id, why);
+                self.give_back_files(channel_id, files);
                 let draft = self.drafts.entry(channel_id).or_default();
-                if !draft.is_empty() {
+                if !draft.is_empty() && !content.is_empty() {
                     content.push('\n');
-                    content.push_str(draft.text());
                 }
+                content.push_str(draft.text());
                 *draft = Content::with_text(&content);
                 if reply_to != 0 {
                     self.replies.entry(channel_id).or_insert(reply_to);
                 }
             }
+            Event::Attached {
+                channel_id,
+                files,
+                not,
+            } => self.attach(channel_id, files, not),
+            Event::Saving { file_id, bytes } => self.hear_saving(file_id, bytes),
+            Event::Saved(file_id, saved) => self.hear_saved(file_id, saved),
             Event::Me(me) => {
                 self.pages.know(me);
                 self.know_rights();
@@ -697,7 +755,7 @@ impl Conversation {
                     author = one_line(&author, LONGEST_NAME_ABOVE_COMPOSER);
                     longest = LONGEST_ABOVE_COMPOSER;
                 }
-                let start = one_line(&message.content, longest);
+                let start = one_line(files::gist_of(message), longest);
                 l.tr_args(
                     key,
                     &args!(author = author.as_str(), start = start.as_str()),
@@ -764,6 +822,20 @@ impl Conversation {
                 let name = reactions::name(l, emoji);
                 l.tr_args(key, &args!(emoji = name.as_str()))
             }
+            Alert::Attached(count) => {
+                let count = i64::try_from(count).unwrap_or(i64::MAX);
+                let shown = l.format_integer(count);
+                l.tr_args(
+                    Key::FilesAttached,
+                    &args!(count = count, countText = shown.as_str()),
+                )
+            }
+            Alert::Attaching => l.tr(Key::FilesAttaching),
+            Alert::NotChosen(not) => self.say_not_chosen(l, &not),
+            Alert::Saved(name, why) => match why {
+                None => l.tr_args(Key::FileSavedName, &args!(name = name.as_str())),
+                Some(why) => format!("{name}: {}", l.tr(files::unsaved(why))),
+            },
         };
         let mut said: Vec<String> = alerts.into_iter().map(say).collect();
         // Only what the screen offers now. The others have their turn once this one is dealt with.
@@ -923,9 +995,19 @@ impl Conversation {
                 parts.push(Element::from(said).key("not-taken"));
             }
             parts.extend(self.replying(l, theme));
+            parts.extend(self.chosen_files(l, theme));
             parts.push(self.composer(l));
-            let hint = quiet(l.tr(Key::ComposerHint)).size(type_scale::CAPTION);
-            parts.push(Element::from(hint).key("hint"));
+            let hint = if self.is_attaching() {
+                Key::FilesAttaching
+            } else {
+                Key::ComposerHint
+            };
+            let hint = quiet(l.tr(hint)).size(type_scale::CAPTION);
+            let hint = Element::from(hint.width(Length::Fill)).key("hint");
+            let below = row(self.attach_button(l).into_iter().chain([hint]))
+                .spacing(space::MD)
+                .align_items(Alignment::Center);
+            parts.push(Element::from(below).key("below"));
         }
         // An answer that came after the user had left its page.
         parts.extend(self.pages.outcome(l, theme));
@@ -962,8 +1044,12 @@ impl Conversation {
                 }
                 Row::Pending(message) => {
                     let state = match message.state {
-                        State::Waiting => Some((Key::MessageWaiting, theme.text_muted)),
-                        State::Refused(_) => Some((Key::MessageNotSent, theme.danger)),
+                        State::Waiting => {
+                            let going = files::uploading(l, message);
+                            let said = going.unwrap_or_else(|| l.tr(Key::MessageWaiting));
+                            Some((said, theme.text_muted))
+                        }
+                        State::Refused(_) => Some((l.tr(Key::MessageNotSent), theme.danger)),
                         State::Written(_) => None,
                     };
                     (self.account.name.clone(), &message.content, state)
@@ -1004,10 +1090,16 @@ impl Conversation {
             let head = duydas_toolkit::widgets::row(head)
                 .spacing(space::SM)
                 .align_items(Alignment::Center);
-            let body = text(body.as_str()).size(type_scale::BODY);
+            let files = match row {
+                Row::Written(Written { message, .. }) => self.files_of(l, theme, message),
+                Row::Pending(message) => self.unsent_files(l, theme, message),
+                Row::Day { .. } => None,
+            };
+            let is_said = !body.is_empty() || files.is_none();
+            let body = is_said.then(|| text(body.as_str()).size(type_scale::BODY).into());
             let question = asked.map(|message| self.pages.delete_question(l, message.sequence));
             let state =
-                state.map(|(key, color)| text(l.tr(key)).size(type_scale::CAPTION).color(color));
+                state.map(|(said, color)| text(said).size(type_scale::CAPTION).color(color));
             let reply_to = match row {
                 Row::Written(Written { message, .. }) => message.reply_to,
                 Row::Pending(message) => message.reply_to,
@@ -1015,7 +1107,7 @@ impl Conversation {
             };
             let quote = (reply_to != 0).then(|| self.quote(l, theme, written, reply_to));
             let parts = [Element::from(head)].into_iter().chain(quote);
-            let parts = parts.chain([body.into()]);
+            let parts = parts.chain(body).chain(files);
             let parts = parts.chain(state.map(Element::from));
             let reactions = written.and_then(|message| self.reactions(l, &theme, message));
             let choice = written.and_then(|message| self.choice(l, message));
@@ -1111,7 +1203,9 @@ impl Conversation {
 
     /// Enough of a message to know which one it is, and where it was to go if that is not here.
     fn start_of(&self, message: &Pending) -> String {
-        let start: String = message.content.chars().take(80).collect();
+        let names = message.files.iter().map(|file| &*file.name);
+        let content = files::gist(&message.content, names);
+        let start: String = content.chars().take(80).collect();
         let is_it = |channel: &&Channel| channel.id == message.channel_id;
         match self.channels.iter().find(is_it) {
             Some(channel) if self.shown != Some(channel.id) => {
@@ -1202,7 +1296,7 @@ fn is_refused(message: &Pending) -> bool {
 fn not_taken(why: Refusal) -> Key {
     match why {
         Refusal::TooLong => Key::MessageTooLong,
-        Refusal::NotAllowed | Refusal::Other => Key::MessageNotSent,
+        _ => Key::MessageNotSent,
     }
 }
 
@@ -1211,6 +1305,10 @@ fn refused(why: Refusal) -> Key {
     match why {
         Refusal::TooLong => Key::RefusedTooLong,
         Refusal::NotAllowed => Key::RefusedNotAllowed,
+        Refusal::NoFiles => Key::RefusedNoFiles,
+        Refusal::FileGone => Key::RefusedFileGone,
+        Refusal::FileTooLong => Key::RefusedFileTooLong,
+        Refusal::NoRoom => Key::RefusedNoRoom,
         Refusal::Other => Key::RefusedOther,
     }
 }

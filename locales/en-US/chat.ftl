@@ -138,3 +138,93 @@ emoji-fire = Fire
 emoji-eyes = Eyes
 emoji-check-mark = Check mark
 emoji-cross-mark = Cross mark
+
+# Files in messages.
+
+# Button below the composer that opens the system's window for choosing files, and the title of that
+# window.
+composer-attach = Attach files
+# A file that goes with the message that the user is writing.
+# Variables:
+#   $name (String) - the file's name
+#   $size (String) - how large it is, e.g. "1.5 MB"
+file-named = { $name } · { $size }
+# Button next to that file: it does not go with the message after all.
+file-detach = Remove
+# What a screen reader calls that button. It has to begin with the button's text.
+# Variables:
+#   $name (String) - the file's name
+file-detach-label = Remove: { $name }
+# A screen reader says this once files were chosen.
+# Variables:
+#   $count (Number) - number of files; use only for choosing the plural form
+#   $countText (String) - the same number formatted for display
+files-attached =
+    { $count ->
+        [one] { $countText } file attached
+       *[other] { $countText } files attached
+    }
+# Why something that was chosen does not go with the message.
+# Variables:
+#   $name (String) - its name
+attach-not-a-file = { $name } is not a file. Folders cannot be sent.
+attach-unreadable = { $name } cannot be read.
+# Variables:
+#   $name (String) - the file's name
+#   $size (String) - how large a file may be, e.g. "25 MB"
+attach-too-long = { $name } is too large. This server takes files of up to { $size }.
+# Variables:
+#   $countText (String) - how many files a message may have
+attach-too-many = A message can have up to { $countText } files.
+# The system has no window for choosing files, or it did not open.
+attach-no-dialog = The window for choosing files could not be opened.
+# Below the composer while the app looks at the files that were chosen, and said if the user
+# wants to send the message before that is done.
+files-attaching = Adding files…
+# Button next to a file in a message. It saves the file in the user's downloads folder.
+file-save = Save
+# What a screen reader calls that button. It has to begin with the button's text, as do the next two.
+# Variables:
+#   $name (String) - the file's name
+file-save-label = Save: { $name }
+# Button next to a file that is being saved.
+file-stop = Stop
+file-stop-label = Stop: { $name }
+# Button next to a file that is saved: it shows the file in the system's file manager.
+file-show = Show in folder
+file-show-label = Show in folder: { $name }
+# Below the name of a file while it is being saved.
+# Variables:
+#   $done (String) - how much is there, e.g. "3 MB"
+#   $size (String) - how large the file is
+file-saving = Saving: { $done } of { $size }
+# Below the name of a file that is saved.
+# Variables:
+#   $size (String) - how large it is
+file-saved = { $size } · Saved
+# A screen reader says this once a file is saved.
+# Variables:
+#   $name (String) - the file's name
+file-saved-name = Saved: { $name }
+# Below the name of a file that could not be saved.
+file-not-saved-gone = This file is not there any more.
+file-not-saved-disk = This file could not be written to your downloads folder.
+file-not-saved-unreachable = There was no connection to the server.
+file-not-saved-other = The server did not send this file.
+# Below a message of the user's while its files go to the server.
+# Variables:
+#   $done (String) - how much is there, e.g. "3 MB"
+#   $size (String) - how large all of them are
+files-uploading = Sending files: { $done } of { $size }
+# Above a message that was not sent, like the ones above.
+refused-no-files = This message was not sent, because you may not send files on this server:
+refused-file-gone = This message was not sent, because one of its files was changed, moved or deleted:
+refused-file-too-long = This message was not sent, because one of its files is larger than the server takes:
+refused-no-room = This message was not sent, because the server has no room for its files:
+# How large something is. 1 KB is 1024 B.
+# Variables:
+#   $value (String) - the number formatted for display, e.g. "1.5"
+size-bytes = { $value } B
+size-kilobytes = { $value } KB
+size-megabytes = { $value } MB
+size-gigabytes = { $value } GB

@@ -13,6 +13,7 @@ use duydas_ui::tokens::{space, text as type_scale};
 
 use super::super::Message as AppMessage;
 use super::{Keys, List, Message, Outcome, Page, Pages, act, card, failed, manage, quiet};
+use crate::app::conversation::files::gist_of;
 use crate::backend::{Command, Manage, Managed, Unmanaged};
 
 /// Makes the button as high as what is easy to hit, and no higher.
@@ -56,7 +57,7 @@ pub(crate) fn in_row<'a>(says: String) -> Button<'a, AppMessage> {
 
 /// What a button does, and enough of the message to know to which one.
 pub(crate) fn labelled(l: &Localizer, key: Key, message: &HistoryMessage) -> String {
-    let start: String = message.content.chars().take(40).collect();
+    let start: String = gist_of(message).chars().take(40).collect();
     l.tr_args(key, &args!(start = start.as_str()))
 }
 

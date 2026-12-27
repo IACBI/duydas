@@ -123,12 +123,12 @@ Await 'the code' { @(All $window $C::Text | Where-Object { $_.Current.Name -ceq 
 Press $roles
 Await 'the page of roles' { @(Here).Count -eq 3 -and (All $window $C::CheckBox).Count -eq 0 }
 Press @(Here)[1]
-Await 'the page for a new role' { (All $window $C::CheckBox).Count -eq 7 }
+Await 'the page for a new role' { (All $window $C::CheckBox).Count -eq 8 }
 $role = "kap$([char]0x131)"
 Write-Field $role
 $boxes = All $window $C::CheckBox
-(Pattern $boxes[2] ([System.Windows.Automation.TogglePattern])).Toggle()
-Await 'what it allows chosen' { IsOn $boxes[2] }
+(Pattern $boxes[3] ([System.Windows.Automation.TogglePattern])).Toggle()
+Await 'what it allows chosen' { IsOn $boxes[3] }
 Press @(Here)[2]
 Await 'the new role in the list' { @(Here).Count -eq 6 }
 Check 'a button that says whose people it shows' (@(Here)[3].Current.Name.Contains($role))

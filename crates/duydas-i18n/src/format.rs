@@ -56,6 +56,26 @@ impl Lang {
         out
     }
 
+    /// A number of tenths, such as `1.5` for 15, without a fraction if there is none.
+    pub(crate) fn format_tenths(self, tenths: i64) -> String {
+        let whole = self.format_integer(tenths / 10);
+        let sign = if tenths < 0 && tenths / 10 == 0 {
+            "-"
+        } else {
+            ""
+        };
+        match tenths.unsigned_abs() % 10 {
+            0 => whole,
+            tenth => {
+                let point = match self {
+                    Lang::En | Lang::Ja => '.',
+                    Lang::Tr => ',',
+                };
+                format!("{sign}{whole}{point}{tenth}")
+            }
+        }
+    }
+
     /// Long date (CLDR yMMMMd), or None if the date does not exist or the year is before 1 CE
     /// (eras are not supported).
     pub(crate) fn format_date(self, year: i32, month: u8, day: u8) -> Option<String> {
@@ -218,6 +238,22 @@ mod tests {
             Lang::En.format_integer(i64::MIN),
             "-9,223,372,036,854,775,808"
         );
+    }
+
+    #[test]
+    fn tenths() {
+        for (tenths, en, tr) in [
+            (0, "0", "0"),
+            (9, "0.9", "0,9"),
+            (10, "1", "1"),
+            (12_345, "1,234.5", "1.234,5"),
+            (-5, "-0.5", "-0,5"),
+            (-15, "-1.5", "-1,5"),
+        ] {
+            assert_eq!(Lang::En.format_tenths(tenths), en);
+            assert_eq!(Lang::Ja.format_tenths(tenths), en);
+            assert_eq!(Lang::Tr.format_tenths(tenths), tr);
+        }
     }
 
     #[test]

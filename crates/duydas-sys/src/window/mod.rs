@@ -32,6 +32,7 @@
 
 use std::fmt;
 use std::marker::PhantomData;
+use std::path::PathBuf;
 
 use crate::access;
 
@@ -45,6 +46,9 @@ mod imp;
 
 #[cfg(target_os = "linux")]
 mod atspi;
+
+#[cfg(target_os = "linux")]
+mod chooser;
 
 #[cfg(target_os = "linux")]
 mod portal;
@@ -218,6 +222,13 @@ impl Context {
     /// [`Error::Os`] if the clipboard stays locked by another program or memory runs out.
     pub fn set_clipboard_text(&mut self, text: &str) -> Result<(), Error> {
         self.imp.set_clipboard_text(text)
+    }
+
+    /// Has the user choose files in the system's dialog, which has this title where the system shows
+    /// one. The window goes on meanwhile, and [`Event::FilesChosen`] says what came of it. While
+    /// such a dialog is open, this does nothing.
+    pub fn choose_files(&mut self, title: &str) {
+        self.imp.choose_files(title);
     }
 
     /// Gives assistive technology the window as it is now, once it asked for it with
@@ -417,6 +428,9 @@ pub enum Event {
     ColorSchemeChanged(Option<ColorScheme>),
     /// Assistive technology asks for something.
     Access(access::Event),
+    /// The files that the user chose after [`Context::choose_files`], which are none if they changed
+    /// their mind. `None` if the system has no such dialog, or if it failed.
+    FilesChosen(Option<Vec<PathBuf>>),
 }
 
 /// What the user set in the system for apps to look like.

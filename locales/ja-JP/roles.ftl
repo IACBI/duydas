@@ -4,6 +4,7 @@ roles-back = ロールの一覧に戻る
 role-everyone = 全員
 role-users = { $countText } 人
 permission-send-messages = メッセージを書く
+permission-attach-files = ファイルを送信する
 permission-manage-messages = ほかの人のメッセージを削除する
 permission-manage-channels = チャンネルを作成し、メンバーを追加したり外したりする
 permission-create-invites = サーバーに招待する

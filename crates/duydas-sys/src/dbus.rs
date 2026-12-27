@@ -98,7 +98,7 @@ pub(crate) fn connect(addresses: &str) -> io::Result<UnixStream> {
 }
 
 /// Undoes the `%xx` escapes of an address.
-fn unescape(value: &str) -> Option<Vec<u8>> {
+pub(crate) fn unescape(value: &str) -> Option<Vec<u8>> {
     let mut bytes = Vec::with_capacity(value.len());
     let mut rest = value.as_bytes();
     while let [first, tail @ ..] = rest {

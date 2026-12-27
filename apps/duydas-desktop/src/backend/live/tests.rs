@@ -7,6 +7,7 @@ use duydas_client::session::{Vault, VaultError};
 use duydas_core::Emoji;
 use duydas_core::permissions::Permissions;
 
+use super::super::Unattachable;
 use super::*;
 use crate::chat::{CODE, Chat};
 
@@ -121,6 +122,7 @@ fn draft(channel_id: u64, content: &str) -> Draft {
         content,
         reply_to: 0,
         logs: 0,
+        files: Vec::new(),
     }
 }
 
@@ -718,8 +720,29 @@ fn nothing_that_was_written_is_in_the_debug_output() {
         content: "gizli".to_owned(),
         state: State::Waiting,
         reply_to: 0,
+        files: Vec::new(),
+        uploaded: 0,
     };
-    let all = format!("{:?} {pending:?}", Event::NotTaken(draft, Refusal::Other));
+    let path = || Private(PathBuf::from("gizli"));
+    let not = vec![(Private("gizli".to_owned()), Unattachable::NotAFile)];
+    let events = [
+        Event::NotTaken(draft, Refusal::Other),
+        Event::Attached {
+            channel_id: 3,
+            files: Vec::new(),
+            not,
+        },
+        Event::Saved(7, Ok(path())),
+    ];
+    let commands = [
+        super::super::Command::Attach {
+            channel_id: 3,
+            paths: Private(vec![path().0]),
+        },
+        super::super::Command::ShowInFolder(path()),
+    ];
+    let news = News::Saved(7, Ok(path()));
+    let all = format!("{events:?} {commands:?} {news:?} {pending:?}");
     assert!(!all.contains("gizli"), "{all}");
 }
 
@@ -970,6 +993,8 @@ fn any_answer_can_say_that_the_session_is_over() {
             since: 0,
             page: Err(Error::SignedOut),
         },
+        News::UploadsOver,
+        News::Saved(7, Err(SaveError::Asked(Error::SignedOut))),
     ] {
         let what = format!("{news:?}");
         let end = hands.live.hear(news, &|event| panic!("{event:?}"));
@@ -1492,4 +1517,285 @@ fn after_a_change_of_the_second_step_the_app_looks_whether_it_is_on() {
         let mut asked = hands.live.asked.iter();
         assert_eq!(asked.any(|a| a.ask == Ask::Me), asks, "{case}");
     }
+}
+
+/// A folder of its own, which is gone at the end.
+struct Folder(PathBuf);
+
+impl Folder {
+    fn new(name: &str) -> Self {
+        let name = format!("duydas-app-{name}-{}", std::process::id());
+        let folder = std::env::temp_dir().join(name);
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir(&folder).expect("a folder");
+        Self(folder)
+    }
+
+    fn write(&self, name: &str, content: &[u8]) -> PathBuf {
+        let path = self.0.join(name);
+        std::fs::write(&path, content).expect("written");
+        path
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The draft with these files, as the interface has it after they were looked at.
+fn with_files(paths: &[PathBuf]) -> Draft {
+    let Event::Attached { files, not, .. } = super::super::attach(3, paths) else {
+        panic!("another event");
+    };
+    assert_eq!(not, []);
+    Draft {
+        files,
+        ..draft(3, "")
+    }
+}
+
+/// A server that takes files, with someone in a channel.
+fn at_files(longest: u64) -> (Chat, Hands) {
+    let chat = Chat::new(&[(3, "genel", 2)]);
+    chat.take_files_of(longest);
+    let mut hands = Hands::sign_in(&chat);
+    hands.until_shown(3);
+    (chat, hands)
+}
+
+impl Hands {
+    /// Hands on what comes until the interface hears of so many saves, and gives their results.
+    fn until_saved(&mut self, count: usize) -> Vec<(u64, Result<PathBuf, Unsaved>)> {
+        let mut saved = Vec::new();
+        while saved.len() < count {
+            let news = self.next();
+            for event in self.hear(news) {
+                if let Event::Saved(file_id, how) = event {
+                    saved.push((file_id, how.map(|path| path.0)));
+                }
+            }
+        }
+        saved
+    }
+
+    fn save(&mut self, file: &v1::File) -> Vec<Event> {
+        let file = file.clone();
+        self.act(|live, tell| live.save(file, live.logs, &tell))
+    }
+}
+
+#[test]
+fn files_are_sent_and_saved() {
+    let folder = Folder::new("files");
+    let (chat, mut hands) = at_files(1 << 20);
+    let long: Vec<u8> = (0..700_000_usize).map(|at| (at / 7) as u8).collect();
+    let paths = [folder.write("büyük.bin", &long), folder.write("boş", b"")];
+    hands.live.saves_to = Some(folder.0.clone());
+    // Once the message is written, nothing more is told of its files.
+    chat.hold(true);
+    let mut events = hands.act(|live, tell| live.send(with_files(&paths), &tell));
+    let is_there = |event: &Event| match event {
+        Event::Pending(all) => all.first().is_some_and(|first| first.uploaded == 700_000),
+        _ => false,
+    };
+    while !events.iter().any(is_there) {
+        let news = hands.next();
+        events.extend(hands.hear(news));
+    }
+    chat.hold(false);
+    let mut is_written = false;
+    while !is_written {
+        let news = hands.next();
+        is_written = matches!(news, News::Update(Update::Message { .. }));
+        events.extend(hands.hear(news));
+    }
+    let uploaded = events.iter().filter_map(|event| match event {
+        Event::Pending(pending) => pending.first().map(|message| message.uploaded),
+        _ => None,
+    });
+    let uploaded: Vec<u64> = uploaded.collect();
+    assert_eq!(uploaded.first(), Some(&0));
+    assert!(uploaded.is_sorted(), "{uploaded:?}");
+    assert_eq!(uploaded.last(), Some(&700_000), "{uploaded:?}");
+    let files = events.iter().find_map(|event| match event {
+        Event::Message { message, .. } => Some(message.files.clone()),
+        _ => None,
+    });
+    let files = files.expect("the message");
+    assert_eq!(files, chat.files(3, 3));
+    let names: Vec<_> = files.iter().map(|file| (&*file.name, file.bytes)).collect();
+    assert_eq!(names, [("büyük.bin", 700_000), ("boş", 0)]);
+
+    for file in &files {
+        assert_eq!(hands.save(file), []);
+    }
+    // Once is enough.
+    hands.save(&files[0]);
+    for (file, content) in hands.until_saved(2).iter().zip([&long[..], b""]) {
+        let (_, Ok(path)) = file else {
+            panic!("{file:?}");
+        };
+        assert!(!paths.contains(path));
+        assert!(std::fs::read(path).expect("there") == content);
+    }
+    assert!(hands.live.saving.is_none() && hands.live.saves.is_empty());
+    // One that the server does not have, and one for which there is no place.
+    let gone = v1::File {
+        id: 9,
+        ..files[0].clone()
+    };
+    hands.save(&gone);
+    assert_eq!(hands.until_saved(1), [(9, Err(Unsaved::Gone))]);
+    hands.live.saves_to = Some(paths[0].clone());
+    hands.save(&files[1]);
+    assert_eq!(hands.until_saved(1), [(files[1].id, Err(Unsaved::Disk))]);
+}
+
+#[test]
+fn a_file_that_nobody_wants_any_more_is_not_saved() {
+    let folder = Folder::new("stop");
+    let (chat, mut hands) = at_files(1 << 20);
+    let paths = ["a", "b", "c"].map(|name| folder.write(name, name.as_bytes()));
+    hands.act(|live, tell| live.send(with_files(&paths), &tell));
+    hands.until(|news| matches!(news, News::Update(Update::Message { .. })));
+    let files = chat.files(3, 3);
+    let into = folder.0.join("in");
+    hands.live.saves_to = Some(into.clone());
+    let there = || {
+        let all = std::fs::read_dir(&into).into_iter().flatten().flatten();
+        let mut names: Vec<_> = all.map(|entry| entry.file_name()).collect();
+        names.sort();
+        names
+    };
+    chat.slow_down(Duration::from_millis(300));
+    for file in &files {
+        hands.save(file);
+    }
+    // One is on its way, and another has not begun. The first is wanted again at once.
+    hands.live.stop_saving(files[0].id);
+    hands.live.stop_saving(files[1].id);
+    hands.save(&files[0]);
+    let saved = hands.until_saved(2);
+    let ids: Vec<_> = saved.iter().map(|(id, how)| (*id, how.is_ok())).collect();
+    assert_eq!(ids, [(files[2].id, true), (files[0].id, true)]);
+    assert_eq!(there(), ["a", "c"]);
+    // With other logs, none of them is what the user wanted.
+    for file in &files {
+        hands.save(file);
+    }
+    let log_id = [9; 16];
+    hands.act(|live, tell| live.update(Update::NewLog { log_id }, &tell));
+    // Nor what the user asked for before they saw them.
+    let file = files[2].clone();
+    hands.act(|live, tell| live.save(file, live.logs - 1, &tell));
+    assert!(hands.live.saves.is_empty());
+    let last = |news: &News| matches!(news, News::Saved(_, Err(SaveError::Stopped)));
+    let events = hands.until(last);
+    let is_saved = |event: &Event| matches!(event, Event::Saved(..));
+    assert!(!events.iter().any(is_saved), "{events:?}");
+    assert!(hands.live.saving.is_none());
+    assert_eq!(there(), ["a", "c"]);
+}
+
+#[test]
+fn it_may_be_too_late_to_stop_a_save() {
+    let folder = Folder::new("late");
+    let (_chat, mut hands) = at_files(100);
+    hands.live.saves_to = Some(folder.0.clone());
+    let stop = Interrupt::new();
+    hands.live.saving = Some((7, stop.clone()));
+    let hear = |hands: &mut Hands, news| hands.hear(news);
+    let going = || News::Saving {
+        file_id: 7,
+        bytes: 1,
+    };
+    assert_eq!(hear(&mut hands, going()).len(), 1);
+    stop.stop();
+    // The user may want it once more by now, or another file that has its number.
+    assert_eq!(hear(&mut hands, going()), []);
+    let there = News::Saved(7, Ok(Private(PathBuf::from("a"))));
+    assert_eq!(hear(&mut hands, there), []);
+    assert!(hands.live.saving.is_none());
+}
+
+#[test]
+fn files_are_looked_at_on_another_thread() {
+    let folder = Folder::new("looked-at");
+    let (_chat, mut hands) = at_files(100);
+    let paths = Private(vec![folder.write("a.txt", b"abc")]);
+    hands.act(|live, tell| live.attach(3, paths, &tell));
+    let events = hands.until(|news| matches!(news, News::Attached(_)));
+    let last = events.last();
+    let Some(Event::Attached {
+        channel_id,
+        files,
+        not,
+    }) = last
+    else {
+        panic!("{events:?}");
+    };
+    assert_eq!((*channel_id, files.len(), not.len()), (3, 1, 0));
+}
+
+#[test]
+fn what_the_server_says_of_files_is_told_as_it_is() {
+    let folder = Folder::new("refused");
+    let (_chat, mut hands) = at_files(3);
+    let paths = [folder.write("a", b"1234")];
+    hands.act(|live, tell| live.send(with_files(&paths), &tell));
+    let state = loop {
+        let news = hands.next();
+        let told = pending(&hands.hear(news));
+        if let Some((_, state @ State::Refused(_))) = told.and_then(|mut all| all.pop()) {
+            break state;
+        }
+    };
+    assert_eq!(state, State::Refused(Refusal::FileTooLong));
+
+    let mut unsent = hands.live.outbox.messages().remove(0);
+    for (code, before, after) in [
+        (ErrorCode::TOO_LONG, Refusal::FileTooLong, Refusal::TooLong),
+        (
+            ErrorCode::NOT_ALLOWED,
+            Refusal::NoFiles,
+            Refusal::NotAllowed,
+        ),
+        (ErrorCode::FILE_GONE, Refusal::FileGone, Refusal::FileGone),
+        (ErrorCode::NO_ROOM, Refusal::NoRoom, Refusal::NoRoom),
+        (ErrorCode::INVALID, Refusal::Other, Refusal::Other),
+    ] {
+        for (file_id, expected) in [(0, before), (5, after)] {
+            unsent.files[0].file_id = file_id;
+            assert_eq!(Refusal::of(code, &unsent), expected, "{code:?} {file_id}");
+        }
+    }
+}
+
+#[test]
+fn what_cannot_be_sent_is_known_at_once() {
+    let folder = Folder::new("attach");
+    let paths = [
+        folder.write("a.txt", b"abc"),
+        folder.0.clone(),
+        folder.0.join("yok"),
+    ];
+    let Event::Attached {
+        channel_id,
+        files,
+        not,
+    } = super::super::attach(3, &paths)
+    else {
+        panic!("another event");
+    };
+    assert_eq!(channel_id, 3);
+    let files: Vec<_> = files.iter().map(|file| (&*file.name, file.bytes)).collect();
+    assert_eq!(files, [("a.txt", 3)]);
+    let own = folder.0.file_name().expect("a name").to_string_lossy();
+    let expected = [
+        (Private(own.into_owned()), Unattachable::NotAFile),
+        (Private("yok".to_owned()), Unattachable::Unreadable),
+    ];
+    assert_eq!(not, expected);
 }

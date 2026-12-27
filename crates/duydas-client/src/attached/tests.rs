@@ -8,7 +8,7 @@ use duydas_proto::requests::{NewFile, Tokens, Upload};
 use duydas_proto::v1::SendMessage;
 
 use super::*;
-use crate::outbox::{New, Next};
+use crate::outbox::{New, Next, NextUpload};
 use crate::secret::Secret;
 use crate::session::Memory;
 use crate::stand_in::{Asked, Reply, StandIn, answer, refuse, written};
@@ -302,6 +302,42 @@ fn a_file_that_was_changed_is_not_sent() {
     uploads.stop();
 }
 
+/// The one that the server has, and what it has of the other.
+#[test]
+fn what_it_was_before_is_given_up() {
+    let (folder, outbox) = (Folder::new(), Outbox::default());
+    let files = ["a", "b"].map(|name| folder.file(name, 10));
+    let send_id = write(&outbox, "", files.to_vec());
+    let now = Instant::now();
+    for (file, number, there) in [(&files[0], 7, 10), (&files[1], 8, 6)] {
+        assert_eq!(
+            outbox.next_upload(now),
+            NextUpload::Upload(send_id, file.clone())
+        );
+        assert!(outbox.uploading(&send_id, file, number, there));
+        if number == 7 {
+            outbox.uploaded(&send_id, file, number);
+        }
+    }
+    assert_eq!(outbox.uploaded_bytes(&send_id), 16);
+    outbox.upload_failed(&send_id, &files[1], Some(ErrorCode::FILE_GONE), None, now);
+    for file in &files {
+        fs::write(&file.path, content(11)).expect("written");
+    }
+    assert!(outbox.retry(&send_id));
+    assert_eq!(outbox.uploaded_bytes(&send_id), 0);
+    let mut given_up = [0; 2].map(|_| match outbox.next_upload(now) {
+        NextUpload::GiveUp(file_id) => file_id,
+        other => panic!("{other:?}"),
+    });
+    given_up.sort_unstable();
+    assert_eq!(given_up, [7, 8]);
+    let NextUpload::Upload(_, first) = outbox.next_upload(now) else {
+        panic!("nothing to upload");
+    };
+    assert_eq!((first.name, first.bytes), ("a".to_owned(), 11));
+}
+
 /// Nothing of the old one stays on the server, and nobody sees how far that was.
 #[test]
 fn a_file_that_changes_on_its_way_begins_anew() {
@@ -533,6 +569,36 @@ fn only_files_can_go_with_a_message() {
     assert!(file.path.is_absolute());
     let shown = format!("{file:?}");
     assert!(!shown.contains("a b.txt"), "{shown}");
+}
+
+#[test]
+fn a_file_is_known_by_its_length_and_its_time() {
+    let folder = Folder::new();
+    let file = folder.file("a", 10);
+    let time = fs::metadata(&file.path).and_then(|there| there.modified());
+    let time = time.expect("a time");
+    let write = |bytes, time| {
+        fs::write(&file.path, content(bytes)).expect("written");
+        let there = File::options().write(true).open(&file.path);
+        there
+            .and_then(|there| there.set_modified(time))
+            .expect("set");
+        file.open().is_some()
+    };
+    assert!(write(10, time));
+    assert!(!write(11, time));
+    assert!(!write(10, time + Duration::from_secs(1)));
+}
+
+#[test]
+fn a_long_name_is_cut_between_its_characters() {
+    // The cut is within one of them for one of the two.
+    for start in ["", "a"] {
+        let name = format!("{start}{}.pdf", "ğ".repeat(300));
+        let short = shorten(&name, 255);
+        assert!((253..=255).contains(&short.len()), "{}", short.len());
+        assert!(short.starts_with(start) && short.ends_with("ğ.pdf"));
+    }
 }
 
 #[test]

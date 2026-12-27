@@ -16,6 +16,7 @@ use duydas_sys::window::{
 use crate::objc::*;
 
 mod access;
+mod files;
 mod keyboard;
 
 const TESTS: &[(&str, fn())] = &[
@@ -40,6 +41,8 @@ const TESTS: &[(&str, fn())] = &[
     ("the_pointer_moves_clicks_and_scrolls", pointing),
     ("the_color_scheme_is_followed", color_scheme),
     ("closing_asks_first", closing),
+    ("the_dialog_for_files_can_be_cancelled", files::cancelled),
+    ("the_dialog_for_files_goes_with_the_window", files::closed),
     (
         "screen_readers_read_the_tree_and_ask_the_window",
         access::screen_readers,

@@ -56,9 +56,16 @@ fn start(locale: UiLocale, size: (u32, u32), scale: f32) -> (Ui, Receiver<Comman
         Event::Channels(vec![channel_of(3, "genel"), channel_of(9, "oyun")]),
     );
     assert!(matches!(commands.try_recv(), Ok(Command::Show(Some(3)))));
-    hear(&mut ui, Event::Online { longest: 100 });
+    hear(&mut ui, online());
     hear(&mut ui, shown(3, 7..8, true));
     (ui, commands)
+}
+
+fn online() -> Event {
+    Event::Online {
+        longest: 100,
+        longest_file: 1 << 20,
+    }
 }
 
 fn channel_of(id: u64, name: &str) -> Channel {
@@ -96,6 +103,8 @@ fn pending(channel_id: u64, content: &str, state: State) -> Pending {
         channel_id,
         content: content.to_owned(),
         reply_to: 0,
+        files: Vec::new(),
+        uploaded: 0,
         state,
     }
 }
@@ -475,6 +484,7 @@ fn not_taken(channel_id: u64, content: &str, why: Refusal) -> Event {
             content,
             reply_to: 0,
             logs: 0,
+            files: Vec::new(),
         },
         why,
     )
@@ -835,7 +845,7 @@ fn the_app_says_whether_the_server_is_there() {
         assert!(!in_tree(&mut ui, &now[0]).offscreen);
         said.extend(now);
     }
-    hear(&mut ui, Event::Online { longest: 100 });
+    hear(&mut ui, online());
     assert_eq!(ui.take_announcements(), Vec::from_iter(say(Key::Online)));
     let count = said.len();
     said.sort();
@@ -851,7 +861,7 @@ fn channels_come_and_go() {
     hear(&mut ui, Event::Channels(Vec::new()));
     let none = say(Key::NoChannels).expect("words");
     assert!(!is_in_tree(&mut ui, &none));
-    hear(&mut ui, Event::Online { longest: 100 });
+    hear(&mut ui, online());
     hear(&mut ui, Event::Channels(Vec::new()));
     assert!(is_in_tree(&mut ui, &none));
     assert!(commands.try_recv().is_err());
