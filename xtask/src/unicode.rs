@@ -442,6 +442,8 @@ const MARK: u32 = 1 << 18;
 const DECIMAL_NUMBER: u32 = 1 << 19;
 const LETTER: u32 = 1 << 20;
 const HARFBUZZ_PICTOGRAPHIC: u32 = 1 << 21;
+const EMOJI_PRESENTATION: u32 = 1 << 22;
+const CAN_BE_EMOJI: u32 = 1 << 23;
 
 /// The combining class HarfBuzz sorts and positions marks by: Unicode's, with the Hebrew,
 /// Arabic and Syriac points renumbered into the order fonts expect, and a few Telugu, Thai,
@@ -580,8 +582,23 @@ fn shaping_tables(
     assign(&mut pictographic, harfbuzz_emoji, |f| {
         Ok((field(f, 0)? == "Extended_Pictographic").then_some(true))
     })?;
+    let emoji = read(EMOJI)?;
+    let with = |property: &str| {
+        let mut with = vec![false; CODE_POINTS];
+        assign(&mut with, &emoji, |f| {
+            Ok((field(f, 0)? == property).then_some(true))
+        })?;
+        Ok::<_, String>(with)
+    };
+    let (presented, can_be) = (with("Emoji_Presentation")?, with("Emoji")?);
     for cp in 0..CODE_POINTS {
         info[cp] |= u32::from(script[cp]);
+        if presented[cp] {
+            info[cp] |= EMOJI_PRESENTATION;
+        }
+        if can_be[cp] {
+            info[cp] |= CAN_BE_EMOJI;
+        }
         if pictographic[cp] {
             info[cp] |= HARFBUZZ_PICTOGRAPHIC;
         }
@@ -621,7 +638,8 @@ fn shaping_tables(
          /// {NONSPACING_MARK:#x} for Mn, {DECIMAL_NUMBER:#x} for Nd, {LETTER:#x} for L*,\n\
          /// {DEFAULT_IGNORABLE:#x} for Default_Ignorable_Code_Point less the characters HarfBuzz\n\
          /// draws, {HARFBUZZ_PICTOGRAPHIC:#x} for Extended_Pictographic in the emoji data of\n\
-         /// Unicode {HARFBUZZ_EMOJI_VERSION}, which HarfBuzz 10.4.0 uses.\n\
+         /// Unicode {HARFBUZZ_EMOJI_VERSION}, which HarfBuzz 10.4.0 uses,\n\
+         /// {EMOJI_PRESENTATION:#x} for Emoji_Presentation, and {CAN_BE_EMOJI:#x} for Emoji.\n\
          pub(crate) fn char_info(c: char) -> u32 {{\n    \
          let cp = c as usize;\n    \
          let mid = usize::from(TOP[cp >> 12]) * {BLOCK} + ((cp >> 6) & {mask});\n    \
@@ -635,7 +653,9 @@ fn shaping_tables(
          pub(crate) const DEFAULT_IGNORABLE: u32 = {DEFAULT_IGNORABLE:#x};\n\
          pub(crate) const DECIMAL_NUMBER: u32 = {DECIMAL_NUMBER:#x};\n\
          pub(crate) const LETTER: u32 = {LETTER:#x};\n\
-         pub(crate) const HARFBUZZ_PICTOGRAPHIC: u32 = {HARFBUZZ_PICTOGRAPHIC:#x};\n",
+         pub(crate) const HARFBUZZ_PICTOGRAPHIC: u32 = {HARFBUZZ_PICTOGRAPHIC:#x};\n\
+         pub(crate) const EMOJI_PRESENTATION: u32 = {EMOJI_PRESENTATION:#x};\n\
+         pub(crate) const CAN_BE_EMOJI: u32 = {CAN_BE_EMOJI:#x};\n",
         mask = BLOCK - 1,
     );
     let _ = writeln!(out, "/// ISO 15924 codes, by script index.");

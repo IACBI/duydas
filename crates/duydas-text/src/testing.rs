@@ -17,6 +17,27 @@ pub const UNITS_PER_EM: u16 = 1000;
 /// Control characters (below U+0020, and U+007F to U+009F) have no glyph. At 16 px a narrow box advances 8 px, a wide one 16 px and
 /// a space 4 px.
 pub fn boxes() -> Arc<[u8]> {
+    font(Vec::new())
+}
+
+/// The same, but the wide boxes have two colors: all of it is `color`, and a narrow box over it has
+/// the color of the text.
+pub fn colored_boxes(color: [u8; 4]) -> Arc<[u8]> {
+    let mut colr = Vec::new();
+    // One glyph, whose record comes after 14 bytes and its two layers after 6 more.
+    for value in [0, 1, 0, 14, 0, 20, 2, 3, 0, 2, 3, 0, 2, 0xffff_u16] {
+        colr.extend(value.to_be_bytes());
+    }
+    let mut cpal = Vec::new();
+    for value in [0, 1, 1, 1, 0, 14, 0_u16] {
+        cpal.extend(value.to_be_bytes());
+    }
+    let [red, green, blue, alpha] = color;
+    cpal.extend([blue, green, red, alpha]);
+    font(vec![(*b"COLR", colr), (*b"CPAL", cpal)])
+}
+
+fn font(more: Vec<([u8; 4], Vec<u8>)>) -> Arc<[u8]> {
     let glyphs = [
         Vec::new(),
         Vec::new(),
@@ -95,7 +116,7 @@ pub fn boxes() -> Arc<[u8]> {
     let mut maxp = vec![0, 0, 0x50, 0];
     maxp.extend((glyphs.len() as u16).to_be_bytes());
 
-    sfnt(&mut [
+    let mut tables = vec![
         (*b"cmap", cmap),
         (*b"glyf", glyf),
         (*b"head", head),
@@ -103,8 +124,9 @@ pub fn boxes() -> Arc<[u8]> {
         (*b"hmtx", hmtx),
         (*b"loca", loca),
         (*b"maxp", maxp),
-    ])
-    .into()
+    ];
+    tables.extend(more);
+    sfnt(&mut tables).into()
 }
 
 /// A glyph of one clockwise rectangle, its coordinates as 16-bit deltas.

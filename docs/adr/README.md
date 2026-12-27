@@ -104,3 +104,4 @@ Each ADR records one decision: context, decision, consequences. Copy [`template.
 | [0098](0098-replies.md) | Replies: a message says which one it answers | Accepted |
 | [0099](0099-replies-in-the-app.md) | Replies in the app | Accepted |
 | [0101](0101-png.md) | Pictures: a PNG decoder of our own | Accepted |
+| [0102](0102-emoji-in-color.md) | Emoji in color | Accepted |

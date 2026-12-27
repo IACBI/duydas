@@ -414,6 +414,61 @@ fn fallback_counts_composed_glyphs() {
     assert_eq!(runs[0].script.opentype_tag(), Some(*b"hang"));
 }
 
+/// What has a color goes to the font for it, wherever that is in the list, and nothing else does.
+#[test]
+fn emoji_go_to_the_font_with_colors() {
+    use crate::font::color::tests::{colr, cpal};
+    let font = |characters: &str, is_colored: bool| {
+        let map: Vec<_> = characters.chars().map(u32::from).collect();
+        let map: Vec<_> = map.into_iter().map(|c| (c, c, 1)).collect();
+        let mut tables = vec![(b"cmap", cmap_table(&[(3, 10, format12(&map))]))];
+        if is_colored {
+            tables.push((b"COLR", colr(0, &[(1, &[(1, 0)])])));
+            tables.push((b"CPAL", cpal(&[&[[1, 2, 3, 255]]])));
+        }
+        let data = tt_font(&vec![Vec::new(); 3], &[(500, 0); 3], &tables);
+        Font::from_data(data, 0).expect("the font parses")
+    };
+    let latin = font(" 1a\u{FE0F}", false);
+    let symbols = font(" \u{2764}\u{1F44D}\u{1F525}", false);
+    // Those for emoji have digits for the keycaps, and a space.
+    let emoji = font(" 1a\u{20E3}\u{2764}\u{1F000}\u{1F44D}", true);
+    let fonts = [&latin, &symbols, &emoji];
+    let picked = |text: &str, fonts: &[&Font]| -> Vec<(String, usize)> {
+        let runs = itemize(text, fonts).into_iter();
+        runs.map(|run| (text[run.range].to_owned(), run.font))
+            .collect()
+    };
+    let expect = |text: &str, expected: &[(&str, usize)]| {
+        let expected: Vec<_> = expected
+            .iter()
+            .map(|(t, f)| ((*t).to_owned(), *f))
+            .collect();
+        assert_eq!(picked(text, &fonts), expected, "{text}");
+    };
+    // One by itself, also when another font has it in black and white.
+    expect("a \u{1F44D} 1", &[("a ", 0), ("\u{1F44D}", 2), (" 1", 0)]);
+    // A sign that is one only if the text says so.
+    expect("\u{2764}", &[("\u{2764}", 1)]);
+    expect("\u{2764}\u{FE0F}", &[("\u{2764}\u{FE0F}", 2)]);
+    expect("\u{1F44D}\u{FE0E}", &[("\u{1F44D}\u{FE0E}", 1)]);
+    expect("1\u{FE0F}\u{20E3}1", &[("1\u{FE0F}\u{20E3}", 2), ("1", 0)]);
+    // Not everything can be one.
+    expect("a\u{FE0F} \u{FE0F}", &[("a\u{FE0F} \u{FE0F}", 0)]);
+    // Nobody else has it, and what follows does not stay there.
+    expect("\u{1F000}1", &[("\u{1F000}", 2), ("1", 0)]);
+    // One that only the font without colors has.
+    expect("1\u{1F525}1", &[("1", 0), ("\u{1F525}", 1), ("1", 0)]);
+    // The font in use is still the one from before the emoji.
+    let start = "\u{2764} \u{1F44D} ";
+    let expected = [("\u{2764} ", 1), ("\u{1F44D}", 2), (" ", 1)];
+    expect(start, &expected);
+    // Without any color, all is as it was.
+    let runs = picked("a \u{1F44D} 1", &fonts[..2]);
+    let expected = [("a ", 0), ("\u{1F44D} ", 1), ("1", 0)];
+    assert_eq!(runs, expected.map(|(text, font)| (text.to_owned(), font)));
+}
+
 /// A font without GPOS whose acute has a single-point contour above its ink: the box its
 /// header records reaches 300 units higher than what it draws.
 fn extents_font_data() -> Vec<u8> {

@@ -39,7 +39,7 @@ impl Fonts {
     /// The system's UI fonts, then others for what those lack: Japanese and symbols at least,
     /// where the system has them.
     ///
-    /// - Windows: Segoe UI, then Yu Gothic and Segoe UI Symbol.
+    /// - Windows: Segoe UI, then Yu Gothic, Segoe UI Symbol and Segoe UI Emoji.
     /// - macOS: San Francisco, then Hiragino Sans, SF Hebrew, Apple Symbols and Zapf Dingbats.
     /// - Linux: what fontconfig says the desktop uses.
     ///
@@ -103,7 +103,7 @@ mod platform {
         from_folder(
             &std::path::Path::new(&windows).join("Fonts"),
             ["segoeui.ttf", "seguisb.ttf"],
-            &[["YuGothM.ttc"; 2], ["seguisym.ttf"; 2]],
+            &[["YuGothM.ttc"; 2], ["seguisym.ttf"; 2], ["seguiemj.ttf"; 2]],
         )
     }
 }

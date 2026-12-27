@@ -10,6 +10,7 @@
 
 mod cff;
 mod cmap;
+pub(crate) mod color;
 mod glyf;
 pub(crate) mod layout;
 mod outline;
@@ -23,6 +24,7 @@ use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+pub use color::ColorLayer;
 pub use outline::{Bounds, OutlineSink};
 pub use raster::{GlyphImage, MAX_GLYPH_SIZE, Rasterizer};
 pub use variations::Axis;
@@ -189,6 +191,7 @@ pub struct Font {
     gsub: Option<Span>,
     gpos: Option<Span>,
     kern: Option<Span>,
+    layers: Option<color::Layers>,
     /// Shared by clones, so what one shaping works out serves the next.
     layout_cache: Arc<layout::Cache>,
 }
@@ -232,6 +235,8 @@ struct Tables {
     gsub: Option<Span>,
     gpos: Option<Span>,
     kern: Option<Span>,
+    colr: Option<Span>,
+    cpal: Option<Span>,
     bitmaps: bool,
 }
 
@@ -271,6 +276,8 @@ impl Tables {
                 b"GSUB" => &mut t.gsub,
                 b"GPOS" => &mut t.gpos,
                 b"kern" => &mut t.kern,
+                b"COLR" => &mut t.colr,
+                b"CPAL" => &mut t.cpal,
                 // Apple's bitmap-only fonts have `bhed` in place of `head`.
                 b"CBDT" | b"EBDT" | b"sbix" | b"bdat" | b"bhed" => {
                     t.bitmaps = true;
@@ -442,6 +449,12 @@ impl Font {
             gsub: t.gsub,
             gpos: t.gpos,
             kern: t.kern,
+            layers: t
+                .colr
+                .zip(t.cpal)
+                .map(|(colr, cpal)| color::Layers { colr, cpal })
+                // Version 1 can come without any of these.
+                .filter(|layers| u16_at(layers.colr.of(&data), 2).is_some_and(|count| count > 0)),
             layout_cache: Arc::default(),
             data,
         })
