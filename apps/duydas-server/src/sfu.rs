@@ -14,9 +14,9 @@ use std::time::{Duration, Instant};
 use duydas_sys::crypto;
 use duydas_voice::dtls::{Certificate, FINGERPRINT};
 use duydas_voice::ice::{self, Agent, Candidate, Config, Credentials, Mode, Path};
-use duydas_voice::media::PAYLOAD_TYPE;
-use duydas_voice::transport::{self, Failure, Protocol, Received, Transport};
-use duydas_voice::{rtcp, rtp, stun};
+use duydas_voice::media::{MAX_SOURCES, PAYLOAD_TYPE};
+use duydas_voice::transport::{self, Failure, Protocol, Received, State, Transport};
+use duydas_voice::{rtcp, rtp, srtp, stun};
 
 #[cfg(test)]
 mod tests;
@@ -51,15 +51,12 @@ impl Allowance {
         }
     }
 
-    /// Takes this many if they are allowed. `until` is when all that was taken is allowed again.
-    fn take(self, count: usize, until: &mut Instant, now: Instant) -> bool {
+    /// When all that was taken is allowed again, which is `until` before this many more are taken.
+    /// None if they are too many.
+    fn take(self, count: usize, until: Instant, now: Instant) -> Option<Instant> {
         let count = u32::try_from(count).unwrap_or(u32::MAX);
-        let after = (*until).max(now) + self.each * count;
-        let is_allowed = after <= now + self.ahead;
-        if is_allowed {
-            *until = after;
-        }
-        is_allowed
+        let after = until.max(now) + self.each * count;
+        (after <= now + self.ahead).then_some(after)
     }
 }
 
@@ -94,6 +91,9 @@ pub enum Gone {
     Failed(Failure),
     /// It said nothing for a while, or stopped.
     Disconnected,
+    /// Its keys have protected as many packets, or the voice of as many others, as they may. With
+    /// a new place it gets new ones.
+    KeysSpent,
 }
 
 #[derive(Debug, PartialEq)]
@@ -152,6 +152,7 @@ struct Peer {
     ssrc: u32,
     transport: Transport,
     fragment: String,
+    /// The address that was found to be its own. It may have lost it to another one since.
     path: Option<Path>,
     /// Whether the others have heard of it, and are to be told when it goes.
     is_known: bool,
@@ -177,10 +178,10 @@ pub struct Sfu {
     paths: HashMap<Path, PeerId>,
     ssrcs: HashSet<u32>,
     timers: BTreeSet<(Instant, PeerId)>,
-    /// Those whose transport has ended, and whose room does not know yet.
+    /// Those whose transport has ended, and whose room does not know yet. The last one counts.
     ended: Vec<(PeerId, Gone)>,
     events: VecDeque<Event>,
-    /// Kept so that passing voice on allocates nothing.
+    /// These are kept, or each packet would allocate them anew.
     packet: Vec<u8>,
     protected: Vec<u8>,
     others: Vec<PeerId>,
@@ -220,6 +221,9 @@ impl Sfu {
     }
 
     /// Makes a place in the room for a client with these credentials and this certificate.
+    ///
+    /// If the client had a place before, it is to [`leave`](Self::leave) that one first. Until then
+    /// its address belongs to the old place, and nothing comes through to the new one.
     pub fn join(
         &mut self,
         now: Instant,
@@ -311,6 +315,8 @@ impl Sfu {
         data: &[u8],
         send: &mut impl Send,
     ) {
+        // As ICE knows them, also if a socket for both families gives an IPv4 address in IPv6.
+        let (host, from) = (ice::canonical(host), ice::canonical(from));
         let path = Path {
             local: host,
             remote: from,
@@ -359,24 +365,28 @@ impl Sfu {
         self.fragments.get(fragment).copied()
     }
 
-    /// Voice carries no name. So the address counts from which a client has proved itself.
+    /// Voice carries no name. So the address counts from which a client has sent a check with its
+    /// password. That can be forged by someone who has a place too, so it is not proof that they are
+    /// there. Only the handshake is.
     fn learn_path(&mut self, id: PeerId) {
         let Some(peer) = self.peers.get(&id) else {
             return;
         };
+        // ICE stays with what it has chosen. Whoever has lost the address does not get it back, or
+        // someone who keeps sending checks from there would take it again and again.
+        if peer.path.is_some() {
+            return;
+        }
         let Some(path) = peer.transport.agent().selected() else {
             return;
         };
-        if self.paths.get(&path) == Some(&id) {
-            return;
-        }
-        // One client cannot take the address of another one that is still there. The next check,
-        // some seconds later, looks again.
+        // One client cannot take the address of another one that is connected and still there. The
+        // next check looks again.
         let owner = self
             .paths
             .get(&path)
             .and_then(|owner| self.peers.get(owner));
-        if owner.is_some_and(|owner| owner.room.is_some()) {
+        if owner.is_some_and(|it| it.room.is_some() && it.transport.state() == State::Connected) {
             return;
         }
         self.paths.insert(path, id);
@@ -406,10 +416,23 @@ impl Sfu {
                 peer.transport.send_rtcp(now, &self.packet, out)
             };
             // One that is not connected yet misses it.
-            if let Ok(path) = sent {
-                send(path.local, path.remote, &self.protected);
+            let is_spent = match sent {
+                Ok(path) => {
+                    send(path.local, path.remote, &self.protected);
+                    false
+                }
+                Err(transport::Error::Srtp(why)) => {
+                    matches!(why, srtp::Error::TooManyStreams | srtp::Error::KeyExhausted)
+                }
+                Err(_) => false,
+            };
+            if is_spent {
+                peer.transport.close(now);
             }
             self.settle(id, send);
+            if is_spent {
+                self.ended.push((id, Gone::KeysSpent));
+            }
         }
         self.others = others;
     }
@@ -542,26 +565,78 @@ impl Peer {
                     && it.header.ssrc == self.ssrc
                     && !it.payload.is_empty()
             });
-        is_voice
-            && PACKETS.take(1, &mut self.packets, now)
-            && BYTES.take(packet.len(), &mut self.bytes, now)
+        let packets = PACKETS.take(1, self.packets, now);
+        let bytes = BYTES.take(packet.len(), self.bytes, now);
+        let (true, Some(packets), Some(bytes)) = (is_voice, packets, bytes) else {
+            return false;
+        };
+        (self.packets, self.bytes) = (packets, bytes);
+        true
     }
 
-    /// Whether these are reports about what this client sent and heard, and not in another's name.
+    /// Whether this is a report as a client of Duydaş sends it, and not in another's name.
     fn may_report(&mut self, packet: &[u8], now: Instant) -> bool {
-        let own = self.ssrc;
-        let is_own = packet.len() <= LONGEST
-            && rtcp::packets(packet).all(|it| match it {
-                Ok(
-                    rtcp::Packet::SenderReport { ssrc, .. }
-                    | rtcp::Packet::ReceiverReport { ssrc, .. },
-                ) => ssrc == own,
-                Ok(rtcp::Packet::SourceDescription(mut chunks)) => {
-                    chunks.all(|(ssrc, _)| ssrc == own)
-                }
-                Ok(rtcp::Packet::Goodbye { mut sources, .. }) => sources.all(|ssrc| ssrc == own),
-                Ok(rtcp::Packet::Other { .. }) | Err(_) => false,
-            });
-        is_own && REPORTS.take(1, &mut self.reports, now)
+        let reports = REPORTS.take(1, self.reports, now);
+        let (true, Some(reports)) = (is_report_of(self.ssrc, packet), reports) else {
+            return false;
+        };
+        self.reports = reports;
+        true
     }
+}
+
+/// Whether this is what `Media` writes: a report, then its own name, then at the end of the call a
+/// goodbye. The report has to come first, as SRTCP takes the source for its keys from there. Each
+/// new one takes up a place under the key of everyone who hears it, and they never get it back.
+fn is_report_of(own: u32, packet: &[u8]) -> bool {
+    let mut parts = rtcp::packets(packet);
+    let is_report = match parts.next() {
+        Some(Ok(
+            rtcp::Packet::SenderReport {
+                ssrc,
+                reports,
+                extension,
+                ..
+            }
+            | rtcp::Packet::ReceiverReport {
+                ssrc,
+                reports,
+                extension,
+            },
+        )) => ssrc == own && extension.is_empty() && reports.count() <= MAX_SOURCES,
+        _ => false,
+    };
+    let mut next = parts.next();
+    if let Some(Ok(rtcp::Packet::SourceDescription(mut chunks))) = next {
+        let Some((ssrc, mut items)) = chunks.next() else {
+            return false;
+        };
+        let is_name = items.next().is_some_and(|(kind, name)| {
+            kind == rtcp::CNAME && name.iter().all(u8::is_ascii_graphic)
+        });
+        if ssrc != own || !is_name || items.next().is_some() || chunks.next().is_some() {
+            return false;
+        }
+        next = parts.next();
+    }
+    let is_end = match next {
+        None => true,
+        Some(Ok(rtcp::Packet::Goodbye { sources, reason })) => {
+            reason.is_none() && sources.eq([own]) && parts.next().is_none()
+        }
+        Some(_) => false,
+    };
+    is_report && is_end && !is_padded(packet)
+}
+
+/// Whether a part of these reports, which can be read, has padding.
+fn is_padded(mut packet: &[u8]) -> bool {
+    while let [first, _, high, low, ..] = *packet {
+        if first & 0x20 != 0 {
+            return true;
+        }
+        let length = 4 * (usize::from(u16::from_be_bytes([high, low])) + 1);
+        packet = packet.get(length..).unwrap_or_default();
+    }
+    false
 }
