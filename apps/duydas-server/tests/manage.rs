@@ -710,8 +710,13 @@ fn a_reaction_that_is_there_waits_for_nobody() {
         let channel = store::create_channel(connection, ada, "genel").expect("a channel");
         store::add_member(connection, channel, bob).expect("in");
         write(connection, ada, channel, 1);
-        let there = manage::react(connection, ada, channel, 1, emoji(0), true);
-        assert!(there.expect("done").is_some());
+        // The same in another channel is something else.
+        let later = store::create_channel(connection, ada, "yardım").expect("a channel");
+        write(connection, ada, later, 1);
+        for place in [channel, later] {
+            let there = manage::react(connection, ada, place, 1, emoji(0), true);
+            assert!(there.expect("done").is_some());
+        }
         let mut other = open(config);
         let mut writer = other.begin(Isolation::ReadCommitted).expect("begun");
         let lock = "SELECT 1 FROM channels WHERE id = $1 FOR UPDATE";
