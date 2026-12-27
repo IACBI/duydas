@@ -723,9 +723,19 @@ fn a_reaction_that_is_there_waits_for_nobody() {
             let same = manage::react(connection, user, channel, 1, emoji(0), add);
             assert_eq!(same.expect("no wait"), None);
         }
-        // Anything new has to wait.
-        manage::react(connection, bob, channel, 1, emoji(0), true).expect_err("locked");
-        writer.commit().expect("done");
+        // Anything new has to wait. If it is the same from two devices, only one of them does it.
+        thread::scope(|scope| {
+            let react = || manage::react(&mut open(config), bob, channel, 1, emoji(0), true);
+            let both = [(); 2].map(|()| scope.spawn(react));
+            waiting(config, TWO_LOCKED);
+            writer.commit().expect("done");
+            let both = both.map(|react| react.join().expect("no panic").expect("done"));
+            assert_eq!(both.iter().flatten().count(), 1);
+        });
+        assert_eq!(
+            reactions(connection, bob, channel),
+            [(1, reaction(0, 2, true))]
+        );
     });
 }
 
