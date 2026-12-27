@@ -160,7 +160,7 @@ fn encoded_from(
         );
         if size.0 > 0 {
             let value = |x, y, channel| value(left + x * across, top + y * down, channel);
-            // Each begins with another filter, so that each filter comes first somewhere.
+            // They do not all begin with the same filter.
             let filters = filters().skip(left as usize + top as usize);
             interlaced.extend(lines(size, depth, channels, filters, value));
         }
@@ -386,6 +386,15 @@ fn too_many_pixels_are_refused_at_once() {
     assert_eq!(decode(&file(&chunks), u32::MAX), Err(Error::Damaged));
 }
 
+/// On a computer with addresses of 32 bits, there is no room for some that have few enough pixels.
+#[test]
+fn a_size_has_to_fit_into_memory() {
+    assert_eq!(in_memory(5), Ok(5));
+    let most = isize::MAX as u64;
+    assert_eq!(in_memory(most), Ok(isize::MAX as usize));
+    assert_eq!(in_memory(most + 1), Err(Error::TooLarge));
+}
+
 #[test]
 fn a_filter_that_does_not_exist_is_refused() {
     let picture = |filter| {
@@ -397,8 +406,8 @@ fn a_filter_that_does_not_exist_is_refused() {
     assert_eq!(picture(5), Err(Error::Damaged));
 }
 
-/// No file is so broken that something else than an error comes of it, and none that was changed in
-/// one place gives another picture.
+/// No file is so broken that something else than an error comes of it. None of these gives another
+/// picture after a change in one place, as none has a chunk that could be passed over.
 #[test]
 fn a_damaged_file_gives_an_error() {
     let mut random = Random(0xfeed_beef_cafe_0001);

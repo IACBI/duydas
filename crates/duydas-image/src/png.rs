@@ -43,7 +43,7 @@ pub fn size(data: &[u8]) -> Result<(u32, u32), Error> {
 }
 
 /// Decodes it, if it has at most `most_pixels`. The picture takes 4 bytes for each pixel. While it is
-/// decoded, all of it takes at most 14 bytes for each pixel and twice as much as the file has.
+/// decoded, all of it takes at most 18 bytes for each pixel and as much as the file has.
 ///
 /// # Errors
 ///
@@ -56,13 +56,10 @@ pub fn decode(data: &[u8], most_pixels: u32) -> Result<Picture, Error> {
         return Err(Error::TooLarge);
     }
     let parts = Parts::read(&header, &mut chunks)?;
-    let too_large = |_| Error::TooLarge;
-    let length: u64 = header.passes().map(|pass| pass.length(&header)).sum();
-    let length = usize::try_from(length).map_err(too_large)?;
-    let mut lines = inflate::zlib(&parts.packed, length)?;
+    let length = header.passes().map(|pass| pass.length(&header)).sum();
+    let mut lines = inflate::zlib(&parts.packed, in_memory(length)?)?;
 
-    let size = usize::try_from(pixels * 4).map_err(too_large)?;
-    let mut rgba = vec![0; size];
+    let mut rgba = vec![0; in_memory(pixels * 4)?];
     let width = header.width as usize;
     let mut lines = &mut lines[..];
     let mut line = vec![0; width * 4];
@@ -94,6 +91,12 @@ pub fn decode(data: &[u8], most_pixels: u32) -> Result<Picture, Error> {
         height: header.height,
         rgba,
     })
+}
+
+/// So many bytes, if there can be a vector of them.
+fn in_memory(bytes: u64) -> Result<usize, Error> {
+    let bytes = isize::try_from(bytes).map_err(|_| Error::TooLarge)?;
+    Ok(bytes.unsigned_abs())
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -233,6 +236,7 @@ impl Header {
     }
 }
 
+#[derive(Clone)]
 struct Chunks<'a>(&'a [u8]);
 
 struct Chunk<'a> {
@@ -243,6 +247,14 @@ struct Chunk<'a> {
 }
 
 impl<'a> Chunks<'a> {
+    /// How much data of the picture there is, all of its chunks together.
+    fn packed(&self) -> usize {
+        let mut chunks = self.clone();
+        let all = std::iter::from_fn(|| chunks.next().ok());
+        let data = all.filter(|chunk| chunk.kind == *b"IDAT");
+        data.map(|chunk| chunk.all.len() - 4).sum()
+    }
+
     fn next(&mut self) -> Result<Chunk<'a>, Error> {
         let (length, rest) = self.0.split_first_chunk().ok_or(Error::CutOff)?;
         let length = u32::from_be_bytes(*length) as usize;
@@ -316,7 +328,7 @@ struct Parts {
 
 impl Parts {
     fn read(header: &Header, chunks: &mut Chunks<'_>) -> Result<Self, Error> {
-        let mut packed = Vec::new();
+        let mut packed = Vec::with_capacity(chunks.packed());
         let mut palette = [[0, 0, 0, 255]; 256];
         let (mut colors, mut clear) = (0, None);
         // The data may be in several chunks, but nothing else comes between them.

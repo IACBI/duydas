@@ -1,5 +1,7 @@
 //! Zlib's format (RFC 1950) with DEFLATE in it (RFC 1951).
 
+use std::sync::LazyLock;
+
 use crate::Error;
 
 #[cfg(test)]
@@ -282,6 +284,15 @@ impl Code {
     }
 }
 
+/// The codes of the blocks that bring none along. A block can have 10 bits and nothing in it, so a
+/// file could ask for them a million times.
+static FIXED: LazyLock<Result<(Code, Code), Error>> = LazyLock::new(|| {
+    let mut lengths = [8; 288];
+    lengths[144..256].fill(9);
+    lengths[256..280].fill(7);
+    Ok((Code::new(&lengths)?, Code::new(&[5; 32])?))
+});
+
 /// Unpacks one block, and says whether it was the last one.
 fn block(bits: &mut Bits<'_>, out: &mut Vec<u8>, most: usize) -> Result<bool, Error> {
     let is_last = bits.take(1)? == 1;
@@ -298,12 +309,8 @@ fn block(bits: &mut Bits<'_>, out: &mut Vec<u8>, most: usize) -> Result<bool, Er
             out.extend_from_slice(bits.bytes(length.into())?);
         }
         1 => {
-            let mut lengths = [8; 288];
-            lengths[144..256].fill(9);
-            lengths[256..280].fill(7);
-            let literals = Code::new(&lengths)?;
-            let distances = Code::new(&[5; 32])?;
-            matches(bits, out, most, &literals, &distances)?;
+            let (literals, distances) = FIXED.as_ref().map_err(|error| *error)?;
+            matches(bits, out, most, literals, distances)?;
         }
         2 => {
             let (literals, distances) = codes(bits)?;

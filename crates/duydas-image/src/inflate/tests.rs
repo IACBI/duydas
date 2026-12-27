@@ -1,3 +1,5 @@
+use std::iter::repeat_n;
+
 use super::*;
 
 #[test]
@@ -58,7 +60,7 @@ fn runs() -> Vec<u8> {
     out
 }
 
-/// Each value half as often as the one before it, so that the codes are of every length.
+/// Each value half as often as the one before it, so that the codes are of many lengths.
 fn skewed() -> Vec<u8> {
     let mut random = random(3);
     let values = (0..3000).map(|_| (random() | 1 << 40).trailing_zeros() + 1);
@@ -339,6 +341,77 @@ fn codes_that_cannot_be_are_refused() {
     }
 }
 
+/// `a` has 1 bit, `b` has 2 and so on. Two have 15: `o`, which has fourteen ones and a zero, and
+/// the end.
+#[test]
+fn codes_of_every_length_are_found() {
+    let mut lengths = [0; 258];
+    for (length, place) in (1..=LONGEST).zip(97..) {
+        lengths[place] = length;
+    }
+    lengths[256] = LONGEST;
+    let all = Writer::own(257, 1).lengths(&lengths);
+    let mut letters: Vec<_> = (0..LONGEST).collect();
+    // The longest one after any number of the shortest, so with any number of bits at hand.
+    for shortest in 0..64 {
+        letters.extend(repeat_n(0, shortest));
+        letters.push(LONGEST - 1);
+    }
+    let all = letters.iter().fold(all, |all, letter| {
+        // As many ones as there are letters before it, and a zero.
+        all.code(((1 << letter) - 1) << 1, letter + 1)
+    });
+    let expected: Vec<_> = letters.iter().map(|letter| b'a' + *letter as u8).collect();
+    let all = all.code((1 << LONGEST) - 1, LONGEST);
+    assert_eq!(all.unpack(&expected), Ok(()));
+}
+
+/// Nothing comes out of them, so only the length of the file limits how many there are.
+#[test]
+fn a_million_empty_blocks_take_no_time() {
+    let mut packed = vec![0x78, 0x01];
+    // Four blocks have 10 bits each: that it is not the last one, its kind, and the end.
+    let four = (0..4).fold(Writer::default(), |all, _| {
+        all.number(0, 1).number(1, 2).code(END.0, END.1)
+    });
+    packed.extend(four.out.repeat(250_000));
+    packed.extend([0x03, 0, 0, 0, 0, 1]);
+    let start = std::time::Instant::now();
+    assert_eq!(zlib(&packed, 0), Ok(vec![]));
+    // It is far less than that. With the codes made anew each time, it was far more.
+    let took = start.elapsed();
+    assert!(took.as_secs() < 10, "{took:?}");
+}
+
+/// Also before it is known that the whole is too long.
+#[test]
+fn there_is_never_more_than_was_asked_for() {
+    for packed in [
+        &include_bytes!("streams/words.zz")[..],
+        include_bytes!("streams/runs.zz"),
+        include_bytes!("streams/skewed.zz"),
+    ] {
+        for most in [0, 1, 100, 1000] {
+            let (mut bits, mut out) = (Bits::new(&packed[2..]), Vec::new());
+            let end = loop {
+                match block(&mut bits, &mut out, most) {
+                    Ok(false) => {}
+                    end => break end,
+                }
+            };
+            assert_eq!(end, Err(Error::Damaged));
+            assert!(out.len() <= most && out.capacity() <= most, "{most}");
+        }
+    }
+    // Nor for a block that is not packed.
+    let packed = [1, 3, 0, 0xfc, 0xff, 1, 2, 3];
+    for (most, expected) in [(2, Err(Error::Damaged)), (3, Ok(true))] {
+        let mut out = Vec::new();
+        assert_eq!(block(&mut Bits::new(&packed), &mut out, most), expected);
+        assert_eq!(out.len(), [0, 3][usize::from(expected.is_ok())]);
+    }
+}
+
 /// The start of the last block with codes of its own, where 1, 16, 17 and 18 have codes of 2 bits
 /// for lengths, in this order.
 fn repeating() -> Writer {
@@ -398,7 +471,7 @@ fn the_header_is_looked_at() {
     }
 }
 
-/// Whatever it is, it comes to an end, and gives no more than was asked for.
+/// Whatever it is, it comes to an end.
 #[test]
 fn noise_does_no_harm() {
     let mut random = random(4);
