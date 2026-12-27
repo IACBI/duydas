@@ -26,9 +26,9 @@ There is a decoder for PNG files (ADR 0101).
 
 ## Limits
 
-- **On macOS, emoji that are made of several are shown one after the other**, such as families, flags and those with a color of skin. Apple's font says in a table of Apple's own (`morx`) which belong together, and only `GSUB` is read here. That is the next step.
+- **On macOS, emoji that are made of several are shown one after the other**, such as families, flags and those with a color of skin. Apple's font says in a table of Apple's own (`morx`) which belong together, and only `GSUB` is read here. That is the next step. (Since ADR 0105 they are one.)
 - **Fonts that only have `COLR` version 1 still have no colors.** On distributions with such a font, emoji look as before.
-- **Other kinds of pictures are not shown**: JPEG, TIFF and PDF files and mirrored glyphs in `sbix`, and bitmaps in `CBDT` that are not PNG files.
+- **Other kinds of pictures are not shown**: JPEG, TIFF and PDF files in `sbix`, mirrored glyphs in it (until ADR 0105), and bitmaps in `CBDT` that are not PNG files.
 - **Text that is larger than the font's pictures has emoji with visible pixels.** For Noto Color Emoji, that begins at 109 pixels per em.
 - **The first time an emoji is shown costs about 0.2 ms.** A message with 1,200 different ones takes 0.2 seconds once.
 

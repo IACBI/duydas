@@ -40,15 +40,27 @@ pub fn colored_boxes(color: [u8; 4]) -> Arc<[u8]> {
 /// The same as [`boxes`], but a wide box is this PNG file, which has so many pixels per em. Its lower
 /// left corner is where that of the box is, 0.05 em to the right and 0.1 em below the baseline.
 pub fn pictured_boxes(png: &[u8], pixels_per_em: u16) -> Arc<[u8]> {
-    // One size, which begins after 12 bytes. In it, only the last of the four glyphs has anything,
-    // which begins after 24 bytes and has 8 bytes before the file.
+    with_pictures(&[], png, pixels_per_em)
+}
+
+/// The same as [`pictured_boxes`], but a narrow box is the mirror image of a wide one.
+pub fn mirrored_boxes(png: &[u8], pixels_per_em: u16) -> Arc<[u8]> {
+    with_pictures(b"\0\0\0\0flip\0\x03", png, pixels_per_em)
+}
+
+/// What the narrow box has in `sbix`, and the picture of the wide one.
+fn with_pictures(narrow: &[u8], png: &[u8], pixels_per_em: u16) -> Arc<[u8]> {
+    // One size, which begins after 12 bytes. In it, only the last two of the four glyphs can have
+    // anything, which begins after 24 bytes. A picture has 8 bytes before the file.
     let mut sbix = Vec::new();
     sbix.extend([0, 1, 0, 1, 0, 0, 0, 1, 0, 0, 0, 12]);
     sbix.extend(pixels_per_em.to_be_bytes());
     sbix.extend(72_u16.to_be_bytes());
-    for offset in [24, 24, 24, 24, 32 + png.len() as u32] {
+    let wide = 24 + narrow.len() as u32;
+    for offset in [24, 24, 24, wide, wide + 8 + png.len() as u32] {
         sbix.extend(offset.to_be_bytes());
     }
+    sbix.extend(narrow);
     sbix.extend([0; 4]);
     sbix.extend(b"png ");
     sbix.extend(png);

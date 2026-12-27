@@ -1,6 +1,7 @@
 //! The fonts of the system the tests run on.
 
 use duydas_text::font::Rasterizer;
+use duydas_text::shaping::{ShapeOptions, shape};
 use duydas_text::testing::{colored_boxes, pictured_boxes};
 
 use super::*;
@@ -183,4 +184,43 @@ fn the_system_has_emoji_in_color() {
             }
         }
     }
+}
+
+/// Those that are made of several characters are one glyph, or two next to each other for a couple.
+#[test]
+fn the_system_joins_emoji_of_several_characters() {
+    let Some(fonts) = system() else {
+        return;
+    };
+    let colored = (fonts.get(Weight::Regular).iter()).find(|font| font.is_colored());
+    let Some(font) = colored else {
+        assert!(!required() && cfg!(target_os = "linux"), "{fonts:?}");
+        return;
+    };
+    let widths = |text: &str| {
+        let glyphs = shape(font, text, &ShapeOptions::default());
+        let widths = glyphs.iter().map(|glyph| glyph.x_advance);
+        widths.filter(|&width| width != 0).collect::<Vec<_>>()
+    };
+    let one = widths("\u{1F602}");
+    assert_eq!(one.len(), 1);
+    // A skin tone, a heart that is to be in color, and the rainbow flag.
+    let mut joined = vec![
+        "\u{1F44D}\u{1F3FD}",
+        "\u{2764}\u{FE0F}",
+        "\u{1F3F3}\u{FE0F}\u{200D}\u{1F308}",
+    ];
+    // Windows has no flags of countries, and puts a family together from its people.
+    if !cfg!(windows) {
+        joined.extend([
+            "\u{1F1F9}\u{1F1F7}",
+            "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}",
+            "1\u{FE0F}\u{20E3}",
+            "\u{1F3F4}\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}",
+        ]);
+    }
+    for text in joined {
+        assert_eq!(widths(text), one, "{}", text.escape_unicode());
+    }
+    assert_eq!(widths("\u{1F602}\u{1F602}").len(), 2);
 }

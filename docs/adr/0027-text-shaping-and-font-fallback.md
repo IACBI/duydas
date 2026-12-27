@@ -52,7 +52,7 @@ HarfBuzz is the reference: browsers, Qt and cosmic-text (through rustybuzz) shap
 - **Not supported yet:**
   - scripts that need a script-specific shaper: Arabic, Syriac and the other joining scripts, the Indic scripts, Thai, Lao, Khmer, Myanmar, Tibetan and the Universal Shaping Engine's;
   - right-to-left and vertical text, and bidirectional reordering;
-  - AAT (`morx`, `kerx`, `trak`) and `kern` formats 1 and 3;
+  - AAT (`morx`, until ADR 0105, `kerx`, `trak`) and `kern` formats 1 and 3;
   - device tables and font variations (positions are those of the default instance);
   - HarfBuzz's modified combining classes for Hebrew, Arabic, Thai and others;
   - HarfBuzz's cluster levels other than the grapheme model above.

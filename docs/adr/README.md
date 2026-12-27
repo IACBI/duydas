@@ -108,3 +108,4 @@ Each ADR records one decision: context, decision, consequences. Copy [`template.
 | [0102](0102-emoji-in-color.md) | Emoji in color | Accepted |
 | [0103](0103-emoji-pictures.md) | Emoji that are pictures in the font | Accepted |
 | [0104](0104-reactions-in-the-app.md) | Reactions in the app | Accepted |
+| [0105](0105-apple-morx.md) | Emoji of several characters on macOS | Accepted |

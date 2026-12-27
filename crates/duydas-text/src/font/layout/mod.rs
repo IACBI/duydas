@@ -1,4 +1,4 @@
-//! OpenType layout tables: GDEF, GSUB and GPOS (ADR 0027).
+//! OpenType layout tables: GDEF, GSUB and GPOS (ADR 0027), and Apple's `morx` (ADR 0105).
 //!
 //! The tables are read in place and applied to a buffer of glyphs, following HarfBuzz where
 //! the specification leaves room: lookups run over the whole buffer in lookup-list order,
@@ -13,6 +13,7 @@ mod buffer;
 mod gpos;
 mod gsub;
 mod kern;
+pub(crate) mod morx;
 
 use std::borrow::Cow;
 use std::cell::Cell;
@@ -27,6 +28,7 @@ use buffer::Buffer;
 
 pub(crate) use gpos::{Position, propagate_attachments};
 pub(crate) use kern::Kern;
+pub(crate) use morx::transform;
 
 /// GDEF glyph classes.
 pub(crate) const BASE: u8 = 1;
@@ -146,6 +148,9 @@ pub(crate) struct Tables<'a> {
     pub(crate) gsub: Option<&'a [u8]>,
     pub(crate) gpos: Option<&'a [u8]>,
     pub(crate) kern: Option<&'a [u8]>,
+    /// Apple's table for substitution, if there is no GSUB.
+    pub(crate) morx: Option<&'a [u8]>,
+    pub(crate) num_glyphs: u16,
     /// What the font keeps between shapings; without it, digests are worked out each time.
     pub(crate) cache: Option<&'a Cache>,
 }
@@ -1954,6 +1959,73 @@ fn delete_glyph(info: &mut Buffer, i: usize) -> usize {
     }
     info.remove(i);
     0
+}
+
+/// The glyphs without those that are gone, as HarfBuzz's `delete_glyphs_inplace` leaves them: the
+/// cluster of one that is gone passes to the next glyph when nothing precedes it, and to the glyphs
+/// before it when it is smaller than theirs (as in right-to-left text), unless the next glyph shares
+/// it.
+pub(crate) fn without<T>(
+    glyphs: Vec<T>,
+    mut cluster: impl FnMut(&mut T) -> &mut usize,
+    is_gone: impl Fn(&T) -> bool,
+) -> Vec<T> {
+    let mut kept: Vec<T> = Vec::with_capacity(glyphs.len());
+    let mut carried: Option<(usize, usize)> = None;
+    // The glyphs from `run` on share a cluster; `lowered` is the smaller one that one that is gone
+    // passed to them, set on them only when another glyph follows, so that a long run followed by
+    // many that are gone is not rewritten for each.
+    let mut run = 0;
+    let mut lowered: Option<usize> = None;
+    let mut glyphs = glyphs.into_iter().peekable();
+    while let Some(mut glyph) = glyphs.next() {
+        let own = *cluster(&mut glyph);
+        let mut now = own;
+        if let Some((from, to)) = carried {
+            if from == own {
+                now = to;
+            } else {
+                carried = None;
+            }
+        }
+        if is_gone(&glyph) {
+            let next = glyphs.peek_mut().map(|next| *cluster(next));
+            if next == Some(own) {
+                continue;
+            }
+            match lowered.or_else(|| kept.last_mut().map(|last| *cluster(last))) {
+                Some(last) if now < last => {
+                    lowered = Some(now);
+                    while run > 0 && *cluster(&mut kept[run - 1]) == now {
+                        run -= 1;
+                    }
+                }
+                Some(_) => {}
+                None => {
+                    if let Some(next) = next {
+                        carried = Some((next, now.min(next)));
+                    }
+                }
+            }
+            continue;
+        }
+        if let Some(lowered) = lowered.take() {
+            for glyph in &mut kept[run..] {
+                *cluster(glyph) = lowered;
+            }
+        }
+        if kept.last_mut().is_none_or(|last| *cluster(last) != now) {
+            run = kept.len();
+        }
+        *cluster(&mut glyph) = now;
+        kept.push(glyph);
+    }
+    if let Some(lowered) = lowered {
+        for glyph in &mut kept[run..] {
+            *cluster(glyph) = lowered;
+        }
+    }
+    kept
 }
 
 #[cfg(test)]

@@ -1,4 +1,4 @@
-use duydas_text::testing::{colored_boxes, pictured_boxes};
+use duydas_text::testing::{colored_boxes, mirrored_boxes, pictured_boxes};
 
 use super::*;
 
@@ -75,6 +75,9 @@ fn what_is_too_large_or_empty_is_not_drawn() {
 /// Red and blue above green and nothing, each 2 pixels wide and high.
 const QUARTERS: &[u8] = include_bytes!("quarters.png");
 
+/// Red and blue, one pixel each.
+const PAIR: &[u8] = include_bytes!("pair.png");
+
 fn pictured(png: &[u8], pixels_per_em: u16, c: char, size: f32, color: Color) -> Look {
     let font = Font::from_data(pictured_boxes(png, pixels_per_em), 0).expect("it parses");
     let glyph = font.glyph_index(c).expect("it has it");
@@ -111,6 +114,24 @@ fn a_picture_has_the_size_of_the_text() {
     assert_eq!(look(4, 40.0, Color::BLACK).1, colors);
     let faint = [0x8080_0000, 0x8000_0080, 0x8000_8000, 0];
     assert_eq!(look(4, 40.0, BLUE.with_alpha(128)).1, faint);
+}
+
+#[test]
+fn a_mirrored_picture_has_its_left_on_the_right() {
+    let pixels = |png| {
+        let font = Font::from_data(mirrored_boxes(png, 4), 0).expect("it parses");
+        let glyph = font.glyph_index('a').expect("it has it");
+        let look = Emoji::default().get((&font, glyph), 4.0, BLUE, 1);
+        let Look::Picture(Some(placed)) = look else {
+            panic!("no picture");
+        };
+        placed.image.pixels().to_vec()
+    };
+    let row = |colors: [u32; 2]| colors.map(|color| [color; 2]).concat();
+    let (red, blue, green) = (0xffff_0000, 0xff00_00ff, 0xff00_ff00);
+    let rows = [[blue, red], [blue, red], [0, green], [0, green]];
+    assert_eq!(pixels(QUARTERS), rows.map(row).concat());
+    assert_eq!(pixels(PAIR), [blue, red]);
 }
 
 #[test]

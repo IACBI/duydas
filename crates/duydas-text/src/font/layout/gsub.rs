@@ -1,6 +1,7 @@
 //! Glyph substitution (GSUB) lookups 1 to 4 and 8; contexts are in the parent module.
 
 use super::super::reader::u16_at;
+use super::buffer::Buffer;
 use super::{Apply, BASE, GlyphInfo, LIGATURE, Lookup, MARK, coverage, offset};
 
 impl Apply<'_, '_> {
@@ -255,31 +256,11 @@ impl Apply<'_, '_> {
         }
     }
 
-    /// Gives glyphs `start..end` the smallest of their clusters, as HarfBuzz's
-    /// merge_clusters: the merge reaches on over the glyphs after them that share the last
-    /// one's cluster, and back over those before them that share the first one's. It spends
-    /// a step for each glyph it touches, as that reach can cover a long cluster many times.
+    /// [`merge_clusters`], which spends a step for each glyph it touches, as its reach can cover a
+    /// long cluster many times.
     fn merge_clusters(&mut self, start: usize, end: usize) {
-        let mut cluster = self.info[start].cluster;
-        for k in start + 1..end {
-            cluster = cluster.min(self.info[k].cluster);
-        }
-        let mut end = end;
-        if cluster != self.info[end - 1].cluster {
-            while end < self.info.len() && self.info[end - 1].cluster == self.info[end].cluster {
-                end += 1;
-            }
-        }
-        let mut start = start;
-        if cluster != self.info[start].cluster {
-            while start > 0 && self.info[start - 1].cluster == self.info[start].cluster {
-                start -= 1;
-            }
-        }
-        for k in start..end {
-            self.info[k].cluster = cluster;
-        }
-        self.charge(end - start);
+        let touched = merge_clusters(self.info, start, end);
+        self.charge(touched);
     }
 
     /// Reverse chaining single substitution (type 8).
@@ -312,6 +293,32 @@ impl Apply<'_, '_> {
         self.replace(i, new);
         Some(i)
     }
+}
+
+/// Gives glyphs `start..end` the smallest of their clusters, as HarfBuzz's merge_clusters: the merge
+/// reaches on over the glyphs after them that share the last one's cluster, and back over those
+/// before them that share the first one's. Returns how many glyphs it touched.
+pub(super) fn merge_clusters(info: &mut Buffer, start: usize, end: usize) -> usize {
+    let mut cluster = info[start].cluster;
+    for k in start + 1..end {
+        cluster = cluster.min(info[k].cluster);
+    }
+    let mut end = end;
+    if cluster != info[end - 1].cluster {
+        while end < info.len() && info[end - 1].cluster == info[end].cluster {
+            end += 1;
+        }
+    }
+    let mut start = start;
+    if cluster != info[start].cluster {
+        while start > 0 && info[start - 1].cluster == info[start].cluster {
+            start -= 1;
+        }
+    }
+    for k in start..end {
+        info[k].cluster = cluster;
+    }
+    end - start
 }
 
 /// The alternate value that `rand` sets: pick one at random.

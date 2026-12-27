@@ -2,7 +2,8 @@
 //!
 //! [`shape`] maps a run of text to glyphs with a font's cmap, then applies the font's
 //! OpenType layout tables: GSUB for ligatures, contextual and language-specific forms, and
-//! GPOS for kerning and mark positioning. [`itemize`] first splits text into runs of one
+//! GPOS for kerning and mark positioning. Apple's `morx` takes the place of GSUB in fonts that
+//! have none (ADR 0105). [`itemize`] first splits text into runs of one
 //! script and one font, picking for each grapheme cluster the first font of a fallback list
 //! that covers it.
 //!
@@ -277,12 +278,14 @@ fn shape_with_limits(
     fraction_masks(&plan, &chars, &mut info, backward);
     let mut limits = Limits::new(info.len());
 
-    layout::substitute(&tables, &plan.gsub, &mut info, &mut limits);
-
-    let mut pos: Vec<Position> = info.iter().map(|g| default_position(font, g)).collect();
     // The Hebrew shaper leaves GPOS out unless the font has it for Hebrew itself: old fonts
     // position Hebrew marks for other scripts' sake.
     let gpos = tables.gpos.is_some() && (!hebrew || plan.gpos_script == Some(*b"hebr"));
+
+    layout::substitute(&tables, &plan.gsub, &mut info, &mut limits);
+    layout::transform(&tables, &mut info, &limits, backward, gpos);
+
+    let mut pos: Vec<Position> = info.iter().map(|g| default_position(font, g)).collect();
     let mut attached = gpos
         && layout::position(
             &tables,
@@ -309,7 +312,9 @@ fn shape_with_limits(
     // that is zeroed; right to left it then hangs over the glyph after it, which is the one
     // before it once the glyphs are reversed.
     let fallback = !gpos && !kern.as_ref().is_some_and(|k| k.cross_stream);
-    let adjust = fallback && !backward;
+    // The second half of an emoji of two can be a mark that takes no room, and is to stay where it is
+    // (HarfBuzz issue 2967).
+    let adjust = fallback && !backward && tables.morx.is_none();
     // Marks take no room once GPOS has positioned them (HarfBuzz's "zero width marks by
     // GDEF, late").
     if !hangul {
@@ -458,74 +463,27 @@ fn default_position(font: &Font, g: &GlyphInfo) -> Position {
 }
 
 /// The shaped glyphs, with default ignorables drawn with the space glyph (they have no
-/// advance) or, without a space glyph, removed as HarfBuzz's `delete_glyphs_inplace` does:
-/// a removed glyph's cluster passes to the next glyph when nothing precedes it, and to the
-/// glyphs before it when it is smaller than theirs (as in right-to-left text), unless the next
-/// glyph shares it.
+/// advance) or, without a space glyph, removed as HarfBuzz does.
 fn output(font: &Font, info: &[GlyphInfo], pos: &[Position]) -> Vec<ShapedGlyph> {
     let space = font.glyph_index(' ');
-    let mut glyphs: Vec<ShapedGlyph> = Vec::with_capacity(info.len());
-    let mut carried: Option<(usize, usize)> = None;
-    // The glyphs from `run` on share a cluster; `lowered` is the smaller one a removed
-    // glyph passed to them, set on them only when another glyph follows, so that a long run
-    // followed by many removed glyphs is not rewritten for each.
-    let mut run = 0;
-    let mut lowered: Option<usize> = None;
-    for (i, (g, p)) in info.iter().zip(pos).enumerate() {
-        let mut cluster = g.cluster;
-        if let Some((from, to)) = carried {
-            if from == cluster {
-                cluster = to;
-            } else {
-                carried = None;
-            }
-        }
-        let glyph = match (g.ignorable, space) {
-            (false, _) => GlyphId(g.glyph),
-            (true, Some(space)) => space,
-            (true, None) => {
-                let next = info.get(i + 1).map(|n| n.cluster);
-                if next == Some(g.cluster) {
-                    continue;
-                }
-                match lowered.or_else(|| glyphs.last().map(|g| g.cluster)) {
-                    Some(last) if cluster < last => {
-                        lowered = Some(cluster);
-                        while run > 0 && glyphs[run - 1].cluster == cluster {
-                            run -= 1;
-                        }
-                    }
-                    Some(_) => {}
-                    None => {
-                        if let Some(next) = next {
-                            carried = Some((next, cluster.min(next)));
-                        }
-                    }
-                }
-                continue;
-            }
+    let glyphs = info.iter().zip(pos).map(|(g, p)| {
+        let glyph = match space {
+            Some(space) if g.ignorable => space,
+            _ => GlyphId(g.glyph),
         };
-        if let Some(lowered) = lowered.take() {
-            for g in &mut glyphs[run..] {
-                g.cluster = lowered;
-            }
-        }
-        if glyphs.last().is_none_or(|last| last.cluster != cluster) {
-            run = glyphs.len();
-        }
-        glyphs.push(ShapedGlyph {
+        let shaped = ShapedGlyph {
             glyph,
-            cluster,
+            cluster: g.cluster,
             x_advance: p.x_advance,
             y_advance: p.y_advance,
             x_offset: p.x_offset,
             y_offset: p.y_offset,
-        });
+        };
+        (shaped, g.ignorable && space.is_none())
+    });
+    if space.is_some() {
+        return glyphs.map(|(shaped, _)| shaped).collect();
     }
-    if let Some(lowered) = lowered {
-        for g in &mut glyphs[run..] {
-            g.cluster = lowered;
-        }
-    }
-    glyphs
+    let kept = layout::without(glyphs.collect(), |(shaped, _)| &mut shaped.cluster, |g| g.1);
+    kept.into_iter().map(|(shaped, _)| shaped).collect()
 }
