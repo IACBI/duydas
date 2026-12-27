@@ -407,10 +407,10 @@ impl Conversation {
             Some(Saving::Not(why)) => (l.tr(unsaved(*why)), theme.danger),
         };
         let line = [named(&file.name, said, color), button.into()];
-        row(line)
-            .spacing(space::SM)
-            .align_items(Alignment::Center)
-            .into()
+        let line = row(line).spacing(space::SM).align_items(Alignment::Center);
+        // The same without a picture, so that the line stays the same one when that comes.
+        let all = [line.into()].into_iter().chain(self.picture_of(file));
+        column(all).spacing(space::XS).into()
     }
 
     /// The same for a message that the server does not have yet.

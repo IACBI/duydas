@@ -90,7 +90,7 @@ pub fn download(
     let mut beside = Beside::new(session, interrupt);
     let mut there = 0;
     for number in 0..pieces(file.bytes) {
-        let piece = piece(&mut beside, interrupt, file, number)?;
+        let piece = piece(&mut beside, interrupt, file, number, TRIES)?;
         part.write(&piece)?;
         there += piece.len() as u64;
         progress(there);
@@ -101,11 +101,39 @@ pub fn download(
     Ok(part.finish(folder, &name)?)
 }
 
+/// Reads a file of a message without saving it. `goes_on` sees what is there after each piece, and
+/// ends it with `false`, as if the [`Interrupt`] had done so.
+///
+/// # Errors
+///
+/// As [`download`], but never [`SaveError::Disk`]. Nobody asked for it, so it is given up once the
+/// same piece did not come three times.
+pub fn read(
+    session: &Arc<Mutex<Session>>,
+    interrupt: &Interrupt,
+    file: &v1::File,
+    goes_on: &mut dyn FnMut(&[u8]) -> bool,
+) -> Result<Vec<u8>, SaveError> {
+    let mut beside = Beside::new(session, interrupt);
+    let mut all = Vec::new();
+    for number in 0..pieces(file.bytes) {
+        all.extend(piece(&mut beside, interrupt, file, number, TRIES / 2)?);
+        if !goes_on(&all) {
+            return Err(SaveError::Stopped);
+        }
+    }
+    if interrupt.is_stopped() {
+        return Err(SaveError::Stopped);
+    }
+    Ok(all)
+}
+
 fn piece(
     beside: &mut Beside<'_>,
     interrupt: &Interrupt,
     file: &v1::File,
     number: u64,
+    most: u32,
 ) -> Result<Vec<u8>, SaveError> {
     let mut wait = FIRST_WAIT;
     let mut tries = 1;
@@ -131,7 +159,7 @@ fn piece(
         if interrupt.is_stopped() {
             return Err(SaveError::Stopped);
         }
-        if tries == TRIES {
+        if tries == most {
             return Err(SaveError::Asked(error));
         }
         tries += 1;

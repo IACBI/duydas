@@ -113,3 +113,4 @@ Each ADR records one decision: context, decision, consequences. Copy [`template.
 | [0107](0107-sending-and-saving-files.md) | Sending and saving files in the client | Accepted |
 | [0108](0108-files-in-the-app.md) | Files in the app: choosing, sending and saving them | Accepted |
 | [0109](0109-files-dropped-on-the-window.md) | Files dropped on the window | Accepted |
+| [0110](0110-pictures-in-the-conversation.md) | Pictures in the conversation | Accepted |

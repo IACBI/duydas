@@ -23,7 +23,9 @@ use duydas_client::server::Error;
 use duydas_client::session::Session;
 use duydas_proto::requests::{Channels, HistoryMessage, Me, Messages};
 use duydas_proto::v1::{self, ErrorCode};
+use duydas_toolkit::Image;
 
+use super::pictures::{self, NoPicture};
 use super::{
     Draft, Event, Manage, Managed, Private, Problem, Unmanaged, Unsaved, Work, attach, device,
 };
@@ -145,6 +147,8 @@ pub(super) enum News {
         bytes: u64,
     },
     Saved(u64, Result<Private<PathBuf>, SaveError>),
+    /// `None` if it was stopped.
+    Picture(u64, Option<Result<Arc<Image>, NoPicture>>),
     /// These files were looked at.
     Attached(Event),
 }
@@ -191,6 +195,14 @@ struct Asked {
     has_failed: bool,
 }
 
+/// A picture that is on its way.
+struct GoingPicture {
+    file: v1::File,
+    stop: Interrupt,
+    /// The connection was away meanwhile. If the picture does not come, that may be why.
+    had_break: bool,
+}
+
 pub(super) struct Live {
     /// Which one it is. News of an earlier one still come after its end.
     pub(super) number: u64,
@@ -201,6 +213,10 @@ pub(super) struct Live {
     uploads_stop: Interrupt,
     /// There is a [`News::Uploads`] that was not heard yet. One is enough.
     uploads_told: Arc<AtomicBool>,
+    /// The pictures that are on the screen and not here yet.
+    pictures: VecDeque<v1::File>,
+    /// The one that is on its way.
+    picture: Option<GoingPicture>,
     /// The files to be saved after the one that is.
     saves: VecDeque<v1::File>,
     /// The number of that one, and what ends it.
@@ -299,6 +315,8 @@ impl Live {
             gateway_stop,
             uploads_stop,
             uploads_told,
+            pictures: VecDeque::new(),
+            picture: None,
             saves: VecDeque::new(),
             saving: None,
             saves_to: None,
@@ -499,6 +517,55 @@ impl Live {
         }
     }
 
+    /// These are on the screen now. What was asked for before and is not among them is not wanted
+    /// any more.
+    pub(super) fn want_pictures(&mut self, files: Vec<v1::File>, logs: u64, tell: &impl Fn(Event)) {
+        if logs != self.logs {
+            return;
+        }
+        let is_going = |id| {
+            let going = self.picture.as_ref();
+            going.is_some_and(|it| it.file.id == id && !it.stop.is_stopped())
+        };
+        let is_kept = files.iter().any(|file| is_going(file.id));
+        self.pictures = files.into_iter().filter(|f| !is_going(f.id)).collect();
+        if !is_kept && let Some(going) = &self.picture {
+            going.stop.stop();
+        }
+        self.next_picture(tell);
+    }
+
+    fn next_picture(&mut self, tell: &impl Fn(Event)) {
+        while self.picture.is_none()
+            && let Some(file) = self.pictures.pop_front()
+        {
+            let stop = Interrupt::new();
+            let (session, work) = (Arc::clone(&self.session), self.work.clone());
+            let (number, interrupt, theirs) = (self.number, stop.clone(), file.clone());
+            let look = move || {
+                let picture = pictures::picture(&session, &interrupt, &theirs);
+                said(&work, number, News::Picture(theirs.id, picture));
+            };
+            let thread = std::thread::Builder::new().name("picture".to_owned());
+            if thread.spawn(look).is_ok() {
+                self.picture = Some(GoingPicture {
+                    file,
+                    stop,
+                    had_break: false,
+                });
+            } else {
+                tell(Event::Picture(file.id, Err(NoPicture::NotNow)));
+            }
+        }
+    }
+
+    fn stop_pictures(&mut self) {
+        self.pictures.clear();
+        if let Some(going) = &self.picture {
+            going.stop.stop();
+        }
+    }
+
     pub(super) fn manage(&mut self, what: Manage) {
         let is_list = matches!(
             what,
@@ -529,6 +596,7 @@ impl Live {
             | News::Managed(_, Err(Error::SignedOut))
             | News::UploadsOver
             | News::Saved(_, Err(SaveError::Asked(Error::SignedOut)))
+            | News::Picture(_, Some(Err(NoPicture::SignedOut)))
             | News::Older {
                 page: Err(Error::SignedOut),
                 ..
@@ -562,6 +630,18 @@ impl Live {
                     Ok(path) => tell(Event::Saved(file_id, Ok(path))),
                 }
                 self.save_next(tell);
+            }
+            News::Picture(file_id, picture) => {
+                // If it was stopped, the number may be that of another file by now.
+                let going = self.picture.take().filter(|it| !it.stop.is_stopped());
+                match (going, picture) {
+                    (Some(going), Some(Err(NoPicture::NotNow))) if going.had_break => {
+                        self.pictures.push_front(going.file);
+                    }
+                    (Some(_), Some(picture)) => tell(Event::Picture(file_id, picture)),
+                    _ => {}
+                }
+                self.next_picture(tell);
             }
             News::Channels(answer) => {
                 self.answered(Ask::Channels, answer.is_ok());
@@ -721,6 +801,9 @@ impl Live {
         if let Some((_, stop)) = &self.saving {
             stop.stop();
         }
+        if let Some(going) = &self.picture {
+            going.stop.stop();
+        }
         self.gateway_stop.stop();
         self.session_stop.stop();
     }
@@ -744,6 +827,7 @@ impl Live {
                 self.forget_look_ups(|_, _| true);
                 // The files with these numbers may be others too.
                 self.stop_all_saves();
+                self.stop_pictures();
                 let before = self.pending.clone();
                 self.cache.keep_unsent(&self.outbox);
                 self.refresh_pending(None);
@@ -770,6 +854,9 @@ impl Live {
                 max_file_bytes,
                 ..
             } => {
+                if let Some(going) = &mut self.picture {
+                    going.had_break = true;
+                }
                 let longest = usize::try_from(max_content_bytes).unwrap_or(usize::MAX);
                 tell(Event::Online {
                     longest,

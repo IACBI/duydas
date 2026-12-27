@@ -9,7 +9,7 @@ use duydas_sys::window::{self, Key};
 
 use super::{Harness, Msg, click, fonts, key, log, wheel};
 use crate::event::{Event, Status};
-use crate::widgets::{Jump, Space, button, column, text, virtual_list};
+use crate::widgets::{Jump, Space, button, column, container, text, virtual_list};
 use crate::*;
 
 #[derive(Debug, Default)]
@@ -89,6 +89,12 @@ fn apply(chat: &mut Chat, message: &Msg) {
         "end" => chat.jump = Some((chat.jump.map_or(1, |j| j.0 + 1), Jump::end())),
         "grow first" => chat.rows[0].1 = 1000.0,
         "shrink first" => chat.rows[0].1 = 20.0,
+        "grow 1080" => chat.rows[80].1 = 290.0,
+        "grow 1080, jump nowhere" => {
+            chat.rows[80].1 = 290.0;
+            chat.jump = Some((2, Jump::to(&7u32)));
+        }
+        "shrink 1080" => chat.rows[80].1 = 15.0,
         "remove 1010" => chat.rows.retain(|row| row.0 != 1010),
         "keep ten" => chat.rows.truncate(10),
         "ask" => chat.ask = true,
@@ -210,6 +216,221 @@ fn rows_added_while_scrolled_up_leave_the_view_alone() {
     ui.update(Msg::Toggle("prepend"));
     assert_eq!(row_at(&mut ui, 5), top);
     assert_eq!(row_at(&mut ui, 295), bottom);
+}
+
+/// Rows of which each has 50 px of space with a button of 20 px in it, which stays where it is
+/// drawn whatever the row gets above or below it.
+#[test]
+fn what_is_at_the_views_top_stays_when_its_row_grows() {
+    fn view(chat: &Chat) -> Element<'_, Msg> {
+        let row = |&(id, height): &(u32, f32)| {
+            let grown = if id == 1080 { height } else { 15.0 };
+            let (above, below) = if chat.ask {
+                (grown, 15.0)
+            } else {
+                (15.0, grown)
+            };
+            let button = button(Space::new(200.0, 20.0)).padding(0.0);
+            let padding = Padding {
+                top: above,
+                bottom: below,
+                ..Padding::ZERO
+            };
+            container(button.on_press(Msg::Press(id)))
+                .padding(padding)
+                .into()
+        };
+        virtual_list(&chat.rows, |row| row.0, row)
+            .estimate(50.0)
+            .follow_end(true)
+            .into()
+    }
+    // How far the row is above the view's top, and what of it grows.
+    for (cut, is_above, stays) in [
+        (4.0, true, 1080),
+        (4.0, false, 1080),
+        (30.0, true, 1080),
+        (30.0, false, 1080),
+        // Of what is left there, nobody sees anything.
+        (34.8, true, 1081),
+        (40.0, false, 1081),
+        (40.0, true, 1081),
+    ] {
+        let mut state = chat(100, 15.0, true);
+        state.ask = is_above;
+        let mut ui = twice_ui(state, view);
+        ui.layout_tree();
+        // The row is 1000 px above the content's end, the view 300 px high, and a notch 48.
+        wheel(&mut ui, 10, 150, (1000.0 - 300.0 - cut) / 48.0);
+        let top = |ui: &mut UserInterface<Harness<Chat>>| {
+            let pixels = &mut (0..300);
+            let top = pixels.find(|y| row_at(ui, *y) == Some(stays));
+            (top, pixels.find(|y| row_at(ui, *y) != Some(stays)))
+        };
+        let before = top(&mut ui);
+        assert!(before.0.is_some(), "{cut}");
+        for change in ["grow 1080", "shrink 1080"] {
+            ui.update(Msg::Toggle(change));
+            assert_eq!(top(&mut ui), before, "{cut} {is_above} {change}");
+        }
+        // Also if it does so between the wheel's turn and the next layout.
+        wheel(&mut ui, 10, 150, 0.25);
+        let further = top(&mut ui);
+        wheel(&mut ui, 10, 150, -0.25);
+        ui.update(Msg::Toggle("grow 1080"));
+        assert_eq!(top(&mut ui), before, "{cut} {is_above} at once");
+        ui.update(Msg::Toggle("shrink 1080"));
+        wheel(&mut ui, 10, 150, 0.25);
+        assert_eq!(top(&mut ui), further, "{cut} {is_above} back");
+    }
+}
+
+/// Rows with two parts, of which the first one of 1080 grows. Once the app jumped, the list is laid
+/// out twice.
+fn two_parts(chat: &Chat) -> Element<'_, Msg> {
+    let list = virtual_list(
+        &chat.rows,
+        |row| row.0,
+        |&(id, height)| {
+            let part = |height| {
+                let part = button(Space::new(200.0, height)).padding(0.0);
+                part.on_press(Msg::Press(id)).into()
+            };
+            column([part(if id == 1080 { height } else { 15.0 }), part(35.0)]).into()
+        },
+    );
+    let list = list.estimate(50.0).follow_end(true);
+    match chat.jump {
+        Some((revision, jump)) => Element::new(Twice {
+            child: list.jump(revision, jump).into(),
+            first: 300.0,
+            second: 300.0,
+            keep_first: false,
+        }),
+        None => list.into(),
+    }
+}
+
+/// Where the row begins in the view.
+fn first(ui: &mut UserInterface<Harness<Chat>>, id: u32) -> i32 {
+    let first = (0..300).find(|y| row_at(ui, *y) == Some(id));
+    first.expect("in view")
+}
+
+#[test]
+fn a_row_that_the_view_does_not_cut_grows_below_its_top() {
+    let mut ui = twice_ui(chat(100, 15.0, true), two_parts);
+    ui.layout_tree();
+    // It is cut, and then it is not.
+    wheel(&mut ui, 10, 150, (1000.0 - 300.0 - 30.0) / 48.0);
+    ui.layout_tree();
+    wheel(&mut ui, 10, 150, 30.0 / 48.0);
+    ui.layout_tree();
+    assert_eq!(first(&mut ui, 1081), 50);
+    ui.update(Msg::Toggle("grow 1080"));
+    // The next one is out of view.
+    assert_eq!([0, 299].map(|y| row_at(&mut ui, y)), [Some(1080); 2]);
+}
+
+#[test]
+fn a_parent_that_lays_a_list_out_twice_does_not_move_what_is_read() {
+    let mut chat = chat(100, 15.0, true);
+    chat.jump = Some((1, Jump::end()));
+    let mut ui = twice_ui(chat, two_parts);
+    ui.layout_tree();
+    wheel(&mut ui, 10, 150, (1000.0 - 300.0 - 30.0) / 48.0);
+    ui.layout_tree();
+    assert_eq!(first(&mut ui, 1081), 20);
+    ui.update(Msg::Toggle("grow 1080, jump nowhere"));
+    assert_eq!(first(&mut ui, 1081), 20);
+}
+
+/// The view can end up in what is below the last row's text, or below that row.
+#[test]
+fn the_last_row_is_the_first_in_view_where_nothing_comes_after_it() {
+    fn below_text(chat: &Chat) -> Element<'_, Msg> {
+        let padding = Padding {
+            bottom: 400.0,
+            ..Padding::ZERO
+        };
+        virtual_list(
+            &chat.rows,
+            |row| row.0,
+            move |_| container(text("x")).padding(padding).into(),
+        )
+        .into()
+    }
+    fn below_row(chat: &Chat) -> Element<'_, Msg> {
+        let padding = Padding {
+            bottom: 400.0,
+            ..Padding::ZERO
+        };
+        virtual_list(&chat.rows, |row| row.0, |_| text("x").into())
+            .padding(padding)
+            .into()
+    }
+    for view in [below_text as fn(&Chat) -> Element<'_, Msg>, below_row] {
+        let mut ui = twice_ui(chat(3, 20.0, false), view);
+        ui.layout_tree();
+        wheel(&mut ui, 10, 150, -100.0);
+        ui.layout_tree();
+        let end = ui.layout_tree().children()[0].bounds();
+        ui.update(Msg::Toggle("nothing"));
+        assert_eq!(ui.layout_tree().children()[0].bounds(), end);
+    }
+}
+
+/// Pictures are taller the more room they have.
+#[test]
+fn the_bars_column_stays_when_rows_only_fit_beside_it() {
+    fn view(chat: &Chat) -> Element<'_, Msg> {
+        virtual_list(&chat.rows, |row| row.0, |_| Element::new(Square)).into()
+    }
+    let app = Harness {
+        state: chat(1, 0.0, false),
+        view,
+        update: apply,
+        log: Vec::new(),
+    };
+    // 400 px tall at a width of 400, and 390 at 390.
+    let mut ui = UserInterface::new(app, fonts(), (400, 395), 1.0);
+    for frame in 0..3 {
+        SQUARES.set(0);
+        let root = ui.layout_tree();
+        assert_eq!(root.children()[0].size(), Size::new(390.0, 390.0));
+        // What was found out once is not tried again.
+        assert_eq!(SQUARES.get(), if frame == 0 { 2 } else { 1 });
+        ui.update(Msg::Toggle("nothing"));
+    }
+    // With more room it goes, and with less the bar comes.
+    for (height, width) in [(400, 400.0), (380, 390.0), (395, 390.0)] {
+        ui.event(window::Event::Resized { width: 400, height });
+        let root = ui.layout_tree();
+        assert_eq!(root.children()[0].size().width, width, "{height}");
+    }
+}
+
+thread_local! {
+    /// How often a [`Square`] was laid out.
+    static SQUARES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// As tall as it is wide.
+struct Square;
+
+impl Widget<Msg> for Square {
+    fn sizing(&self) -> Sizing {
+        Sizing {
+            width: Length::Fill,
+            height: Length::Shrink,
+        }
+    }
+    fn layout(&self, _cx: &mut LayoutCx<'_>, limits: &Limits) -> Node {
+        SQUARES.set(SQUARES.get() + 1);
+        let width = limits.max().width;
+        Node::new(Size::new(width, width))
+    }
+    fn draw(&self, _cx: &mut DrawCx<'_>, _node: &Node) {}
 }
 
 #[test]

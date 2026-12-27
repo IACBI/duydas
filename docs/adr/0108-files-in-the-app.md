@@ -31,7 +31,7 @@ The client's library sends files with a message and saves those of others (ADR 0
 
 ## Limits
 
-- **Files cannot be pasted yet**, and pictures are not shown in the conversation. Dropping files on the window is ADR 0109.
+- **Files cannot be pasted yet.** Dropping files on the window is ADR 0109, and pictures in the conversation are ADR 0110.
 - **On Linux without a portal there is no dialog.** GNOME, KDE and most other desktops bring one.
 - **On Wayland the dialog can get behind the window.** The button does nothing more while it is open, but the files go where it was pressed last.
 - **Whatever the dialog gives without a path is left out** without a word, as something on a web server. The dialogs are asked for files of this device.

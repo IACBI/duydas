@@ -25,11 +25,14 @@ use duydas_proto::requests::{
     Bans, Channel, HistoryMessage, Invite, Me, Member, Reaction, Record, Role,
 };
 use duydas_proto::v1::{self, ErrorCode};
+use duydas_toolkit::Image;
 
 use live::{Live, News};
 pub(crate) use live::{Offline, Pending, Refusal, State};
+pub(crate) use pictures::{NoPicture, is_picture};
 
 mod live;
+mod pictures;
 
 /// Set to anything, the app keeps nothing on this device: the session ends with it, and it runs
 /// beside others.
@@ -66,6 +69,12 @@ pub(crate) enum Command {
     },
     /// Does not save the one with this number any more.
     StopSaving(u64),
+    /// These pictures are wanted now, the first one first, and no others that were asked for before.
+    Pictures {
+        files: Vec<v1::File>,
+        /// As for [`Self::Save`].
+        logs: u64,
+    },
     /// Shows a file in the system's file manager.
     ShowInFolder(Private<PathBuf>),
     /// Sends one again that the server did not take.
@@ -390,6 +399,8 @@ pub(crate) enum Event {
     /// The file with this number is saved here, or it is not. Nothing is said of one that was
     /// stopped.
     Saved(u64, Result<Private<PathBuf>, Unsaved>),
+    /// The picture in the file with this number.
+    Picture(u64, Result<Arc<Image>, NoPicture>),
     /// Who the user is, and what they may do.
     Me(Me),
     /// The answer to that.
@@ -721,6 +732,9 @@ impl<T: Fn(Event)> Worker<'_, T> {
             }
             Command::Save { file, logs } => self.with(|live| live.save(file, logs, tell)),
             Command::StopSaving(file_id) => self.with(|live| live.stop_saving(file_id)),
+            Command::Pictures { files, logs } => {
+                self.with(|live| live.want_pictures(files, logs, tell))
+            }
             // `Commands` did that.
             Command::ShowInFolder(_) => {}
             Command::Retry(send_id) => self.with(|live| live.retry(&send_id, tell)),

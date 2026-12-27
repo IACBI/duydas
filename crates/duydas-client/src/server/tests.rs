@@ -428,6 +428,23 @@ fn an_answer_that_makes_no_sense_is_not_used() {
 }
 
 #[test]
+fn a_file_that_was_begun_has_a_number_and_no_more_pieces_than_it_can() {
+    let file = Attached {
+        upload_id: [1; 16],
+        path: "a".into(),
+        name: "a".to_owned(),
+        bytes: 1,
+        changed_ns: 0,
+        file_id: 0,
+    };
+    for (file_id, pieces, fits) in [(5, 0, true), (5, 1, true), (5, 2, false), (0, 0, false)] {
+        let stand_in = StandIn::new(move |_, _| answer(200, &Upload { file_id, pieces }));
+        let got = stand_in.server().new_file(&token(), &file);
+        assert_eq!(got.is_ok(), fits, "{file_id} {pieces}: {got:?}");
+    }
+}
+
+#[test]
 fn a_token_that_cannot_be_sent_is_not_taken() {
     for bad in ["", "a b", "a\r\nX: y", &"a".repeat(513)] {
         let tokens = Tokens {

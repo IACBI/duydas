@@ -462,6 +462,20 @@ impl toolkit::App for App {
                 probe.interactive();
             }
         }
+        let conversation = match &self.screen {
+            Screen::Conversation(conversation) => conversation,
+            Screen::Leaving(conversation) => {
+                // It has no view of its own that shows any.
+                conversation.begin_pictures();
+                conversation
+            }
+            _ => return,
+        };
+        if let Some(commands) = &self.commands
+            && let Some(command) = conversation.frame_shown()
+        {
+            commands(command);
+        }
     }
 }
 

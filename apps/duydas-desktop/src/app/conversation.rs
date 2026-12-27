@@ -24,6 +24,7 @@ use crate::backend::{
 };
 
 pub(crate) mod files;
+mod pictures;
 mod reactions;
 #[cfg(test)]
 pub(super) use reactions::name as emoji_name;
@@ -205,6 +206,7 @@ pub(crate) struct Conversation {
     choosing: Option<u64>,
     reacting: Vec<reactions::Asked>,
     files: files::Files,
+    pictures: pictures::Pictures,
     /// For the channel that is shown while there is none.
     nothing: Content,
     /// The last draft that could not be sent from here, where, and why.
@@ -251,6 +253,7 @@ impl Conversation {
             choosing: None,
             reacting: Vec::new(),
             files: files::Files::default(),
+            pictures: pictures::Pictures::default(),
             nothing: Content::new(),
             not_taken: None,
             left: None,
@@ -500,6 +503,7 @@ impl Conversation {
                 longest_file,
             } => {
                 self.takes_files_of(longest_file);
+                self.try_pictures_again();
                 self.status = Status::Online;
                 self.longest = Some(longest);
             }
@@ -508,6 +512,9 @@ impl Conversation {
                 // An empty list may only mean that nobody asked yet.
                 self.is_known |= !channels.is_empty() || self.status == Status::Online;
                 let title = self.title();
+                if channels.iter().any(|channel| !self.is_in(channel.id)) {
+                    self.try_pictures_again();
+                }
                 self.channels = channels;
                 // Someone who comes back into a channel does not find there what they left.
                 let is_here = |id: &u64| self.channels.iter().any(|channel| channel.id == *id);
@@ -598,6 +605,7 @@ impl Conversation {
                 self.looked_up.clear();
                 self.forget_reacting();
                 self.forget_saves();
+                self.forget_pictures();
             }
             Event::Pending(pending) => {
                 self.set_pending(pending);
@@ -633,6 +641,7 @@ impl Conversation {
             } => self.attach(channel_id, files, not),
             Event::Saving { file_id, bytes } => self.hear_saving(file_id, bytes),
             Event::Saved(file_id, saved) => self.hear_saved(file_id, saved),
+            Event::Picture(file_id, picture) => self.hear_picture(file_id, picture),
             Event::Me(me) => {
                 self.pages.know(me);
                 self.know_rights();
@@ -922,6 +931,7 @@ impl Conversation {
 
     pub(crate) fn view<'a>(&'a self, l: &'a Localizer, theme: &Theme) -> Element<'a, AppMessage> {
         let theme = *theme;
+        self.begin_pictures();
         if self.pages.page != Page::Messages {
             let place = Place {
                 shown: self.shown,
@@ -1029,6 +1039,7 @@ impl Conversation {
             ..ContainerStyle::default()
         };
         let list = virtual_list(&self.rows, Row::key, move |row| {
+            self.builds_row(row);
             let quiet = |said| text(said).size(type_scale::CAPTION).color(theme.text_muted);
             let (author, body, state) = match row {
                 Row::Day {
