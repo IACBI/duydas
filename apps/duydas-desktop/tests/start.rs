@@ -64,6 +64,7 @@ fn server() -> chat::Chat {
 #[cfg(any(windows, target_os = "linux"))]
 fn check(server: &chat::Chat) {
     assert_eq!(server.contents(3)[60..], ["Merhaba dünya, 日本語"]);
+    assert_eq!(server.answers(3), [(61, 60)]);
     // The only message there was deleted.
     assert_eq!(server.contents(9), [""; 0]);
     // The channel that was made, with the one who was added to it, and the invite into two.

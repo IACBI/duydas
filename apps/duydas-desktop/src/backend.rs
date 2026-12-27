@@ -45,6 +45,8 @@ pub(crate) enum Command {
     Show(Option<u64>),
     /// The user has come to the first message of that channel that is here.
     Older,
+    /// What the message with this sequence says, which is older than all that is here of that channel.
+    LookUp(u64),
     Send(Draft),
     /// Sends one again that the server did not take.
     Retry(SendId),
@@ -287,8 +289,9 @@ pub(crate) enum Event {
     Shown {
         channel_id: u64,
         messages: Vec<HistoryMessage>,
-        /// The server has more, or nobody knows yet.
-        has_older: bool,
+        /// The server may have more, with smaller numbers than this. From there on nothing is
+        /// missing.
+        older: Option<u64>,
     },
     /// Someone wrote in that channel.
     Message {
@@ -306,8 +309,18 @@ pub(crate) enum Event {
     Older {
         channel_id: u64,
         messages: Vec<HistoryMessage>,
-        has_older: bool,
+        /// As in [`Shown`](Self::Shown).
+        older: Option<u64>,
     },
+    /// What an older message of that channel says, or `None` if it is deleted.
+    LookedUp {
+        channel_id: u64,
+        sequence: u64,
+        message: Option<HistoryMessage>,
+    },
+    /// The server's logs are others, and so are the messages with the numbers from before. Those of
+    /// the channel that is shown came right before this.
+    NewLogs,
     /// What the user wrote in all channels and the server has not yet, in its order.
     Pending(Vec<Pending>),
     /// The message could not even be kept to be sent, and why.
@@ -323,6 +336,10 @@ pub(crate) enum Event {
 pub(crate) struct Draft {
     pub(crate) channel_id: u64,
     pub(crate) content: String,
+    /// The sequence of the message that it answers, or 0.
+    pub(crate) reply_to: u64,
+    /// How often there was [`Event::NewLogs`] before that was chosen.
+    pub(crate) logs: u64,
 }
 
 impl fmt::Debug for Draft {
@@ -588,6 +605,7 @@ impl<T: Fn(Event)> Worker<'_, T> {
             }
             Command::Show(channel_id) => self.with(|live| live.show(channel_id, tell)),
             Command::Older => self.with(Live::older),
+            Command::LookUp(sequence) => self.with(|live| live.look_up(sequence)),
             Command::Send(draft) => self.with(|live| live.send(draft, tell)),
             Command::Retry(send_id) => self.with(|live| live.retry(&send_id, tell)),
             Command::Discard(send_id) => self.with(|live| live.discard(&send_id, tell)),

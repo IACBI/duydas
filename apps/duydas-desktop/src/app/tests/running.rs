@@ -2,7 +2,7 @@
 
 use duydas_core::permissions::Permissions;
 use duydas_proto::requests::{ChannelId, Invite, Me, Member};
-use duydas_sys::access::{Action as Asked, Role, Tree};
+use duydas_sys::access::{Action as Asked, Tree};
 use duydas_sys::window::Event as WindowEvent;
 
 use super::super::manage::{Copied, Message as Do, Page};
@@ -11,6 +11,7 @@ use crate::backend::{Manage, Managed, Unmanaged};
 
 mod moderation;
 mod password;
+mod replies;
 mod roles;
 mod second_step;
 
@@ -304,6 +305,8 @@ fn what_a_button_is_called_begins_with_what_it_shows() {
         let l = Localizer::new(locale);
         let person = duydas_i18n::args!(name = "bora");
         let invite = duydas_i18n::args!(invite = "#oyun");
+        let start = duydas_i18n::args!(start = "selam");
+        let question = duydas_i18n::args!(question = "selam");
         for (shown, called) in [
             (Key::Copy, l.tr(Key::CopyAddress)),
             (Key::Copy, l.tr(Key::CopyCode)),
@@ -315,6 +318,10 @@ fn what_a_button_is_called_begins_with_what_it_shows() {
                 Key::InviteRemove,
                 l.tr_args(Key::InviteRemoveLabel, &invite),
             ),
+            (Key::MessageReply, l.tr_args(Key::MessageReplyLabel, &start)),
+            (Key::Cancel, l.tr_args(Key::CancelAsked, &question)),
+            (Key::AnsweredGoTo, l.tr_args(Key::AnsweredGoToLabel, &start)),
+            (Key::AnsweredShow, l.tr_args(Key::AnsweredShowLabel, &start)),
         ] {
             let shown = l.tr(shown);
             assert!(called.starts_with(&shown), "{called:?}, {shown:?}");

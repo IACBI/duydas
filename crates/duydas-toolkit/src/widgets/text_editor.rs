@@ -478,6 +478,7 @@ impl<M: Clone> Widget<M> for TextEditor<'_, M> {
                 focusable: enabled,
                 in_row: false,
                 in_current_row: false,
+                inherits_focus: false,
                 ime: enabled && !self.content.is_secret(),
                 secret: enabled && self.content.is_secret(),
                 cursor: enabled.then_some(Cursor::Text),

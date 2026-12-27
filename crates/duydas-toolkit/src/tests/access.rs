@@ -8,7 +8,7 @@ use duydas_sys::window::{self, ImeEvent, Key};
 use super::{Harness, Msg, fonts, key, label, log};
 use crate::editor::{Action, Content, Position, Selection};
 use crate::widgets::{
-    ButtonStyle, button, checkbox, column, container, pick_list, row, scrollable, text,
+    ButtonStyle, Jump, button, checkbox, column, container, pick_list, row, scrollable, text,
     text_editor, virtual_list,
 };
 use crate::*;
@@ -464,6 +464,100 @@ fn tab_stops_at_a_button_in_a_row_only_from_that_row() {
         AccessAction::Focus,
     );
     assert_eq!(focused(&mut ui, Key::Tab, false), is(Role::Button, "Last"));
+}
+
+/// The app sends the user to a row, and the arrow keys and Tab go on from there.
+#[test]
+fn the_keys_go_on_from_the_row_that_the_list_went_to() {
+    fn view((rows, to): &(Vec<String>, Option<usize>)) -> Element<'_, Msg> {
+        let list = virtual_list(rows, String::clone, |name| label(name));
+        let list = list.height(100.0).browsable(true).label("History");
+        match to.and_then(|to| rows.get(to)) {
+            Some(name) => list.jump(1, Jump::to(name)).into(),
+            None => list.into(),
+        }
+    }
+    let rows = (0..30).map(|i| format!("row {i}")).collect();
+    let go = |state: &mut (Vec<String>, Option<usize>), _: &Msg| state.1 = Some(20);
+    let mut ui = super::ui_with((rows, None), view, go, (400, 300), 1.0);
+    ui.event(window::Event::Access(AccessEvent::Activated));
+    let list = find(&tree(&mut ui), Role::List, "History");
+    ask(&mut ui, list, AccessAction::Focus);
+    key(&mut ui, Key::Home, false);
+    ui.update(Msg::Send);
+    key(&mut ui, Key::ArrowDown, false);
+    let tree = tree(&mut ui);
+    assert_eq!(tree.focus(), Some(find(&tree, Role::ListItem, "row 21")));
+}
+
+/// The button is gone, but not the place that the user was at.
+#[test]
+fn the_list_takes_the_focus_of_what_goes_away_in_it() {
+    fn view(offered: &[bool; 2]) -> Element<'_, Msg> {
+        let list = virtual_list(
+            offered,
+            |offered| std::ptr::from_ref(offered).addr(),
+            |offered| {
+                let button = offered.then(|| button(label("Go")).in_row(true).on_press(Msg::Send));
+                let button = button.map(Element::from);
+                column([label("Said")].into_iter().chain(button)).into()
+            },
+        );
+        let list = list.height(100.0).browsable(true).label("History");
+        column([
+            button(label("First")).on_press(Msg::Send).into(),
+            list.into(),
+        ])
+        .into()
+    }
+    let take = |offered: &mut [bool; 2], _: &Msg| offered[1] = false;
+    let mut ui = super::ui_with([true; 2], view, take, (400, 300), 1.0);
+    ui.event(window::Event::Access(AccessEvent::Activated));
+    let list = find(&tree(&mut ui), Role::List, "History");
+    ask(&mut ui, list, AccessAction::Focus);
+    key(&mut ui, Key::End, false);
+    let is = |role, name: &str| (role, name.to_owned());
+    let focused = |ui: &mut UserInterface<_>| {
+        let tree = tree(ui);
+        let node = tree.focus().and_then(|id| tree.get(id)).expect("a focus");
+        (node.role, node.name.clone())
+    };
+    key(&mut ui, Key::Tab, false);
+    assert_eq!(focused(&mut ui), is(Role::Button, "Go"));
+    ui.update(Msg::Send);
+    assert_eq!(focused(&mut ui), is(Role::ListItem, "Said"));
+}
+
+#[test]
+fn whoever_was_at_a_row_that_is_gone_is_near_it() {
+    fn view((rows,): &(Vec<String>,)) -> Element<'_, Msg> {
+        let list = virtual_list(rows, String::clone, |name| label(name));
+        list.height(100.0).browsable(true).label("History").into()
+    }
+    let rows: Vec<_> = (0..6).map(|i| format!("row {i}")).collect();
+    let take = |(rows,): &mut (Vec<String>,), message: &Msg| {
+        if let Msg::Pick(gone) = message {
+            rows.retain(|row| !gone.contains(row.as_str()));
+        }
+    };
+    let mut ui = super::ui_with((rows,), view, take, (400, 300), 1.0);
+    ui.event(window::Event::Access(AccessEvent::Activated));
+    let list = find(&tree(&mut ui), Role::List, "History");
+    ask(&mut ui, list, AccessAction::Focus);
+    key(&mut ui, Key::Home, false);
+    for _ in 0..2 {
+        key(&mut ui, Key::ArrowDown, false);
+    }
+    let mut at = |gone, expected: Option<&str>| {
+        ui.update(Msg::Pick(gone));
+        let tree = tree(&mut ui);
+        let node = tree.focus().and_then(|id| tree.get(id)).expect("a focus");
+        let is_row = node.role == Role::ListItem;
+        assert_eq!(is_row.then_some(node.name.as_str()), expected);
+    };
+    at("row 2, row 3", Some("row 4"));
+    at("row 4, row 5", Some("row 1"));
+    at("row 0, row 1", None);
 }
 
 #[test]

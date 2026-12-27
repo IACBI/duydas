@@ -198,12 +198,14 @@ def rows():
 check("the channels by name", (genel.get_name(), oyun.get_name()) == ("#genel", "#oyun"))
 check("the other channel chosen", Atspi.Action.do_action(oyun, 0))
 wait_for("the other channel", lambda: last_message().endswith("oyun 1"))
-# The people in the channel, the message, and to send. The question has two buttons in its place.
-wait_for("a button on the message", lambda: len(here()) == 3)
-check("a button that says what it deletes", "oyun 1" in here()[1].get_name())
-press(here()[1])
-wait_for("the question", lambda: len(here()) == 4)
-press(here()[1])
+# The people in the channel, to answer the message and to delete it, and to send. The question has
+# two buttons where the one that deletes was.
+wait_for("the buttons on the message", lambda: len(here()) == 4)
+check("buttons that say to which message",
+      all("oyun 1" in button.get_name() for button in here()[1:3]))
+press(here()[2])
+wait_for("the question", lambda: len(here()) == 5)
+press(here()[2])
 wait_for("no message", lambda: not rows() and len(here()) == 2)
 check("the first channel chosen", Atspi.Action.do_action(genel, 0))
 wait_for("the first channel again", lambda: last_message().endswith("genel 60"))
@@ -297,6 +299,11 @@ press(here()[0])
 wait_for("the messages again", lambda: "#yeni" in one(Atspi.Role.ENTRY).get_name())
 check("the first channel chosen again", Atspi.Action.do_action(genel, 0))
 wait_for("the first channel once more", lambda: last_message().endswith("genel 60"))
+# What is written next answers the last message. The button that takes that back is above the composer.
+check("a button that answers it", "genel 60" in here()[-3].get_name())
+press(here()[-3])
+wait_for("what is answered above the composer",
+         lambda: all("genel 60" in here()[at].get_name() for at in (-2, -4)))
 send = here()[-1]
 
 entry = one(Atspi.Role.ENTRY)
@@ -346,6 +353,13 @@ wait_for("the composer emptied", lambda: text_of(entry) == "")
 # Until the server has it, a line below it says that it is being sent.
 wait_for("the message in the history", lambda: last_message().endswith(message))
 check("the author of the message", last_message().startswith("ada"))
+check("what it answers", all(part in last_message() for part in ("bora", "genel 60")))
+wait_for("its own buttons", lambda: "Merhaba" in here()[-4].get_name())
+press(here()[-2])
+if active:
+    wait_for("the message that it answers", lambda: any(
+        "genel 60" in button.get_name()
+        and button.get_state_set().contains(Atspi.StateType.FOCUSED) for button in here()))
 check("heard as added", heard_from(Atspi.Role.LIST, "object:children-changed:add"))
 
 language = combo.get_attributes().get("valuetext", "")

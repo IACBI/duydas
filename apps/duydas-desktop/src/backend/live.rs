@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use duydas_client::Interrupt;
-use duydas_client::cache::Cache;
+use duydas_client::cache::{Cache, Timeline};
 use duydas_client::gateway::{End, Gateway, Reason, Update};
 use duydas_client::outbox::{self, Outbox, SendId};
 use duydas_client::server::Error;
@@ -36,6 +36,8 @@ pub(crate) struct Pending {
     pub(crate) send_id: SendId,
     pub(crate) channel_id: u64,
     pub(crate) content: String,
+    /// The sequence of the message that it answers, or 0.
+    pub(crate) reply_to: u64,
     pub(crate) state: State,
 }
 
@@ -91,6 +93,13 @@ pub(super) enum News {
         before: u64,
         page: Result<Messages, Error>,
     },
+    /// The page that ends with that message.
+    LookedUp {
+        channel_id: u64,
+        sequence: u64,
+        since: u64,
+        page: Result<Messages, Error>,
+    },
     Me(Result<Me, Error>),
     Managed(Manage, Result<Managed, Error>),
 }
@@ -99,7 +108,27 @@ pub(super) enum News {
 enum Ask {
     Channels,
     Me,
-    Older { channel_id: u64, before: u64 },
+    Older {
+        channel_id: u64,
+        before: u64,
+    },
+    LookUp {
+        channel_id: u64,
+        sequence: u64,
+        /// How often a message was deleted or the logs changed before. What was asked for before that
+        /// is not what is asked for after it.
+        since: u64,
+    },
+}
+
+impl Ask {
+    /// The channel that somebody has to look at for this to be worth asking again.
+    fn channel(self) -> Option<u64> {
+        match self {
+            Self::Channels | Self::Me => None,
+            Self::Older { channel_id, .. } | Self::LookUp { channel_id, .. } => Some(channel_id),
+        }
+    }
 }
 
 /// What the thread for requests is to do.
@@ -140,6 +169,10 @@ pub(super) struct Live {
     outbox: Outbox,
     pending: Vec<Pending>,
     shown: Option<u64>,
+    /// See [`Ask::LookUp`].
+    changes: u64,
+    /// How often there was [`Event::NewLogs`].
+    logs: u64,
 }
 
 impl Live {
@@ -202,6 +235,8 @@ impl Live {
             outbox,
             pending: Vec::new(),
             shown: None,
+            changes: 0,
+            logs: 0,
         };
         tell(Event::Channels(live.cache.channels().to_vec()));
         live.refresh_pending(None);
@@ -217,8 +252,8 @@ impl Live {
         self.cache.show(channel_id);
         // Nobody waits for older messages of another one any more.
         self.asked.retain(|asked| {
-            !asked.has_failed
-                || !matches!(asked.ask, Ask::Older { channel_id: of, .. } if Some(of) != channel_id)
+            let is_wanted = asked.ask.channel().is_none_or(|of| Some(of) == channel_id);
+            is_wanted || !asked.has_failed
         });
         self.tell_shown(tell);
         self.fill();
@@ -235,8 +270,28 @@ impl Live {
         }
     }
 
-    pub(super) fn send(&mut self, draft: Draft, tell: &impl Fn(Event)) {
-        match self.outbox.add(draft.channel_id, draft.content.clone()) {
+    /// What an older message of the channel says that the user looks at.
+    pub(super) fn look_up(&mut self, sequence: u64) {
+        if let Some(channel_id) = self.shown {
+            self.ask(Ask::LookUp {
+                channel_id,
+                sequence,
+                since: self.changes,
+            });
+        }
+    }
+
+    pub(super) fn send(&mut self, mut draft: Draft, tell: &impl Fn(Event)) {
+        // The user wrote it before they saw that there are others.
+        if draft.logs != self.logs {
+            draft.reply_to = 0;
+        }
+        let content = draft.content.clone();
+        let log_id = self.cache.log_id();
+        let sent = self
+            .outbox
+            .reply(draft.channel_id, content, draft.reply_to, log_id);
+        match sent {
             Ok(_) => self.tell_pending(None, tell),
             Err(outbox::Error::TooLong) => tell(Event::NotTaken(draft, Refusal::TooLong)),
             Err(_) => tell(Event::NotTaken(draft, Refusal::Other)),
@@ -284,6 +339,10 @@ impl Live {
             | News::Older {
                 page: Err(Error::SignedOut),
                 ..
+            }
+            | News::LookedUp {
+                page: Err(Error::SignedOut),
+                ..
             } => return Some(Problem::SessionOver),
             News::Ended(End::Replaced) => tell(Event::Offline(Offline::Replaced)),
             News::Ended(End::Stopped) => {}
@@ -307,15 +366,9 @@ impl Live {
                 before,
                 page,
             } => {
-                let is_no = matches!(
-                    page,
-                    Err(Error::Refused {
-                        code: ErrorCode::NOT_ALLOWED,
-                        ..
-                    })
-                );
                 // The gateway tells that the channel is gone, if it is.
-                self.answered(Ask::Older { channel_id, before }, page.is_ok() || is_no);
+                let is_done = page.is_ok() || is_no(&page);
+                self.answered(Ask::Older { channel_id, before }, is_done);
                 let Ok(page) = page else {
                     return None;
                 };
@@ -336,9 +389,36 @@ impl Live {
                     tell(Event::Older {
                         channel_id,
                         messages: messages.cloned().collect(),
-                        has_older: self.has_older(channel_id),
+                        older: self.older_than(channel_id),
                     });
                     self.fill();
+                }
+            }
+            News::LookedUp {
+                channel_id,
+                sequence,
+                since,
+                page,
+            } => {
+                let ask = Ask::LookUp {
+                    channel_id,
+                    sequence,
+                    since,
+                };
+                // The message may have been deleted since the server read it, or be another one now.
+                if !self.asked.iter().any(|asked| asked.ask == ask) {
+                    return None;
+                }
+                self.answered(ask, page.is_ok() || is_no(&page));
+                if let Ok(page) = page
+                    && self.shown == Some(channel_id)
+                {
+                    let message = page.messages.into_iter().next();
+                    tell(Event::LookedUp {
+                        channel_id,
+                        sequence,
+                        message: message.filter(|message| message.sequence == sequence),
+                    });
                 }
             }
             News::Me(answer) => {
@@ -436,8 +516,12 @@ impl Live {
             // Those that were written may be gone with the old logs, and if not, they come with the
             // new ones.
             Update::NewLog { .. } => {
+                self.logs += 1;
+                self.forget_look_ups(|_, _| true);
                 self.tell_pending(None, tell);
+                // First the new messages, so that nobody can choose an old one after the event.
                 self.tell_shown(tell);
+                tell(Event::NewLogs);
             }
             Update::Online {
                 max_content_bytes, ..
@@ -482,6 +566,7 @@ impl Live {
                 message,
                 ..
             } => {
+                self.forget_look_ups(|of, sequence| (of, sequence) == (channel_id, message));
                 self.tell_pending(None, tell);
                 if self.shown == Some(channel_id) {
                     tell(Event::Deleted {
@@ -539,14 +624,28 @@ impl Live {
             messages: timeline
                 .map(|timeline| timeline.messages().cloned().collect())
                 .unwrap_or_default(),
-            has_older: self.has_older(channel_id),
+            older: self.older_than(channel_id),
         });
     }
 
-    /// Whether there is more than what is here, or nobody knows yet.
-    fn has_older(&self, channel_id: u64) -> bool {
+    /// As [`Event::Shown`] tells it.
+    fn older_than(&self, channel_id: u64) -> Option<u64> {
         let timeline = self.cache.timeline(channel_id);
-        timeline.is_none_or(|timeline| timeline.older().is_some())
+        timeline.map_or(Some(u64::MAX), Timeline::older)
+    }
+
+    /// What was asked about these messages, by channel and sequence, is not wanted any more, also if
+    /// the answer is on its way.
+    fn forget_look_ups(&mut self, is_one: impl Fn(u64, u64) -> bool) {
+        self.changes += 1;
+        self.asked.retain(|asked| match asked.ask {
+            Ask::LookUp {
+                channel_id,
+                sequence,
+                ..
+            } => !is_one(channel_id, sequence),
+            _ => true,
+        });
     }
 
     /// Has older messages come, if there are too few here to fill a window. That is so after a
@@ -573,11 +672,7 @@ impl Live {
     }
 
     fn answered(&mut self, ask: Ask, is_done: bool) {
-        let shown = self.shown;
-        let is_wanted = match ask {
-            Ask::Channels | Ask::Me => true,
-            Ask::Older { channel_id, .. } => shown == Some(channel_id),
-        };
+        let is_wanted = ask.channel().is_none_or(|of| self.shown == Some(of));
         if is_done || !is_wanted {
             self.asked.retain(|asked| asked.ask != ask);
             if is_done {
@@ -617,6 +712,7 @@ impl Live {
             send_id: unsent.send_id,
             channel_id: unsent.channel_id,
             content: unsent.content,
+            reply_to: unsent.reply_to,
             state: match unsent.refused {
                 None => State::Waiting,
                 Some(ErrorCode::TOO_LONG) => State::Refused(Refusal::TooLong),
@@ -672,6 +768,17 @@ pub(super) fn leave(session: &Arc<Mutex<Session>>) -> Option<Problem> {
     is_left.then_some(Problem::NotForgotten)
 }
 
+/// The server does not let the user read this, and will not if it is asked again.
+fn is_no(page: &Result<Messages, Error>) -> bool {
+    matches!(
+        page,
+        Err(Error::Refused {
+            code: ErrorCode::NOT_ALLOWED,
+            ..
+        })
+    )
+}
+
 fn said(work: &Sender<Work>, number: u64, news: News) {
     let _ = work.send(Work::News(number, news));
 }
@@ -700,6 +807,16 @@ fn requests(
                 channel_id,
                 before,
                 page: session.history(channel_id, Some(before), PAGE),
+            },
+            Request::Ask(Ask::LookUp {
+                channel_id,
+                sequence,
+                since,
+            }) => News::LookedUp {
+                channel_id,
+                sequence,
+                since,
+                page: session.history(channel_id, sequence.checked_add(1), 1),
             },
             Request::Manage(what) => {
                 let answer = manage(&mut session, &what);
