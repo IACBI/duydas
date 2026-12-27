@@ -24,6 +24,7 @@ dependencies = [
  "duydas-client",
  "duydas-core",
  "duydas-i18n",
+ "duydas-image",
  "duydas-net",
  "duydas-proto",
  "duydas-render",

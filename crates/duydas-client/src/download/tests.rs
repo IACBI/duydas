@@ -419,3 +419,31 @@ fn names_are_only_names() {
     assert_eq!(numbered("a.b.c", 3), "a.b (3).c");
     assert_eq!(numbered("a", 3), "a (3)");
 }
+
+#[test]
+fn a_file_is_read_without_saving_it() {
+    let content = content(700_000);
+    let file = file("a.png", content.len());
+    let stand_in = server(content.len(), |_, _| None);
+    let session = session(&stand_in);
+    let interrupt = Interrupt::new();
+    let mut seen = Vec::new();
+    let got = read(&session, &interrupt, &file, &mut |there| {
+        assert!(content.starts_with(there));
+        seen.push(there.len());
+        true
+    });
+    assert!(got.expect("all of it") == content);
+    assert_eq!(seen, [PIECE, 2 * PIECE, 700_000]);
+    // Whoever has seen enough is not sent the rest.
+    let mut times = 0;
+    let got = read(&session, &interrupt, &file, &mut |_| {
+        times += 1;
+        false
+    });
+    assert!(matches!(got, Err(SaveError::Stopped)), "{got:?}");
+    assert_eq!(times, 1);
+    interrupt.stop();
+    let got = read(&session, &interrupt, &file, &mut |_| true);
+    assert!(matches!(got, Err(SaveError::Stopped)), "{got:?}");
+}

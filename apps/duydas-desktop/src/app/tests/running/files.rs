@@ -2,12 +2,14 @@
 
 use super::*;
 use crate::app::conversation::Message as Say;
-use crate::backend::{Private, Unattachable, Unsaved};
+use crate::backend::{NoPicture, Private, Unattachable, Unsaved};
 use duydas_client::attached::Attached;
 use duydas_client::outbox::SendId;
 use duydas_core::MOST_FILES;
 use duydas_proto::v1::File;
+use duydas_toolkit::Image;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 fn may() -> Permissions {
     Permissions::SEND_MESSAGES | Permissions::ATTACH_FILES
@@ -404,6 +406,15 @@ fn a_file_is_saved_with_the_keyboard() {
         Event::Saved(7, Ok(Private(PathBuf::from("a.txt")))),
     );
     assert_eq!(focused(&mut ui), named(Key::FileShowLabel, "a.txt"));
+    // With new logs it can be another file, and the backend hears that it is meant.
+    hear(&mut ui, Event::NewLogs);
+    std::thread::sleep(Duration::from_millis(510));
+    push(&mut ui, &save);
+    let asked = commands.try_iter().last();
+    assert!(
+        matches!(asked, Some(Command::Save { logs: 1, .. })),
+        "{asked:?}"
+    );
 }
 
 #[test]
@@ -615,4 +626,242 @@ fn files_are_dropped_where_they_can_be_sent() {
     commands.try_iter().count();
     assert!(!takes(&ui));
     assert!(drop(&mut ui).is_none());
+}
+
+/// A picture as the backend gives it.
+fn image(width: u32, height: u32) -> Arc<Image> {
+    let pixels = [0, 0, 255, 255].repeat((width * height) as usize);
+    Arc::new(Image::from_rgba8(width, height, &pixels).expect("an image"))
+}
+
+/// Shows a frame, and gives the pictures that are asked for because of it.
+fn wanted(ui: &mut Ui, commands: &Receiver<Command>) -> Option<(Vec<u64>, u64)> {
+    ui.draw(&mut Scene::new());
+    ui.app().frame_shown();
+    let pictures = commands.try_iter().filter_map(|command| match command {
+        Command::Pictures { files, logs } => {
+            Some((files.iter().map(|file| file.id).collect(), logs))
+        }
+        _ => None,
+    });
+    let pictures: Vec<_> = pictures.collect();
+    assert!(pictures.len() < 2, "{pictures:?}");
+    pictures.into_iter().next()
+}
+
+/// The size of the picture with that name.
+fn shown(ui: &mut Ui, name: &str) -> Option<(u32, u32)> {
+    let node = walk(ui, |node| node.role == Role::Image && node.name == name)?;
+    Some((node.bounds.width, node.bounds.height))
+}
+
+#[test]
+fn pictures_are_asked_for_once_they_are_seen() {
+    let (mut ui, commands) = at_files();
+    assert_eq!(wanted(&mut ui, &commands), None);
+    let files = [
+        (7, "a.png", 100),
+        (8, "b.txt", 5),
+        (9, "C.PNG", 100),
+        (10, "empty.png", 0),
+        (11, "long.png", (16 << 20) + 1),
+        (12, "png", 100),
+    ];
+    hear(&mut ui, with_files(&files, ""));
+    // The newest first. No other file is one.
+    assert_eq!(wanted(&mut ui, &commands), Some((vec![9, 7], 0)));
+    assert_eq!(wanted(&mut ui, &commands), None);
+    assert_eq!(shown(&mut ui, "a.png"), None);
+
+    hear(&mut ui, Event::Picture(7, Ok(image(720, 100))));
+    assert_eq!(
+        wanted(&mut ui, &commands),
+        None,
+        "the other one was asked for"
+    );
+    assert_eq!(shown(&mut ui, "a.png"), Some((360, 50)));
+    // It has its name and its button all the same.
+    assert!(has_button(&mut ui, &named(Key::FileSaveLabel, "a.png")));
+
+    // What the server cannot give now may come after a break, but not what is no picture.
+    hear(&mut ui, Event::Picture(9, Err(NoPicture::NotNow)));
+    assert_eq!(wanted(&mut ui, &commands), None);
+    let online = || Event::Online {
+        longest: 100,
+        longest_file: 1000,
+    };
+    hear(&mut ui, online());
+    assert_eq!(wanted(&mut ui, &commands), Some((vec![9], 0)));
+    hear(&mut ui, Event::Picture(9, Err(NoPicture::Not)));
+    hear(&mut ui, online());
+    assert_eq!(wanted(&mut ui, &commands), None);
+
+    // The same numbers can be other files with new logs.
+    hear(&mut ui, Event::NewLogs);
+    assert_eq!(shown(&mut ui, "a.png"), None);
+    assert_eq!(wanted(&mut ui, &commands), Some((vec![9, 7], 1)));
+    // Nobody waits for pictures in a channel that is not shown.
+    hear(&mut ui, with_files(&[], "x"));
+    assert_eq!(wanted(&mut ui, &commands), Some((vec![], 1)));
+}
+
+#[test]
+fn nobody_waits_for_pictures_that_are_not_shown() {
+    let (mut ui, commands) = at_files();
+    let picture = || with_files(&[(7, "a.png", 9)], "");
+    let channels = |ids: &[u64]| {
+        let channels = ids.iter().map(|&id| channel_of(id, "genel"));
+        Event::Channels(channels.collect())
+    };
+    let to = |id| Message::Conversation(conversation::Message::Show(id));
+    hear(&mut ui, channels(&[3, 4]));
+    let none = Some((vec![], 0));
+    let one = Some((vec![7], 0));
+    hear(&mut ui, picture());
+    assert_eq!(wanted(&mut ui, &commands), one);
+    // A page is over it, and goes.
+    open_page(&mut ui, Page::People);
+    assert_eq!(wanted(&mut ui, &commands), none);
+    say_to(&mut ui, Say::Close);
+    assert_eq!(wanted(&mut ui, &commands), one);
+    // Another channel, of which nothing is here yet.
+    ui.update(to(4));
+    assert_eq!(wanted(&mut ui, &commands), none);
+    ui.update(to(3));
+    hear(&mut ui, picture());
+    assert_eq!(wanted(&mut ui, &commands), one);
+    // While they are asked whether to sign out, as something would be lost.
+    let unsent = vec![pending(9, "x", State::Waiting)];
+    hear(&mut ui, Event::Pending(unsent));
+    ui.update(Message::SignOut);
+    assert!(matches!(ui.app().screen, Screen::Leaving(_)));
+    assert_eq!(wanted(&mut ui, &commands), none);
+    ui.update(Message::Stay);
+    assert_eq!(wanted(&mut ui, &commands), one);
+    // They are taken out of the channel, and let in again.
+    hear(&mut ui, Event::Picture(7, Err(NoPicture::NotNow)));
+    hear(&mut ui, channels(&[4]));
+    assert_eq!(wanted(&mut ui, &commands), None);
+    hear(&mut ui, channels(&[3, 4]));
+    ui.update(to(3));
+    hear(&mut ui, picture());
+    assert_eq!(wanted(&mut ui, &commands), one);
+    // A list with nothing new changes nothing.
+    hear(&mut ui, Event::Picture(7, Err(NoPicture::NotNow)));
+    hear(&mut ui, channels(&[3, 4]));
+    assert_eq!(wanted(&mut ui, &commands), None);
+}
+
+#[test]
+fn pictures_are_asked_for_when_the_user_scrolls_to_them() {
+    let (mut ui, commands) = at_files();
+    let messages = (1..100).map(|sequence| {
+        let file = File {
+            id: sequence,
+            name: "a.png".to_owned(),
+            bytes: 9,
+        };
+        HistoryMessage {
+            files: vec![file],
+            ..written(sequence)
+        }
+    });
+    let shown = Event::Shown {
+        channel_id: 3,
+        messages: messages.collect(),
+        older: None,
+    };
+    hear(&mut ui, shown);
+    let (first, _) = wanted(&mut ui, &commands).expect("those at the end");
+    assert_eq!(first[0], 99);
+    assert!(first.len() < 50, "{first:?}");
+    assert!(first.is_sorted_by(|a, b| a > b), "{first:?}");
+    // Away from the end, from the top down.
+    turn(&mut ui, 30.0);
+    let (then, _) = wanted(&mut ui, &commands).expect("others");
+    assert!(then.last() < Some(&99) && then[0] < first[first.len() - 1]);
+    assert!(then.is_sorted_by(|a, b| a < b), "{then:?}");
+}
+
+#[test]
+fn a_picture_fits_into_the_conversation() {
+    let (mut ui, commands) = start(UiLocale::SHIPPED[0], (1280, 1600), 1.0);
+    let files = [(1, "small.png", 9), (2, "high.png", 9), (3, "large.png", 9)];
+    hear(&mut ui, with_files(&files, ""));
+    for (id, (width, height)) in [(1, (30, 20)), (2, (50, 480)), (3, (720, 480))] {
+        hear(&mut ui, Event::Picture(id, Ok(image(width, height))));
+    }
+    drop(commands);
+    assert_eq!(shown(&mut ui, "small.png"), Some((30, 20)));
+    assert_eq!(shown(&mut ui, "high.png"), Some((25, 240)));
+    assert_eq!(shown(&mut ui, "large.png"), Some((360, 240)));
+}
+
+#[test]
+fn only_so_many_pictures_stay() {
+    let (mut ui, commands) = at_files();
+    let of = |ids: std::ops::Range<u64>| {
+        let files: Vec<_> = ids.map(|id| (id, "a.png", 9)).collect();
+        with_files(&files, "")
+    };
+    let picture = image(720, 480);
+    // There is room for 48 of them.
+    for first in (0..56).step_by(8) {
+        hear(&mut ui, of(first..first + 8));
+        let (wanted, _) = wanted(&mut ui, &commands).expect("they are new");
+        assert_eq!(wanted.len(), 8);
+        for id in wanted {
+            hear(&mut ui, Event::Picture(id, Ok(Arc::clone(&picture))));
+        }
+    }
+    // Those that were seen first had to go.
+    hear(&mut ui, of(8..16));
+    assert_eq!(wanted(&mut ui, &commands), None);
+    hear(&mut ui, of(0..8));
+    let (again, _) = wanted(&mut ui, &commands).expect("some are gone");
+    assert_eq!(again.len(), 8, "{again:?}");
+    // 8 to 15 were seen again, so 16 to 23 go before them.
+    for id in again {
+        hear(&mut ui, Event::Picture(id, Ok(Arc::clone(&picture))));
+    }
+    hear(&mut ui, of(8..16));
+    assert_eq!(wanted(&mut ui, &commands), None);
+    hear(&mut ui, of(16..24));
+    let (again, _) = wanted(&mut ui, &commands).expect("some are gone");
+    assert_eq!(again.len(), 8, "{again:?}");
+}
+
+/// They would be got again and again.
+#[test]
+fn pictures_on_the_screen_stay_however_many_they_are() {
+    let (mut ui, commands) = start(UiLocale::SHIPPED[0], (1280, 16_000), 1.0);
+    let files: Vec<_> = (0..60).map(|id| (id, "a.png", 9)).collect();
+    hear(&mut ui, with_files(&files, ""));
+    let (first, _) = wanted(&mut ui, &commands).expect("they are new");
+    assert_eq!(first.len(), 60);
+    let picture = image(720, 480);
+    for id in first {
+        hear(&mut ui, Event::Picture(id, Ok(Arc::clone(&picture))));
+    }
+    // None is asked for once more.
+    assert_eq!(wanted(&mut ui, &commands), None);
+}
+
+#[test]
+fn what_is_no_picture_is_not_remembered_for_ever() {
+    let (mut ui, commands) = at_files();
+    let of = |id| with_files(&[(id, "a.png", 9)], "");
+    hear(&mut ui, of(0));
+    assert_eq!(wanted(&mut ui, &commands), Some((vec![0], 0)));
+    hear(&mut ui, Event::Picture(0, Err(NoPicture::Not)));
+    hear(&mut ui, of(1));
+    assert_eq!(wanted(&mut ui, &commands), Some((vec![1], 0)));
+    // Many others.
+    let mut picture = |id| {
+        let event = Event::Picture(id, Ok(image(720, 480)));
+        hear(&mut ui, event);
+    };
+    (2..52).for_each(&mut picture);
+    hear(&mut ui, of(0));
+    assert_eq!(wanted(&mut ui, &commands), Some((vec![0], 0)));
 }

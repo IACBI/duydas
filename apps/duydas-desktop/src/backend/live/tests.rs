@@ -8,6 +8,7 @@ use duydas_core::Emoji;
 use duydas_core::permissions::Permissions;
 
 use super::super::Unattachable;
+use super::super::pictures::{png, png_with};
 use super::*;
 use crate::chat::{CODE, Chat};
 
@@ -1561,17 +1562,25 @@ fn at_files(longest: u64) -> (Chat, Hands) {
     let chat = Chat::new(&[(3, "genel", 2)]);
     chat.take_files_of(longest);
     let mut hands = Hands::sign_in(&chat);
+    let online = hands.until(|news| matches!(news, News::Update(Update::Online { .. })));
+    let is_told = |event: &Event| matches!(event, Event::Online { longest_file, .. } if *longest_file == longest);
+    assert!(online.iter().any(is_told), "{online:?}");
     hands.until_shown(3);
     (chat, hands)
 }
 
 impl Hands {
     /// Hands on what comes until the interface hears of so many saves, and gives their results.
-    fn until_saved(&mut self, count: usize) -> Vec<(u64, Result<PathBuf, Unsaved>)> {
+    fn until_saved(
+        &mut self,
+        count: usize,
+        mut see: impl FnMut(&Event),
+    ) -> Vec<(u64, Result<PathBuf, Unsaved>)> {
         let mut saved = Vec::new();
         while saved.len() < count {
             let news = self.next();
             for event in self.hear(news) {
+                see(&event);
                 if let Event::Saved(file_id, how) = event {
                     saved.push((file_id, how.map(|path| path.0)));
                 }
@@ -1633,7 +1642,17 @@ fn files_are_sent_and_saved() {
     }
     // Once is enough.
     hands.save(&files[0]);
-    for (file, content) in hands.until_saved(2).iter().zip([&long[..], b""]) {
+    // Stopping another one changes nothing.
+    hands.live.stop_saving(files[1].id + 50);
+    let mut saving = Vec::new();
+    let saved = hands.until_saved(2, |event| {
+        if let Event::Saving { file_id, bytes } = event {
+            saving.push((*file_id, *bytes));
+        }
+    });
+    let of_the_long_one = |bytes| (files[0].id, bytes);
+    assert_eq!(saving, [262_144, 524_288, 700_000].map(of_the_long_one));
+    for (file, content) in saved.iter().zip([&long[..], b""]) {
         let (_, Ok(path)) = file else {
             panic!("{file:?}");
         };
@@ -1647,10 +1666,13 @@ fn files_are_sent_and_saved() {
         ..files[0].clone()
     };
     hands.save(&gone);
-    assert_eq!(hands.until_saved(1), [(9, Err(Unsaved::Gone))]);
+    assert_eq!(hands.until_saved(1, |_| {}), [(9, Err(Unsaved::Gone))]);
     hands.live.saves_to = Some(paths[0].clone());
     hands.save(&files[1]);
-    assert_eq!(hands.until_saved(1), [(files[1].id, Err(Unsaved::Disk))]);
+    assert_eq!(
+        hands.until_saved(1, |_| {}),
+        [(files[1].id, Err(Unsaved::Disk))]
+    );
 }
 
 #[test]
@@ -1677,7 +1699,7 @@ fn a_file_that_nobody_wants_any_more_is_not_saved() {
     hands.live.stop_saving(files[0].id);
     hands.live.stop_saving(files[1].id);
     hands.save(&files[0]);
-    let saved = hands.until_saved(2);
+    let saved = hands.until_saved(2, |_| {});
     let ids: Vec<_> = saved.iter().map(|(id, how)| (*id, how.is_ok())).collect();
     assert_eq!(ids, [(files[2].id, true), (files[0].id, true)]);
     assert_eq!(there(), ["a", "c"]);
@@ -1720,6 +1742,168 @@ fn it_may_be_too_late_to_stop_a_save() {
     assert!(hands.live.saving.is_none());
 }
 
+impl Hands {
+    fn want(&mut self, files: &[v1::File]) {
+        let files = files.to_vec();
+        let told = self.act(|live, tell| live.want_pictures(files, live.logs, &tell));
+        assert_eq!(told, []);
+    }
+
+    /// The next picture that comes, with its size and first pixel.
+    fn picture(&mut self) -> (u64, Result<(u32, u32, u32), NoPicture>) {
+        loop {
+            let news = self.next();
+            for event in self.hear(news) {
+                if let Event::Picture(file_id, picture) = event {
+                    let seen = picture.map(|it| (it.width(), it.height(), it.pixels()[0]));
+                    return (file_id, seen);
+                }
+            }
+        }
+    }
+}
+
+/// Someone in a channel where these files were sent.
+fn at_pictures(name: &str, files: &[(&str, &[u8])]) -> (Chat, Hands, Vec<v1::File>) {
+    let folder = Folder::new(name);
+    let (chat, mut hands) = at_files(16 << 20);
+    let paths: Vec<_> = files
+        .iter()
+        .map(|(name, it)| folder.write(name, it))
+        .collect();
+    hands.act(|live, tell| live.send(with_files(&paths), &tell));
+    hands.until(|news| matches!(news, News::Update(Update::Message { .. })));
+    let files = chat.files(3, 3);
+    (chat, hands, files)
+}
+
+#[test]
+fn a_picture_comes_as_small_as_it_is_shown() {
+    let red = [255, 0, 0, 255];
+    // Two pieces, of which the first says how large they are.
+    let huge = png_with(4097, 4096, &[0; 300_000]);
+    let long = png_with(16_385, 1, &[0; 300_000]);
+    let mut damaged = png(4, 4, red);
+    let last = damaged.len() - 20;
+    damaged[last] ^= 1;
+    let (chat, mut hands, files) = at_pictures(
+        "pictures",
+        &[
+            ("small.png", &png(4, 2, red)),
+            ("wide.png", &png(1440, 100, red)),
+            ("high.png", &png(100, 960, red)),
+            ("thin.png", &png(2000, 1, red)),
+            ("text.png", b"no picture"),
+            ("huge.png", &huge),
+            ("long.png", &long),
+            ("damaged.png", &damaged),
+        ],
+    );
+    let red = 0xffff_0000;
+    let expected = [
+        Ok((4, 2, red)),
+        Ok((720, 50, red)),
+        Ok((50, 480, red)),
+        Ok((720, 1, red)),
+        Err(NoPicture::Not),
+        Err(NoPicture::Not),
+        Err(NoPicture::Not),
+        Err(NoPicture::Not),
+    ];
+    hands.want(&files);
+    for (file, expected) in files.iter().zip(expected) {
+        assert_eq!(hands.picture(), (file.id, expected), "{}", file.name);
+    }
+    assert!(hands.live.picture.is_none() && hands.live.pictures.is_empty());
+    // Nobody waited for the rest of those that are too large.
+    let asked = |file: &v1::File, piece| {
+        let target = format!("/v1/files/{}/pieces/{piece}", file.id);
+        let asked = chat.asked();
+        asked
+            .iter()
+            .filter(|it| **it == format!("GET {target}"))
+            .count()
+    };
+    for file in &files[5..7] {
+        assert_eq!((asked(file, 0), asked(file, 1)), (1, 0), "{}", file.name);
+    }
+    let gone = v1::File {
+        id: 99,
+        ..files[0].clone()
+    };
+    hands.want(&[gone]);
+    assert_eq!(hands.picture(), (99, Err(NoPicture::NotNow)));
+}
+
+#[test]
+fn only_pictures_that_are_still_wanted_come() {
+    let one = png(1, 1, [0, 0, 0, 255]);
+    let names = ["a.png", "b.png", "c.png"];
+    let (chat, mut hands, files) = at_pictures("wanted", &names.map(|name| (name, &one[..])));
+    let [a, b, c] = &files[..] else {
+        panic!("{files:?}");
+    };
+    chat.slow_down(Duration::from_millis(300));
+    let going = |hands: &Hands| hands.live.picture.as_ref().map(|(id, _)| *id);
+    // The one that is on its way goes on if it is still wanted, wherever it is.
+    hands.want(&[a.clone(), b.clone()]);
+    hands.want(&[c.clone(), a.clone()]);
+    assert_eq!(hands.picture().0, a.id);
+    assert_eq!(hands.picture().0, c.id);
+    assert_eq!(going(&hands), None, "nobody wants the other one any more");
+    // This one is not, and then it is again.
+    hands.want(std::slice::from_ref(a));
+    hands.want(std::slice::from_ref(b));
+    hands.want(&[a.clone(), b.clone()]);
+    assert_eq!(hands.picture().0, a.id);
+    assert_eq!(hands.picture().0, b.id);
+    hands.want(std::slice::from_ref(a));
+    hands.want(std::slice::from_ref(b));
+    assert_eq!(hands.picture().0, b.id);
+    // One that waits out a break does not hold up the others after it.
+    hands.want(&[a.clone(), b.clone()]);
+    let online = Update::Online {
+        user_id: 1,
+        max_content_bytes: 100,
+        max_file_bytes: 16 << 20,
+    };
+    hands.act(|live, tell| live.update(online, &tell));
+    assert!(
+        hands
+            .live
+            .picture
+            .as_ref()
+            .is_some_and(|(_, stop)| stop.is_stopped())
+    );
+    assert!(hands.live.pictures.is_empty());
+    hands.want(std::slice::from_ref(c));
+    assert_eq!(hands.picture().0, c.id);
+    // With other logs, the numbers are those of other files.
+    hands.want(&[a.clone(), b.clone()]);
+    let log_id = [9; 16];
+    hands.act(|live, tell| live.update(Update::NewLog { log_id }, &tell));
+    let old = files.clone();
+    hands.act(|live, tell| live.want_pictures(old, live.logs - 1, &tell));
+    let events = hands.until(|news| matches!(news, News::Picture(..)));
+    let is_picture = |event: &Event| matches!(event, Event::Picture(..));
+    assert!(!events.iter().any(is_picture), "{events:?}");
+    assert_eq!(going(&hands), None);
+    // Nor does anything go on once the user has signed out.
+    hands.want(std::slice::from_ref(a));
+    hands.live.stop();
+    let picture = hands.live.picture.as_ref();
+    assert!(picture.is_some_and(|(_, stop)| stop.is_stopped()));
+}
+
+#[test]
+fn a_picture_tells_too_that_the_session_is_over() {
+    let one = png(1, 1, [0, 0, 0, 255]);
+    let (_chat, mut hands, _) = at_pictures("over", &[("a.png", &one)]);
+    let news = News::Picture(1, Some(Err(NoPicture::SignedOut)));
+    let over = hands.live.hear(news, &|_| {});
+    assert_eq!(over, Some(Problem::SessionOver));
+}
+
 #[test]
 fn files_are_looked_at_on_another_thread() {
     let folder = Folder::new("looked-at");
@@ -1753,6 +1937,12 @@ fn what_the_server_says_of_files_is_told_as_it_is() {
         }
     };
     assert_eq!(state, State::Refused(Refusal::FileTooLong));
+    // Why it was refused does not change with the logs, whatever it says of its files then.
+    hands.live.pending[0].state = State::Refused(Refusal::NoRoom);
+    let log_id = [9; 16];
+    hands.act(|live, tell| live.update(Update::NewLog { log_id }, &tell));
+    let state = hands.live.pending[0].state;
+    assert_eq!(state, State::Refused(Refusal::NoRoom));
 
     let mut unsent = hands.live.outbox.messages().remove(0);
     for (code, before, after) in [
@@ -1771,6 +1961,14 @@ fn what_the_server_says_of_files_is_told_as_it_is() {
             assert_eq!(Refusal::of(code, &unsent), expected, "{code:?} {file_id}");
         }
     }
+    // Of these two, the last one is still to be sent.
+    let mut second = unsent.files[0].clone();
+    second.file_id = 0;
+    unsent.files.push(second);
+    let refused = Refusal::of(ErrorCode::NO_ROOM, &unsent);
+    assert_eq!(refused, Refusal::NoRoom);
+    let refused = Refusal::of(ErrorCode::NOT_ALLOWED, &unsent);
+    assert_eq!(refused, Refusal::NoFiles);
 }
 
 #[test]

@@ -101,6 +101,32 @@ pub fn download(
     Ok(part.finish(folder, &name)?)
 }
 
+/// Reads a file of a message without saving it. `goes_on` sees what is there after each piece, and
+/// ends it with `false`, as if the [`Interrupt`] had done so.
+///
+/// # Errors
+///
+/// As [`download`], but never [`SaveError::Disk`].
+pub fn read(
+    session: &Arc<Mutex<Session>>,
+    interrupt: &Interrupt,
+    file: &v1::File,
+    goes_on: &mut dyn FnMut(&[u8]) -> bool,
+) -> Result<Vec<u8>, SaveError> {
+    let mut beside = Beside::new(session, interrupt);
+    let mut all = Vec::new();
+    for number in 0..pieces(file.bytes) {
+        all.extend(piece(&mut beside, interrupt, file, number)?);
+        if !goes_on(&all) {
+            return Err(SaveError::Stopped);
+        }
+    }
+    if interrupt.is_stopped() {
+        return Err(SaveError::Stopped);
+    }
+    Ok(all)
+}
+
 fn piece(
     beside: &mut Beside<'_>,
     interrupt: &Interrupt,

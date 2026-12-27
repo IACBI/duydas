@@ -589,8 +589,8 @@ mod tests {
             let said = said.expect("it runs");
             assert!(said.contains("Duyda"), "{said:?}");
         }
-        assert!(
-            mark(Path::new("no/such/file")).is_err() || cfg!(all(unix, not(target_os = "macos")))
-        );
+        // Marking a file that is gone does not make one.
+        assert!(mark(&path).is_err() || cfg!(all(unix, not(target_os = "macos"))));
+        assert!(fs::symlink_metadata(&path).is_err());
     }
 }

@@ -748,8 +748,12 @@ fn nothing_is_lost_when_connections_break() {
                 .collect();
             let cut = "SELECT pg_terminate_backend(pid) FROM pg_stat_activity
                  WHERE datname = current_database() AND pid <> pg_backend_pid()";
+            // A client reads after three steps in a row. On a busy computer they may never fit between
+            // two cuts, so these get rarer.
+            let mut pause = Duration::from_millis(400);
             while clients.iter().any(|client| !client.is_finished()) {
-                thread::sleep(Duration::from_millis(400));
+                thread::sleep(pause);
+                pause = pause.mul_f64(1.05);
                 database.query(cut, &[]).expect("cut");
             }
             let logs = clients

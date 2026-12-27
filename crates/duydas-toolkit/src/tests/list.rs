@@ -89,6 +89,8 @@ fn apply(chat: &mut Chat, message: &Msg) {
         "end" => chat.jump = Some((chat.jump.map_or(1, |j| j.0 + 1), Jump::end())),
         "grow first" => chat.rows[0].1 = 1000.0,
         "shrink first" => chat.rows[0].1 = 20.0,
+        "grow 1080" => chat.rows[80].1 = 290.0,
+        "shrink 1080" => chat.rows[80].1 = 10.0,
         "remove 1010" => chat.rows.retain(|row| row.0 != 1010),
         "keep ten" => chat.rows.truncate(10),
         "ask" => chat.ask = true,
@@ -210,6 +212,72 @@ fn rows_added_while_scrolled_up_leave_the_view_alone() {
     ui.update(Msg::Toggle("prepend"));
     assert_eq!(row_at(&mut ui, 5), top);
     assert_eq!(row_at(&mut ui, 295), bottom);
+}
+
+#[test]
+fn a_row_that_the_views_top_cuts_grows_out_of_the_view() {
+    let mut ui = list_ui(chat(100, 50.0, true));
+    for _ in 0..1000 {
+        wheel(&mut ui, 10, 150, 0.3);
+        if row_at(&mut ui, 0) == Some(1080) {
+            break;
+        }
+    }
+    let top = |ui: &mut UserInterface<Harness<Chat>>| {
+        (0..300)
+            .find(|y| row_at(ui, *y) == Some(1081))
+            .expect("it is in view")
+    };
+    let before = top(&mut ui);
+    assert!((1..50).contains(&before), "{before}");
+    for change in ["grow 1080", "shrink 1080"] {
+        ui.update(Msg::Toggle(change));
+        assert_eq!(top(&mut ui), before, "{change}");
+    }
+}
+
+/// Pictures are taller the more room they have.
+#[test]
+fn the_bars_column_stays_when_rows_only_fit_beside_it() {
+    fn view(chat: &Chat) -> Element<'_, Msg> {
+        virtual_list(&chat.rows, |row| row.0, |_| Element::new(Square)).into()
+    }
+    let app = Harness {
+        state: chat(1, 0.0, false),
+        view,
+        update: apply,
+        log: Vec::new(),
+    };
+    // 400 px tall at a width of 400, and 390 at 390.
+    let mut ui = UserInterface::new(app, fonts(), (400, 395), 1.0);
+    for _ in 0..3 {
+        let root = ui.layout_tree();
+        assert_eq!(root.children()[0].size(), Size::new(390.0, 390.0));
+        ui.update(Msg::Toggle("nothing"));
+    }
+    // With more room it goes, and with less the bar comes.
+    for (height, width) in [(400, 400.0), (380, 390.0), (395, 390.0)] {
+        ui.event(window::Event::Resized { width: 400, height });
+        let root = ui.layout_tree();
+        assert_eq!(root.children()[0].size().width, width, "{height}");
+    }
+}
+
+/// As tall as it is wide.
+struct Square;
+
+impl Widget<Msg> for Square {
+    fn sizing(&self) -> Sizing {
+        Sizing {
+            width: Length::Fill,
+            height: Length::Shrink,
+        }
+    }
+    fn layout(&self, _cx: &mut LayoutCx<'_>, limits: &Limits) -> Node {
+        let width = limits.max().width;
+        Node::new(Size::new(width, width))
+    }
+    fn draw(&self, _cx: &mut DrawCx<'_>, _node: &Node) {}
 }
 
 #[test]

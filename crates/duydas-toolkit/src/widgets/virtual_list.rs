@@ -345,7 +345,8 @@ struct State {
     estimate: f32,
     /// The scroll offset from the top of the content, in logical pixels.
     offset: f64,
-    /// The row at the top of the view and how far its top is below the view's top.
+    /// The first row whose top is in view, or the one that fills it, and how far its top is below
+    /// the view's top.
     anchor: Option<(u64, f32)>,
     /// The view is at the end and stays there.
     follow: bool,
@@ -364,7 +365,8 @@ struct State {
     viewport: f64,
     content: f64,
     top: f64,
-    overflowed: bool,
+    /// The bar has its column, at this width.
+    column: bool,
     width: f32,
     /// The width at which the rows were found to overflow without the bar's column, and the
     /// content's and the view's heights then: until the content gets shorter or the view
@@ -433,15 +435,18 @@ impl State {
         moved
     }
 
-    /// Records what keeps the view where it is: the first row in view, by its top, and whether
-    /// the view is at the end.
+    /// Records what keeps the view where it is: the first row whose top is in view, or the one that
+    /// fills it, and whether the view is at the end. When the row above that one grows, it does so
+    /// out of the view, and what is read stays.
     fn settle(&mut self, follow_end: bool) {
         self.follow = follow_end && self.offset >= self.max_offset();
         self.anchor = (!self.keys.is_empty()).then(|| {
             let mut i = self.row_at(self.offset);
             // The view's top in the space after a row: the next row is the first in view.
-            let height = f64::from(self.heights.height(i).unwrap_or(0.0) - self.spacing);
-            if self.offset >= self.row_top(i) + height && i + 1 < self.keys.len() {
+            let is_past = self.offset >= self.row_top(i) + self.row_height(i);
+            let is_cut = self.offset > self.row_top(i);
+            let is_next_in_view = self.row_top(i + 1) < self.offset + self.viewport;
+            if i + 1 < self.keys.len() && (is_past || is_cut && is_next_in_view) {
                 i += 1;
             }
             (self.keys[i], (self.row_top(i) - self.offset) as f32)
@@ -714,7 +719,7 @@ impl<'a, T, M: Clone> Widget<M> for VirtualList<'a, T, M> {
         let mut viewport = f64::from(size.height);
         let room = size.width >= 2.0 * GUTTER;
         // The bar's column, by last layout's guess.
-        let mut gutter = if room && state.overflowed && state.width == size.width {
+        let mut gutter = if room && state.column && state.width == size.width {
             GUTTER
         } else {
             0.0
@@ -768,7 +773,6 @@ impl<'a, T, M: Clone> Widget<M> for VirtualList<'a, T, M> {
         let mut visits = Visits::new();
         let mut discarded = Vec::new();
         let mut tried_without = false;
-        let mut flips = 0;
         let placed = loop {
             let width = (size.width - gutter - padding.horizontal()).max(0.0);
             let mut placed = self.cover(cx, &mut laid, &mut visits, aim, viewport, width);
@@ -793,37 +797,34 @@ impl<'a, T, M: Clone> Widget<M> for VirtualList<'a, T, M> {
             } else {
                 0.0
             };
-            // The bar's column follows the content, judged on measured rows. Narrower rows can
-            // only be taller, so a short list, or one laid out whole, that overflows with the
-            // bar may fit without it: that is tried once, until the content gets shorter or
-            // the view taller.
+            // The bar's column follows the content, judged on measured rows. Narrower text is
+            // taller, so a short list, or one laid out whole, that overflows with the bar may
+            // fit without it. That is tried once, until the content gets shorter or the view
+            // taller. A narrower picture is less tall, so one that fits with the bar may
+            // overflow without it. Then the column stays, although there is no bar in it.
             if gutter == 0.0 && want == GUTTER {
                 tried_without = true;
             }
             let known = state.checked.is_some_and(|(width, height, view)| {
                 width == size.width && content >= height && viewport <= view
             });
-            let next = if want != gutter {
-                Some(want)
-            } else if gutter == GUTTER
-                && !tried_without
-                && !known
-                && (content <= 2.0 * viewport || laid.len() == state.keys.len())
-            {
+            let may_fit = content <= 2.0 * viewport || laid.len() == state.keys.len();
+            let next = if gutter == 0.0 && want == GUTTER {
+                Some(GUTTER)
+            } else if gutter == GUTTER && !tried_without && !known && (want == 0.0 || may_fit) {
                 tried_without = true;
                 Some(0.0)
             } else {
                 None
             };
             match next {
-                Some(next) if flips < 3 => {
+                Some(next) => {
                     gutter = next;
-                    flips += 1;
                     laid.clear();
                     // What that attempt laid out stays only if the next lays it out again.
                     discarded.extend(visits.drain().flat_map(|(_, ids)| ids));
                 }
-                _ => {
+                None => {
                     if gutter == GUTTER && tried_without {
                         state.checked = Some((size.width, content, viewport));
                     }
@@ -885,7 +886,7 @@ impl<'a, T, M: Clone> Widget<M> for VirtualList<'a, T, M> {
         let focused = cx.focused();
         let state = cx.state::<State>();
         state.offset = offset;
-        state.overflowed = overflows(state.content, viewport);
+        state.column = gutter == GUTTER;
         state.settle(follow_end);
         if aim == Aim::End && !revealed {
             // Asked for the end: it holds even if the last measurements moved it.

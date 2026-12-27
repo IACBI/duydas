@@ -1,6 +1,7 @@
 //! Toolkit tests, headless, on the box font: at 16 px a narrow character is 8 px wide, a wide
 //! one 16 px and a space 4 px; lines are 1.5 em (24 px) tall.
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use duydas_render::{Canvas, Renderer, Scene};
@@ -10,8 +11,8 @@ use duydas_text::font::Font;
 use duydas_text::testing::boxes;
 
 use crate::widgets::{
-    ButtonStyle, ContainerStyle, Space, button, column, container, row, scrollable, squares, text,
-    vertical_rule, wrap,
+    ButtonStyle, ContainerStyle, Space, button, column, container, picture, row, scrollable,
+    squares, text, vertical_rule, wrap,
 };
 use crate::*;
 
@@ -659,6 +660,75 @@ fn squares_are_whole_pixels_and_the_same_in_every_theme() {
     let picture = tree.get(tree.hit(7, 7)).expect("a node");
     assert_eq!((picture.role, &*picture.name), (Role::Image, "picture"));
     assert_eq!((picture.bounds.width, picture.bounds.height), (15, 15));
+}
+
+#[test]
+fn a_picture_keeps_its_proportions_in_the_room_there_is() {
+    let red = Image::from_rgba8(4, 2, &[255, 0, 0, 255].repeat(8)).expect("an image");
+    let red = Arc::new(red);
+    // The size that is wanted, the room, and what comes of it.
+    for (size, room, expected) in [
+        ((40.0, 20.0), (100.0, 100.0), (40, 20)),
+        ((40.0, 20.0), (20.0, 100.0), (20, 10)),
+        ((40.0, 20.0), (100.0, 5.0), (10, 5)),
+        ((0.0, 20.0), (100.0, 100.0), (0, 0)),
+        ((f32::NAN, 20.0), (100.0, 100.0), (0, 0)),
+        ((20.0, f32::INFINITY), (100.0, 100.0), (0, 0)),
+    ] {
+        for scale in [1.0, 2.0] {
+            let view = |(image, size, room): &(Arc<Image>, (f32, f32), (f32, f32))| {
+                let shown = picture(image, Size::new(size.0, size.1)).label("picture");
+                let shown = container(shown).max_width(room.0).max_height(room.1);
+                row([shown.into(), label("beside")]).into()
+            };
+            let mut ui = ui_with(
+                (Arc::clone(&red), size, room),
+                view,
+                |_, _| {},
+                (400, 300),
+                scale,
+            );
+            let mut scene = Scene::new();
+            ui.draw(&mut scene);
+            let background = Theme::DARK.background;
+            let mut canvas = Canvas::new(400, 300, background).expect("canvas");
+            Renderer::new().render(&mut scene, &mut canvas, background);
+            let is_red = |x: u32, y: u32| canvas.pixel(x, y) == Some(0x00ff_0000);
+            let wide = (0..400).filter(|x| is_red(*x, 0)).count();
+            let high = (0..300).filter(|y| is_red(0, *y)).count();
+            let expected = (expected.0 * scale as usize, expected.1 * scale as usize);
+            assert_eq!((wide, high), expected, "{size:?} {room:?} {scale}");
+            if wide > 0 {
+                ui.event(window::Event::Access(AccessEvent::Activated));
+                let tree = ui.take_access_tree().expect("a tree");
+                let node = tree.get(tree.hit(1, 1)).expect("a node");
+                assert_eq!((node.role, &*node.name), (Role::Image, "picture"));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_thin_picture_can_be_seen_wherever_it_is() {
+    let red = Image::from_rgba8(1, 1, &[255, 0, 0, 255]).expect("an image");
+    let red = Arc::new(red);
+    for scale in [1.0, 1.25, 1.5, 2.0] {
+        for above in [0.0, 0.3, 0.5, 0.7] {
+            let view = |(image, above): &(Arc<Image>, f32)| {
+                let gap = Space::new(1.0, *above);
+                column([gap.into(), picture(image, Size::new(80.0, 0.1)).into()]).into()
+            };
+            let state = (Arc::clone(&red), above);
+            let mut ui = ui_with(state, view, |_, _| {}, (400, 300), scale);
+            let mut scene = Scene::new();
+            ui.draw(&mut scene);
+            let background = Theme::DARK.background;
+            let mut canvas = Canvas::new(400, 300, background).expect("canvas");
+            Renderer::new().render(&mut scene, &mut canvas, background);
+            let is_red = |y: &u32| canvas.pixel(9, *y) == Some(0x00ff_0000);
+            assert_eq!((0..300).filter(is_red).count(), 1, "{scale} {above}");
+        }
+    }
 }
 
 #[test]
