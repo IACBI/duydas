@@ -140,6 +140,13 @@ fn scaled(picture: &GlyphPicture<'_>, size: f32, alpha: u8) -> Option<Placed> {
     }
     let (width, height) = (width as u32, height as u32);
     let mut image = image.resized(width, height)?;
+    if picture.is_mirrored {
+        let mut pixels = image.pixels().to_vec();
+        for row in pixels.chunks_exact_mut(width as usize) {
+            row.reverse();
+        }
+        image = Image::from_premultiplied(width, height, pixels)?;
+    }
     if alpha < 255 {
         let faint = |pixel: &u32| u32::from_be_bytes(pixel.to_be_bytes().map(|c| times(c, alpha)));
         let pixels = image.pixels().iter().map(faint).collect();

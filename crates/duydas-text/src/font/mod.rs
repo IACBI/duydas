@@ -191,6 +191,7 @@ pub struct Font {
     hvar: Option<Span>,
     gdef: Option<Span>,
     gsub: Option<Span>,
+    morx: Option<Span>,
     gpos: Option<Span>,
     kern: Option<Span>,
     layers: Option<color::Layers>,
@@ -238,6 +239,7 @@ struct Tables {
     hvar: Option<Span>,
     gdef: Option<Span>,
     gsub: Option<Span>,
+    morx: Option<Span>,
     gpos: Option<Span>,
     kern: Option<Span>,
     colr: Option<Span>,
@@ -282,6 +284,7 @@ impl Tables {
                 b"HVAR" => &mut t.hvar,
                 b"GDEF" => &mut t.gdef,
                 b"GSUB" => &mut t.gsub,
+                b"morx" => &mut t.morx,
                 b"GPOS" => &mut t.gpos,
                 b"kern" => &mut t.kern,
                 b"COLR" => &mut t.colr,
@@ -297,11 +300,14 @@ impl Tables {
                 _ => continue,
             };
             let end = start.checked_add(length).filter(|&end| end <= data.len());
-            let is_for_color = matches!(tag, b"COLR" | b"CPAL" | b"CBLC" | b"CBDT" | b"sbix");
+            let is_extra = matches!(
+                tag,
+                b"morx" | b"COLR" | b"CPAL" | b"CBLC" | b"CBDT" | b"sbix"
+            );
             *slot = match end {
                 Some(end) => Some(Span { start, end }),
                 // The text can be read without it.
-                None if is_for_color => None,
+                None if is_extra => None,
                 None => return Err(DIRECTORY),
             };
         }
@@ -465,6 +471,7 @@ impl Font {
             hvar: t.hvar,
             gdef: t.gdef,
             gsub: t.gsub,
+            morx: t.morx,
             gpos: t.gpos,
             kern: t.kern,
             layers: t
@@ -637,9 +644,14 @@ impl Font {
     pub(crate) fn layout_tables(&self) -> layout::Tables<'_> {
         let table = |span: Option<Span>| span.map(|s| s.of(&self.data));
         let known = |t: &&[u8]| u16_at(t, 0) == Some(1);
+        let gsub = table(self.gsub).filter(known);
+        // Fonts with both are made for either.
+        let morx = table(self.morx).filter(|_| gsub.is_none());
         layout::Tables {
             gdef: layout::Gdef::new(table(self.gdef).unwrap_or(&[])).at(&self.coords),
-            gsub: table(self.gsub).filter(known),
+            gsub,
+            morx: morx.filter(|t| matches!(u16_at(t, 0), Some(2 | 3))),
+            num_glyphs: self.num_glyphs,
             gpos: table(self.gpos).filter(known),
             kern: table(self.kern),
             cache: Some(&self.layout_cache),
