@@ -8,25 +8,39 @@ use duydas_i18n::{Key, LocalTime, Localizer, args, local_time};
 use duydas_proto::requests::{Channel, HistoryMessage};
 use duydas_toolkit::editor::{Action, Content};
 use duydas_toolkit::widgets::{
-    ButtonStyle, ContainerStyle, Jump, button, column, container, horizontal_space, row, text,
-    text_editor, virtual_list,
+    ButtonStyle, ContainerStyle, Jump, button, column, container, row, text, text_editor,
+    virtual_list,
 };
 use duydas_toolkit::{Alignment, Element, Length, Theme, Weight};
 use duydas_ui::tokens::{radius, space, text as type_scale};
 
 use super::Message as AppMessage;
-use super::manage::{self, Page, Pages, Place};
+use super::manage::{self, Page, Pages, Place, in_row, labelled};
 use crate::backend::{Account, Command, Draft, Event, Manage, Offline, Pending, Refusal, State};
 
 /// Upper bound for the composer before it scrolls internally, so a large paste cannot squeeze
 /// the history pane away.
 const COMPOSER_MAX_HEIGHT: f32 = 240.0;
 
+/// How much of a message is above another one that answers it, in characters.
+const LONGEST_QUOTE: usize = 80;
+/// The same above the composer, where the messages have to keep their room in a small window.
+const LONGEST_ABOVE_COMPOSER: usize = 40;
+const LONGEST_NAME_ABOVE_COMPOSER: usize = 16;
+
 #[derive(Debug, Clone)]
 pub(crate) enum Message {
     Show(u64),
     Edit(Action),
     Send,
+    /// What is written next answers this message.
+    Reply(u64),
+    /// It answers none.
+    NoReply,
+    /// Goes to a message that is here.
+    GoTo(u64),
+    /// The message with the first number answers an older one with the second.
+    LookUp(u64, u64),
     /// The first message that is here has come into view.
     Older,
     Retry(SendId),
@@ -93,6 +107,25 @@ impl Row {
     }
 }
 
+/// An older message that another one answers.
+#[derive(Debug)]
+enum LookedUp {
+    /// It is on its way.
+    Asked,
+    There(HistoryMessage),
+    Gone,
+}
+
+/// The message that another one answers.
+enum Answered<'a> {
+    /// It is in the list.
+    Here(&'a HistoryMessage),
+    /// It is older than all in the list.
+    Older(Option<&'a LookedUp>),
+    /// It is deleted.
+    Gone,
+}
+
 /// Something that happened without the user doing anything, or in place of what they wanted.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Alert {
@@ -100,6 +133,10 @@ enum Alert {
     Left(String),
     /// The channel that the user made is shown.
     Opened(String),
+    /// What is written next answers this message.
+    Replying(u64),
+    /// It is known by now what the message says that another one answers.
+    LookedUp(u64),
 }
 
 pub(crate) struct Conversation {
@@ -116,13 +153,18 @@ pub(crate) struct Conversation {
     pub(crate) rows: Vec<Row>,
     /// The day of the last message here that has one.
     last_day: Option<Day>,
-    has_older: bool,
+    /// There may be older ones, with smaller numbers than this. From there on none is missing.
+    older: Option<u64>,
     /// Older ones are on their way.
     is_asking: bool,
     /// Of all channels.
     pending: Vec<Pending>,
     /// What the user began to write, for each channel.
     drafts: HashMap<u64, Content>,
+    /// Which message that answers, for each channel.
+    replies: HashMap<u64, u64>,
+    /// Older messages of the channel that is shown.
+    looked_up: HashMap<u64, LookedUp>,
     /// For the channel that is shown while there is none.
     nothing: Content,
     /// The last draft that could not be sent from here, where, and why.
@@ -135,8 +177,12 @@ pub(crate) struct Conversation {
     told: Vec<SendId>,
     /// Counts the changes to the rows.
     revision: u64,
-    /// Counts how often the list goes to its end.
-    to_end: u64,
+    /// Counts how often the list goes somewhere.
+    jumps: u64,
+    /// Counts how often the server had other logs than before.
+    logs: u64,
+    /// Where it goes, if not to its end.
+    goes_to: Option<u64>,
     /// Counts the channels that were shown. The keys go to the composer each time.
     visits: u64,
     /// What can be there in place of the messages.
@@ -155,17 +201,21 @@ impl Conversation {
             shown: None,
             rows: Vec::new(),
             last_day: None,
-            has_older: true,
+            older: Some(u64::MAX),
+            logs: 0,
             is_asking: false,
             pending: Vec::new(),
             drafts: HashMap::new(),
+            replies: HashMap::new(),
+            looked_up: HashMap::new(),
             nothing: Content::new(),
             not_taken: None,
             left: None,
             alerts: Vec::new(),
             told: Vec::new(),
             revision: 0,
-            to_end: 0,
+            jumps: 0,
+            goes_to: None,
             visits: 0,
         }
     }
@@ -222,8 +272,38 @@ impl Conversation {
                 None
             }
             Message::Send => self.send(),
+            Message::Reply(sequence) => {
+                let channel_id = self.shown?;
+                self.written(sequence)?;
+                self.replies.insert(channel_id, sequence);
+                self.send_keys_to_composer();
+                self.alerts.push(Alert::Replying(sequence));
+                None
+            }
+            // The button that has the keys goes away.
+            Message::NoReply => {
+                self.replies.remove(&self.shown?);
+                self.send_keys_to_composer();
+                None
+            }
+            Message::GoTo(sequence) => {
+                self.written(sequence)?;
+                self.goes_to = Some(sequence);
+                self.jumps += 1;
+                self.pages.send_keys_to_message(sequence);
+                None
+            }
+            Message::LookUp(from, sequence) => {
+                if self.looked_up.contains_key(&sequence) {
+                    return None;
+                }
+                self.looked_up.insert(sequence, LookedUp::Asked);
+                self.revision += 1;
+                self.pages.send_keys_to_message(from);
+                Some(Command::LookUp(sequence))
+            }
             Message::Older => {
-                let can_ask = self.has_older && !self.is_asking && self.has_written();
+                let can_ask = self.older.is_some() && !self.is_asking && self.has_written();
                 can_ask.then(|| {
                     self.is_asking = true;
                     Command::Older
@@ -231,14 +311,20 @@ impl Conversation {
             }
             // The button that has the keys goes away.
             Message::Retry(send_id) => {
-                self.visits += 1;
+                self.send_keys_to_composer();
                 Some(Command::Retry(send_id))
             }
             Message::Discard(send_id) => {
-                self.visits += 1;
+                self.send_keys_to_composer();
                 Some(Command::Discard(send_id))
             }
         }
+    }
+
+    /// An answer that is still on its way does not take them away from there.
+    fn send_keys_to_composer(&mut self) {
+        self.visits += 1;
+        self.pages.keep_keys();
     }
 
     /// Brings the messages back, and the keys to the composer.
@@ -247,10 +333,17 @@ impl Conversation {
             self.visits += 1;
         }
         self.pages.close();
+        self.stay();
         if self.shown.is_none() {
             let first = self.channels.first().map(|channel| channel.id);
             self.pages.send_keys_to_channels(first);
         }
+    }
+
+    /// The messages are on the screen again. Their list begins at its end then, and not at the last
+    /// message that the user went to.
+    pub(crate) fn stay(&mut self) {
+        self.goes_to = None;
     }
 
     /// Goes to the channel that the user has just made, once it is there.
@@ -275,11 +368,18 @@ impl Conversation {
         let content = content.to_owned();
         self.drafts.remove(&channel_id);
         // Sending shows the message, wherever the user had scrolled to.
-        self.to_end += 1;
+        self.go_to_end();
         Some(Command::Send(Draft {
             channel_id,
             content,
+            reply_to: self.replies.remove(&channel_id).unwrap_or_default(),
+            logs: self.logs,
         }))
+    }
+
+    fn go_to_end(&mut self) {
+        self.goes_to = None;
+        self.jumps += 1;
     }
 
     fn show(&mut self, channel_id: Option<u64>) -> Option<Command> {
@@ -290,7 +390,7 @@ impl Conversation {
         self.visits += 1;
         self.not_taken = None;
         self.left = None;
-        self.set_messages(Vec::new(), true);
+        self.set_messages(Vec::new(), Some(u64::MAX));
         Some(Command::Show(channel_id))
     }
 
@@ -316,10 +416,12 @@ impl Conversation {
         });
         // Unless it did not work, or the answer came to another page.
         let is_gone = !can_delete && self.pages.page == Page::Messages;
+        // Unless the user has gone on to something else meanwhile.
+        let has_keys = self.pages.has_question_keys();
         if still && !can_delete {
             self.pages.stop_asking();
         }
-        if is_gone {
+        if is_gone && has_keys {
             self.visits += 1;
         }
     }
@@ -336,6 +438,10 @@ impl Conversation {
                 self.is_known |= !channels.is_empty() || self.status == Status::Online;
                 let title = self.title();
                 self.channels = channels;
+                // Someone who comes back into a channel does not find there what they left.
+                let is_here = |id: &u64| self.channels.iter().any(|channel| channel.id == *id);
+                self.drafts.retain(|id, _| is_here(id));
+                self.replies.retain(|id, _| is_here(id));
                 self.pages.channels_are(&self.channels, self.shown);
                 if let Some(command) = self.go_to_made() {
                     return Some(command);
@@ -344,7 +450,6 @@ impl Conversation {
                     Some(shown) if self.is_in(shown) => {}
                     // Another one in its place would get what the user is just typing.
                     Some(shown) => {
-                        self.drafts.remove(&shown);
                         let first = self.channels.first().map(|channel| channel.id);
                         self.pages.channel_left(shown, first);
                         let command = self.show(None);
@@ -361,8 +466,8 @@ impl Conversation {
             Event::Shown {
                 channel_id,
                 messages,
-                has_older,
-            } if self.shown == Some(channel_id) => self.set_messages(messages, has_older),
+                older,
+            } if self.shown == Some(channel_id) => self.set_messages(messages, older),
             Event::Message {
                 channel_id,
                 message,
@@ -380,10 +485,13 @@ impl Conversation {
             Event::Older {
                 channel_id,
                 messages,
-                has_older,
+                older,
             } if self.shown == Some(channel_id) => {
                 self.is_asking = false;
-                self.has_older = has_older;
+                self.older = older;
+                // The messages themselves count now.
+                let is_older = |sequence| older.is_some_and(|before| sequence < before);
+                self.looked_up.retain(|sequence, _| is_older(*sequence));
                 let mut all: Vec<_> = messages.into_iter().map(Written::from).collect();
                 all.extend(self.take_written());
                 self.set_written(all);
@@ -392,6 +500,25 @@ impl Conversation {
                 channel_id,
                 sequence,
             } => self.take_away(channel_id, sequence),
+            Event::LookedUp {
+                channel_id,
+                sequence,
+                message,
+            } if self.shown == Some(channel_id) => {
+                // It may have been deleted since the server read it, or the list began anew.
+                if let Some(it @ LookedUp::Asked) = self.looked_up.get_mut(&sequence) {
+                    *it = message.map_or(LookedUp::Gone, LookedUp::There);
+                    self.revision += 1;
+                    if self.pages.page == Page::Messages {
+                        self.alerts.push(Alert::LookedUp(sequence));
+                    }
+                }
+            }
+            Event::NewLogs => {
+                self.logs += 1;
+                self.replies.clear();
+                self.looked_up.clear();
+            }
             Event::Pending(pending) => {
                 self.set_pending(pending);
                 self.drop_pending_rows();
@@ -401,6 +528,8 @@ impl Conversation {
                 Draft {
                     channel_id,
                     mut content,
+                    reply_to,
+                    ..
                 },
                 why,
             ) => {
@@ -411,6 +540,9 @@ impl Conversation {
                     content.push_str(draft.text());
                 }
                 *draft = Content::with_text(&content);
+                if reply_to != 0 {
+                    self.replies.entry(channel_id).or_insert(reply_to);
+                }
             }
             Event::Me(me) => self.pages.know(me),
             Event::Managed(what, answer) => {
@@ -440,17 +572,22 @@ impl Conversation {
     /// A message is deleted.
     fn take_away(&mut self, channel_id: u64, sequence: u64) {
         if self.shown == Some(channel_id) {
+            if let Some(looked_up) = self.looked_up.get_mut(&sequence) {
+                *looked_up = LookedUp::Gone;
+            }
             let mut all = self.take_written();
             all.retain(|written| written.message.sequence != sequence);
             self.set_written(all);
         }
     }
 
-    fn set_messages(&mut self, messages: Vec<HistoryMessage>, has_older: bool) {
-        self.has_older = has_older;
+    fn set_messages(&mut self, messages: Vec<HistoryMessage>, older: Option<u64>) {
+        self.older = older;
         self.set_written(messages.into_iter().map(Written::from).collect());
         self.is_asking = false;
-        self.to_end += 1;
+        self.looked_up.clear();
+        self.pages.forget_message();
+        self.go_to_end();
     }
 
     fn take_written(&mut self) -> Vec<Written> {
@@ -477,13 +614,64 @@ impl Conversation {
     fn push_written(&mut self, written: Written) {
         let day = written.time.map(|time| (time.year, time.month, time.day));
         if let Some(day) = day.filter(|day| self.last_day != Some(*day)) {
-            if self.last_day.is_some() || !self.has_older {
+            if self.last_day.is_some() || self.older.is_none() {
                 let sequence = written.message.sequence;
                 self.rows.push(Row::Day { day, sequence });
             }
             self.last_day = Some(day);
         }
         self.rows.push(Row::Written(written));
+    }
+
+    /// A message of the channel that is shown, if it is here.
+    fn written(&self, sequence: u64) -> Option<&HistoryMessage> {
+        let at = self.rows.partition_point(|row| match row {
+            Row::Day {
+                sequence: first, ..
+            } => *first <= sequence,
+            Row::Written(written) => written.message.sequence < sequence,
+            Row::Pending(_) => false,
+        });
+        match self.rows.get(at) {
+            Some(Row::Written(Written { message, .. })) if message.sequence == sequence => {
+                Some(message)
+            }
+            _ => None,
+        }
+    }
+
+    /// The message with this number, which another one answers.
+    fn answered(&self, sequence: u64) -> Answered<'_> {
+        if let Some(message) = self.written(sequence) {
+            return Answered::Here(message);
+        }
+        if self.older.is_some_and(|before| sequence < before) {
+            Answered::Older(self.looked_up.get(&sequence))
+        } else {
+            // From there on the list has no gaps.
+            Answered::Gone
+        }
+    }
+
+    /// Says what a message answers. `key` is for one of which it is known what it says.
+    fn say_answered(&self, l: &Localizer, sequence: u64, key: Key) -> String {
+        match self.answered(sequence) {
+            Answered::Here(message) | Answered::Older(Some(LookedUp::There(message))) => {
+                let mut author = author(l, message);
+                let mut longest = LONGEST_QUOTE;
+                if key == Key::Replying {
+                    author = one_line(&author, LONGEST_NAME_ABOVE_COMPOSER);
+                    longest = LONGEST_ABOVE_COMPOSER;
+                }
+                let start = one_line(&message.content, longest);
+                l.tr_args(
+                    key,
+                    &args!(author = author.as_str(), start = start.as_str()),
+                )
+            }
+            Answered::Older(None | Some(LookedUp::Asked)) => l.tr(Key::AnswersOlder),
+            Answered::Gone | Answered::Older(Some(LookedUp::Gone)) => l.tr(Key::AnswersDeleted),
+        }
     }
 
     /// Whether a message that the server has is here.
@@ -526,13 +714,15 @@ impl Conversation {
 
     /// What a screen reader is to be told, once.
     pub(crate) fn take_alerts(&mut self, l: &Localizer) -> Vec<String> {
+        let alerts = std::mem::take(&mut self.alerts);
         let say = |alert| match alert {
             Alert::NotTaken(why) => l.tr(not_taken(why)),
             Alert::Left(title) => has_left(l, &title),
             Alert::Opened(title) => title,
+            Alert::Replying(sequence) => self.say_answered(l, sequence, Key::Replying),
+            Alert::LookedUp(sequence) => self.say_answered(l, sequence, Key::Answers),
         };
-        let alerts = std::mem::take(&mut self.alerts).into_iter().map(say);
-        let mut said: Vec<String> = alerts.collect();
+        let mut said: Vec<String> = alerts.into_iter().map(say).collect();
         // Only what the screen offers now. The others have their turn once this one is dealt with.
         let offered = self.offered().map(|(message, why)| {
             let what = format!("{} {}", l.tr(refused(why)), self.start_of(message));
@@ -670,7 +860,7 @@ impl Conversation {
             parts.extend(self.refused(l, theme));
         } else {
             if self.rows.is_empty() {
-                let said = if self.has_older {
+                let said = if self.older.is_some() {
                     Key::ChannelLoading
                 } else {
                     Key::ChannelEmpty
@@ -689,6 +879,7 @@ impl Conversation {
                 let said = text(l.tr(not_taken(why))).color(theme.danger);
                 parts.push(Element::from(said).key("not-taken"));
             }
+            parts.extend(self.replying(l, theme));
             parts.push(self.composer(l));
             let hint = quiet(l.tr(Key::ComposerHint)).size(type_scale::CAPTION);
             parts.push(Element::from(hint).key("hint"));
@@ -723,13 +914,8 @@ impl Conversation {
                         .width(Length::Fill)
                         .into();
                 }
-                Row::Written(Written { message, .. }) if message.author_name.is_empty() => {
-                    let number = message.author_id.to_string();
-                    let author = l.tr_args(Key::AuthorUnknown, &args!(number = number.as_str()));
-                    (author, &message.content, None)
-                }
                 Row::Written(Written { message, .. }) => {
-                    (message.author_name.clone(), &message.content, None)
+                    (author(l, message), &message.content, None)
                 }
                 Row::Pending(message) => {
                     let state = match message.state {
@@ -740,7 +926,7 @@ impl Conversation {
                     (self.account.name.clone(), &message.content, state)
                 }
             };
-            let author = quiet(author).weight(Weight::Semibold);
+            let head = quiet(author).weight(Weight::Semibold);
             let time = match row {
                 Row::Written(Written { time, .. }) => *time,
                 Row::Day { .. } | Row::Pending(_) => None,
@@ -751,26 +937,40 @@ impl Conversation {
                 Row::Written(Written { message, .. }) => Some(message),
                 Row::Day { .. } | Row::Pending(_) => None,
             };
-            let written = written.filter(|message| self.pages.may_delete(message.author_id));
             let asked = self.pages.asked_message();
-            let (asked, offered): (Option<&HistoryMessage>, _) = match written {
-                Some(message) if asked == Some(message.sequence) => (written, None),
-                _ => (None, written),
+            let may_delete = |message: &&HistoryMessage| self.pages.may_delete(message.author_id);
+            let deletable = written.filter(may_delete);
+            let (asked, offered): (Option<&HistoryMessage>, _) = match deletable {
+                Some(message) if asked == Some(message.sequence) => (deletable, None),
+                _ => (None, deletable),
             };
-            let delete = offered.map(|message| {
-                let delete = self.pages.delete_button(l, message).key("delete");
-                [horizontal_space().into(), delete]
+            let reply = written.map(|message| {
+                let reply = AppMessage::Conversation(Message::Reply(message.sequence));
+                self.pages.reply_button(l, message, reply).key("reply")
             });
-            let head = [author.into()].into_iter().chain(time);
-            let head = duydas_toolkit::widgets::row(head.chain(delete.into_iter().flatten()))
+            let delete = offered.map(|message| self.pages.delete_button(l, message).key("delete"));
+            // A long name takes more lines, and no room from the buttons.
+            let head = duydas_toolkit::widgets::row([head.into()].into_iter().chain(time))
+                .spacing(space::SM)
+                .align_items(Alignment::Center)
+                .width(Length::Fill);
+            let head = [head.into()].into_iter().chain(reply).chain(delete);
+            let head = duydas_toolkit::widgets::row(head)
                 .spacing(space::SM)
                 .align_items(Alignment::Center);
             let body = text(body.as_str()).size(type_scale::BODY);
             let question = asked.map(|message| self.pages.delete_question(l, message.sequence));
             let state =
                 state.map(|(key, color)| text(l.tr(key)).size(type_scale::CAPTION).color(color));
-            let parts = [head.into(), body.into()];
-            let parts = parts.into_iter().chain(state.map(Element::from));
+            let reply_to = match row {
+                Row::Written(Written { message, .. }) => message.reply_to,
+                Row::Pending(message) => message.reply_to,
+                Row::Day { .. } => 0,
+            };
+            let quote = (reply_to != 0).then(|| self.quote(l, theme, written, reply_to));
+            let parts = [Element::from(head)].into_iter().chain(quote);
+            let parts = parts.chain([body.into()]);
+            let parts = parts.chain(state.map(Element::from));
             container(column(parts.chain(question)))
                 .padding(space::SM)
                 .width(Length::Fill)
@@ -781,7 +981,11 @@ impl Conversation {
         .estimate((type_scale::BODY + type_scale::CAPTION) * 1.5 + 2.0 * space::SM)
         .revision(self.revision)
         .follow_end(true)
-        .jump(self.to_end, Jump::end())
+        .jump(
+            self.jumps,
+            self.goes_to
+                .map_or_else(Jump::end, |sequence| Jump::to(&RowKey::Written(sequence))),
+        )
         .on_reach_start(AppMessage::Conversation(Message::Older))
         // Tab reaches the history, and the arrow keys go from row to row, which is how
         // a screen reader reads it.
@@ -789,6 +993,59 @@ impl Conversation {
         .label(l.tr(Key::MessageHistory));
         // Each channel begins at its end, and keeps its place whatever else is shown.
         Element::from(list).key(("history", self.shown))
+    }
+
+    /// Above a message: what it answers, and a button that leads there, or that has it come. `from`
+    /// is the message, if the server has it yet.
+    fn quote<'a>(
+        &self,
+        l: &Localizer,
+        theme: Theme,
+        from: Option<&HistoryMessage>,
+        sequence: u64,
+    ) -> Element<'a, AppMessage> {
+        let said = self.say_answered(l, sequence, Key::Answers);
+        let said = text(said)
+            .size(type_scale::CAPTION)
+            .color(theme.text_muted)
+            .width(Length::Fill);
+        let button = match (self.answered(sequence), from) {
+            (Answered::Here(message), _) => {
+                let label = labelled(l, Key::AnsweredGoToLabel, message);
+                let button = in_row(l.tr(Key::AnsweredGoTo)).label(label);
+                Some(button.on_press(AppMessage::Conversation(Message::GoTo(sequence))))
+            }
+            (Answered::Older(looked_up @ (None | Some(LookedUp::Asked))), Some(from)) => {
+                let label = labelled(l, Key::AnsweredShowLabel, from);
+                let look_up = Message::LookUp(from.sequence, sequence);
+                let look_up = looked_up.is_none().then_some(look_up);
+                let button = in_row(l.tr(Key::AnsweredShow)).label(label);
+                Some(button.on_press_maybe(look_up.map(AppMessage::Conversation)))
+            }
+            _ => None,
+        };
+        let button = button.map(Element::from);
+        row([said.into()].into_iter().chain(button))
+            .spacing(space::SM)
+            .align_items(Alignment::Center)
+            .into()
+    }
+
+    /// Above the composer: what the message answers that is written there.
+    fn replying<'a>(&self, l: &Localizer, theme: Theme) -> Option<Element<'a, AppMessage>> {
+        let sequence = *self.replies.get(&self.shown?)?;
+        let said = self.say_answered(l, sequence, Key::Replying);
+        let label = l.tr_args(Key::CancelAsked, &args!(question = said.as_str()));
+        let said = text(said).color(theme.text_muted).width(Length::Fill);
+        let cancel = button(text(l.tr(Key::Cancel)))
+            .style(ButtonStyle::Secondary)
+            .on_press(AppMessage::Conversation(Message::NoReply))
+            .padding(space::SM)
+            .label(label);
+        let line = row([said.into(), cancel.into()])
+            .spacing(space::SM)
+            .align_items(Alignment::Center);
+        Some(Element::from(line).key("replying"))
     }
 
     /// The first message that the server does not take: one of this channel, or else one of
@@ -861,6 +1118,26 @@ impl Conversation {
             .width(Length::Fill);
         Element::from(composer).key("composer")
     }
+}
+
+/// What the author of a message is called.
+fn author(l: &Localizer, message: &HistoryMessage) -> String {
+    if message.author_name.is_empty() {
+        let number = message.author_id.to_string();
+        return l.tr_args(Key::AuthorUnknown, &args!(number = number.as_str()));
+    }
+    message.author_name.clone()
+}
+
+/// The beginning of a message, in one line.
+fn one_line(content: &str, longest: usize) -> String {
+    let mut chars = content.trim_start().chars();
+    let one = |c: char| if c.is_whitespace() { ' ' } else { c };
+    let mut start: String = chars.by_ref().take(longest).map(one).collect();
+    if chars.next().is_some() {
+        start.push('…');
+    }
+    start
 }
 
 fn has_left(l: &Localizer, title: &str) -> String {

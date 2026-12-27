@@ -78,3 +78,30 @@ message-delete-ask = Delete this message for everyone in the channel?
 # Said by screen readers once it is gone.
 message-deleted = The message is deleted.
 message-delete-not-allowed = You cannot delete this message. Whoever wrote it may do as much here as you.
+# A button on a message, which the user answers with what they write next. The second one is what
+# screen readers say.
+# Variables:
+#   $start (String) - the beginning of the message
+message-reply = Reply
+message-reply-label = Reply: { $start }
+# Above a message that answers another one.
+# Variables:
+#   $author (String) - who wrote the other one
+#   $start (String) - the beginning of the other one
+answers = In reply to { $author }: { $start }
+answers-older = In reply to an older message
+answers-deleted = In reply to a message that is deleted
+# Buttons beside these: one goes to the message that is answered, the other has an older one come, of
+# which "answers" then shows the beginning. The second one of each is what screen readers say, and has
+# to begin with the same words.
+# Variables:
+#   $start (String) - the beginning of the message that is answered, or, to show it, of the answer
+answered-go-to = Go to message
+answered-go-to-label = Go to message: { $start }
+answered-show = Show message
+answered-show-label = Show message answered by: { $start }
+# Above the box while the user answers a message. The button beside it is "cancel".
+# Variables:
+#   $author (String) - who wrote the message
+#   $start (String) - the beginning of the message
+replying = Replying to { $author }: { $start }

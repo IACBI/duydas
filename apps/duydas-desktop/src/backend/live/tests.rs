@@ -118,6 +118,8 @@ fn draft(channel_id: u64, content: &str) -> Draft {
     Draft {
         channel_id,
         content,
+        reply_to: 0,
+        logs: 0,
     }
 }
 
@@ -297,15 +299,26 @@ fn a_channel_with_a_new_message_or_two_gets_its_older_ones_too() {
     let events = hands.until(|news| matches!(news, News::Older { .. }));
     let [
         Event::Older {
-            messages,
-            has_older,
-            ..
+            messages, older, ..
         },
     ] = &*events
     else {
         panic!("{events:?}");
     };
-    assert_eq!((messages.len(), *has_older), (50, true));
+    assert_eq!((messages.len(), *older), (50, Some(messages[0].sequence)));
+}
+
+/// So a reply there answers an older message, and not one that is deleted.
+#[test]
+fn a_channel_that_nobody_knows_yet_may_have_older_messages() {
+    let chat = Chat::new(&[(3, "genel", 2)]);
+    let mut hands = Hands::sign_in(&chat);
+    let events = hands.act(|live, tell| live.show(Some(3), &tell));
+    let older = events.iter().find_map(|event| match event {
+        Event::Shown { older, .. } => Some(*older),
+        _ => None,
+    });
+    assert_eq!(older, Some(Some(u64::MAX)), "{events:?}");
 }
 
 #[test]
@@ -351,13 +364,188 @@ fn older_messages_that_do_not_fit_any_more_leave_what_is_there() {
         Event::Shown {
             channel_id: 3,
             messages,
-            has_older: true,
+            older: Some(_),
         },
     ] = &events[..]
     else {
         panic!("{events:?}");
     };
     assert_eq!(messages.len(), 50);
+}
+
+/// What the interface hears of a message that it wanted to have looked up.
+fn looked_up(events: &[Event]) -> Option<(u64, Option<&str>)> {
+    events.iter().find_map(|event| match event {
+        Event::LookedUp {
+            channel_id: 3,
+            sequence,
+            message,
+        } => Some((*sequence, message.as_ref().map(|m| &*m.content))),
+        _ => None,
+    })
+}
+
+#[test]
+fn an_older_message_is_looked_up_by_its_number() {
+    let chat = Chat::new(&[(3, "genel", 80), (9, "oyun", 1)]);
+    let mut hands = Hands::sign_in(&chat);
+    hands.until_shown(3);
+    chat.delete(3, 8);
+    hands.until(|news| matches!(news, News::Update(Update::Deleted { .. })));
+    let is_it = |news: &News| matches!(news, News::LookedUp { .. });
+    let content = chat.content(3, 7);
+    // Before the one that is gone there is another one, which is not it.
+    for (sequence, there) in [(7, Some(&*content)), (8, None), (0, None), (u64::MAX, None)] {
+        hands.live.look_up(sequence);
+        let events = hands.until(is_it);
+        assert_eq!(looked_up(&events), Some((sequence, there)));
+        assert!(hands.has_no_question());
+    }
+
+    // It is asked for again if it did not work, as long as the user looks at the channel.
+    chat.fail(1);
+    hands.live.look_up(7);
+    hands.live.look_up(7);
+    assert_eq!(looked_up(&hands.until(is_it)), None);
+    assert!(hands.live.again_at().is_some());
+    hands.live.ask_again();
+    assert_eq!(looked_up(&hands.until(is_it)), Some((7, Some(&*content))));
+    chat.fail(1);
+    hands.live.look_up(7);
+    hands.until(is_it);
+    hands.act(|live, tell| live.show(Some(9), &tell));
+    assert!(!hands.live.asked.iter().any(|asked| asked.has_failed));
+    // An answer for a channel that the user has left is not told.
+    chat.slow_down(Duration::from_millis(200));
+    hands.act(|live, tell| live.show(Some(3), &tell));
+    hands.live.look_up(7);
+    hands.act(|live, tell| live.show(Some(9), &tell));
+    assert_eq!(looked_up(&hands.until(is_it)), None);
+    assert!(hands.has_no_question());
+}
+
+/// The server had read it before.
+#[test]
+fn what_was_deleted_while_it_was_looked_up_does_not_come() {
+    let chat = Chat::new(&[(3, "genel", 80), (9, "oyun", 1)]);
+    let mut hands = Hands::sign_in(&chat);
+    hands.until_shown(3);
+    let since = hands.live.changes;
+    let look_up = |hands: &mut Hands| {
+        let ask = Ask::LookUp {
+            channel_id: 3,
+            sequence: 7,
+            since: hands.live.changes,
+        };
+        hands.live.asked.push(Asked {
+            ask,
+            has_failed: false,
+        });
+    };
+    let old = || News::LookedUp {
+        channel_id: 3,
+        sequence: 7,
+        since,
+        page: Ok(Messages {
+            messages: vec![HistoryMessage {
+                sequence: 7,
+                content: "eski".to_owned(),
+                ..HistoryMessage::default()
+            }],
+            more: true,
+        }),
+    };
+    let is_asked = |hands: &Hands| {
+        let is_look_up = |asked: &Asked| matches!(asked.ask, Ask::LookUp { .. });
+        hands.live.asked.iter().any(is_look_up)
+    };
+    look_up(&mut hands);
+    hands.act(|live, tell| live.show(Some(9), &tell));
+    chat.delete(3, 7);
+    hands.until(|news| matches!(news, News::Update(Update::Deleted { .. })));
+    assert!(!is_asked(&hands));
+    hands.act(|live, tell| live.show(Some(3), &tell));
+    // The user wants it once more, and the first answer comes only now.
+    look_up(&mut hands);
+    assert_eq!(looked_up(&hands.hear(old())), None);
+    assert!(is_asked(&hands));
+    // The deletion of another one changes nothing about it.
+    chat.delete(3, 8);
+    hands.until(|news| matches!(news, News::Update(Update::Deleted { .. })));
+    assert!(is_asked(&hands));
+
+    let log_id = [9; 16];
+    hands.act(|live, tell| live.update(Update::NewLog { log_id }, &tell));
+    assert!(!is_asked(&hands));
+
+    // What the user asks for says as of when.
+    assert_ne!(hands.live.changes, 0);
+    hands.live.look_up(7);
+    let ask = Ask::LookUp {
+        channel_id: 3,
+        sequence: 7,
+        since: hands.live.changes,
+    };
+    assert!(hands.live.asked.iter().any(|asked| asked.ask == ask));
+}
+
+/// The interface hears of other logs only after the user has answered something.
+#[test]
+fn a_reply_from_before_other_logs_answers_nothing() {
+    let chat = Chat::new(&[(3, "genel", 2)]);
+    let mut hands = Hands::sign_in(&chat);
+    hands.until_shown(3);
+    let before = hands.live.logs;
+    let log_id = [9; 16];
+    hands.act(|live, tell| live.update(Update::NewLog { log_id }, &tell));
+    let reply = |content: &str, logs| Draft {
+        reply_to: 2,
+        logs,
+        ..draft(3, content)
+    };
+    for (logs, expected) in [(before, 0), (before + 1, 2)] {
+        let long = "x".repeat(70_000);
+        let events = hands.act(|live, tell| live.send(reply(&long, logs), &tell));
+        let [Event::NotTaken(back, Refusal::TooLong)] = &events[..] else {
+            panic!("{events:?}");
+        };
+        assert_eq!(back.reply_to, expected);
+    }
+    let events = hands.act(|live, tell| live.send(reply("evet", before), &tell));
+    let answers = events.iter().find_map(|event| match event {
+        Event::Pending(pending) => pending.last().map(|message| message.reply_to),
+        _ => None,
+    });
+    assert_eq!(answers, Some(0));
+}
+
+#[test]
+fn a_reply_says_what_it_answers_all_the_way() {
+    let chat = Chat::new(&[(3, "genel", 2)]);
+    let mut hands = Hands::sign_in(&chat);
+    hands.until_shown(3);
+    let reply = Draft {
+        reply_to: 2,
+        logs: hands.live.logs,
+        ..draft(3, "evet")
+    };
+    let events = hands.act(|live, tell| live.send(reply, &tell));
+    let waits = events.iter().any(|event| match event {
+        Event::Pending(pending) => pending.iter().any(|message| message.reply_to == 2),
+        _ => false,
+    });
+    assert!(waits, "{events:?}");
+    let is_message = |news: &News| matches!(news, News::Update(Update::Message { .. }));
+    chat.reply(3, "bora", "hayır", 1);
+    let mut events = hands.until(is_message);
+    events.extend(hands.until(is_message));
+    let came = events.iter().filter_map(|event| match event {
+        Event::Message { message, .. } => Some((&*message.content, message.reply_to)),
+        _ => None,
+    });
+    let mut came: Vec<_> = came.collect();
+    came.sort_unstable();
+    assert_eq!(came, [("evet", 2), ("hayır", 1)]);
 }
 
 /// The server has as many messages as before, so only the name of the logs tells that they are
@@ -369,6 +557,8 @@ fn a_server_whose_backup_was_restored_is_read_anew() {
     hands.until_shown(3);
     chat.restore(3, &["başka 1", "başka 2"]);
     let mut events = hands.until(|news| matches!(news, News::Update(Update::NewLog { .. })));
+    // What the user was about to answer is forgotten when no old message is there any more.
+    assert!(matches!(events[..], [.., Event::NewLogs]), "{events:?}");
     let empty = events
         .iter()
         .any(|event| matches!(event, Event::Shown { messages, .. } if messages.is_empty()));
@@ -442,6 +632,7 @@ fn nothing_that_was_written_is_in_the_debug_output() {
         channel_id: 3,
         content: "gizli".to_owned(),
         state: State::Waiting,
+        reply_to: 0,
     };
     let all = format!("{:?} {pending:?}", Event::NotTaken(draft, Refusal::Other));
     assert!(!all.contains("gizli"), "{all}");
@@ -686,6 +877,12 @@ fn any_answer_can_say_that_the_session_is_over() {
         News::Older {
             channel_id: 3,
             before: 1,
+            page: Err(Error::SignedOut),
+        },
+        News::LookedUp {
+            channel_id: 3,
+            sequence: 1,
+            since: 0,
             page: Err(Error::SignedOut),
         },
     ] {

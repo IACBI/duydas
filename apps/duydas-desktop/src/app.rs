@@ -397,7 +397,10 @@ impl toolkit::App for App {
             Message::SignOut => self.sign_out(cx),
             Message::Stay => {
                 self.screen = match std::mem::replace(&mut self.screen, Screen::Opening) {
-                    Screen::Leaving(conversation) => Screen::Conversation(conversation),
+                    Screen::Leaving(mut conversation) => {
+                        conversation.stay();
+                        Screen::Conversation(conversation)
+                    }
                     other => other,
                 };
             }

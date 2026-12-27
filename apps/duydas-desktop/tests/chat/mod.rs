@@ -185,6 +185,29 @@ impl Chat {
         lock(&self.data).write(channel_id, message);
     }
 
+    /// Someone else answers a message.
+    #[allow(dead_code)]
+    pub(crate) fn reply(&self, channel_id: u64, author: &str, content: &str, reply_to: u64) {
+        let message = HistoryMessage {
+            author_id: 2,
+            content: content.to_owned(),
+            send_id: vec![0; 16],
+            author_name: author.to_owned(),
+            reply_to,
+            ..HistoryMessage::default()
+        };
+        lock(&self.data).write(channel_id, message);
+    }
+
+    /// What a message says.
+    #[allow(dead_code)]
+    pub(crate) fn content(&self, channel_id: u64, sequence: u64) -> String {
+        let mut data = lock(&self.data);
+        let room = data.room(channel_id).expect("there is one");
+        let message = room.messages.iter().find(|m| m.sequence == sequence);
+        message.expect("it is there").content.clone()
+    }
+
     /// Someone deletes a message.
     #[allow(dead_code)]
     pub(crate) fn delete(&self, channel_id: u64, sequence: u64) {
@@ -282,6 +305,15 @@ impl Chat {
         name.clone_into(&mut data.room(channel_id).expect("it is there").name);
     }
 
+    /// The messages that answer another one, each with that one.
+    #[allow(dead_code)]
+    pub(crate) fn answers(&self, channel_id: u64) -> Vec<(u64, u64)> {
+        let mut data = lock(&self.data);
+        let room = data.room(channel_id).expect("it is there");
+        let answers = room.messages.iter().filter(|m| m.reply_to != 0);
+        answers.map(|m| (m.sequence, m.reply_to)).collect()
+    }
+
     /// What is written in a channel, the oldest first.
     #[allow(dead_code)]
     pub(crate) fn contents(&self, channel_id: u64) -> Vec<String> {
@@ -374,7 +406,7 @@ fn event(channel_id: u64, message: HistoryMessage) -> ServerFrameKind {
             content: message.content,
             send_id: message.send_id,
             author_name: message.author_name,
-            reply_to: 0,
+            reply_to: message.reply_to,
         })),
     })
 }
@@ -1062,7 +1094,7 @@ fn take(data: &mut Data, message: SendMessage) -> ServerFrameKind {
         channel_id,
         send_id,
         content,
-        reply_to: _,
+        reply_to,
     } = message;
     let refusal = match data.room(channel_id) {
         Some(_) => data.refusal.take(),
@@ -1087,6 +1119,7 @@ fn take(data: &mut Data, message: SendMessage) -> ServerFrameKind {
                 content,
                 send_id: send_id.clone(),
                 author_name,
+                reply_to,
                 ..HistoryMessage::default()
             },
         ),

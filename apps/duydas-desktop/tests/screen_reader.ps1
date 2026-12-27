@@ -76,12 +76,14 @@ function Here {
     if (Same $buttons[$i] $signOut) { return @($buttons | Select-Object -Skip ($i + 1)) }
   }
 }
-# The people in the channel, the message, and to send. The question has two buttons in its place.
-Await 'a button on the message' { @(Here).Count -eq 3 }
-Check 'a button that says what it deletes' (@(Here)[1].Current.Name.Contains('oyun 1'))
-Press @(Here)[1]
-Await 'the question' { @(Here).Count -eq 4 }
-Press @(Here)[1]
+# The people in the channel, to answer the message and to delete it, and to send. The question has
+# two buttons where the one that deletes was.
+Await 'the buttons on the message' { @(Here).Count -eq 4 }
+Check 'buttons that say to which message' `
+  (@(Here)[1].Current.Name.Contains('oyun 1') -and @(Here)[2].Current.Name.Contains('oyun 1'))
+Press @(Here)[2]
+Await 'the question' { @(Here).Count -eq 5 }
+Press @(Here)[2]
 Await 'no message' { @(Messages).Count -eq 0 -and @(Here).Count -eq 2 }
 (Pattern $genel ([System.Windows.Automation.InvokePattern])).Invoke()
 Await 'the first channel again' { Ends 'genel 60' }
@@ -167,6 +169,12 @@ Press @(Here)[0]
 Await 'the messages again' { (One $C::Edit).Current.Name.Contains('#yeni') }
 Press $genel
 Await 'the first channel once more' { Ends 'genel 60' }
+# What is written next answers the last message. The button that takes that back is above the composer.
+Check 'a button that answers it' (@(Here)[-3].Current.Name.Contains('genel 60'))
+Press @(Here)[-3]
+Await 'what is answered above the composer' {
+  @(Here)[-2].Current.Name.Contains('genel 60') -and @(Here)[-4].Current.Name.Contains('genel 60')
+}
 $send = @(Here)[-1]
 
 $edit = One $C::Edit
@@ -215,6 +223,11 @@ Await 'the composer emptied' { (Pattern $edit ([System.Windows.Automation.ValueP
 Await 'the message in the history' { Ends $message }
 # Until the server has it, a line below it says that it is being sent.
 Check 'the author of the message' (@(Messages)[-1].StartsWith('ada'))
+Check 'what it answers' (@(Messages)[-1].Contains('bora') -and @(Messages)[-1].Contains('genel 60'))
+Await 'its own buttons' { @(Here)[-4].Current.Name.Contains('Merhaba') }
+$answered = @(Here)[-2]
+Press $answered
+if ($foreground) { Await 'the message that it answers' { $A::FocusedElement.Current.Name.Contains('genel 60') } }
 $item = (All $list $C::ListItem)[-1]
 $item.SetFocus()
 if ($foreground) { Await 'focus on the message' { Same $A::FocusedElement $item } }

@@ -457,7 +457,7 @@ fn an_answer_does_not_take_the_keys_from_whoever_types() {
 }
 
 /// With the keys the way from the messages to the composer is one step, and from a message its
-/// button is the next one.
+/// buttons are the next ones.
 #[test]
 fn the_buttons_on_messages_are_not_in_the_way() {
     let (mut ui, _commands) = at_messages(ALL);
@@ -469,6 +469,10 @@ fn the_buttons_on_messages_are_not_in_the_way() {
     press(&mut ui, KeyName::End, false);
     assert!(focused(&mut ui).ends_with("text 6"));
     press(&mut ui, KeyName::ArrowUp, false);
+    tab(&mut ui);
+    let start = duydas_i18n::args!(start = "text 5");
+    let reply = Localizer::new(UiLocale::SHIPPED[0]).tr_args(Key::MessageReplyLabel, &start);
+    assert_eq!(focused(&mut ui), reply);
     tab(&mut ui);
     assert_eq!(focused(&mut ui), delete_button(5));
     press(&mut ui, KeyName::Enter, false);

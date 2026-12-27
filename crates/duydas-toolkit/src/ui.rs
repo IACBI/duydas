@@ -66,6 +66,8 @@ struct Hit {
     rect: IRect,
     interest: Interest,
     kind: &'static str,
+    /// What takes the focus if this has it and goes away.
+    heir: Option<Id>,
 }
 
 /// The toolkit without a window: it takes the window layer's events and draws into a scene.
@@ -1005,10 +1007,13 @@ impl<M> Core<M> {
         let mut next = 0;
         node.finish(0.0, 0.0, &mut next, self.scale);
 
+        let focused = self.interaction.focused;
+        let focused = self.hits.iter().find(|hit| Some(hit.id) == focused);
+        let heir = focused.and_then(|hit| hit.heir);
         self.hits.clear();
         self.orders.clear();
         let window = self.window();
-        self.index(&node, 0, window);
+        self.index(&node, 0, window, None);
 
         // Focus, capture and the composition stay only with a widget that still takes them: one
         // that left, or whose slot now holds a widget that does not (a disabled button, a
@@ -1032,6 +1037,11 @@ impl<M> Core<M> {
         let had_focus = interaction.focused.is_some();
         let had_capture = interaction.capture.is_some();
         keep(&mut interaction.focused, |i| i.focusable);
+        if had_focus && interaction.focused.is_none() {
+            interaction.focused = heir;
+            keep(&mut interaction.focused, |i| i.focusable);
+            self.redraw = true;
+        }
         keep(&mut interaction.ime_owner, |i| i.ime);
         let popup = self.lay_out_popup(root, &node, &mut next, resizing);
         // States are kept for what this layout visited, the pop-up's included.
@@ -1058,9 +1068,6 @@ impl<M> Core<M> {
         if had_capture && interaction.capture.is_none() {
             self.capture_button = None;
             self.capture_kind = None;
-            self.redraw = true;
-        }
-        if had_focus && interaction.focused.is_none() {
             self.redraw = true;
         }
         self.update_hover();
@@ -1150,7 +1157,7 @@ impl<M> Core<M> {
             return None;
         }
         self.store.keep_recorded();
-        self.index(&popup, 0, window);
+        self.index(&popup, 0, window, None);
         // Focus stays with the widget that opened the pop-up: nothing in it takes focus or text.
         for hit in &mut self.hits[self.popup_hits..] {
             hit.interest.focusable = false;
@@ -1163,7 +1170,7 @@ impl<M> Core<M> {
     /// Records the input-taking widgets with what of them is visible. A widget's children are
     /// limited to its own rectangle, as positional dispatch, which descends only into widgets
     /// under the pointer, limits them.
-    fn index(&mut self, node: &Node, translate: i32, clip: IRect) {
+    fn index(&mut self, node: &Node, translate: i32, clip: IRect, mut heir: Option<Id>) {
         let rect = snap_rect(node.bounds, self.scale)
             .translate(0, -translate)
             .intersect(&clip);
@@ -1177,7 +1184,11 @@ impl<M> Core<M> {
                     rect,
                     interest: node.interest,
                     kind: node.kind,
+                    heir,
                 });
+            }
+            if node.interest.inherits_focus {
+                heir = Some(id);
             }
         }
         let clip = match node.clip {
@@ -1186,7 +1197,7 @@ impl<M> Core<M> {
         };
         let translate = add_translation(translate, node.scroll);
         for child in &node.children {
-            self.index(child, translate, clip);
+            self.index(child, translate, clip, heir);
         }
     }
 

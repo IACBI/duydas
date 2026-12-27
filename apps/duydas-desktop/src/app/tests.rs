@@ -6,7 +6,7 @@ use std::sync::mpsc::{Receiver, channel};
 use duydas_client::secret::Secret;
 use duydas_proto::requests::{Channel, HistoryMessage};
 use duydas_render::Scene;
-use duydas_sys::access::{self, Node, NodeId};
+use duydas_sys::access::{self, Node, NodeId, Role};
 use duydas_sys::window::{
     Cursor, Event as WindowEvent, ImeEvent, Key as KeyName, KeyEvent, Modifiers, PointerButton,
 };
@@ -83,8 +83,8 @@ fn written(sequence: u64) -> HistoryMessage {
 fn shown(channel_id: u64, sequences: Range<u64>, has_older: bool) -> Event {
     Event::Shown {
         channel_id,
+        older: has_older.then_some(sequences.start),
         messages: sequences.map(written).collect(),
-        has_older,
     }
 }
 
@@ -93,6 +93,7 @@ fn pending(channel_id: u64, content: &str, state: State) -> Pending {
         send_id: [content.len() as u8; 16],
         channel_id,
         content: content.to_owned(),
+        reply_to: 0,
         state,
     }
 }
@@ -343,7 +344,7 @@ fn a_channel_that_is_chosen_has_the_keys_and_begins_at_its_end() {
         Event::Older {
             channel_id: 9,
             messages,
-            has_older: true,
+            older: Some(1),
         },
     );
     assert!(is_in_view(&mut ui, "text 100"));
@@ -404,7 +405,7 @@ fn the_newest_messages_come_above_one_that_waits() {
         Event::Older {
             channel_id: 3,
             messages,
-            has_older: true,
+            older: Some(1),
         },
     );
     // Its words come last in its row, and so do its state's.
@@ -434,7 +435,7 @@ fn older_messages_leave_the_place_alone() {
                 Event::Shown {
                     channel_id,
                     messages: page(51..101, 9),
-                    has_older: true,
+                    older: Some(1),
                 },
             );
             scroll_up_to(&mut ui, "text 51");
@@ -455,7 +456,7 @@ fn older_messages_leave_the_place_alone() {
                 Event::Older {
                     channel_id,
                     messages,
-                    has_older: false,
+                    older: None,
                 },
             );
             assert_eq!(place(&mut ui), before, "{} older", older.len());
@@ -470,6 +471,8 @@ fn not_taken(channel_id: u64, content: &str, why: Refusal) -> Event {
         Draft {
             channel_id,
             content,
+            reply_to: 0,
+            logs: 0,
         },
         why,
     )
@@ -480,6 +483,10 @@ fn history(ui: &mut Ui, dates: &[String]) -> Vec<String> {
     let mut rows = Vec::new();
     walk(ui, |node| {
         let at = node.name.rfind("text ");
+        // The buttons on a message are called after it.
+        if node.role == Role::Button {
+            return false;
+        }
         if at.is_some() || dates.contains(&node.name) {
             rows.push((node.bounds.y, node.name[at.unwrap_or(0)..].to_owned()));
         }
@@ -530,7 +537,7 @@ fn a_message_has_its_time_and_each_day_its_date() {
             Event::Shown {
                 channel_id,
                 messages,
-                has_older: true,
+                older: Some(1),
             },
         );
         let live = |ui: &mut Ui, sequence, ms| {
@@ -561,7 +568,7 @@ fn a_message_has_its_time_and_each_day_its_date() {
             Event::Older {
                 channel_id,
                 messages: vec![at(4, FIRST)],
-                has_older: false,
+                older: None,
             },
         );
         // They came above what is on the screen.
@@ -635,10 +642,10 @@ fn what_is_not_there_yet_comes_after_what_is() {
     say_to(&mut ui, conversation::Message::Older);
     assert!(matches!(commands.try_recv(), Ok(Command::Older)));
     assert!(commands.try_recv().is_err());
-    let older = |sequences: Range<u64>, has_older| Event::Older {
+    let older = |sequences: Range<u64>, has_older: bool| Event::Older {
         channel_id: 3,
+        older: has_older.then_some(sequences.start),
         messages: sequences.map(written).collect(),
-        has_older,
     };
     hear(&mut ui, older(5..7, true));
     assert_eq!(rows(&ui)[..3], ["text 5", "text 6", "text 7"]);

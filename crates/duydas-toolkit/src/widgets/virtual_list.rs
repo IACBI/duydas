@@ -57,7 +57,8 @@ impl Jump {
         Self(Target::End)
     }
 
-    /// To the row with this key, centred when it fits. A key no row has leaves the view alone.
+    /// To the row with this key, centred when it fits. A key no row has leaves the view alone. In a
+    /// [browsable](VirtualList::browsable) list, the arrow keys and Tab go on from that row.
     pub fn to(key: &impl Hash) -> Self {
         Self(Target::Row(key_of(key)))
     }
@@ -81,7 +82,8 @@ impl Jump {
 /// - **Cost.** Each layout compares the items' keys with the last ones, which costs a hash a
 ///   row; a list whose app counts its changes skips that with [`revision`](Self::revision).
 /// - **Limits.** Rows that leave the built range drop their state, focus and pointer capture,
-///   and Tab reaches only built rows. Under an unbounded height the list is as tall as its
+///   and Tab reaches only built rows. In a [browsable](Self::browsable) list the focus goes to the
+///   list then, as it does if the widget that has it goes away. Under an unbounded height the list is as tall as its
 ///   rows, and at most ten estimated rows.
 pub struct VirtualList<'a, T, M> {
     items: &'a [T],
@@ -541,6 +543,16 @@ impl<'a, T, M: Clone> VirtualList<'a, T, M> {
         for (i, &key) in keys.iter().enumerate() {
             state.index.entry(key).or_insert(i);
         }
+        // Whoever was at a row that is gone is at the next one, or else at the one before it.
+        if let Some(current) = state.current
+            && state.position(current).is_none()
+            && let Some(i) = state.keys.iter().position(|&key| key == current)
+        {
+            let is_here = |key: &&u64| state.index.contains_key(key);
+            let next = state.keys[i..].iter().find(is_here);
+            let near = next.or_else(|| state.keys[..i].iter().rfind(is_here));
+            state.current = near.copied();
+        }
         state.keys = keys;
         // Other rows: whether the bar is needed may have changed.
         state.checked = None;
@@ -732,6 +744,8 @@ impl<'a, T, M: Clone> Widget<M> for VirtualList<'a, T, M> {
                         Target::Row(key) => match state.position(key) {
                             Some(i) => {
                                 state.follow = false;
+                                // The keys go on from there.
+                                state.current = self.browsable.then_some(key);
                                 Aim::Center(i)
                             }
                             None => Self::resting_aim(state),
@@ -999,6 +1013,7 @@ impl<'a, T, M: Clone> Widget<M> for VirtualList<'a, T, M> {
             .interest(Interest {
                 hover: gutter > 0.0,
                 focusable: self.focusable || self.browsable,
+                inherits_focus: self.browsable,
                 ..Interest::default()
             });
         match extent {
