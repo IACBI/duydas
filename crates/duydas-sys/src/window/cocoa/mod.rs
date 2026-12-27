@@ -6,6 +6,7 @@
 
 mod access;
 mod appkit;
+mod files;
 mod keys;
 mod layout;
 mod run_loop;
@@ -24,6 +25,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use self::appkit::*;
+use self::files::NSOpenPanel;
 use self::run_loop::{RunLoop, WakeTarget};
 use self::surface::Surfaces;
 use self::text::Text;
@@ -222,6 +224,8 @@ struct Inner {
     color_scheme: Cell<Option<ColorScheme>>,
     /// What screen readers see.
     access: access::Bridge,
+    /// The dialog in which the user chooses files, while it is open.
+    panel: RefCell<Option<NSOpenPanel>>,
 }
 
 impl fmt::Debug for Inner {
@@ -303,6 +307,7 @@ impl Inner {
             control_click: Cell::new(false),
             color_scheme: Cell::new(None),
             access: access::Bridge::default(),
+            panel: RefCell::new(None),
         };
         inner.measure();
         Ok(inner)
@@ -571,6 +576,7 @@ impl Inner {
 
     fn teardown(&self) {
         self.close_access();
+        self.close_panel();
         CURRENT.with(|current| current.take());
         self.set_secret_input(false);
         self.window.set_delegate(None);
@@ -677,6 +683,10 @@ impl Context {
         } else {
             Err(os("setString:forType:", 0))
         }
+    }
+
+    pub(crate) fn choose_files(&mut self, title: &str) {
+        self.inner.choose_files(title);
     }
 
     pub(crate) fn proxy(&self) -> Proxy {

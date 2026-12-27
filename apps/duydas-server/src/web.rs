@@ -2628,7 +2628,6 @@ mod tests {
         assert!(web.begin(asked(1, 200), now).is_ok());
     }
 
-    /// They cost as much as wrong ones.
     /// Whoever has no token that is worth anything can begin to send one too.
     #[test]
     fn only_so_many_pieces_are_in_memory() {
@@ -2669,6 +2668,7 @@ mod tests {
         assert_eq!(Arc::strong_count(counted), 1);
     }
 
+    /// They cost as much as wrong ones.
     #[test]
     fn right_passwords_are_limited_too() {
         let now = Instant::now();

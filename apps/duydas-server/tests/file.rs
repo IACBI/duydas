@@ -429,6 +429,39 @@ fn a_file_cannot_get_into_two_messages_at_once() {
     });
 }
 
+/// Whoever waits for one of them does not hold any that comes after it, or two could wait for each
+/// other for ever.
+#[test]
+fn files_are_locked_in_the_order_of_their_numbers() {
+    in_database!("duydas_f_order", |config| {
+        let connection = &mut open(config);
+        let ada = user(connection);
+        let channel = store::create_channel(connection, ada, "bir").expect("a channel");
+        let [a, b] = [1, 2].map(|id| upload(connection, ada, id, "a", b"a"));
+        // The database finds it after the other one now.
+        let later = "UPDATE files SET name = 'c' WHERE id = $1";
+        connection.execute(later, &[a.into()]).expect("changed");
+        let mut other = connection.begin(Isolation::ReadCommitted).expect("begun");
+        let lock = "SELECT FROM files WHERE id = $1 FOR UPDATE NOWAIT";
+        other.query(lock, &[a.into()]).expect("locked");
+        thread::scope(|scope| {
+            let sent = scope.spawn(|| {
+                let connection = &mut open(config);
+                // It finds them in the order in which they lie, as it may do at any time.
+                let plan = "SET enable_indexscan = off; SET enable_bitmapscan = off;
+                     SET enable_indexonlyscan = off";
+                connection.batch(plan).expect("set");
+                send(connection, ada, channel, 1, "x", &[b, a])
+            });
+            waiting(config, LOCKED);
+            let is_free = other.query(lock, &[b.into()]).is_ok();
+            drop(other);
+            sent.join().expect("no panic").expect("sent");
+            assert!(is_free);
+        });
+    });
+}
+
 #[test]
 fn a_deleted_message_leaves_no_files() {
     in_database!("duydas_f_deleted", |config| {

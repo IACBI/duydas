@@ -8,6 +8,7 @@
 
 mod clipboard;
 mod ffi;
+mod files;
 mod ime;
 mod keys;
 mod present;
@@ -31,6 +32,9 @@ const WM_APP_WAKE: u32 = ffi::WM_APP;
 const WM_APP_EXIT: u32 = ffi::WM_APP + 1;
 /// Assistive technology asked the window for something.
 const WM_APP_ACCESS: u32 = ffi::WM_APP + 2;
+
+/// The user is to choose files.
+const WM_APP_CHOOSE: u32 = ffi::WM_APP + 3;
 
 /// Candidate list indices 0–3 as a mask, for placing every list an IME may open.
 const ALL_CANDIDATE_LISTS: usize = 0b1111;
@@ -112,6 +116,8 @@ struct State {
     wake: RefCell<Option<Arc<WakeTarget>>>,
     /// The bridge to assistive technology, once any asked for it.
     access: RefCell<Option<Arc<uia::Bridge>>>,
+    /// The title of the dialog in which the user is to choose files.
+    choosing: RefCell<Option<String>>,
 }
 
 impl State {
@@ -146,6 +152,7 @@ impl State {
             color_scheme: Cell::new(None),
             wake: RefCell::new(None),
             access: RefCell::new(None),
+            choosing: RefCell::new(None),
         }
     }
 
@@ -175,6 +182,7 @@ impl State {
         self.reveal_pending.set(false);
         self.color_scheme.set(None);
         *self.wake.borrow_mut() = None;
+        *self.choosing.borrow_mut() = None;
         if let Some(bridge) = self.access.borrow_mut().take() {
             bridge.close();
         }
@@ -1019,6 +1027,16 @@ fn handle(state: &State, hwnd: Handle, msg: u32, wparam: usize, lparam: isize) -
             }
             Some(0)
         }
+        WM_APP_CHOOSE => {
+            // Not from the handler: the dialog has a loop of its own, in which the window goes on.
+            let title = state.choosing.borrow().clone();
+            if let Some(title) = title.filter(|_| !state.exiting.get()) {
+                let paths = files::choose(hwnd, &title);
+                *state.choosing.borrow_mut() = None;
+                state.push(Event::FilesChosen(paths));
+            }
+            Some(0)
+        }
         WM_APP_EXIT => {
             // SAFETY: hwnd is our live window; WM_DESTROY then posts WM_QUIT.
             if unsafe { ffi::DestroyWindow(hwnd) } == 0 {
@@ -1289,6 +1307,25 @@ impl Context {
 
     pub(crate) fn set_clipboard_text(&mut self, text: &str) -> Result<(), Error> {
         clipboard::set_text(self.hwnd, text)
+    }
+
+    pub(crate) fn choose_files(&mut self, title: &str) {
+        if !self.alive() {
+            return;
+        }
+        let is_open = self.with_state(|s| {
+            let mut choosing = s.choosing.borrow_mut();
+            let is_open = choosing.is_some();
+            choosing.get_or_insert_with(|| title.to_owned());
+            is_open
+        });
+        // SAFETY: plain values.
+        if !is_open && unsafe { ffi::PostMessageW(self.hwnd, WM_APP_CHOOSE, 0, 0) } == 0 {
+            self.with_state(|s| {
+                *s.choosing.borrow_mut() = None;
+                s.push(Event::FilesChosen(None));
+            });
+        }
     }
 
     pub(crate) fn proxy(&self) -> Proxy {

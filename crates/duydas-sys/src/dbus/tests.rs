@@ -5,6 +5,7 @@ use std::io::Write;
 use std::io::{BufRead, BufReader};
 use std::os::unix::net::UnixStream;
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::thread;
 
 use super::*;
@@ -69,7 +70,9 @@ impl Bus {
             <listen>unix:tmpdir=/tmp</listen><auth>EXTERNAL</auth><policy context=\"default\">\
             <allow send_destination=\"*\" eavesdrop=\"true\"/><allow eavesdrop=\"true\"/><allow own=\"*\"/>\
             </policy></busconfig>";
-        let file = format!("duydas-bus-{}.conf", std::process::id());
+        static COUNT: AtomicU32 = AtomicU32::new(0);
+        let count = COUNT.fetch_add(1, Ordering::Relaxed);
+        let file = format!("duydas-bus-{}-{count}.conf", std::process::id());
         let file = std::env::temp_dir().join(file);
         std::fs::write(&file, CONFIG).expect("written");
         let bus = Self::with(&format!("--config-file={}", file.display()));

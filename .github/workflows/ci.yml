@@ -60,6 +60,7 @@ jobs:
       # The runner's clipboard is disposable, and a window bothers nobody; locally these tests
       # are skipped.
       DUYDAS_TEST_CLIPBOARD: "1"
+      DUYDAS_TEST_DIALOG: "1"
       DUYDAS_TEST_KEYBOARD: "1"
       DUYDAS_TEST_START: "1"
     steps:

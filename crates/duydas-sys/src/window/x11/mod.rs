@@ -31,6 +31,7 @@ use self::ime::Ime;
 use self::keys::ModifierKey;
 use self::present::Masks;
 use super::atspi::Bridge;
+use super::chooser::Chooser;
 use super::damage::union;
 use super::portal::Watcher;
 use super::{
@@ -374,6 +375,8 @@ struct Inner {
     wake_read: c_int,
     /// The desktop's preference for light or dark.
     portal: Watcher,
+    /// The dialog in which the user chooses files, while it is open.
+    chooser: RefCell<Option<Chooser>>,
     /// What screen readers see of the window.
     access: Bridge,
 }
@@ -610,6 +613,7 @@ impl Inner {
             wake,
             wake_read: fds[0],
             portal,
+            chooser: RefCell::new(None),
             access,
             window,
             conn,
@@ -923,6 +927,11 @@ impl Inner {
         }
         if let Some(scheme) = self.portal.take() {
             self.push(Event::ColorSchemeChanged(scheme));
+        }
+        let chosen = self.chooser.borrow().as_ref().and_then(Chooser::take);
+        if let Some(chosen) = chosen {
+            *self.chooser.borrow_mut() = None;
+            self.push(Event::FilesChosen(chosen));
         }
         for event in self.access.take() {
             if event == crate::access::Event::Activated {
@@ -1889,6 +1898,16 @@ impl Context {
 
     pub(crate) fn set_clipboard_text(&mut self, text: &str) -> Result<(), Error> {
         self.inner.set_clipboard_text(text)
+    }
+
+    pub(crate) fn choose_files(&mut self, title: &str) {
+        let mut chooser = self.inner.chooser.borrow_mut();
+        if chooser.is_some() {
+            return;
+        }
+        let parent = format!("x11:{:x}", self.inner.window);
+        let proxy = self.proxy();
+        *chooser = Some(Chooser::open(title, parent, move || proxy.nudge()));
     }
 
     pub(crate) fn proxy(&self) -> Proxy {

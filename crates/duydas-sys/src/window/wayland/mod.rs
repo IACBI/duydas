@@ -37,6 +37,7 @@ use self::present::{Buffers, Written};
 use self::protocol::*;
 use self::wire::{Arg, Connection, DISPLAY};
 use super::atspi::Bridge;
+use super::chooser::Chooser;
 use super::damage::union;
 use super::portal::Watcher;
 use super::{Cursor, Error, Event, Frame, Handler, ImeEvent, Rect, WindowOptions};
@@ -273,6 +274,8 @@ struct Inner {
     wake_read: UnixStream,
     /// The desktop's preference for light or dark.
     portal: Watcher,
+    /// The dialog in which the user chooses files, while it is open.
+    chooser: RefCell<Option<Chooser>>,
     /// What screen readers see of the window: in window coordinates, which is all Wayland tells.
     access: Bridge,
 }
@@ -362,6 +365,7 @@ impl Inner {
             wake,
             wake_read,
             portal,
+            chooser: RefCell::new(None),
             access,
         };
         // Globals, then what binding them made the compositor send (seat capabilities,
@@ -776,6 +780,11 @@ impl Inner {
         }
         if let Some(scheme) = self.portal.take() {
             self.push(Event::ColorSchemeChanged(scheme));
+        }
+        let chosen = self.chooser.borrow().as_ref().and_then(Chooser::take);
+        if let Some(chosen) = chosen {
+            *self.chooser.borrow_mut() = None;
+            self.push(Event::FilesChosen(chosen));
         }
         for event in self.access.take() {
             self.push(Event::Access(event));
@@ -1411,6 +1420,18 @@ impl Context {
 
     pub(crate) fn set_clipboard_text(&mut self, text: &str) -> Result<(), Error> {
         self.inner.set_clipboard_text(text)
+    }
+
+    pub(crate) fn choose_files(&mut self, title: &str) {
+        let mut chooser = self.inner.chooser.borrow_mut();
+        if chooser.is_some() {
+            return;
+        }
+        // Wayland names a window to other programs only through an extension (`xdg-foreign`).
+        // Without a name, the dialog is a window of its own.
+        let parent = String::new();
+        let proxy = self.proxy();
+        *chooser = Some(Chooser::open(title, parent, move || proxy.nudge()));
     }
 
     pub(crate) fn proxy(&self) -> Proxy {

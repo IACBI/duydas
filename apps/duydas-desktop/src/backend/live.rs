@@ -1,26 +1,32 @@
 //! What goes on while someone is signed in: the connection to the server, what is kept on this
 //! device, what is still to be sent, and what is asked for meanwhile.
 //!
-//! One thread has all of it, and does one [`Work`] after the other. Two more only wait: one for
-//! what the server tells, the other for its answers.
+//! One thread has all of it, and does one [`Work`] after the other. Others only wait: one for what
+//! the server tells, one for its answers, one uploads files, and one saves some while there are any.
 
+use std::collections::VecDeque;
 use std::fmt;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use duydas_client::Interrupt;
+use duydas_client::attached::{Attached, upload};
 use duydas_client::cache::{Added, Cache, Timeline};
+use duydas_client::download::{self, SaveError, download};
 use duydas_client::gateway::{End, Gateway, Reason, Update};
-use duydas_client::outbox::{self, New, Outbox, SendId};
+use duydas_client::outbox::{self, New, Outbox, SendId, Unsent};
 use duydas_client::server::Error;
 use duydas_client::session::Session;
 use duydas_proto::requests::{Channels, HistoryMessage, Me, Messages};
-use duydas_proto::v1::ErrorCode;
+use duydas_proto::v1::{self, ErrorCode};
 
-use super::{Draft, Event, Manage, Managed, Problem, Unmanaged, Work, device};
+use super::{
+    Draft, Event, Manage, Managed, Private, Problem, Unmanaged, Unsaved, Work, attach, device,
+};
 
 /// How many messages are asked for at once.
 const PAGE: u32 = 50;
@@ -38,6 +44,9 @@ pub(crate) struct Pending {
     pub(crate) content: String,
     /// The sequence of the message that it answers, or 0.
     pub(crate) reply_to: u64,
+    pub(crate) files: Vec<Attached>,
+    /// How many bytes of the files the server has.
+    pub(crate) uploaded: u64,
     pub(crate) state: State,
 }
 
@@ -46,6 +55,7 @@ impl fmt::Debug for Pending {
         f.debug_struct("Pending")
             .field("channel_id", &self.channel_id)
             .field("bytes", &self.content.len())
+            .field("files", &self.files.len())
             .field("state", &self.state)
             .finish_non_exhaustive()
     }
@@ -65,7 +75,30 @@ pub(crate) enum Refusal {
     TooLong,
     /// The user may not write there any more.
     NotAllowed,
+    /// The user may not send files any more, or the server takes none.
+    NoFiles,
+    /// One of the files was changed or is not there any more.
+    FileGone,
+    FileTooLong,
+    /// The server has no room for the files.
+    NoRoom,
     Other,
+}
+
+impl Refusal {
+    fn of(code: ErrorCode, message: &Unsent) -> Self {
+        // Its text is not sent before all of its files are there.
+        let is_of_file = message.files.iter().any(|file| file.file_id == 0);
+        match code {
+            ErrorCode::TOO_LONG if is_of_file => Self::FileTooLong,
+            ErrorCode::TOO_LONG => Self::TooLong,
+            ErrorCode::NOT_ALLOWED if is_of_file => Self::NoFiles,
+            ErrorCode::NOT_ALLOWED => Self::NotAllowed,
+            ErrorCode::FILE_GONE => Self::FileGone,
+            ErrorCode::NO_ROOM => Self::NoRoom,
+            _ => Self::Other,
+        }
+    }
 }
 
 /// Why nothing comes at the moment.
@@ -102,6 +135,18 @@ pub(super) enum News {
     },
     Me(Result<Me, Error>),
     Managed(Manage, Result<Managed, Error>),
+    /// The outbox can tell something new of its files.
+    Uploads,
+    /// The session ended while they were uploaded.
+    UploadsOver,
+    /// So many bytes of the file that is being saved are there.
+    Saving {
+        file_id: u64,
+        bytes: u64,
+    },
+    Saved(u64, Result<Private<PathBuf>, SaveError>),
+    /// These files were looked at.
+    Attached(Event),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -153,6 +198,16 @@ pub(super) struct Live {
     /// Ends what the session waits for.
     session_stop: Interrupt,
     gateway_stop: Interrupt,
+    uploads_stop: Interrupt,
+    /// There is a [`News::Uploads`] that was not heard yet. One is enough.
+    uploads_told: Arc<AtomicBool>,
+    /// The files to be saved after the one that is.
+    saves: VecDeque<v1::File>,
+    /// The number of that one, and what ends it.
+    saving: Option<(u64, Interrupt)>,
+    /// Where they go, if not to the system's folder for that.
+    saves_to: Option<PathBuf>,
+    work: Sender<Work>,
     requests: Sender<Request>,
     asked: Vec<Asked>,
     /// The server has said who the user is, so it is one that can.
@@ -218,11 +273,36 @@ impl Live {
                     said(&work, number, News::Ended(end));
                 })?;
         }
+        let uploads_stop = Interrupt::new();
+        let uploads_told = Arc::new(AtomicBool::new(false));
+        {
+            let (session, work) = (Arc::clone(&session), work.clone());
+            let (outbox, stop) = (outbox.clone(), uploads_stop.clone());
+            let told = Arc::clone(&uploads_told);
+            std::thread::Builder::new()
+                .name("uploads".to_owned())
+                .spawn(move || {
+                    let is_over = upload(&session, &outbox, &stop, &mut || {
+                        if !told.swap(true, Ordering::AcqRel) {
+                            said(&work, number, News::Uploads);
+                        }
+                    });
+                    if is_over {
+                        said(&work, number, News::UploadsOver);
+                    }
+                })?;
+        }
         let mut live = Self {
             number,
             session,
             session_stop,
             gateway_stop,
+            uploads_stop,
+            uploads_told,
+            saves: VecDeque::new(),
+            saving: None,
+            saves_to: None,
+            work: work.clone(),
             requests: asks,
             asked: Vec::new(),
             knows_me: false,
@@ -293,7 +373,7 @@ impl Live {
             content,
             reply_to: draft.reply_to,
             log_id,
-            files: Vec::new(),
+            files: draft.files.clone(),
         });
         match sent {
             Ok(send_id) => self.taken(send_id, draft, tell),
@@ -309,6 +389,8 @@ impl Live {
             channel_id: draft.channel_id,
             content: draft.content,
             reply_to: draft.reply_to,
+            files: draft.files,
+            uploaded: 0,
             state: State::Waiting,
         });
         self.cache.keep_unsent(&self.outbox);
@@ -331,6 +413,89 @@ impl Live {
         self.refresh_pending(None);
         if self.pending.len() != before {
             tell(Event::Pending(self.pending.clone()));
+        }
+    }
+
+    /// Saves a file, once those before it are.
+    /// Looks at these files on a thread of its own, as they may be on a device that takes its time.
+    pub(super) fn attach(
+        &self,
+        channel_id: u64,
+        paths: Private<Vec<PathBuf>>,
+        tell: &impl Fn(Event),
+    ) {
+        let (work, number, theirs) = (self.work.clone(), self.number, paths.clone());
+        let look = move || {
+            let attached = attach(channel_id, &theirs.0);
+            said(&work, number, News::Attached(attached));
+        };
+        let thread = std::thread::Builder::new().name("attach".to_owned());
+        if thread.spawn(look).is_err() {
+            tell(attach(channel_id, &paths.0));
+        }
+    }
+
+    pub(super) fn save(&mut self, file: v1::File, logs: u64, tell: &impl Fn(Event)) {
+        // The number may be that of another file by now, and the interface is about to hear of it.
+        if logs != self.logs {
+            return;
+        }
+        let is_there = self.saves.iter().any(|other| other.id == file.id);
+        if !is_there && !self.is_saving(file.id) {
+            self.saves.push_back(file);
+            self.save_next(tell);
+        }
+    }
+
+    pub(super) fn stop_saving(&mut self, file_id: u64) {
+        self.saves.retain(|file| file.id != file_id);
+        if let Some((_, stop)) = self.saving.as_ref().filter(|(id, _)| *id == file_id) {
+            stop.stop();
+        }
+    }
+
+    /// The file with this number is on its way, and not stopped.
+    fn is_saving(&self, file_id: u64) -> bool {
+        let saving = self.saving.as_ref();
+        saving.is_some_and(|(id, stop)| *id == file_id && !stop.is_stopped())
+    }
+
+    fn stop_all_saves(&mut self) {
+        self.saves.clear();
+        if let Some((_, stop)) = &self.saving {
+            stop.stop();
+        }
+    }
+
+    fn save_next(&mut self, tell: &impl Fn(Event)) {
+        while self.saving.is_none()
+            && let Some(file) = self.saves.pop_front()
+        {
+            let file_id = file.id;
+            let Some(folder) = self.saves_to.clone().or_else(download::folder) else {
+                tell(Event::Saved(file_id, Err(Unsaved::Disk)));
+                continue;
+            };
+            let stop = Interrupt::new();
+            let (session, work) = (Arc::clone(&self.session), self.work.clone());
+            let (number, interrupt) = (self.number, stop.clone());
+            let save = move || {
+                // A hundred times is enough, however long the file is.
+                let mut told = 0;
+                let saved = download(&session, &interrupt, &file, &folder, &mut |bytes| {
+                    if bytes - told >= file.bytes / 100 {
+                        told = bytes;
+                        said(&work, number, News::Saving { file_id, bytes });
+                    }
+                });
+                said(&work, number, News::Saved(file_id, saved.map(Private)));
+            };
+            let thread = std::thread::Builder::new().name("save".to_owned());
+            if thread.spawn(save).is_ok() {
+                self.saving = Some((file_id, stop));
+            } else {
+                tell(Event::Saved(file_id, Err(Unsaved::Failed)));
+            }
         }
     }
 
@@ -362,6 +527,8 @@ impl Live {
             | News::Channels(Err(Error::SignedOut))
             | News::Me(Err(Error::SignedOut))
             | News::Managed(_, Err(Error::SignedOut))
+            | News::UploadsOver
+            | News::Saved(_, Err(SaveError::Asked(Error::SignedOut)))
             | News::Older {
                 page: Err(Error::SignedOut),
                 ..
@@ -372,6 +539,30 @@ impl Live {
             } => return Some(Problem::SessionOver),
             News::Ended(End::Replaced) => tell(Event::Offline(Offline::Replaced)),
             News::Ended(End::Stopped) => {}
+            News::Uploads => {
+                // First, so that nothing new after this goes untold.
+                self.uploads_told.store(false, Ordering::Release);
+                self.tell_pending(None, tell);
+            }
+            News::Attached(attached) => tell(attached),
+            News::Saving { file_id, bytes } => {
+                if self.is_saving(file_id) {
+                    tell(Event::Saving { file_id, bytes });
+                }
+            }
+            News::Saved(file_id, saved) => {
+                let is_wanted = self.is_saving(file_id);
+                self.saving = None;
+                match saved {
+                    // Whoever stopped it knows. It may have been too late to stop it, and the user
+                    // may have asked for it again, or for another file that has its number now.
+                    _ if !is_wanted => {}
+                    Err(SaveError::Stopped) => {}
+                    Err(error) => tell(Event::Saved(file_id, Err((&error).into()))),
+                    Ok(path) => tell(Event::Saved(file_id, Ok(path))),
+                }
+                self.save_next(tell);
+            }
             News::Channels(answer) => {
                 self.answered(Ask::Channels, answer.is_ok());
                 if let Ok(mut answer) = answer {
@@ -526,6 +717,10 @@ impl Live {
 
     /// The app ends, or something else ended the session. What waits is stopped.
     pub(super) fn stop(&self) {
+        self.uploads_stop.stop();
+        if let Some((_, stop)) = &self.saving {
+            stop.stop();
+        }
         self.gateway_stop.stop();
         self.session_stop.stop();
     }
@@ -547,12 +742,21 @@ impl Live {
             Update::NewLog { .. } => {
                 self.logs += 1;
                 self.forget_look_ups(|_, _| true);
+                // The files with these numbers may be others too.
+                self.stop_all_saves();
                 let before = self.pending.clone();
                 self.cache.keep_unsent(&self.outbox);
                 self.refresh_pending(None);
                 // As in the outbox: the number may be that of another message now.
                 for message in &mut self.pending {
                     message.reply_to = 0;
+                    // What it says of its files is no sign any more of why it was refused.
+                    let same = before.iter().find(|old| old.send_id == message.send_id);
+                    if let (State::Refused(why), Some(State::Refused(old))) =
+                        (&mut message.state, same.map(|old| old.state))
+                    {
+                        *why = old;
+                    }
                 }
                 if self.pending != before {
                     tell(Event::Pending(self.pending.clone()));
@@ -562,10 +766,15 @@ impl Live {
                 tell(Event::NewLogs);
             }
             Update::Online {
-                max_content_bytes, ..
+                max_content_bytes,
+                max_file_bytes,
+                ..
             } => {
                 let longest = usize::try_from(max_content_bytes).unwrap_or(usize::MAX);
-                tell(Event::Online { longest });
+                tell(Event::Online {
+                    longest,
+                    longest_file: max_file_bytes,
+                });
                 // Channels may have got another name meanwhile.
                 self.ask(Ask::Channels);
                 // And the user may have got roles, or lost them.
@@ -776,16 +985,15 @@ impl Live {
             }
         });
         let unsent = unsent.into_iter().map(|unsent| Pending {
+            state: unsent.refused.map_or(State::Waiting, |code| {
+                State::Refused(Refusal::of(code, &unsent))
+            }),
+            uploaded: self.outbox.uploaded_bytes(&unsent.send_id),
             send_id: unsent.send_id,
             channel_id: unsent.channel_id,
             content: unsent.content,
             reply_to: unsent.reply_to,
-            state: match unsent.refused {
-                None => State::Waiting,
-                Some(ErrorCode::TOO_LONG) => State::Refused(Refusal::TooLong),
-                Some(ErrorCode::NOT_ALLOWED) => State::Refused(Refusal::NotAllowed),
-                Some(_) => State::Refused(Refusal::Other),
-            },
+            files: unsent.files,
         });
         pending.extend(unsent);
         self.pending = pending;

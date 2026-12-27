@@ -11,6 +11,7 @@ use std::time::Duration;
 use duydas_core::{piece_bytes, pieces};
 use duydas_proto::v1::{self, ErrorCode};
 use duydas_sys::downloads;
+pub use duydas_sys::downloads::{folder, show};
 
 use crate::Interrupt;
 use crate::attached::shorten;
@@ -248,7 +249,8 @@ fn numbered(name: &str, number: u32) -> String {
     if number == 0 {
         return name.to_owned();
     }
-    let at = name.rfind('.').filter(|at| *at > 0).unwrap_or(name.len());
+    // It does not begin with a dot.
+    let at = name.rfind('.').unwrap_or(name.len());
     let (stem, ending) = name.split_at(at);
     format!("{stem} ({number}){ending}")
 }

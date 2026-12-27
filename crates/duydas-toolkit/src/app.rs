@@ -2,6 +2,7 @@
 
 use std::collections::VecDeque;
 use std::fmt;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use duydas_render::{Canvas, Renderer, Scene};
@@ -48,6 +49,9 @@ pub trait App {
 /// Text for the clipboard, and the message for whether it is there.
 pub(crate) type Copied<M> = (String, fn(bool) -> M);
 
+/// Makes the message for the files that the user chose.
+pub(crate) type Chosen<M> = fn(Option<Vec<PathBuf>>) -> M;
+
 /// What an update can ask of the toolkit.
 #[derive(Debug)]
 pub struct AppCx<'a, M> {
@@ -57,6 +61,7 @@ pub struct AppCx<'a, M> {
     pub(crate) announcements: &'a mut Vec<String>,
     pub(crate) language: &'a mut Option<String>,
     pub(crate) copied: &'a mut Option<Copied<M>>,
+    pub(crate) choose: &'a mut Option<(String, Chosen<M>)>,
 }
 
 impl<M> AppCx<'_, M> {
@@ -92,6 +97,14 @@ impl<M> AppCx<'_, M> {
     /// clipboard locked.
     pub fn copy(&mut self, text: impl Into<String>, done: fn(bool) -> M) {
         *self.copied = Some((text.into(), done));
+    }
+
+    /// Has the user choose files in the system's dialog, with this title where the system shows
+    /// one. The app goes on meanwhile. Then `done` makes the message for the files, which are none if
+    /// the user changed their mind, and `None` if there is no such dialog. While one is open, this
+    /// does nothing.
+    pub fn choose_files(&mut self, title: impl Into<String>, done: Chosen<M>) {
+        *self.choose = Some((title.into(), done));
     }
 }
 
@@ -481,6 +494,9 @@ impl<A: App> Runner<A> {
         }
         for text in self.ui.take_announcements() {
             cx.announce(&text);
+        }
+        if let Some(title) = self.ui.take_choose_files() {
+            cx.choose_files(&title);
         }
     }
 }

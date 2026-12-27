@@ -1,11 +1,12 @@
-//! Where the user has what they download, and how the system learns that a file came from someone
-//! else, so that it asks before it opens it.
+//! Where the user has what they download, how the system learns that a file came from someone else,
+//! so that it asks before it opens it, and how the user gets to the file.
 //!
-//! - Windows: `SHGetKnownFolderPath` (shell32), and the stream `Zone.Identifier` of the file.
-//! - macOS: `~/Downloads`, whatever the Finder calls it, and the quarantine properties
-//!   (CoreFoundation, LaunchServices).
-//! - Other Unix: `user-dirs.dirs` of xdg-user-dirs. Nothing marks a file there, and one that is
-//!   saved cannot be run until the user allows it.
+//! - Windows: `SHGetKnownFolderPath` and `SHOpenFolderAndSelectItems` (shell32), and the stream
+//!   `Zone.Identifier` of the file.
+//! - macOS: `~/Downloads`, whatever the Finder calls it, the quarantine properties (CoreFoundation,
+//!   LaunchServices), and `NSWorkspace`.
+//! - Other Unix: `user-dirs.dirs` of xdg-user-dirs, and the file manager over D-Bus, or `xdg-open`.
+//!   Nothing marks a file there, and one that is saved cannot be run until the user allows it.
 
 use std::ffi::OsString;
 use std::io;
@@ -24,6 +25,12 @@ pub fn folder() -> Option<PathBuf> {
 /// The system does not take it.
 pub fn mark(path: &Path) -> io::Result<()> {
     platform::mark(path)
+}
+
+/// Shows this file in its folder, in the system's file manager, without opening it. It returns at
+/// once, and does nothing if the file is gone. On macOS, the thread is the one of the window.
+pub fn show(path: &Path) {
+    platform::show(path);
 }
 
 /// `$HOME`, if it says a folder.
@@ -74,12 +81,12 @@ fn from_user_dirs(content: &str, home: &Path) -> PathBuf {
 
 #[cfg(windows)]
 mod platform {
-    use std::ffi::{OsString, c_void};
-    use std::os::windows::ffi::OsStringExt;
+    use std::ffi::c_void;
+    use std::os::windows::ffi::OsStrExt;
     use std::path::{Path, PathBuf};
-    use std::{fs, io, ptr};
+    use std::{fs, io, ptr, thread};
 
-    use crate::com::{Guid, Handle, Hresult, S_OK, guid};
+    use crate::com::{self, Apartment, Guid, Handle, Hresult, S_OK, This, done, guid};
 
     /// `FOLDERID_Downloads` of `KnownFolders.h`.
     const DOWNLOADS: Guid = guid(0x374d_e290_123f_4565_9164_39c4_925e_467b);
@@ -95,32 +102,61 @@ mod platform {
             token: Handle,
             path: *mut *mut u16,
         ) -> Hresult;
-    }
-
-    #[link(name = "ole32")]
-    unsafe extern "system" {
-        fn CoTaskMemFree(memory: *mut c_void);
-    }
-
-    unsafe extern "C" {
-        /// Of the C library, which Rust's own links too.
-        fn wcslen(text: *const u16) -> usize;
+        fn SHParseDisplayName(
+            name: *const u16,
+            context: This,
+            item: *mut *mut c_void,
+            asked: u32,
+            attributes: *mut u32,
+        ) -> Hresult;
+        fn SHOpenFolderAndSelectItems(
+            folder: *const c_void,
+            count: u32,
+            items: *const *const c_void,
+            flags: u32,
+        ) -> Hresult;
+        fn ILFree(item: *mut c_void);
     }
 
     pub(super) fn folder() -> Option<PathBuf> {
         let (id, mut path) = (DOWNLOADS, ptr::null_mut());
         // SAFETY: it reads the identifier and writes one pointer, both of which outlive the call.
         let result = unsafe { SHGetKnownFolderPath(&raw const id, DONT_VERIFY, 0, &raw mut path) };
-        let found = (result == S_OK && !path.is_null()).then(|| {
-            // SAFETY: the system gave a text that ends with a zero.
-            let length = unsafe { wcslen(path) };
-            // SAFETY: so many characters are before the zero, and nobody changes them.
-            let text = unsafe { std::slice::from_raw_parts(path, length) };
-            PathBuf::from(OsString::from_wide(text))
-        });
-        // SAFETY: the caller has to free it, whatever the result; null is allowed.
-        unsafe { CoTaskMemFree(path.cast()) };
-        found
+        // SAFETY: null or a text that ends with a zero, which the caller has to free, whatever the
+        // result.
+        let path = unsafe { com::take_path(path) };
+        path.filter(|_| result == S_OK)
+    }
+
+    pub(super) fn show(path: &Path) {
+        let path = path.to_owned();
+        // The shell takes its time, and needs COM as this thread may not have it.
+        let _ = thread::Builder::new()
+            .name("duydas-show".into())
+            .spawn(move || select(&path));
+    }
+
+    /// Whether the folder was opened.
+    pub(super) fn select(path: &Path) -> bool {
+        let Some(_apartment) = Apartment::enter() else {
+            return false;
+        };
+        let path: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
+        let (nothing, mut item) = (ptr::null_mut(), ptr::null_mut());
+        // SAFETY: the path ends with a zero, no context and no attributes are asked for, and one
+        // pointer is written to a local.
+        let parsed = unsafe {
+            SHParseDisplayName(path.as_ptr(), nothing, &raw mut item, 0, ptr::null_mut())
+        };
+        if done(parsed).is_none() || item.is_null() {
+            return false;
+        }
+        // SAFETY: a list that the shell made. Without children it is the thing to be selected, in
+        // the folder that has it.
+        let opened = unsafe { SHOpenFolderAndSelectItems(item, 0, ptr::null(), 0) };
+        // SAFETY: the list is this function's to free, once.
+        unsafe { ILFree(item) };
+        done(opened).is_some()
     }
 
     pub(super) fn mark(path: &Path) -> io::Result<()> {
@@ -140,6 +176,29 @@ mod platform {
     use std::path::{Path, PathBuf};
     use std::ptr::{self, NonNull};
     use std::{env, io};
+
+    use crate::objc::*;
+
+    classes! {
+        NSArray = c"NSArray";
+        NSUrl = c"NSURL";
+        NSWorkspace = c"NSWorkspace";
+    }
+
+    class_methods!(NSArray {
+        of = c"arrayWithObject:"(url: &NSUrl) -> NSArray;
+    });
+
+    class_methods!(NSWorkspace {
+        shared = c"sharedWorkspace"() -> NSWorkspace;
+    });
+
+    methods!(NSWorkspace {
+        show = c"activateFileViewerSelectingURLs:"(urls: &NSArray) -> ();
+    });
+
+    #[link(name = "AppKit", kind = "framework")]
+    unsafe extern "C" {}
 
     type CfRef = *const c_void;
 
@@ -222,13 +281,30 @@ mod platform {
         Some(super::home(|name| env::var_os(name))?.join("Downloads"))
     }
 
-    pub(super) fn mark(path: &Path) -> io::Result<()> {
+    fn address(path: &Path) -> io::Result<Owned> {
         let path = path.as_os_str().as_bytes();
         let length = isize::try_from(path.len()).map_err(io::Error::other)?;
-        let (nobody, bytes) = (ptr::null(), path.as_ptr());
+        let bytes = path.as_ptr();
         // SAFETY: the bytes are readable for their length and are copied.
-        let url = unsafe { CFURLCreateFromFileSystemRepresentation(nobody, bytes, length, 0) };
-        let url = Owned::new(url)?;
+        let url = unsafe { CFURLCreateFromFileSystemRepresentation(ptr::null(), bytes, length, 0) };
+        Owned::new(url)
+    }
+
+    pub(super) fn show(path: &Path) {
+        let Some(url) = address(path).ok().filter(|_| path.exists()) else {
+            return;
+        };
+        let _pool = Pool::new();
+        // SAFETY: a `CFURL` is an `NSURL`, and it is alive.
+        let Some(url) = (unsafe { Id::retain(url.get().cast_mut()) }) else {
+            return;
+        };
+        NSWorkspace::shared().show(&NSArray::of(&NSUrl::from_id(url)));
+    }
+
+    pub(super) fn mark(path: &Path) -> io::Result<()> {
+        let nobody = ptr::null();
+        let url = address(path)?;
         let agent = "Duydaş";
         let (bytes, length) = (agent.as_ptr(), agent.len().cast_signed());
         // SAFETY: as above.
@@ -271,7 +347,8 @@ mod platform {
 #[cfg(all(unix, not(target_os = "macos")))]
 mod platform {
     use std::path::{Path, PathBuf};
-    use std::{env, fs, io};
+    use std::process::Command;
+    use std::{env, fs, io, thread};
 
     pub(super) fn folder() -> Option<PathBuf> {
         let home = super::home(|name| env::var_os(name))?;
@@ -285,6 +362,122 @@ mod platform {
 
     pub(super) fn mark(_path: &Path) -> io::Result<()> {
         Ok(())
+    }
+
+    pub(super) fn show(path: &Path) {
+        let path = path.to_owned();
+        let _ = thread::Builder::new()
+            .name("duydas-show".into())
+            .spawn(move || {
+                if !path.exists() {
+                    return;
+                }
+                #[cfg(target_os = "linux")]
+                if super::manager::show(crate::dbus::session, &path).is_ok() {
+                    return;
+                }
+                // Not every desktop has a file manager that can select a file.
+                if let Some(folder) = path.parent() {
+                    let _ = Command::new("xdg-open").arg(folder).status();
+                }
+            });
+    }
+}
+
+/// The file manager over D-Bus (the "File Manager D-Bus Interface" of freedesktop.org).
+#[cfg(target_os = "linux")]
+mod manager {
+    use std::fmt::Write;
+    use std::io;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::net::UnixStream;
+    use std::path::Path;
+    use std::time::{Duration, Instant};
+
+    use crate::dbus::{self, Body, Connection, Target};
+
+    const FILE_MANAGER: Target<'static> = Target {
+        name: "org.freedesktop.FileManager1",
+        path: "/org/freedesktop/FileManager1",
+        interface: "org.freedesktop.FileManager1",
+    };
+    /// It may have to start first.
+    const TIME: Duration = Duration::from_secs(30);
+
+    pub(super) fn show(
+        connect: impl FnOnce() -> io::Result<UnixStream>,
+        path: &Path,
+    ) -> io::Result<()> {
+        let mut bus = Connection::open(connect()?)?;
+        let body = Body::default()
+            .and("as", |uris| uris.array("s", |uri| uri.str(&address(path))))
+            .str("");
+        let asked = bus.call(FILE_MANAGER, "ShowItems", &body)?;
+        bus.wait_at_most(TIME)?;
+        let end = Instant::now() + TIME;
+        while Instant::now() < end {
+            if let Some(message) = bus.receive_one()?
+                && message.reply_to == Some(asked)
+            {
+                return match message.kind {
+                    dbus::METHOD_RETURN => Ok(()),
+                    _ => Err(io::ErrorKind::Unsupported.into()),
+                };
+            }
+        }
+        Err(io::ErrorKind::TimedOut.into())
+    }
+
+    /// The path as an address: what is more than a letter, a digit or one of these is escaped.
+    pub(super) fn address(path: &Path) -> String {
+        let mut address = "file://".to_owned();
+        for byte in path.as_os_str().as_bytes() {
+            if byte.is_ascii_alphanumeric() || b"/-._~".contains(byte) {
+                address.push(char::from(*byte));
+            } else {
+                // Writing to a string cannot fail.
+                let _ = write!(address, "%{byte:02X}");
+            }
+        }
+        address
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        use crate::dbus::tests::Bus;
+
+        #[test]
+        fn the_file_manager_is_asked() {
+            let Some(bus) = Bus::start() else {
+                return;
+            };
+            let mut manager = bus.connect();
+            manager.own(FILE_MANAGER.name);
+            for answer in [Ok(&Body::default()), Err("org.x.No")] {
+                let connect = || dbus::connect(&bus.address);
+                std::thread::scope(|scope| {
+                    let shown = scope.spawn(|| show(connect, Path::new("/ev/a b%ş.txt")));
+                    let call = manager.serve();
+                    assert_eq!(call.member.as_deref(), Some("ShowItems"));
+                    let mut body = call.body("ass").expect("its arguments");
+                    let end = body.array("s").expect("addresses");
+                    assert_eq!(body.str(), Some("file:///ev/a%20b%25%C5%9F.txt"));
+                    assert_eq!((body.at(), body.str()), (end, Some("")));
+                    manager.answer(&call, answer).expect("answered");
+                    let shown = shown.join().expect("no panic");
+                    assert_eq!(shown.is_ok(), answer.is_ok());
+                });
+            }
+        }
+
+        #[test]
+        fn a_desktop_without_one_is_told() {
+            let Some(bus) = Bus::without_services() else {
+                return;
+            };
+            assert!(show(|| dbus::connect(&bus.address), Path::new("/a")).is_err());
+        }
     }
 }
 
@@ -346,6 +539,22 @@ mod tests {
         assert_eq!(of(whole).as_deref(), Some(Path::new(whole)));
         assert_eq!(of("ev"), None);
         assert_eq!(super::home(|_| None), None);
+    }
+
+    /// Opens a window of the file manager, so it only runs when DUYDAS_TEST_DIALOG is set (CI sets
+    /// it).
+    #[cfg(windows)]
+    #[test]
+    fn a_file_is_shown_in_its_folder() {
+        if std::env::var_os("DUYDAS_TEST_DIALOG").is_none() {
+            return;
+        }
+        let path = std::env::temp_dir().join(format!("duydas-show-{}.txt", std::process::id()));
+        fs::write(&path, "x").expect("written");
+        let shown = platform::select(&path);
+        fs::remove_file(&path).expect("gone");
+        assert!(shown);
+        assert!(!platform::select(&path));
     }
 
     /// What the system itself reads of it.

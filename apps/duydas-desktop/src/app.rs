@@ -182,8 +182,15 @@ impl App {
     }
 
     fn converse(&mut self, message: conversation::Message, cx: &mut AppCx<'_, Message>) {
-        let Screen::Conversation(conversation) = &mut self.screen else {
-            return;
+        let conversation = match &mut self.screen {
+            Screen::Conversation(conversation) => conversation,
+            // The dialog may still have been open.
+            Screen::Leaving(conversation)
+                if matches!(message, conversation::Message::Chosen(_)) =>
+            {
+                conversation
+            }
+            _ => return,
         };
         let was_shown = (conversation.shown, conversation.page(&self.l10n));
         let command = conversation.update(message);
@@ -196,6 +203,11 @@ impl App {
         if let Some(copy) = conversation.take_copy() {
             cx.copy(copy, |is_there| {
                 manage::manage(manage::Message::Copied(is_there))
+            });
+        }
+        if conversation.take_asks_for_files() {
+            cx.choose_files(self.l10n.tr(Key::ComposerAttach), |files| {
+                Message::Conversation(conversation::Message::Chosen(files))
             });
         }
         for alert in conversation.take_alerts(&self.l10n) {

@@ -4,6 +4,7 @@ roles-back = Rollere dön
 role-everyone = Herkes
 role-users = { $countText } kişi
 permission-send-messages = Mesaj yazma
+permission-attach-files = Dosya gönderme
 permission-manage-messages = Başkalarının mesajlarını silme
 permission-manage-channels = Kanal açma, kanallara kişi ekleme ve çıkarma
 permission-create-invites = Sunucuya davet etme

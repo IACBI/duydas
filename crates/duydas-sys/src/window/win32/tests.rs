@@ -3,9 +3,10 @@
 
 use std::cell::Cell;
 use std::ffi::c_void;
+use std::path::PathBuf;
 
 use super::ffi::{self, Handle};
-use super::{exposed_rect, ime, keys, point_from_lparam, present};
+use super::{exposed_rect, files, ime, keys, point_from_lparam, present};
 use crate::window::{
     self, ColorScheme, Context, Error, Event, Frame, Handler, Key, Modifiers, Rect, WindowOptions,
 };
@@ -465,6 +466,99 @@ fn clipboard_round_trips_unicode() {
     let result =
         window::run(WindowOptions::default(), ClipboardRoundTrip { read: None }).expect("run");
     assert_eq!(result.read.as_deref(), Some("Duydaş ğİ 日本 😀"));
+}
+
+/// Plays the user in the dialog for choosing files: presses one of its buttons once it is there.
+struct Choosing {
+    button: usize,
+    /// Closes the window instead, with the dialog still open.
+    closes: bool,
+    chosen: Vec<Option<Vec<PathBuf>>>,
+}
+
+impl Handler for Choosing {
+    fn event(&mut self, cx: &mut Context, event: Event) {
+        const WM_COMMAND: u32 = 0x0111;
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn GetLastActivePopup(hwnd: Handle) -> Handle;
+            fn GetWindowTextW(hwnd: Handle, text: *mut u16, length: i32) -> i32;
+        }
+        match event {
+            Event::Resized { .. } => {
+                cx.choose_files("Dosya ekle");
+                // One is enough.
+                cx.choose_files("x");
+                assert!(cx.proxy().wake());
+            }
+            Event::Wake if self.chosen.is_empty() => {
+                // SAFETY: plain values.
+                let dialog = unsafe { GetLastActivePopup(cx.imp.hwnd()) };
+                // SAFETY: as above.
+                if dialog == cx.imp.hwnd() || unsafe { ffi::IsWindowVisible(dialog) } == 0 {
+                    let proxy = cx.proxy();
+                    std::thread::spawn(move || {
+                        std::thread::sleep(std::time::Duration::from_millis(20));
+                        proxy.wake();
+                    });
+                    return;
+                }
+                let mut title = [0; 64];
+                // SAFETY: the buffer has room for so much, and the zero after it.
+                let length = unsafe { GetWindowTextW(dialog, title.as_mut_ptr(), 64) };
+                let title = String::from_utf16_lossy(&title[..length as usize]);
+                assert_eq!(title, "Dosya ekle");
+                if self.closes {
+                    cx.exit();
+                } else {
+                    // SAFETY: as above.
+                    unsafe { ffi::PostMessageW(dialog, WM_COMMAND, self.button, 0) };
+                }
+            }
+            Event::FilesChosen(chosen) => {
+                self.chosen.push(chosen);
+                cx.exit();
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Opens the system's dialog, which takes the focus from whoever works at the computer, so it only
+/// runs when DUYDAS_TEST_DIALOG is set (CI sets it).
+#[test]
+fn the_user_chooses_files() {
+    const OK: usize = 1;
+    const CANCEL: usize = 2;
+    if std::env::var_os("DUYDAS_TEST_DIALOG").is_none() {
+        return;
+    }
+    let folder = std::env::temp_dir().join(format!("duydas-choose-{}", std::process::id()));
+    std::fs::create_dir(&folder).expect("made");
+    let paths = ["a ğ.txt", "b.txt"].map(|name| folder.join(name));
+    for path in &paths {
+        std::fs::write(path, "x").expect("written");
+    }
+    let run = |typed: String, button: usize, closes: bool| {
+        files::TYPED.set(Some(typed));
+        let handler = Choosing {
+            button,
+            closes,
+            chosen: Vec::new(),
+        };
+        let handler = window::run(WindowOptions::default(), handler).expect("run");
+        handler.chosen
+    };
+    let one = run(paths[1].display().to_string(), OK, false);
+    let both = format!("\"{}\" \"{}\"", paths[0].display(), paths[1].display());
+    let both = run(both, OK, false);
+    let none = run(String::new(), CANCEL, false);
+    let closed = run(String::new(), CANCEL, true);
+    std::fs::remove_dir_all(&folder).expect("gone");
+    assert_eq!(one, [Some(vec![paths[1].clone()])]);
+    assert_eq!(both, [Some(paths.to_vec())]);
+    assert_eq!(none, [Some(Vec::new())]);
+    assert!(closed.is_empty(), "{closed:?}");
 }
 
 struct HiddenAnimation {

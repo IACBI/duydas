@@ -9,6 +9,7 @@ use super::super::manage::{Copied, Message as Do, Page};
 use super::*;
 use crate::backend::{Manage, Managed, Unmanaged};
 
+mod files;
 mod moderation;
 mod password;
 mod reactions;
@@ -221,7 +222,7 @@ fn only_what_the_user_may_do_is_offered() {
     // Nobody is in a channel: whoever can make one is told so.
     let (mut ui, _commands) = open(UiLocale::SHIPPED[0], SIZES[0], 1.0);
     hear(&mut ui, Event::SignedIn(account()));
-    hear(&mut ui, Event::Online { longest: 100 });
+    hear(&mut ui, online());
     hear(&mut ui, Event::Channels(Vec::new()));
     assert!(is_in_tree(&mut ui, &words(Key::NoChannels)));
     permit(&mut ui, ALL);
@@ -308,6 +309,7 @@ fn what_a_button_is_called_begins_with_what_it_shows() {
         let invite = duydas_i18n::args!(invite = "#oyun");
         let start = duydas_i18n::args!(start = "selam");
         let question = duydas_i18n::args!(question = "selam");
+        let file = duydas_i18n::args!(name = "a.txt");
         for (shown, called) in [
             (Key::Copy, l.tr(Key::CopyAddress)),
             (Key::Copy, l.tr(Key::CopyCode)),
@@ -324,6 +326,10 @@ fn what_a_button_is_called_begins_with_what_it_shows() {
             (Key::Cancel, l.tr_args(Key::CancelAsked, &question)),
             (Key::AnsweredGoTo, l.tr_args(Key::AnsweredGoToLabel, &start)),
             (Key::AnsweredShow, l.tr_args(Key::AnsweredShowLabel, &start)),
+            (Key::FileDetach, l.tr_args(Key::FileDetachLabel, &file)),
+            (Key::FileSave, l.tr_args(Key::FileSaveLabel, &file)),
+            (Key::FileStop, l.tr_args(Key::FileStopLabel, &file)),
+            (Key::FileShow, l.tr_args(Key::FileShowLabel, &file)),
         ] {
             let shown = l.tr(shown);
             assert!(called.starts_with(&shown), "{called:?}, {shown:?}");
@@ -579,7 +585,7 @@ fn a_list_that_does_not_come_can_be_asked_for_again() {
         answer(&mut ui, list.clone(), Err(Unmanaged::Unreachable));
         assert_eq!(ui.take_announcements(), [words(Key::ListFailed)]);
         assert!(is_in_tree(&mut ui, &words(Key::ListFailed)));
-        hear(&mut ui, Event::Online { longest: 100 });
+        hear(&mut ui, online());
         assert!(ui.take_announcements().is_empty(), "once");
         push(&mut ui, &words(Key::TryAgain));
         assert!(is_in_tree(&mut ui, &words(Key::ListLoading)));
@@ -1011,7 +1017,7 @@ fn the_keys_are_somewhere_also_when_their_place_is_gone() {
     // There is no channel, and so no composer.
     let (mut ui, _commands) = open(UiLocale::SHIPPED[0], SIZES[0], 1.0);
     hear(&mut ui, Event::SignedIn(account()));
-    hear(&mut ui, Event::Online { longest: 100 });
+    hear(&mut ui, online());
     hear(&mut ui, Event::Channels(Vec::new()));
     permit(&mut ui, ALL);
     push(&mut ui, &words(Key::InvitesHeading));

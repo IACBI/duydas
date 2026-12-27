@@ -6,14 +6,14 @@ use std::net::{Shutdown, TcpListener, TcpStream};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use duydas_core::Emoji;
+use duydas_core::{Emoji, piece_bytes, pieces};
 use duydas_net::{http, websocket};
 use duydas_proto::Message;
 use duydas_proto::requests::{
     Act, Authenticator, Ban, Bans, ChangePassword, Channel, ChannelId, Channels,
     ConfirmAuthenticator, Entry, HistoryMessage, Invite, Invites, MadeInvite, Me, Member, Members,
-    Messages, NewAuthenticator, NewChannel, NewInvite, NewMember, NewRole, Reaction, Record,
-    RecoveryCode, RecoveryCodes, RemoveAuthenticator, Role, Roles, Tokens,
+    Messages, NewAuthenticator, NewChannel, NewFile, NewInvite, NewMember, NewRole, Reaction,
+    Record, RecoveryCode, RecoveryCodes, RemoveAuthenticator, Role, Roles, Tokens, Upload,
 };
 use duydas_proto::v1::{
     self, ChannelGone, ClientFrame, ClientFrameKind, ErrorCode, Event, EventKind, Hello,
@@ -72,6 +72,22 @@ struct Data {
     asked: Vec<String>,
     /// What everyone gets after that answer.
     held: Vec<u8>,
+    /// The longest file that it takes.
+    longest_file: u64,
+    files: Vec<Stored>,
+}
+
+/// A file, whether all of it is there or not.
+struct Stored {
+    upload_id: Vec<u8>,
+    file: v1::File,
+    pieces: Vec<Vec<u8>>,
+}
+
+impl Stored {
+    fn is_whole(&self) -> bool {
+        self.pieces.len() as u64 == pieces(self.file.bytes)
+    }
 }
 
 struct Room {
@@ -119,6 +135,22 @@ impl Chat {
     #[allow(dead_code, reason = "not all tests with this server need it")]
     pub(crate) fn needs_code(&self) {
         lock(&self.data).authenticator = Some(true);
+    }
+
+    /// It takes files of up to so many bytes. Whoever is connected already does not hear of it.
+    #[allow(dead_code)]
+    pub(crate) fn take_files_of(&self, longest: u64) {
+        lock(&self.data).longest_file = longest;
+    }
+
+    /// The files of a message of that channel.
+    #[allow(dead_code)]
+    pub(crate) fn files(&self, channel_id: u64, sequence: u64) -> Vec<v1::File> {
+        let mut data = lock(&self.data);
+        let room = data.room(channel_id).expect("it is there");
+        let mut messages = room.messages.iter();
+        let message = messages.find(|message| message.sequence == sequence);
+        message.expect("it is there").files.clone()
     }
 
     /// The user has these permissions from now on. Nothing tells them.
@@ -497,10 +529,16 @@ fn serve(mut stream: TcpStream, data: &Mutex<Data>) {
             (data.rooms.iter().map(channel).collect(), data.slowness)
         };
         let (method, target) = asked.split_once(' ').expect("a target");
+        if method == "GET" && target.contains("/pieces/") {
+            std::thread::sleep(slowness);
+        }
         let managed = {
             let mut data = lock(data);
             let is_over = data.is_over;
-            let managed = (!is_over).then(|| manage(&mut data, method, target, &body));
+            let managed = (!is_over).then(|| {
+                manage(&mut data, method, target, &body)
+                    .or_else(|| store(&mut data, method, target, &body))
+            });
             let managed = managed.flatten();
             if managed.is_some() && method != "GET" && std::mem::take(&mut data.is_mute) {
                 return;
@@ -586,6 +624,79 @@ fn serve(mut stream: TcpStream, data: &Mutex<Data>) {
             return;
         }
     }
+}
+
+/// Files, as the real one has them (ADR 0106). `None` if it is not about that.
+fn store(
+    data: &mut Data,
+    method: &str,
+    target: &str,
+    body: &[u8],
+) -> Option<Result<Vec<u8>, ErrorCode>> {
+    let path: Vec<&str> = target
+        .strip_prefix("/v1/files")?
+        .split('/')
+        .skip(1)
+        .collect();
+    if let ("POST", []) = (method, &path[..]) {
+        let NewFile {
+            upload_id,
+            name,
+            bytes,
+        } = NewFile::decode(body).expect("a file");
+        if bytes > data.longest_file {
+            return Some(Err(ErrorCode::TOO_LONG));
+        }
+        let there = data.files.iter().position(|f| f.upload_id == upload_id);
+        let at = there.unwrap_or_else(|| {
+            let id = 100 + data.files.len() as u64;
+            data.files.push(Stored {
+                upload_id,
+                file: v1::File { id, name, bytes },
+                pieces: Vec::new(),
+            });
+            data.files.len() - 1
+        });
+        return Some(Ok(answer(
+            200,
+            &Upload {
+                file_id: data.files[at].file.id,
+                pieces: data.files[at].pieces.len() as u64,
+            },
+        )));
+    }
+    let at = data.files.iter().position(|f| f.file.id == number(path[0]));
+    let Some(at) = at else {
+        return Some(Err(ErrorCode::NOT_ALLOWED));
+    };
+    let stored = &mut data.files[at];
+    Some(match (method, &path[1..]) {
+        ("DELETE", []) => {
+            data.files.remove(at);
+            Ok(answer(204, &Channels::default()))
+        }
+        ("PUT", ["pieces", n]) => {
+            let is_next = number(n) == stored.pieces.len() as u64;
+            if is_next && piece_bytes(stored.file.bytes, number(n)) == Some(body.len() as u64) {
+                stored.pieces.push(body.to_vec());
+                Ok(answer(204, &Channels::default()))
+            } else {
+                Err(ErrorCode::INVALID)
+            }
+        }
+        ("GET", ["pieces", n]) => match stored.pieces.get(number(n) as usize) {
+            Some(piece) => {
+                let head = format!(
+                    "HTTP/1.1 200 x\r\nContent-Type: application/octet-stream\r\n\
+                     Content-Length: {}\r\n\r\n",
+                    piece.len()
+                );
+                Ok([head.as_bytes(), piece].concat())
+            }
+            None => Err(ErrorCode::NOT_ALLOWED),
+        },
+        other => panic!("{other:?}"),
+    })
 }
 
 fn tokens() -> Tokens {
@@ -1153,7 +1264,7 @@ fn welcome(data: &mut Data, hello: &Hello) -> Vec<u8> {
         user_id: USER,
         max_content_bytes: 4000,
         log_id: vec![data.log; 16],
-        max_file_bytes: 0,
+        max_file_bytes: data.longest_file,
     }));
     for known in &hello.positions {
         if !data.rooms.iter().any(|room| room.id == known.channel_id) {
@@ -1188,9 +1299,18 @@ fn take(data: &mut Data, message: SendMessage) -> ServerFrameKind {
         send_id,
         content,
         reply_to,
-        files: _,
+        files,
     } = message;
+    let there = files.iter().map(|wanted| {
+        let mut files = data.files.iter();
+        let stored = files.find(|stored| stored.file.id == wanted.id);
+        stored
+            .filter(|stored| stored.is_whole())
+            .map(|stored| stored.file.clone())
+    });
+    let files: Option<Vec<_>> = there.collect();
     let refusal = match data.room(channel_id) {
+        Some(_) if files.is_none() => Some(ErrorCode::FILE_GONE),
         Some(_) => data.refusal.take(),
         None => Some(ErrorCode::NOT_ALLOWED),
     };
@@ -1214,6 +1334,7 @@ fn take(data: &mut Data, message: SendMessage) -> ServerFrameKind {
                 send_id: send_id.clone(),
                 author_name,
                 reply_to,
+                files: files.unwrap_or_default(),
                 ..HistoryMessage::default()
             },
         ),

@@ -29,6 +29,7 @@ In the desktop app:
 - Channels with their history, and messages that arrive as they are written, each with its time ([ADR 0082](docs/adr/0082-when-a-message-was-written.md)). The app opens with the last messages, also without a network, and sends what you wrote once the connection is back ([ADR 0081](docs/adr/0081-channels-in-the-app.md)).
 - Replying to a message: the reply shows what it answers and leads there ([ADR 0099](docs/adr/0099-replies-in-the-app.md)).
 - Reacting to a message with one of twelve emoji ([ADR 0104](docs/adr/0104-reactions-in-the-app.md)).
+- Sending files with a message, up to ten at once, and saving the ones that others sent ([ADR 0108](docs/adr/0108-files-in-the-app.md)).
 - Making channels, adding people to them, and inviting others with a code, for those whose role allows it ([ADR 0089](docs/adr/0089-running-the-server-in-the-app.md)).
 - Roles that say who may do what: those who may can give and take them, and administrators make and change them ([ADR 0090](docs/adr/0090-roles-in-the-app.md)).
 - Deleting your own messages. Those whose role allows it can delete others' messages, remove or ban people, and read the record of who did what ([ADR 0093](docs/adr/0093-moderation-in-the-app.md)).
@@ -124,6 +125,7 @@ Masaüstü uygulamasında:
 - Kanallar, geçmişleri ve yazıldığı anda gelen mesajlar; her mesajın yanında saati görünür ([ADR 0082](docs/adr/0082-when-a-message-was-written.md)). Uygulama son mesajlarla açılır, bunun için ağ bağlantısı gerekmez. Bağlantı yokken yazdıklarınız, bağlantı gelince gönderilir ([ADR 0081](docs/adr/0081-channels-in-the-app.md)).
 - Bir mesajı yanıtlayabilirsiniz: yanıtın üstünde hangi mesaja yazıldığı görünür, oradan o mesaja gidebilirsiniz ([ADR 0099](docs/adr/0099-replies-in-the-app.md)).
 - Mesajlara on iki emojiden biriyle tepki verebilirsiniz ([ADR 0104](docs/adr/0104-reactions-in-the-app.md)).
+- Bir mesajla birlikte en çok on dosya gönderebilir, başkalarının gönderdiği dosyaları kaydedebilirsiniz ([ADR 0108](docs/adr/0108-files-in-the-app.md)).
 - Rolü izin verenler kanal açabilir, kanallara kişi ekleyebilir ve kodla yeni kişiler davet edebilir ([ADR 0089](docs/adr/0089-running-the-server-in-the-app.md)).
 - Kimin ne yapabileceğini roller belirler: izni olanlar rol verip geri alabilir, yöneticiler rol oluşturup değiştirebilir ([ADR 0090](docs/adr/0090-roles-in-the-app.md)).
 - Kendi mesajlarınızı silebilirsiniz. Rolü izin verenler başkalarının mesajlarını da silebilir, kişileri çıkarabilir ya da yasaklayabilir ve kimin ne yaptığını gösteren kaydı okuyabilir ([ADR 0093](docs/adr/0093-moderation-in-the-app.md)).

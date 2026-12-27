@@ -536,6 +536,36 @@ fn only_files_can_go_with_a_message() {
 }
 
 #[test]
+fn a_file_is_known_by_its_length_and_its_time() {
+    let folder = Folder::new();
+    let file = folder.file("a", 10);
+    let time = fs::metadata(&file.path).and_then(|there| there.modified());
+    let time = time.expect("a time");
+    let write = |bytes, time| {
+        fs::write(&file.path, content(bytes)).expect("written");
+        let there = File::options().write(true).open(&file.path);
+        there
+            .and_then(|there| there.set_modified(time))
+            .expect("set");
+        file.open().is_some()
+    };
+    assert!(write(10, time));
+    assert!(!write(11, time));
+    assert!(!write(10, time + Duration::from_secs(1)));
+}
+
+#[test]
+fn a_long_name_is_cut_between_its_characters() {
+    // The cut is within one of them for one of the two.
+    for start in ["", "a"] {
+        let name = format!("{start}{}.pdf", "ğ".repeat(300));
+        let short = shorten(&name, 255);
+        assert!((253..=255).contains(&short.len()), "{}", short.len());
+        assert!(short.starts_with(start) && short.ends_with("ğ.pdf"));
+    }
+}
+
+#[test]
 fn names_are_ones_that_the_server_takes() {
     let long = format!("{}.tar.gz", "ş".repeat(200));
     let longest = format!("{}.gz", "ş".repeat(124));

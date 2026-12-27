@@ -1808,6 +1808,45 @@ fn a_deletion_of_which_nobody_knows_is_looked_for() {
     });
 }
 
+/// The client need not have noticed yet that the connection ends.
+#[test]
+fn a_piece_that_is_not_http_leaves_room_for_others() {
+    in_database!("duydas_w_room", |config| {
+        let server = Running::with(config, None, OPEN);
+        let token = tokens(&sign_up(&mut Browser::new(server.address), "ada")).access_token;
+        let begin = || {
+            let mut socket = TcpStream::connect(server.address).expect("connected");
+            let head = format!(
+                "PUT /v1/files/1/pieces/0 HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer {token}\r\n\
+                 Content-Type: application/octet-stream\r\nTransfer-Encoding: chunked\r\n\
+                 Expect: 100-continue\r\n\r\n"
+            );
+            socket.write_all(head.as_bytes()).expect("sent");
+            socket
+        };
+        let status = |socket: &mut TcpStream| {
+            let mut start = [0; 12];
+            socket.read_exact(&mut start).expect("an answer");
+            String::from_utf8_lossy(&start[9..]).into_owned()
+        };
+        // As many as an address may have.
+        let mut all: Vec<_> = (0..8).map(|_| begin()).collect();
+        for socket in &mut all {
+            assert_eq!(status(socket), "100");
+        }
+        assert_eq!(status(&mut begin()), "429");
+        for socket in &mut all {
+            socket.write_all(b"no length\r\n").expect("sent");
+            // What is left of "100 Continue", and the start of the next one.
+            let mut rest = [0; 13 + 12];
+            socket.read_exact(&mut rest).expect("the answer to it");
+            let rest = String::from_utf8_lossy(&rest).into_owned();
+            assert!(rest.ends_with("HTTP/1.1 400"), "{rest:?}");
+        }
+        assert_eq!(status(&mut begin()), "100");
+    });
+}
+
 #[test]
 fn files_go_over_https() {
     in_database!("duydas_w_files", |config| {

@@ -9,7 +9,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use duydas_client::address::Address;
+use duydas_client::attached::{AttachError, Attached};
 use duydas_client::cache::{self, OnlyApp};
+use duydas_client::download::{self, SaveError};
 use duydas_client::keychain::Keychain;
 use duydas_client::outbox::SendId;
 use duydas_client::secret::Secret;
@@ -22,7 +24,7 @@ use duydas_net::tls::{ClientConfig, Failure};
 use duydas_proto::requests::{
     Bans, Channel, HistoryMessage, Invite, Me, Member, Reaction, Record, Role,
 };
-use duydas_proto::v1::ErrorCode;
+use duydas_proto::v1::{self, ErrorCode};
 
 use live::{Live, News};
 pub(crate) use live::{Offline, Pending, Refusal, State};
@@ -51,11 +53,36 @@ pub(crate) enum Command {
     /// What the message with this sequence says, which is older than all that is here of that channel.
     LookUp(u64),
     Send(Draft),
+    /// Looks at files that the user wants to send in that channel.
+    Attach {
+        channel_id: u64,
+        paths: Private<Vec<PathBuf>>,
+    },
+    /// Saves a file of a message on this device, after those before it.
+    Save {
+        file: v1::File,
+        /// How often there was [`Event::NewLogs`] before.
+        logs: u64,
+    },
+    /// Does not save the one with this number any more.
+    StopSaving(u64),
+    /// Shows a file in the system's file manager.
+    ShowInFolder(Private<PathBuf>),
     /// Sends one again that the server did not take.
     Retry(SendId),
     /// Does not send it any more.
     Discard(SendId),
     Manage(Manage),
+}
+
+/// Which files someone has is nobody's business who reads what the app prints for debugging.
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct Private<T>(pub(crate) T);
+
+impl<T> fmt::Debug for Private<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("..")
+    }
 }
 
 /// What is asked of the server once, and not again by itself: some of it would be done twice.
@@ -256,7 +283,13 @@ pub(crate) struct Commands(Sender<Work>);
 
 impl Commands {
     pub(crate) fn send(&self, command: Command) {
-        let _ = self.0.send(Work::Do(command));
+        match command {
+            // macOS wants it on the thread of the window, which is this one.
+            Command::ShowInFolder(path) => download::show(&path.0),
+            command => {
+                let _ = self.0.send(Work::Do(command));
+            }
+        }
     }
 }
 
@@ -291,6 +324,8 @@ pub(crate) enum Event {
     /// The server is there. It takes messages of so many bytes.
     Online {
         longest: usize,
+        /// And files of so many, or none at all if it is 0.
+        longest_file: u64,
     },
     Offline(Offline),
     /// The channels the user is in.
@@ -341,6 +376,20 @@ pub(crate) enum Event {
     Pending(Vec<Pending>),
     /// The message could not even be kept to be sent, and why.
     NotTaken(Draft, Refusal),
+    /// The files that were to be sent there, without those that cannot be, whose names are here.
+    Attached {
+        channel_id: u64,
+        files: Vec<Attached>,
+        not: Vec<(Private<String>, Unattachable)>,
+    },
+    /// So many bytes of the file with this number are saved.
+    Saving {
+        file_id: u64,
+        bytes: u64,
+    },
+    /// The file with this number is saved here, or it is not. Nothing is said of one that was
+    /// stopped.
+    Saved(u64, Result<Private<PathBuf>, Unsaved>),
     /// Who the user is, and what they may do.
     Me(Me),
     /// The answer to that.
@@ -356,6 +405,7 @@ pub(crate) struct Draft {
     pub(crate) reply_to: u64,
     /// How often there was [`Event::NewLogs`] before that was chosen.
     pub(crate) logs: u64,
+    pub(crate) files: Vec<Attached>,
 }
 
 impl fmt::Debug for Draft {
@@ -363,7 +413,50 @@ impl fmt::Debug for Draft {
         f.debug_struct("Draft")
             .field("channel_id", &self.channel_id)
             .field("bytes", &self.content.len())
+            .field("files", &self.files.len())
             .finish()
+    }
+}
+
+/// Why a file cannot be sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Unattachable {
+    /// It is a folder, or something else.
+    NotAFile,
+    Unreadable,
+}
+
+impl From<&AttachError> for Unattachable {
+    fn from(error: &AttachError) -> Self {
+        match error {
+            AttachError::NotAFile => Self::NotAFile,
+            _ => Self::Unreadable,
+        }
+    }
+}
+
+/// Why a file is not saved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Unsaved {
+    /// The message is deleted, or the user is not in its channel any more.
+    Gone,
+    /// There is no room, or the folder may not be written to.
+    Disk,
+    Unreachable,
+    Failed,
+}
+
+impl From<&SaveError> for Unsaved {
+    fn from(error: &SaveError) -> Self {
+        match error {
+            SaveError::Disk(_) => Self::Disk,
+            SaveError::Asked(Error::Connect(_) | Error::NoAnswer) => Self::Unreachable,
+            SaveError::Asked(Error::Refused {
+                code: ErrorCode::NOT_ALLOWED,
+                ..
+            }) => Self::Gone,
+            _ => Self::Failed,
+        }
     }
 }
 
@@ -623,6 +716,13 @@ impl<T: Fn(Event)> Worker<'_, T> {
             Command::Older => self.with(Live::older),
             Command::LookUp(sequence) => self.with(|live| live.look_up(sequence)),
             Command::Send(draft) => self.with(|live| live.send(draft, tell)),
+            Command::Attach { channel_id, paths } => {
+                self.with(|live| live.attach(channel_id, paths, tell))
+            }
+            Command::Save { file, logs } => self.with(|live| live.save(file, logs, tell)),
+            Command::StopSaving(file_id) => self.with(|live| live.stop_saving(file_id)),
+            // `Commands` did that.
+            Command::ShowInFolder(_) => {}
             Command::Retry(send_id) => self.with(|live| live.retry(&send_id, tell)),
             Command::Discard(send_id) => self.with(|live| live.discard(&send_id, tell)),
             Command::Manage(manage) => self.with(|live| live.manage(manage)),
@@ -661,6 +761,25 @@ fn signed_in(session: &Session) -> Event {
         server: address.to_string(),
         is_kept: session.is_kept(),
     })
+}
+
+fn attach(channel_id: u64, paths: &[PathBuf]) -> Event {
+    let (mut files, mut not) = (Vec::new(), Vec::new());
+    for path in paths {
+        match Attached::new(path) {
+            Ok(file) => files.push(file),
+            Err(error) => {
+                let name = path.file_name().unwrap_or(path.as_os_str());
+                let name = Private(name.to_string_lossy().into_owned());
+                not.push((name, (&error).into()));
+            }
+        }
+    }
+    Event::Attached {
+        channel_id,
+        files,
+        not,
+    }
 }
 
 fn trust() -> Result<Arc<ClientConfig>, Problem> {

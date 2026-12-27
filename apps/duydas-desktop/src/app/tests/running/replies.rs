@@ -413,6 +413,7 @@ fn a_draft_that_comes_back_still_answers_its_message() {
                 content: "uzun".to_owned(),
                 reply_to,
                 logs: 0,
+                files: Vec::new(),
             },
             Refusal::Other,
         )

@@ -64,6 +64,12 @@ impl Localizer {
         self.ui_locale.lang().format_integer(value)
     }
 
+    /// Formats a number of tenths, without a fraction if there is none (`1.5` / `1,5` / `1.5` for
+    /// 15, and `2` for 20).
+    pub fn format_tenths(&self, tenths: i64) -> String {
+        self.ui_locale.lang().format_tenths(tenths)
+    }
+
     /// Formats a calendar date in the locale's long style
     /// (`November 21, 2026` / `21 Kasım 2026` / `2026年11月21日`).
     ///

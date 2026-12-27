@@ -9,7 +9,7 @@ use duydas_sys::window::{self, Cursor, ImeEvent, Key, Modifiers};
 use duydas_text::shaping::Language;
 
 use crate::access::{AccessCx, node_id, to_window};
-use crate::app::{App, AppCx, Copied, Sender};
+use crate::app::{App, AppCx, Chosen, Copied, Sender};
 use crate::event::Event;
 use crate::fonts::Fonts;
 use crate::geometry::{Point, Size, snap, snap_rect};
@@ -115,6 +115,10 @@ struct Core<M> {
     clipboard: Option<(String, Option<Requester>)>,
     /// Text the app copied.
     copied: Option<Copied<M>>,
+    /// The title of a dialog for files that is to be opened.
+    choose: Option<String>,
+    /// What becomes of the files, from then until the dialog is closed.
+    chosen: Option<Chosen<M>>,
     /// The widget that asked for the clipboard's text.
     paste: Option<Requester>,
     /// The scan codes of the keys whose presses the input method consumed, until their release.
@@ -172,6 +176,8 @@ impl<A: App> UserInterface<A> {
                 views: 0,
                 clipboard: None,
                 copied: None,
+                choose: None,
+                chosen: None,
                 paste: None,
                 ime_keys: Vec::new(),
                 named_keys: Vec::new(),
@@ -330,6 +336,12 @@ impl<A: App> UserInterface<A> {
         self.core.tree.take()
     }
 
+    /// The title of a dialog for choosing files, if the app asked for one since the last call. What
+    /// the user does there is to come as [`window::Event::FilesChosen`].
+    pub fn take_choose_files(&mut self) -> Option<String> {
+        self.core.choose.take()
+    }
+
     /// What the app announced since the last call, for a screen reader to say.
     pub fn take_announcements(&mut self) -> Vec<String> {
         std::mem::take(&mut self.core.announcements)
@@ -367,6 +379,7 @@ impl<A: App> UserInterface<A> {
         let core = &mut self.core;
         let mut language = None;
         let mut copied = None;
+        let mut choose = None;
         let mut cx = AppCx {
             sender: &core.sender,
             exit: &mut core.exit,
@@ -374,10 +387,17 @@ impl<A: App> UserInterface<A> {
             announcements: &mut core.announcements,
             language: &mut language,
             copied: &mut copied,
+            choose: &mut choose,
         };
         run(&mut self.app, &mut cx);
         if copied.is_some() {
             self.core.copied = copied;
+        }
+        if let Some((title, chosen)) = choose
+            && self.core.chosen.is_none()
+        {
+            self.core.choose = Some(title);
+            self.core.chosen = Some(chosen);
         }
         if let Some(tag) = language {
             self.set_language(&tag);
@@ -480,6 +500,11 @@ impl<A: App> UserInterface<A> {
             window::Event::ColorSchemeChanged(scheme) => {
                 if let Some(message) = self.app.color_scheme_changed(scheme) {
                     self.update(message);
+                }
+            }
+            window::Event::FilesChosen(files) => {
+                if let Some(chosen) = self.core.chosen.take() {
+                    self.update(chosen(files));
                 }
             }
             window::Event::Focused(focused) => {
