@@ -113,7 +113,7 @@ fn a_screen_reader_reads_writes_and_sends() {
         .output()
         .expect("PowerShell runs");
     let said = String::from_utf8_lossy(&output.stdout) + String::from_utf8_lossy(&output.stderr);
-    assert!(output.status.success(), "{said}");
+    assert!(output.status.success(), "{}: {said}", output.status);
     check(&server);
 }
 
@@ -131,13 +131,15 @@ fn a_screen_reader_reads_writes_and_sends() {
     let app = start();
     let server = server();
     let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/screen_reader.py");
+    // If Python crashes in libatspi, this says where.
     let output = Command::new("python3")
+        .args(["-X", "faulthandler"])
         .arg(script)
         .arg(app.0.id().to_string())
         .arg(&server.address)
         .output()
         .expect("Python runs");
     let said = String::from_utf8_lossy(&output.stdout) + String::from_utf8_lossy(&output.stderr);
-    assert!(output.status.success(), "{said}");
+    assert!(output.status.success(), "{}: {said}", output.status);
     check(&server);
 }

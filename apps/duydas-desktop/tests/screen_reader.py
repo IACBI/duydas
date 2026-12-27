@@ -109,9 +109,16 @@ def descendants(node, role):
 
 
 def one(role):
-    """The first one of this role. While a page takes another one's place, there may be none yet."""
-    wait_for(f"one {role.value_nick}", lambda: descendants(frame, role))
-    return descendants(frame, role)[0]
+    """The first one of this role. While a page takes another one's place, there may be none yet, or
+    none any more when one looks again."""
+    found = []
+
+    def look():
+        found[:] = descendants(frame, role)
+        return found
+
+    wait_for(f"one {role.value_nick}", look)
+    return found[0]
 
 
 def text_of(node):
