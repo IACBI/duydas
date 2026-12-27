@@ -208,14 +208,14 @@ def rows():
 check("the channels by name", (genel.get_name(), oyun.get_name()) == ("#genel", "#oyun"))
 check("the other channel chosen", Atspi.Action.do_action(oyun, 0))
 wait_for("the other channel", lambda: last_message().endswith("oyun 1"))
-# The people in the channel, to answer the message and to delete it, and to send. The question has
+# The people in the channel, to answer the message, react to it and delete it, and to send. The question has
 # two buttons where the one that deletes was.
-wait_for("the buttons on the message", lambda: len(here()) == 4)
+wait_for("the buttons on the message", lambda: len(here()) == 5)
 check("buttons that say to which message",
-      all("oyun 1" in button.get_name() for button in here()[1:3]))
-press(here()[2])
-wait_for("the question", lambda: len(here()) == 5)
-press(here()[2])
+      all("oyun 1" in button.get_name() for button in here()[1:4]))
+press(here()[3])
+wait_for("the question", lambda: len(here()) == 6)
+press(here()[3])
 wait_for("no message", lambda: not rows() and len(here()) == 2)
 check("the first channel chosen", Atspi.Action.do_action(genel, 0))
 wait_for("the first channel again", lambda: last_message().endswith("genel 60"))
@@ -309,11 +309,29 @@ press(here()[0])
 wait_for("the messages again", lambda: "#yeni" in one(Atspi.Role.ENTRY).get_name())
 check("the first channel chosen again", Atspi.Action.do_action(genel, 0))
 wait_for("the first channel once more", lambda: last_message().endswith("genel 60"))
-# What is written next answers the last message. The button that takes that back is above the composer.
-check("a button that answers it", "genel 60" in here()[-3].get_name())
+
+
+def emoji():
+    return descendants(frame, Atspi.Role.CHECK_BOX)
+
+
+# An emoji under the last message, which is there until it is pressed again. All that are offered are on
+# or off, and so is the one that is there.
+check("a button that reacts to it", "genel 60" in here()[-3].get_name())
 press(here()[-3])
+wait_for("the emoji to choose from", lambda: len(emoji()) == 12)
+check("none of them on", not any(is_on(one) for one in emoji()))
+thumb = emoji()[0].get_name()
+press(emoji()[0])
+wait_for("the emoji under the message", lambda: [is_on(one) for one in emoji()] == [True])
+check("how many put it there", emoji()[0].get_name() == f"{thumb} 1")
+press(emoji()[0])
+wait_for("no emoji any more", lambda: not emoji())
+# What is written next answers the last message. The button that takes that back is above the composer.
+check("a button that answers it", "genel 60" in here()[-4].get_name())
+press(here()[-4])
 wait_for("what is answered above the composer",
-         lambda: all("genel 60" in here()[at].get_name() for at in (-2, -4)))
+         lambda: all("genel 60" in here()[at].get_name() for at in (-2, -5)))
 send = here()[-1]
 
 entry = one(Atspi.Role.ENTRY)
@@ -364,13 +382,17 @@ wait_for("the composer emptied", lambda: text_of(entry) == "")
 wait_for("the message in the history", lambda: last_message().endswith(message))
 check("the author of the message", last_message().startswith("ada"))
 check("what it answers", all(part in last_message() for part in ("bora", "genel 60")))
-wait_for("its own buttons", lambda: "Merhaba" in here()[-4].get_name())
+wait_for("its own buttons", lambda: "Merhaba" in here()[-5].get_name())
 press(here()[-2])
 if active:
     wait_for("the message that it answers", lambda: any(
         "genel 60" in button.get_name()
         and button.get_state_set().contains(Atspi.StateType.FOCUSED) for button in here()))
 check("heard as added", heard_from(Atspi.Role.LIST, "object:children-changed:add"))
+press(here()[-4])
+wait_for("the emoji for it", lambda: len(emoji()) == 12)
+press(emoji()[0])
+wait_for("the emoji under it", lambda: len(emoji()) == 1)
 
 language = combo.get_attributes().get("valuetext", "")
 check("the language", len(language) > 0)

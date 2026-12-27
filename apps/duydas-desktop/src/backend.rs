@@ -16,9 +16,12 @@ use duydas_client::secret::Secret;
 use duydas_client::server::{Error, Server};
 use duydas_client::session::{Memory, Session, Vault, VaultError};
 use duydas_client::{ConnectError, Interrupt};
+use duydas_core::Emoji;
 use duydas_core::permissions::Permissions;
 use duydas_net::tls::{ClientConfig, Failure};
-use duydas_proto::requests::{Bans, Channel, HistoryMessage, Invite, Me, Member, Record, Role};
+use duydas_proto::requests::{
+    Bans, Channel, HistoryMessage, Invite, Me, Member, Reaction, Record, Role,
+};
 use duydas_proto::v1::ErrorCode;
 
 use live::{Live, News};
@@ -110,6 +113,13 @@ pub(crate) enum Manage {
     DeleteMessage {
         channel_id: u64,
         sequence: u64,
+    },
+    /// Puts an emoji under a message, or takes it back.
+    React {
+        channel_id: u64,
+        sequence: u64,
+        emoji: Emoji,
+        add: bool,
     },
     /// Takes someone out of all channels, with their roles and invites.
     RemoveUser {
@@ -304,6 +314,12 @@ pub(crate) enum Event {
     Deleted {
         channel_id: u64,
         sequence: u64,
+    },
+    /// All that is under a message of that channel by now.
+    Reactions {
+        channel_id: u64,
+        sequence: u64,
+        reactions: Vec<Reaction>,
     },
     /// What comes before the first message of that channel, the oldest first.
     Older {

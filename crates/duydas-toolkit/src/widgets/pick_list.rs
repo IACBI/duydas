@@ -169,6 +169,7 @@ where
             hover: true,
             focusable: true,
             in_row: false,
+            names_row: false,
             in_current_row: false,
             inherits_focus: false,
             ime: false,

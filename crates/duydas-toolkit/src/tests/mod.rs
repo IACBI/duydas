@@ -10,7 +10,8 @@ use duydas_text::font::Font;
 use duydas_text::testing::boxes;
 
 use crate::widgets::{
-    ContainerStyle, Space, button, column, container, row, scrollable, squares, text, vertical_rule,
+    ButtonStyle, ContainerStyle, Space, button, column, container, row, scrollable, squares, text,
+    vertical_rule, wrap,
 };
 use crate::*;
 
@@ -167,6 +168,112 @@ fn rows_lay_out_fixed_and_shrinking_children_then_share_the_rest() {
         [(0.0, 50.0), (60.0, 32.0), (102.0, 96.0), (208.0, 192.0)]
     );
     assert_eq!(root.size(), Size::new(400.0, 24.0));
+}
+
+#[test]
+fn what_does_not_fit_in_a_line_goes_to_the_next() {
+    let places = |width: f32| {
+        let mut ui = ui(width, |width| {
+            let sizes = [(60.0, 10.0), (50.0, 21.0), (80.0, 10.0), (300.0, 8.0)];
+            let children = sizes.map(|(w, h)| Space::new(w, h).into());
+            container(wrap(children).spacing(10.0)).width(*width).into()
+        });
+        let root = ui.layout_tree();
+        let lines = &root.children()[0];
+        let place = |node: &Node| (node.bounds().x, node.bounds().y, node.size().width);
+        let places: Vec<_> = lines.children().iter().map(place).collect();
+        (places, lines.size())
+    };
+    // All in one: 60, 50, 80 and 300 with three gaps. Each is in the middle of the height.
+    let one = [
+        (0.0, 5.0, 60.0),
+        (70.0, 0.0, 50.0),
+        (130.0, 5.0, 80.0),
+        (220.0, 6.0, 300.0),
+    ];
+    let (all, _) = places(400.0);
+    // 520 are not there, so the last is below.
+    assert_eq!(all[..3], one[..3]);
+    assert_eq!(all[3], (0.0, 31.0, 300.0));
+    // The third one fits exactly, and one pixel less is not enough.
+    assert_eq!(places(210.0).0[2], one[2]);
+    let (all, size) = places(209.0);
+    let below = [(0.0, 5.0, 60.0), (70.0, 0.0, 50.0), (0.0, 31.0, 80.0)];
+    assert_eq!(all[..3], below);
+    // What is wider than all there is has a line too, and is cut to it.
+    assert_eq!(all[3], (0.0, 51.0, 209.0));
+    assert_eq!(size, Size::new(209.0, 59.0));
+    // As narrow as it can be, each has its own line.
+    let tops: Vec<_> = places(60.0).0.iter().map(|(x, y, _)| (*x, *y)).collect();
+    assert_eq!(tops, [(0.0, 0.0), (0.0, 20.0), (0.0, 51.0), (0.0, 71.0)]);
+}
+
+#[test]
+fn lines_are_as_wide_as_the_widest() {
+    let mut ui = ui((), |_| {
+        let sizes = [60.0, 50.0, 80.0];
+        let children = sizes.map(|width| Space::new(width, 10.0).into());
+        container(wrap(children).spacing(10.0)).width(130.0).into()
+    });
+    let root = ui.layout_tree();
+    assert_eq!(root.children()[0].size(), Size::new(120.0, 30.0));
+}
+
+#[test]
+fn lines_of_nothing_and_of_what_fills() {
+    let mut nothing = ui((), |_| container(wrap([]).spacing(10.0)).into());
+    assert_eq!(nothing.layout_tree().children()[0].size(), Size::ZERO);
+    let mut filled = ui((), |_| {
+        wrap([
+            label("ab"),
+            Space::new(Length::Fill, 10.0).into(),
+            label("ab"),
+        ])
+        .into()
+    });
+    let root = filled.layout_tree();
+    let bounds = root.children().iter().map(Node::bounds);
+    let bounds: Vec<_> = bounds.map(|b| (b.x, b.y, b.width)).collect();
+    assert_eq!(
+        bounds,
+        [(0.0, 0.0, 16.0), (0.0, 24.0, 400.0), (0.0, 34.0, 16.0)]
+    );
+}
+
+#[test]
+fn a_chosen_button_has_the_accent_around_it_and_in_its_text() {
+    let theme = Theme::DARK;
+    let colors = |style: ButtonStyle, enabled: bool| {
+        let view = |&(style, enabled): &(ButtonStyle, bool)| {
+            let press = enabled.then_some(Msg::Add);
+            row([button(label("####"))
+                .style(style)
+                .on_press_maybe(press)
+                .into()])
+            .into()
+        };
+        let mut ui = ui((style, enabled), view);
+        let mut scene = Scene::new();
+        ui.draw(&mut scene);
+        let mut canvas = Canvas::new(400, 300, theme.background).expect("canvas");
+        Renderer::new().render(&mut scene, &mut canvas, theme.background);
+        let size = ui.layout_tree().children()[0].size();
+        let (right, middle) = (size.width as u32 - 8, size.height as u32 / 2);
+        // The second pixel from the edge, and what there is between the edges.
+        let inside = (8..right).filter_map(|x| canvas.pixel(x, middle));
+        (canvas.pixel(1, middle), inside.collect::<Vec<_>>())
+    };
+    let shown = |color: Color| u32::from_be_bytes([0, color.r, color.g, color.b]);
+    let (edge, inside) = colors(ButtonStyle::Chosen, true);
+    assert_eq!(edge, Some(shown(theme.primary)));
+    assert!(inside.contains(&shown(theme.primary)));
+    let (edge, inside) = colors(ButtonStyle::Secondary, true);
+    assert_eq!(edge, Some(shown(theme.surface)));
+    assert!(!inside.contains(&shown(theme.primary)));
+    let (edge, inside) = colors(ButtonStyle::Chosen, false);
+    assert_ne!(edge, Some(shown(theme.primary)));
+    assert_ne!(edge, Some(shown(theme.surface)));
+    assert!(!inside.contains(&shown(theme.primary)));
 }
 
 #[test]

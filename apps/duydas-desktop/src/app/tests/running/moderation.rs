@@ -408,9 +408,11 @@ fn an_answer_does_not_take_the_keys_from_whoever_types() {
     push(&mut ui, &delete_button(2));
     push(&mut ui, &words(Key::MessageDelete));
     say_to(&mut ui, conversation::Message::Edit(insert("a")));
-    let before = focused(&mut ui);
+    // The message has another name once the question is gone.
+    let before = tree(&mut ui).focus();
+    assert!(before.is_some());
     answer(&mut ui, delete(2), Err(Unmanaged::Unreachable));
-    assert_eq!(focused(&mut ui), before);
+    assert_eq!(tree(&mut ui).focus(), before);
     assert_ne!(focused(&mut ui), delete_button(2));
 
     let (mut ui, _commands) = at_people(ALL);
@@ -471,9 +473,11 @@ fn the_buttons_on_messages_are_not_in_the_way() {
     press(&mut ui, KeyName::ArrowUp, false);
     tab(&mut ui);
     let start = duydas_i18n::args!(start = "text 5");
-    let reply = Localizer::new(UiLocale::SHIPPED[0]).tr_args(Key::MessageReplyLabel, &start);
-    assert_eq!(focused(&mut ui), reply);
-    tab(&mut ui);
+    let l = Localizer::new(UiLocale::SHIPPED[0]);
+    for button in [Key::MessageReplyLabel, Key::MessageReactLabel] {
+        assert_eq!(focused(&mut ui), l.tr_args(button, &start));
+        tab(&mut ui);
+    }
     assert_eq!(focused(&mut ui), delete_button(5));
     press(&mut ui, KeyName::Enter, false);
     assert_eq!(focused(&mut ui), cancel(&words(Key::MessageDeleteAsk)));

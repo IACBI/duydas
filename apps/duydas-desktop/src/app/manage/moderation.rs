@@ -1,6 +1,7 @@
 //! Removing people from the server and banning them, who is banned, and the record of what was done to
 //! others.
 
+use duydas_core::Emoji;
 use duydas_core::permissions::Permissions;
 use duydas_i18n::{Key, LocalTime, Localizer, args, local_time};
 use duydas_proto::requests::{Act, Ban, Entry, HistoryMessage, Member};
@@ -158,6 +159,32 @@ impl Pages {
         let label = labelled(l, Key::MessageReplyLabel, message);
         let button = in_row(l.tr(Key::MessageReply)).on_press(reply);
         self.with_keys(button.label(label), Keys::Reply(message.sequence))
+    }
+
+    /// The button on a message that opens the choice of emoji.
+    pub(in super::super) fn choice_button<'a>(
+        &self,
+        l: &Localizer,
+        message: &HistoryMessage,
+        choose: AppMessage,
+    ) -> Element<'a, AppMessage> {
+        let label = labelled(l, Key::MessageReactLabel, message);
+        let button = in_row(l.tr(Key::MessageReact)).on_press(choose);
+        self.with_keys(button.label(label), Keys::Choice(message.sequence))
+    }
+
+    /// One of the choice.
+    pub(in super::super) fn emoji_button<'a>(
+        &self,
+        sequence: u64,
+        emoji: Emoji,
+        button: Button<'a, AppMessage>,
+    ) -> Element<'a, AppMessage> {
+        if Emoji::all().next() == Some(emoji) {
+            self.with_keys(button, Keys::Emoji(sequence))
+        } else {
+            button.into()
+        }
     }
 
     pub(in super::super) fn delete_question<'a>(

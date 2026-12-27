@@ -64,7 +64,10 @@ fn server() -> chat::Chat {
 #[cfg(any(windows, target_os = "linux"))]
 fn check(server: &chat::Chat) {
     assert_eq!(server.contents(3)[60..], ["Merhaba dünya, 日本語"]);
-    assert_eq!(server.answers(3), [(61, 60)]);
+    assert_eq!(server.answers(3), [(63, 60)]);
+    // One emoji was taken back, and one stayed. A reaction has a number too, as a message does.
+    assert_eq!(server.reactions(3, 60), []);
+    assert_eq!(server.reactions(3, 63), [("👍".to_owned(), 1, true)]);
     // The only message there was deleted.
     assert_eq!(server.contents(9), [""; 0]);
     // The channel that was made, with the one who was added to it, and the invite into two.

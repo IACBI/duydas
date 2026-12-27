@@ -6,18 +6,19 @@ use std::net::{Shutdown, TcpListener, TcpStream};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use duydas_core::Emoji;
 use duydas_net::{http, websocket};
 use duydas_proto::Message;
 use duydas_proto::requests::{
     Act, Authenticator, Ban, Bans, ChangePassword, Channel, ChannelId, Channels,
     ConfirmAuthenticator, Entry, HistoryMessage, Invite, Invites, MadeInvite, Me, Member, Members,
-    Messages, NewAuthenticator, NewChannel, NewInvite, NewMember, NewRole, Record, RecoveryCode,
-    RecoveryCodes, RemoveAuthenticator, Role, Roles, Tokens,
+    Messages, NewAuthenticator, NewChannel, NewInvite, NewMember, NewRole, Reaction, Record,
+    RecoveryCode, RecoveryCodes, RemoveAuthenticator, Role, Roles, Tokens,
 };
 use duydas_proto::v1::{
     self, ChannelGone, ClientFrame, ClientFrameKind, ErrorCode, Event, EventKind, Hello,
-    MessageCreated, MessageDeleted, MessageSent, Ready, Resync, SendMessage, ServerFrame,
-    ServerFrameKind,
+    MessageCreated, MessageDeleted, MessageSent, ReactionChanged, Ready, Resync, SendMessage,
+    ServerFrame, ServerFrameKind,
 };
 
 /// Who signs in.
@@ -214,6 +215,24 @@ impl Chat {
         lock(&self.data).delete(channel_id, sequence);
     }
 
+    /// Someone else puts an emoji under a message, or takes it back.
+    #[allow(dead_code)]
+    pub(crate) fn react(&self, channel_id: u64, sequence: u64, emoji: &str, added: bool) {
+        lock(&self.data).react(channel_id, sequence, emoji, (2, added));
+    }
+
+    /// What is under a message: each emoji, how many put it there, and whether the user did.
+    #[allow(dead_code)]
+    pub(crate) fn reactions(&self, channel_id: u64, sequence: u64) -> Vec<(String, u32, bool)> {
+        let mut data = lock(&self.data);
+        let room = data.room(channel_id).expect("there is one");
+        let message = room.messages.iter().find(|m| m.sequence == sequence);
+        let reactions = message.expect("it is there").reactions.iter();
+        reactions
+            .map(|one| (one.emoji.clone(), one.count, one.mine))
+            .collect()
+    }
+
     /// The user is not in the channel any more.
     #[allow(dead_code)]
     pub(crate) fn close(&self, channel_id: u64) {
@@ -370,6 +389,46 @@ impl Data {
         let deleted = at(room.log.len() as u64 + 1);
         room.log.push(deleted.clone());
         self.tell(deleted);
+    }
+
+    /// By a user, who has it there afterwards or not. Whether they did before is only known of the
+    /// one who signs in.
+    fn react(&mut self, channel_id: u64, sequence: u64, emoji: &str, by: (u64, bool)) {
+        let (user_id, added) = by;
+        let room = self.room(channel_id).expect("it is there");
+        let mut messages = room.messages.iter_mut();
+        let message = messages.find(|m| m.sequence == sequence);
+        let reactions = &mut message.expect("it is there").reactions;
+        let at = reactions.iter().position(|one| one.emoji == emoji);
+        let at = at.unwrap_or_else(|| {
+            reactions.push(Reaction {
+                emoji: emoji.to_owned(),
+                ..Reaction::default()
+            });
+            reactions.len() - 1
+        });
+        let one = &mut reactions[at];
+        if user_id == USER && one.mine == added {
+            reactions.retain(|one| one.count > 0);
+            return;
+        }
+        one.mine = if user_id == USER { added } else { one.mine };
+        one.count = if added { one.count + 1 } else { one.count - 1 };
+        let count = one.count;
+        reactions.retain(|one| one.count > 0);
+        let changed = ServerFrameKind::Event(Event {
+            channel_id,
+            sequence: room.log.len() as u64 + 1,
+            kind: Some(EventKind::ReactionChanged(ReactionChanged {
+                sequence,
+                emoji: emoji.to_owned(),
+                count,
+                user_id,
+                added,
+            })),
+        });
+        room.log.push(changed.clone());
+        self.tell(changed);
     }
 
     fn tell(&mut self, kind: ServerFrameKind) {
@@ -629,6 +688,18 @@ fn manage(
         (_, ["v1", "roles", of @ ..]) => roles(data, method, of, body),
         ("POST", ["v1", "authenticator", what @ ..]) => authenticator(data, what, body),
         ("POST", ["v1", "password"]) => change_password(data, body),
+        (
+            _,
+            [
+                "v1",
+                "channels",
+                channel,
+                "messages",
+                message,
+                "reactions",
+                emoji,
+            ],
+        ) => react(data, method, (number(channel), number(message)), emoji),
         ("DELETE", ["v1", "channels", _, "messages", _]) | (_, ["v1", "users" | "bans", ..]) => {
             moderate(data, method, &path[1..])
         }
@@ -838,6 +909,26 @@ fn roles(data: &mut Data, method: &str, of: &[&str], body: &[u8]) -> Result<Vec<
         }
         _ => Err(ErrorCode::NOT_ALLOWED),
     }
+}
+
+/// Reactions (ADR 0100). Whoever may not write can still take theirs back.
+fn react(
+    data: &mut Data,
+    method: &str,
+    (channel, message): (u64, u64),
+    emoji: &str,
+) -> Result<Vec<u8>, ErrorCode> {
+    let emoji = Emoji::from_path(emoji).ok_or(ErrorCode::INVALID)?;
+    let add = method == "PUT";
+    if add {
+        needs(data, SEND_MESSAGES)?;
+    }
+    let room = data.room(channel).ok_or(ErrorCode::NOT_ALLOWED)?;
+    if !room.messages.iter().any(|m| m.sequence == message) {
+        return Err(ErrorCode::NOT_ALLOWED);
+    }
+    data.react(channel, message, emoji.as_str(), (USER, add));
+    Ok(answer(204, &Channels::default()))
 }
 
 /// Deleting messages, removing and banning (ADRs 0091 and 0092).

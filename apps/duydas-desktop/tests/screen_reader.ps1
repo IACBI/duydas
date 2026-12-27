@@ -76,14 +76,14 @@ function Here {
     if (Same $buttons[$i] $signOut) { return @($buttons | Select-Object -Skip ($i + 1)) }
   }
 }
-# The people in the channel, to answer the message and to delete it, and to send. The question has
+# The people in the channel, to answer the message, react to it and delete it, and to send. The question has
 # two buttons where the one that deletes was.
-Await 'the buttons on the message' { @(Here).Count -eq 4 }
+Await 'the buttons on the message' { @(Here).Count -eq 5 }
 Check 'buttons that say to which message' `
-  (@(Here)[1].Current.Name.Contains('oyun 1') -and @(Here)[2].Current.Name.Contains('oyun 1'))
-Press @(Here)[2]
-Await 'the question' { @(Here).Count -eq 5 }
-Press @(Here)[2]
+  (@(@(Here)[1..3] | Where-Object { $_.Current.Name.Contains('oyun 1') }).Count -eq 3)
+Press @(Here)[3]
+Await 'the question' { @(Here).Count -eq 6 }
+Press @(Here)[3]
 Await 'no message' { @(Messages).Count -eq 0 -and @(Here).Count -eq 2 }
 (Pattern $genel ([System.Windows.Automation.InvokePattern])).Invoke()
 Await 'the first channel again' { Ends 'genel 60' }
@@ -169,11 +169,25 @@ Press @(Here)[0]
 Await 'the messages again' { (One $C::Edit).Current.Name.Contains('#yeni') }
 Press $genel
 Await 'the first channel once more' { Ends 'genel 60' }
-# What is written next answers the last message. The button that takes that back is above the composer.
-Check 'a button that answers it' (@(Here)[-3].Current.Name.Contains('genel 60'))
+# An emoji under the last message, which is there until it is pressed again. All that are offered are on
+# or off, and so is the one that is there.
+function Emoji { @(All $window $C::CheckBox) }
+function Turn($box) { (Pattern $box ([System.Windows.Automation.TogglePattern])).Toggle() }
+Check 'a button that reacts to it' (@(Here)[-3].Current.Name.Contains('genel 60'))
 Press @(Here)[-3]
+Await 'the emoji to choose from' { (Emoji).Count -eq 12 }
+Check 'none of them on' (@(Emoji | Where-Object { IsOn $_ }).Count -eq 0)
+$thumb = (Emoji)[0].Current.Name
+Turn (Emoji)[0]
+Await 'the emoji under the message' { (Emoji).Count -eq 1 -and (IsOn (Emoji)[0]) }
+Check 'how many put it there' ((Emoji)[0].Current.Name -ceq "$thumb 1")
+Turn (Emoji)[0]
+Await 'no emoji any more' { (Emoji).Count -eq 0 }
+# What is written next answers the last message. The button that takes that back is above the composer.
+Check 'a button that answers it' (@(Here)[-4].Current.Name.Contains('genel 60'))
+Press @(Here)[-4]
 Await 'what is answered above the composer' {
-  @(Here)[-2].Current.Name.Contains('genel 60') -and @(Here)[-4].Current.Name.Contains('genel 60')
+  @(Here)[-2].Current.Name.Contains('genel 60') -and @(Here)[-5].Current.Name.Contains('genel 60')
 }
 $send = @(Here)[-1]
 
@@ -224,13 +238,17 @@ Await 'the message in the history' { Ends $message }
 # Until the server has it, a line below it says that it is being sent.
 Check 'the author of the message' (@(Messages)[-1].StartsWith('ada'))
 Check 'what it answers' (@(Messages)[-1].Contains('bora') -and @(Messages)[-1].Contains('genel 60'))
-Await 'its own buttons' { @(Here)[-4].Current.Name.Contains('Merhaba') }
+Await 'its own buttons' { @(Here)[-5].Current.Name.Contains('Merhaba') }
 $answered = @(Here)[-2]
 Press $answered
 if ($foreground) { Await 'the message that it answers' { $A::FocusedElement.Current.Name.Contains('genel 60') } }
 $item = (All $list $C::ListItem)[-1]
 $item.SetFocus()
 if ($foreground) { Await 'focus on the message' { Same $A::FocusedElement $item } }
+Press @(Here)[-4]
+Await 'the emoji for it' { (Emoji).Count -eq 12 }
+Turn (Emoji)[0]
+Await 'the emoji under it' { (Emoji).Count -eq 1 }
 
 $language = (Pattern $combo ([System.Windows.Automation.ValuePattern])).Current.Value
 $label = $send.Current.Name

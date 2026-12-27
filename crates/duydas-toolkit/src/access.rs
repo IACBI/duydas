@@ -200,7 +200,7 @@ pub(crate) fn label(node: &Node) -> String {
         for child in node
             .children()
             .iter()
-            .filter(|child| !child.interest.in_row)
+            .filter(|child| !child.interest.in_row || child.interest.names_row)
         {
             collect(child, label);
         }
