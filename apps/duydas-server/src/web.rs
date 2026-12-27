@@ -2096,6 +2096,7 @@ fn add_reactions(
 mod tests {
     use super::*;
     use duydas_net::http::{self, Event};
+    use duydas_proto::v1::File;
 
     const PEER: &str = "198.51.100.7:4000";
 
@@ -2770,6 +2771,17 @@ mod tests {
         assert_eq!(page(&[PAGE_BYTES / 2, PAGE_BYTES / 2, 1], 50), (2, true));
         // One comes in any case, or the client could not go on.
         assert_eq!(page(&[PAGE_BYTES + 1, 1], 50), (1, true));
+        // The names of files count too.
+        let of_files = |bytes: usize| MessageCreated {
+            files: vec![File {
+                name: "x".repeat(bytes),
+                ..File::default()
+            }],
+            ..MessageCreated::default()
+        };
+        let messages = vec![(2, of_files(PAGE_BYTES)), (1, of_files(1))];
+        let page = history(messages, 50);
+        assert_eq!((page.messages.len(), page.more), (1, true));
     }
 
     /// The database gets a few at a time, in their order, and only so many wait for it.

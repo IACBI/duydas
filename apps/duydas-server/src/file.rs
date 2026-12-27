@@ -99,7 +99,8 @@ pub struct Upload {
 }
 
 /// Begins to upload a file, or says how far the upload with this `upload_id` is. That does not make
-/// it last longer: only its pieces do.
+/// it last longer: only its pieces do. It is said of a file in a message too, as whoever sent that
+/// may not have heard of it.
 ///
 /// # Errors
 ///
@@ -108,7 +109,6 @@ pub struct Upload {
 /// - [`FileError::Invalid`] if the name cannot be one, or the upload is of a file with another
 ///   length.
 /// - [`FileError::TooLong`], [`FileError::TooMany`] and [`FileError::NoRoom`] if it does not fit.
-/// - [`FileError::NotAllowed`] if the file is in a message already.
 /// - [`FileError::Database`] if the database fails.
 pub fn begin(
     connection: &mut Connection,
@@ -188,19 +188,18 @@ fn before(
     upload_id: [u8; 16],
     length: i64,
 ) -> Result<Option<Upload>, FileError> {
-    let sql = "SELECT id, pieces, bytes, message IS NOT NULL FROM files
+    let sql = "SELECT id, pieces, bytes FROM files
          WHERE user_id = $1 AND upload_id = $2";
     let before = transaction.query_optional(sql, &[user.into(), upload_id.into()], |row| {
         let upload = Upload {
             file: row.get(0)?,
             pieces: row.get(1)?,
         };
-        Ok((upload, row.get::<i64>(2)?, row.get::<bool>(3)?))
+        Ok((upload, row.get::<i64>(2)?))
     })?;
     match before {
-        Some((_, _, true)) => Err(FileError::NotAllowed),
-        Some((_, before, _)) if before != length => Err(FileError::Invalid),
-        before => Ok(before.map(|(upload, ..)| upload)),
+        Some((_, before)) if before != length => Err(FileError::Invalid),
+        before => Ok(before.map(|(upload, _)| upload)),
     }
 }
 

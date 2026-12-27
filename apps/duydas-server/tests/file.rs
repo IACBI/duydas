@@ -330,7 +330,9 @@ fn a_message_has_files() {
         assert_eq!((again.sequence, again.new), (1, false));
         // Each file is in one message.
         no_file(send(connection, ada, channel, 2, "x", &[long]));
-        not_allowed(begin(connection, ada, 1, "uzun.bin", all.len()));
+        // It is told of all the same: whoever sent the message may not know that it arrived.
+        let there = begin(connection, ada, 1, "uzun.bin", all.len()).expect("there");
+        assert_eq!((there.file, there.pieces), (long, 2));
         not_allowed(file::add_piece(connection, ada, long, 0, &all[..PIECE]));
         send(connection, ada, channel, 2, "metin", &[]).expect("sent");
         let last = upload(connection, ada, 5, "son", b"son");
@@ -576,6 +578,62 @@ fn whoever_is_taken_out_of_everything_has_no_uploads() {
         let users = "SELECT count(*) FROM files WHERE user_id = (SELECT max(id) FROM users)";
         assert_eq!((count(connection, FILES), count(connection, users)), (2, 1));
         assert_eq!(taken(connection), 2 * 4096);
+    });
+}
+
+/// The connection broke, and the app sends the piece once more before the server is done with it.
+#[test]
+fn a_piece_can_come_twice_at_once() {
+    in_database!("duydas_f_twice", |config| {
+        let connection = &mut open(config);
+        let ada = user(connection);
+        let all = content(PIECE + 5);
+        let begun = begin(connection, ada, 1, "a", all.len()).expect("begun");
+        let mut other = open(config);
+        let mut other = other.begin(Isolation::ReadCommitted).expect("begun");
+        other.batch("SELECT FROM files FOR UPDATE").expect("locked");
+        thread::scope(|scope| {
+            let twice = [(); 2].map(|()| {
+                let piece = &all[..PIECE];
+                scope.spawn(|| file::add_piece(&mut open(config), ada, begun.file, 0, piece))
+            });
+            waiting(config, BOTH_LOCKED);
+            other.commit().expect("released");
+            for piece in twice {
+                piece.join().expect("no panic").expect("taken");
+            }
+        });
+        let upload = begin(connection, ada, 1, "a", all.len()).expect("goes on");
+        assert_eq!(upload.pieces, 1);
+        file::add_piece(connection, ada, begun.file, 1, &all[PIECE..]).expect("taken");
+        for (number, piece) in all.chunks(PIECE).enumerate() {
+            let there = file::piece(connection, ada, begun.file, number as i64);
+            assert!(there.expect("there") == piece);
+        }
+    });
+}
+
+/// Both look for the message before either has written it, so the second finds its file taken.
+#[test]
+fn a_message_with_files_can_come_twice_at_once() {
+    in_database!("duydas_f_sends", |config| {
+        let connection = &mut open(config);
+        let ada = user(connection);
+        let channel = store::create_channel(connection, ada, "genel").expect("a channel");
+        let file = upload(connection, ada, 1, "a", b"a");
+        let mut other = open(config);
+        let mut other = other.begin(Isolation::ReadCommitted).expect("begun");
+        other
+            .batch("SELECT FROM channel_members FOR UPDATE")
+            .expect("locked");
+        thread::scope(|scope| {
+            let twice = [(); 2]
+                .map(|()| scope.spawn(|| send(&mut open(config), ada, channel, 1, "x", &[file])));
+            waiting(config, BOTH_LOCKED);
+            other.commit().expect("released");
+            let twice = twice.map(|sent| sent.join().expect("no panic").expect("sent"));
+            assert_eq!(twice.map(|(sent, _)| sent.sequence), [1, 1]);
+        });
     });
 }
 

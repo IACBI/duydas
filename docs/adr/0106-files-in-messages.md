@@ -15,7 +15,7 @@ This is about the server and the protocol. How the app sends, shows and saves fi
 
 **A file is sent in pieces of 256 KiB, one after the other**, each in a request of its own and written at once. Whatever breaks, at most one piece has to go again.
 
-1. `POST /v1/files` with a name, a length and an `upload_id` that the app made up. The answer has the file's number and how many of its pieces are there. The same `upload_id` again gives the same file, so an app whose answer was lost, or that was closed, goes on where it was.
+1. `POST /v1/files` with a name, a length and an `upload_id` that the app made up. The answer has the file's number and how many of its pieces are there. The same `upload_id` again gives the same file, so an app whose answer was lost, or that was closed, goes on where it was. That holds once the file is in a message too: the app may not have heard that the message arrived.
 2. `PUT /v1/files/{id}/pieces/{number}`, in order. One that is there already is answered as if it were new. Each has to be as long as the length says, and only the last one is shorter.
 3. A message names up to 10 files in its `files`. They have to be the author's, whole, and in no other message, or nothing is written. With files, a message needs no text.
 4. `GET` on the same path gives a piece to whoever is in the channel of the message. Before the message is written, only its author gets it.
