@@ -93,6 +93,9 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           xvfb-run -a -s "-screen 0 1280x1024x24 -noreset" dbus-run-session -- bash -ec '
+            # Otherwise IBus replaces the keyboard layout a moment after it starts, and with it
+            # the keys that a test has added.
+            gsettings set org.freedesktop.ibus.general use-system-keyboard-layout true
             # First a window that is open before the server starts, then the rest.
             DUYDAS_TEST_XIM_LATE="ibus-daemon --xim --daemonize --replace" XMODIFIERS=@im=ibus \
               cargo nextest run -p duydas-sys --locked \
