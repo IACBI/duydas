@@ -14,6 +14,7 @@ use duydas_server::sfu::{Options, Sfu};
 use duydas_voice::dtls::Certificate;
 use duydas_voice::ice::{Agent, Config, Credentials, Mode};
 use duydas_voice::media::PAYLOAD_TYPE;
+use duydas_voice::rtcp;
 use duydas_voice::rtp::{self, Form, Header};
 use duydas_voice::transport::{State, Transport};
 
@@ -121,6 +122,15 @@ fn measure(size: u16, speaking: usize) {
                 let _ = client.transport.receive(now, to, from, &data);
             }
         }
+    }
+
+    // As every client does within seconds. The server then keeps nothing of the handshake any more.
+    for client in clients.values_mut() {
+        let (mut report, mut out) = (Vec::new(), Vec::new());
+        rtcp::write_receiver_report(&mut report, client.ssrc, &[]).expect("a report");
+        let sent = client.transport.send_rtcp(now, &report, &mut out);
+        sent.expect("connected");
+        sfu.receive(now, host, client.address, &out, &mut |_, _, _: &[u8]| {});
     }
 
     let speakers: Vec<SocketAddr> = clients.keys().copied().take(speaking).collect();

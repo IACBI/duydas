@@ -810,10 +810,42 @@ fn nobody_holds_an_address_against_its_owner() {
         }
         net.run(Duration::from_millis(1));
     }
-    assert_eq!(net.events, [Event::Connected(owner)]);
+    // The forger's place is over, as it cannot be used any more.
+    let forged = Event::Gone(place.peer, Gone::Disconnected);
+    assert_eq!(net.events, [forged, Event::Connected(owner)]);
     let said = net.say(owner);
     net.run(SOON);
     assert_eq!(net.heard(other), [said]);
+}
+
+/// A check that is forged while the owner's handshake is under way takes the address. The owner does
+/// not have to wait until the handshake is given up to hear of it.
+#[test]
+fn whoever_loses_their_address_hears_of_it_soon() {
+    for wait in [0, 20, 45, 70] {
+        let mut net = Net::new(options());
+        let address = at("192.0.2.77:5555");
+        let own = Credentials::generate().expect("credentials");
+        let place = net.sfu.join(net.now, 2, &own, &[9; FINGERPRINT]);
+        let place = place.expect("a place");
+        let owner = net.join_from(1, address).expect("a place");
+        while net.sfu.peers[&owner].path.is_none() {
+            net.run(Duration::from_millis(1));
+        }
+        net.run(Duration::from_millis(wait));
+        assert_eq!(net.events, [], "{wait}");
+        let check = forged(&place, &own);
+        net.with_sfu(|sfu, now, sent| {
+            sfu.receive(now, at(HOST), address, &check, &mut into(sent, now));
+        });
+        assert_eq!(net.events, [Event::Gone(owner, Gone::Disconnected)]);
+        net.run(Duration::from_secs(7));
+        let state = net.clients[&owner].transport.state();
+        assert!(
+            matches!(state, State::Disconnected | State::Failed(_)),
+            "{wait}: {state:?}"
+        );
+    }
 }
 
 #[test]

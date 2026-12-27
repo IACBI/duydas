@@ -89,7 +89,8 @@ pub enum Event {
 pub enum Gone {
     /// It never got through.
     Failed(Failure),
-    /// It said nothing for a while, or stopped.
+    /// It said nothing for a while, stopped, or lost its address to another one before it was
+    /// connected.
     Disconnected,
     /// Its keys have protected as many packets, or the voice of as many others, as they may. With
     /// a new place it gets new ones.
@@ -196,7 +197,8 @@ impl fmt::Debug for Sfu {
     }
 }
 
-/// Sends a datagram from this host to this address.
+/// Sends a datagram from this host to this address. IPv4 addresses are never given in IPv6, so that is
+/// for whoever has one socket for both.
 pub trait Send: FnMut(SocketAddr, SocketAddr, &[u8]) {}
 impl<F: FnMut(SocketAddr, SocketAddr, &[u8])> Send for F {}
 
@@ -344,7 +346,7 @@ impl Sfu {
             Some(false) => peer.may_report(&self.packet, now),
             None => false,
         };
-        self.learn_path(id);
+        self.learn_path(now, id, send);
         self.settle(id, send);
         if is_fine {
             if let Some(peer) = self.peers.get_mut(&id) {
@@ -368,7 +370,7 @@ impl Sfu {
     /// Voice carries no name. So the address counts from which a client has sent a check with its
     /// password. That can be forged by someone who has a place too, so it is not proof that they are
     /// there. Only the handshake is.
-    fn learn_path(&mut self, id: PeerId) {
+    fn learn_path(&mut self, now: Instant, id: PeerId, send: &mut impl Send) {
         let Some(peer) = self.peers.get(&id) else {
             return;
         };
@@ -389,9 +391,17 @@ impl Sfu {
         if owner.is_some_and(|it| it.room.is_some() && it.transport.state() == State::Connected) {
             return;
         }
-        self.paths.insert(path, id);
+        let before = self.paths.insert(path, id);
         if let Some(peer) = self.peers.get_mut(&id) {
             peer.path = Some(path);
+        }
+        // The one before does not get it back. Its handshake would go on without an answer for two
+        // minutes, and it can join anew at once.
+        if let Some(before) = before
+            && let Some(peer) = self.peers.get_mut(&before)
+        {
+            peer.transport.close(now);
+            self.settle(before, send);
         }
     }
 

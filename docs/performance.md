@@ -250,7 +250,7 @@ So the budget is missed when everybody speaks at once. A conversation lies betwe
 
 ## Baseline: passing voice on (2026-12-28)
 
-`cargo run --release -p duydas-server --example voice` lets clients in rooms of several sizes talk for ten seconds through the server's part of a call, without sockets, on the same machine. A room of 25 with 3 who speak without a pause took **0.8% of one core**, and one in which all 25 do took 6%. Sending each packet takes the system 4.2 µs on top, about twice as long as preparing it. There is no budget for this yet. Details: [ADR 0114](adr/0114-passing-voice-on.md).
+`cargo run --release -p duydas-server --example voice` lets clients in rooms of several sizes talk for ten seconds through the server's part of a call, without sockets, on the same machine. A room of 25 with 3 who speak without a pause took **0.7% of one core**, and one in which all 25 do took 6%. Sending each packet takes the system 4.6 µs on top, about twice as long as preparing it. There is no budget for this yet. Details: [ADR 0114](adr/0114-passing-voice-on.md).
 
 ## Baseline: waiting on sockets (2026-12-19)
 
