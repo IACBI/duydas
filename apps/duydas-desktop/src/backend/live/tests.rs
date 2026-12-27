@@ -181,6 +181,61 @@ fn a_message_stays_until_it_comes_back_in_its_place() {
 }
 
 #[test]
+fn a_message_stays_if_the_server_is_faster_than_the_app() {
+    let chat = Chat::new(&[(3, "genel", 2)]);
+    chat.answer_first();
+    let mut hands = Hands::sign_in(&chat);
+    hands.until_shown(3);
+    let send_id = hands.live.outbox.add(3, "selam".to_owned()).expect("taken");
+    let until = Instant::now() + PATIENCE;
+    while !hands.live.outbox.messages().is_empty() {
+        assert!(Instant::now() < until, "never written");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    // It is written, and the app has not heard of it.
+    let events = hands.act(|live, tell| live.taken(send_id, draft(3, "selam"), &tell));
+    let waits = vec![("selam".to_owned(), State::Waiting)];
+    assert_eq!(pending(&events), Some(waits));
+    // Whatever else comes before the news, it stays.
+    let events = hands.act(|live, tell| live.tell_pending(None, &tell));
+    assert_eq!(pending(&events), None);
+    hands.act(|live, tell| live.discard(&send_id, &tell));
+    assert_eq!(hands.live.pending.len(), 1);
+    let events = hands.until(|news| matches!(news, News::Update(Update::Sent { .. })));
+    let written = vec![("selam".to_owned(), State::Written(3))];
+    assert_eq!(pending(&events), Some(written));
+    let events = hands.until(|news| matches!(news, News::Update(Update::Message { .. })));
+    assert_eq!(pending(&events), Some(Vec::new()));
+}
+
+#[test]
+fn what_is_known_of_a_written_message_is_brought_up_to_date() {
+    let chat = Chat::new(&[(3, "genel", 2)]);
+    let mut hands = Hands::sign_in(&chat);
+    hands.until_shown(3);
+    let answer = Draft {
+        reply_to: 1,
+        ..draft(3, "selam")
+    };
+    // The outbox does not have it any more: the server was faster.
+    let events = hands.act(|live, tell| live.taken([7; 16], answer, &tell));
+    assert!(matches!(&*events, [Event::Pending(all)] if all[0].reply_to == 1));
+    // It was refused before, and the user had it sent again.
+    hands.live.pending[0].state = State::Refused(Refusal::Other);
+    let events = hands.act(|live, tell| live.retry(&[7; 16], &tell));
+    let waits = vec![("selam".to_owned(), State::Waiting)];
+    assert_eq!(pending(&events), Some(waits));
+    // The number is that of another message in other logs.
+    let new_log = Update::NewLog { log_id: [9; 16] };
+    let events = hands.hear(News::Update(new_log));
+    let told = events.iter().find_map(|event| match event {
+        Event::Pending(all) => Some(all),
+        _ => None,
+    });
+    assert_eq!(told.expect("told")[0].reply_to, 0);
+}
+
+#[test]
 fn what_failed_is_asked_for_again_and_less_often_each_time() {
     let chat = Chat::new(&[(3, "genel", 2)]);
     let mut hands = Hands::sign_in(&chat);

@@ -292,10 +292,24 @@ impl Live {
             .outbox
             .reply(draft.channel_id, content, draft.reply_to, log_id);
         match sent {
-            Ok(_) => self.tell_pending(None, tell),
+            Ok(send_id) => self.taken(send_id, draft, tell),
             Err(outbox::Error::TooLong) => tell(Event::NotTaken(draft, Refusal::TooLong)),
             Err(_) => tell(Event::NotTaken(draft, Refusal::Other)),
         }
+    }
+
+    /// The outbox has it, or had it: the server can be faster than this.
+    fn taken(&mut self, send_id: SendId, draft: Draft, tell: &impl Fn(Event)) {
+        self.pending.push(Pending {
+            send_id,
+            channel_id: draft.channel_id,
+            content: draft.content,
+            reply_to: draft.reply_to,
+            state: State::Waiting,
+        });
+        self.cache.keep_unsent(&self.outbox);
+        self.refresh_pending(None);
+        tell(Event::Pending(self.pending.clone()));
     }
 
     pub(super) fn retry(&mut self, send_id: &SendId, tell: &impl Fn(Event)) {
@@ -304,8 +318,16 @@ impl Live {
     }
 
     pub(super) fn discard(&mut self, send_id: &SendId, tell: &impl Fn(Event)) {
-        self.outbox.remove(send_id);
-        self.tell_pending(None, tell);
+        let before = self.pending.len();
+        // If the outbox does not have it any more, the server does, and it stays until it is back.
+        if self.outbox.remove(send_id).is_some() {
+            self.pending.retain(|message| message.send_id != *send_id);
+        }
+        self.cache.keep_unsent(&self.outbox);
+        self.refresh_pending(None);
+        if self.pending.len() != before {
+            tell(Event::Pending(self.pending.clone()));
+        }
     }
 
     pub(super) fn manage(&mut self, what: Manage) {
@@ -521,7 +543,16 @@ impl Live {
             Update::NewLog { .. } => {
                 self.logs += 1;
                 self.forget_look_ups(|_, _| true);
-                self.tell_pending(None, tell);
+                let before = self.pending.clone();
+                self.cache.keep_unsent(&self.outbox);
+                self.refresh_pending(None);
+                // As in the outbox: the number may be that of another message now.
+                for message in &mut self.pending {
+                    message.reply_to = 0;
+                }
+                if self.pending != before {
+                    tell(Event::Pending(self.pending.clone()));
+                }
                 // First the new messages, so that nobody can choose an old one after the event.
                 self.tell_shown(tell);
                 tell(Event::NewLogs);
@@ -544,7 +575,10 @@ impl Live {
                 message,
             } => {
                 let is_shown = self.shown == Some(channel_id);
-                let pending = self.changed_pending(None);
+                // If it is the user's own, nothing else may say that it was written.
+                let written = SendId::try_from(&*message.send_id);
+                let written = written.ok().map(|send_id| (send_id, channel_id, sequence));
+                let pending = self.changed_pending(written);
                 if is_shown {
                     let message = HistoryMessage {
                         sequence,
@@ -713,6 +747,7 @@ impl Live {
     /// Brings what is still to be shown as the user's own up to date. `written` is a message that
     /// the server has.
     fn refresh_pending(&mut self, written: Option<(SendId, u64, u64)>) {
+        let unsent = self.outbox.messages();
         let mut pending = std::mem::take(&mut self.pending);
         for message in &mut pending {
             if let Some((send_id, channel_id, sequence)) = written
@@ -722,14 +757,20 @@ impl Live {
                 message.state = State::Written(sequence);
             }
         }
-        pending.retain(|message| match message.state {
+        pending.retain_mut(|message| match message.state {
             State::Written(sequence) => self
                 .cache
                 .positions()
                 .any(|(id, position)| id == message.channel_id && position < sequence),
-            State::Waiting | State::Refused(_) => false,
+            // It leaves the outbox once it is written, and the news of that is still to come.
+            State::Waiting | State::Refused(_) => {
+                message.state = State::Waiting;
+                unsent
+                    .iter()
+                    .all(|unsent| unsent.send_id != message.send_id)
+            }
         });
-        let unsent = self.outbox.messages().into_iter().map(|unsent| Pending {
+        let unsent = unsent.into_iter().map(|unsent| Pending {
             send_id: unsent.send_id,
             channel_id: unsent.channel_id,
             content: unsent.content,
