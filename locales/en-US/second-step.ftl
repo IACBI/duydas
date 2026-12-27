@@ -6,11 +6,14 @@ second-step-heading = Two-step sign-in
 second-step-about = Signing in then takes a code from an app on your phone as well as your password. Whoever finds out your password can't get in with it alone.
 # Button that shows the key for the app.
 second-step-begin = Set up
-# Above the key and the field for the code. Also said by screen readers.
-second-step-key-hint = Add this key to your authenticator app. Then enter the code that the app shows.
+# Above the QR code with the key, the key itself, and the field for the code. Also said by screen
+# readers.
+second-step-key-hint = Scan the QR code with your authenticator app, or type the key into it. Then enter the six digits that the app shows.
+# What a screen reader calls the QR code.
+second-step-picture = QR code with the key
 # Label of the key: letters and digits that the user types into the app.
 second-step-key = Key
-# What a screen reader calls the button beside it. It has to begin with the same word as `copy`.
+# What a screen reader calls the button below it. It has to begin with the same word as `copy`.
 copy-key = Copy key
 # Button that sends the code.
 second-step-turn-on = Turn on

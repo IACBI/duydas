@@ -4,12 +4,13 @@
 use std::time::{Duration, Instant};
 
 use duydas_render::{Canvas, Renderer, Scene};
+use duydas_sys::access::Event as AccessEvent;
 use duydas_sys::window::{self, Key, KeyEvent, Modifiers, PointerButton};
 use duydas_text::font::Font;
 use duydas_text::testing::boxes;
 
 use crate::widgets::{
-    ContainerStyle, Space, button, column, container, row, scrollable, text, vertical_rule,
+    ContainerStyle, Space, button, column, container, row, scrollable, squares, text, vertical_rule,
 };
 use crate::*;
 
@@ -520,6 +521,61 @@ fn a_double_click_presses_only_the_button_it_began_on() {
     wheel(&mut ui, 12, 12, 1.0);
     click(&mut ui, 12, 12);
     assert_eq!(ui.app().state, 2);
+}
+
+/// Nothing reads a code whose squares differ in size, or that is light on dark.
+#[test]
+fn squares_are_whole_pixels_and_the_same_in_every_theme() {
+    let view = |(): &()| {
+        let picture = squares(3, 11.0, |x, y| x == y || y == 2).label("picture");
+        row([picture.into(), label("beside")]).into()
+    };
+    let mut ui = ui_with((), view, |(), _| {}, (400, 300), 1.5);
+    let mut scene = Scene::new();
+    ui.draw(&mut scene);
+    let background = Theme::DARK.background;
+    let mut canvas = Canvas::new(400, 300, background).expect("canvas");
+    Renderer::new().render(&mut scene, &mut canvas, background);
+    let outside = canvas.pixel(300, 200);
+    for y in 0..16 {
+        for x in 0..15 {
+            let expected = match (x / 5, y / 5) {
+                (_, 3) => outside,
+                (x, y) if x == y || y == 2 => Some(0),
+                _ => Some(0x00ff_ffff),
+            };
+            assert_eq!(canvas.pixel(x, y), expected, "{x} {y}");
+        }
+    }
+    ui.event(window::Event::Access(AccessEvent::Activated));
+    let tree = ui.take_access_tree().expect("a tree");
+    let picture = tree.get(tree.hit(7, 7)).expect("a node");
+    assert_eq!((picture.role, &*picture.name), (Role::Image, "picture"));
+    assert_eq!((picture.bounds.width, picture.bounds.height), (15, 15));
+}
+
+#[test]
+fn squares_take_no_more_room_than_there_is() {
+    let background = Theme::DARK.background;
+    // Too little room for all of them: one pixel each, and only those that fit.
+    for (count, room, wide) in [(3, 7.0, 6), (3, 2.0, 2), (0, 9.0, 0)] {
+        let view = |&(count, room): &(usize, f32)| {
+            let picture = squares(count, 90.0, |_, _| true).label("picture");
+            let picture = container(picture).max_width(room).max_height(room);
+            row([picture.into(), label("beside")]).into()
+        };
+        let mut ui = ui_with((count, room), view, |_, _| {}, (400, 300), 1.0);
+        let mut scene = Scene::new();
+        ui.draw(&mut scene);
+        let mut canvas = Canvas::new(400, 300, background).expect("canvas");
+        Renderer::new().render(&mut scene, &mut canvas, background);
+        let is_dark = |x: &u32| canvas.pixel(*x, 0) == Some(0);
+        let dark: Vec<u32> = (0..100).filter(is_dark).collect();
+        assert_eq!(dark, (0..wide).collect::<Vec<u32>>(), "{count} {room}");
+        // What stands beside it starts where it ends.
+        let beside = ui.layout_tree().children()[1].bounds().x;
+        assert_eq!(beside, wide as f32, "{count} {room}");
+    }
 }
 
 // Hover and idling.

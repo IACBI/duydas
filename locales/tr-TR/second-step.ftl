@@ -3,7 +3,8 @@
 second-step-heading = İki adımlı giriş
 second-step-about = Açınca, giriş yaparken parolanızın yanında telefonunuzdaki bir uygulamanın gösterdiği kod da gerekir. Parolanızı öğrenen biri yalnızca onunla giremez.
 second-step-begin = Kur
-second-step-key-hint = Bu anahtarı doğrulama uygulamanıza ekleyin. Sonra uygulamanın gösterdiği kodu yazın.
+second-step-key-hint = QR kodu doğrulama uygulamanızla okutun ya da anahtarı uygulamaya elle yazın. Sonra uygulamanın gösterdiği altı rakamı girin.
+second-step-picture = Anahtarın QR kodu
 second-step-key = Anahtar
 copy-key = Kopyala: anahtar
 second-step-turn-on = Aç

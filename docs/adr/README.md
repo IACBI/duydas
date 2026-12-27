@@ -99,3 +99,4 @@ Each ADR records one decision: context, decision, consequences. Copy [`template.
 | [0093](0093-moderation-in-the-app.md) | Deleting messages, removing and banning in the app | Accepted |
 | [0094](0094-codes-as-the-second-step.md) | Codes from an app as the second step of signing in | Accepted |
 | [0095](0095-two-step-sign-in-in-the-app.md) | Two-step sign-in in the app | Accepted |
+| [0096](0096-the-key-as-a-qr-code.md) | The key for the authenticator app as a QR code | Accepted |

@@ -166,6 +166,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - The app can delete messages, remove people from the server, ban them and let them back, and shows administrators the record (ADR 0093). Everyone sees only what they may do.
 - Users can have the server ask for a code from an authenticator app when they sign in, and get codes for recovery. The operator can turn it off for someone who lost both, with `duydas-server user drop-authenticator` (ADR 0094).
 - The app has a page for turning on two-step sign-in, and asks for the code when an account needs one (ADR 0095).
+- The key for the authenticator app is shown as a QR code too (ADR 0096). The code is made in `duydas-ui`, and `duydas-toolkit` has a widget for it.
 
 ### Changed
 

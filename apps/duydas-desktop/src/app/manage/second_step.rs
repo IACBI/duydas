@@ -4,13 +4,17 @@
 use duydas_client::secret::Secret;
 use duydas_i18n::{Key, Localizer};
 use duydas_toolkit::editor::{Action, Content};
-use duydas_toolkit::widgets::{ButtonStyle, column, container, row, text};
+use duydas_toolkit::widgets::{ButtonStyle, column, container, row, squares, text};
 use duydas_toolkit::{Alignment, Element, Length, Theme};
+use duydas_ui::qr::Code;
 use duydas_ui::tokens::{space, text as type_scale};
 
 use super::super::Message as AppMessage;
 use super::{Copied, FORM_WIDTH, Keys, Message, Outcome, Page, Pages, act, card, quiet};
 use crate::backend::{Command, Manage, Managed, Unmanaged};
+
+/// How long a side of the picture is at most.
+const PICTURE: f32 = 212.0;
 
 #[derive(Debug, Clone)]
 pub(crate) enum StepMessage {
@@ -31,6 +35,8 @@ pub(super) struct SecondStep {
     code: Content,
     /// For the user's app, until a code from it turns it on.
     key: Option<Secret>,
+    /// The same for its camera.
+    picture: Option<Code>,
     /// The user asked for one and is still here.
     awaits_key: bool,
     /// The server cannot show them again, so they stay until the user has them.
@@ -47,6 +53,7 @@ impl SecondStep {
             password: Content::secret(),
             code: Content::new(),
             key: None,
+            picture: None,
             awaits_key: false,
             codes: Vec::new(),
             lacks_codes: false,
@@ -208,6 +215,8 @@ impl Pages {
                     return;
                 }
                 self.step.leave();
+                let name = self.me.as_ref().map_or("", |me| &me.name);
+                self.step.picture = Code::new(otpauth(&self.server, name, &key).text());
                 self.step.key = Some(key);
                 self.send_keys(Keys::Field);
                 self.tell(Outcome::KeyMade);
@@ -298,7 +307,8 @@ impl Pages {
             ButtonStyle::Secondary,
             Some(Message::Copy(Copied::Key)),
         );
-        let line = row([
+        let written = column([
+            quiet(l.tr(Key::SecondStepKey), theme),
             text(grouped(key.text()))
                 .secret()
                 .width(Length::Fill)
@@ -306,21 +316,29 @@ impl Pages {
             copy.label(l.tr(Key::CopyKey)).into(),
         ])
         .spacing(space::SM)
-        .align_items(Alignment::Center);
-        let mut parts = vec![
-            text(l.tr(Key::SecondStepKeyHint)).into(),
-            quiet(l.tr(Key::SecondStepKey), theme),
-            line.into(),
-        ];
-        parts.extend(self.code_field(l, theme, Keys::Field, StepMessage::TurnOn));
-        parts.extend(self.outcome(l, theme));
+        .width(Length::Fill);
+        let picture = self.step.picture.as_ref().map(|code| {
+            squares(code.side(), PICTURE, |x, y| code.is_dark_in_picture(x, y))
+                .label(l.tr(Key::SecondStepPicture))
+                .into()
+        });
+        // Beside each other, so that less of the page has to be scrolled in a small window.
+        let both = row(picture.into_iter().chain([written.into()]))
+            .spacing(space::MD)
+            .align_items(Alignment::Center);
+        let mut parts = vec![text(l.tr(Key::SecondStepKeyHint)).into(), both.into()];
+        let mut below = Vec::from(self.code_field(l, theme, Keys::Field, StepMessage::TurnOn));
+        below.extend(self.outcome(l, theme));
         let undo = (!self.is_waiting).then_some(Message::Step(StepMessage::Undo));
         let undo = act(l.tr(Key::Cancel), ButtonStyle::Text, undo);
         let buttons = row([
             self.step_button(l, Key::SecondStepTurnOn, StepMessage::TurnOn),
             undo.into(),
         ]);
-        parts.push(Element::from(buttons.spacing(space::SM)).key("buttons"));
+        below.push(Element::from(buttons.spacing(space::SM)).key("buttons"));
+        // The field has the keys, and the button is to be in sight with it.
+        let below = column(below).spacing(space::SM).width(Length::Fill);
+        parts.push(container(below).whole(true).into());
         parts
     }
 
@@ -415,6 +433,43 @@ impl Pages {
     }
 }
 
+/// What the app takes from the picture, in the form that Google Authenticator brought in and others
+/// read too. It shows the server's name with the code, as someone can have accounts on several.
+fn otpauth(server: &str, user: &str, key: &Secret) -> Secret {
+    let host = server.split_once("://").map_or(server, |(_, host)| host);
+    // Without the port. A colon would end the name, and only an IPv6 address has more of them.
+    let host = match host.split_once(']') {
+        Some((address, _)) => address.trim_start_matches('[').replace(':', "-"),
+        None => host.split(':').next().unwrap_or(host).to_owned(),
+    };
+    let (host, user) = (encoded(&host), encoded(user));
+    // In one piece: a string that grows leaves what it had behind.
+    let parts = [
+        "otpauth://totp/",
+        &host,
+        ":",
+        &user,
+        "?secret=",
+        key.text(),
+        "&issuer=",
+        &host,
+    ];
+    Secret::new(parts.concat())
+}
+
+/// With `%` and two digits for what means something in an address (RFC 3986).
+fn encoded(text: &str) -> String {
+    let mut encoded = String::new();
+    for byte in text.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-._~".contains(&byte) {
+            encoded.push(char::from(byte));
+        } else {
+            encoded.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    encoded
+}
+
 /// The server leaves out what people put between the digits, so nothing would be left of this.
 pub(in crate::app) fn is_blank(code: &str) -> bool {
     code.chars().all(|c| c.is_whitespace() || c == '-')
@@ -435,6 +490,55 @@ fn grouped(key: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_picture_is_of_this_key_and_user() {
+        let mut pages = Pages::new("https://chat.example.org:8443".to_owned());
+        pages.know(duydas_proto::requests::Me {
+            user_id: 1,
+            name: "ada".to_owned(),
+            permissions: 0,
+            has_authenticator: false,
+        });
+        pages.step.awaits_key = true;
+        let key = Secret::new("ABCD2345".to_owned());
+        pages.step_done(Managed::Authenticator(key));
+        let said = "otpauth://totp/chat.example.org:ada?secret=ABCD2345&issuer=chat.example.org";
+        assert!(pages.step.picture == Code::new(said));
+        pages.close();
+        assert!(pages.step.picture.is_none());
+    }
+
+    #[test]
+    fn the_picture_says_what_apps_expect() {
+        let of = |server| {
+            let key = Secret::new("ABCD2345".to_owned());
+            otpauth(server, "ada.b-c", &key).text().to_owned()
+        };
+        assert_eq!(
+            of("https://chat.example.org"),
+            "otpauth://totp/chat.example.org:ada.b-c?secret=ABCD2345&issuer=chat.example.org"
+        );
+        assert_eq!(of("https://chat.example.org:8443"), of("chat.example.org"));
+        let local = of("http://127.0.0.1:8080");
+        assert!(local.ends_with("&issuer=127.0.0.1"), "{local}");
+        for v6 in ["https://[2001:db8::1]", "https://[2001:db8::1]:8443"] {
+            assert_eq!(
+                of(v6),
+                "otpauth://totp/2001-db8--1:ada.b-c?secret=ABCD2345&issuer=2001-db8--1"
+            );
+        }
+    }
+
+    /// Otherwise it could end the name, or add something of its own.
+    #[test]
+    fn what_means_something_in_an_address_is_encoded() {
+        let key = Secret::new("ABCD2345".to_owned());
+        assert_eq!(
+            otpauth("https://a&b", "a b:c?d=\u{e9}%", &key).text(),
+            "otpauth://totp/a%26b:a%20b%3Ac%3Fd%3D%C3%A9%25?secret=ABCD2345&issuer=a%26b"
+        );
+    }
 
     /// What went wrong is kept until the next request, and that may be a long time.
     #[test]
