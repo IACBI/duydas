@@ -83,10 +83,10 @@ impl Layers {
 }
 
 impl Font {
-    /// Whether it has glyphs in several colors, as fonts for emoji do.
+    /// Whether it has glyphs in several colors, as fonts for emoji do, or that are pictures.
     #[must_use]
     pub fn is_colored(&self) -> bool {
-        self.layers.is_some()
+        self.layers.is_some() || self.pictures.is_some()
     }
 
     /// What a glyph in several colors is made of, from the bottom to the top. `None` if it is one

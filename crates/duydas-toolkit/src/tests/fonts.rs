@@ -1,7 +1,7 @@
 //! The fonts of the system the tests run on.
 
 use duydas_text::font::Rasterizer;
-use duydas_text::testing::colored_boxes;
+use duydas_text::testing::{colored_boxes, pictured_boxes};
 
 use super::*;
 
@@ -114,11 +114,39 @@ fn emoji_have_their_own_colors() {
     assert!((0x7e..=0x82).contains(&(wide >> 16)), "{wide:#x}");
 }
 
+/// A font with pictures may have letters too.
+#[test]
+fn letters_next_to_pictures_are_drawn() {
+    let png = include_bytes!("../emoji/quarters.png");
+    let font = Font::from_data(pictured_boxes(png, 4), 0).expect("it parses");
+    let app = Harness {
+        state: (),
+        view: |()| {
+            let blue = Color::rgb(0, 0, 255);
+            text("a\u{1F600}").size(20.0).color(blue).into()
+        },
+        update: |_, _| {},
+        log: Vec::new(),
+    };
+    let mut ui = UserInterface::new(app, Fonts::new(vec![font], Vec::new()), (400, 300), 1.0);
+    let mut scene = Scene::new();
+    ui.draw(&mut scene);
+    let black = Color::rgb(0, 0, 0);
+    let mut canvas = Canvas::new(400, 300, black).expect("canvas");
+    Renderer::new().render(&mut scene, &mut canvas, black);
+    // The letter, and the upper left and the lower left quarter of the picture, 1 to 21 pixels
+    // right of the pen, which is at 10.
+    let colors = [(5, 10), (15, 5), (15, 18)].map(|(x, y)| canvas.pixel(x, y));
+    let colors = colors.map(|color| color.expect("it is there") & 0xff_ffff);
+    assert_eq!(colors, [0xff, 0xff_0000, 0xff00]);
+}
+
 /// Emoji have lines of the same height as any other text, also if their font is of another height.
 #[test]
-#[cfg(windows)]
 fn an_emoji_does_not_move_the_lines() {
-    let fonts = Fonts::system().expect("fonts");
+    let Some(fonts) = system() else {
+        return;
+    };
     let height = |line| {
         let mut system = crate::text::TextSystem::new(fonts.clone());
         let paragraph = system.paragraph(line, &TextStyle::default(), 1.0, None);
@@ -130,18 +158,29 @@ fn an_emoji_does_not_move_the_lines() {
     }
 }
 
+/// On Linux, only if there is such a font, which a computer without a desktop may not have.
 #[test]
-#[cfg(windows)]
-fn windows_has_emoji_in_color() {
-    let fonts = Fonts::system().expect("fonts");
+fn the_system_has_emoji_in_color() {
+    let Some(fonts) = system() else {
+        return;
+    };
+    if cfg!(target_os = "linux") && !fonts.get(Weight::Regular).iter().any(Font::is_colored) {
+        assert!(!required(), "{fonts:?}");
+        return;
+    }
     for weight in [Weight::Regular, Weight::Semibold] {
         let colored = fonts.get(weight).iter().find(|font| font.is_colored());
-        let colored = colored.expect("Segoe UI Emoji");
+        let colored = colored.expect("a font with colors");
         // Those that can be put under a message.
         for c in "👍👎❤😂🎉😮😢🙏🔥👀✅❌".chars() {
             let glyph = colored.glyph_index(c).expect("it has it");
-            let layers = colored.color_layers(glyph).expect("it has colors");
-            assert!(layers.count() > 0, "{c}");
+            let layers = colored.color_layers(glyph).map_or(0, Iterator::count);
+            let picture = colored.picture(glyph, 20.0);
+            assert!(layers > 0 || picture.is_some(), "{c}");
+            if let Some(picture) = picture {
+                let decoded = duydas_image::png::decode(picture.png, 1 << 20);
+                assert!(decoded.is_ok(), "{c}");
+            }
         }
     }
 }

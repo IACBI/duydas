@@ -40,7 +40,8 @@ impl Fonts {
     /// where the system has them.
     ///
     /// - Windows: Segoe UI, then Yu Gothic, Segoe UI Symbol and Segoe UI Emoji.
-    /// - macOS: San Francisco, then Hiragino Sans, SF Hebrew, Apple Symbols and Zapf Dingbats.
+    /// - macOS: San Francisco, then Hiragino Sans, SF Hebrew, Apple Symbols, Zapf Dingbats and
+    ///   Apple Color Emoji.
     /// - Linux: what fontconfig says the desktop uses.
     ///
     /// # Errors
@@ -122,6 +123,7 @@ mod platform {
                 ["SFHebrew.ttf"; 2],
                 ["Apple Symbols.ttf"; 2],
                 ["ZapfDingbats.ttf"; 2],
+                ["Apple Color Emoji.ttc"; 2],
             ],
         )
     }
@@ -172,6 +174,10 @@ mod platform {
                 semibold.push(font);
             }
         }
+        if let Some(font) = finder.emoji() {
+            regular.push(font.clone());
+            semibold.push(font);
+        }
         Ok(Fonts::new(regular, semibold))
     }
 
@@ -196,6 +202,21 @@ mod platform {
             Some((regular, semibold))
         }
 
+        /// The user's font for emoji, if it has colors in a way that is known here.
+        fn emoji(&mut self) -> Option<Font> {
+            let faces = find(&Query {
+                families: &["emoji"],
+                semibold: false,
+                language: None,
+                covers: "👍",
+                colored: true,
+            });
+            let mut fonts = faces
+                .into_iter()
+                .filter_map(|face| load(&face.path, face.index).ok());
+            fonts.find(Font::is_colored)
+        }
+
         /// The best font with these characters, and its family.
         fn font(
             &mut self,
@@ -209,6 +230,7 @@ mod platform {
                 semibold: weight == Weight::Semibold,
                 language,
                 covers,
+                colored: false,
             });
             faces.into_iter().find_map(|face| {
                 let family = face.family.clone();
