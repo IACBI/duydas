@@ -69,6 +69,8 @@ struct Data {
     is_shut: bool,
     /// Whoever writes hears that it is written before they get the message.
     answers_first: bool,
+    /// Nothing that comes over a live connection is looked at yet.
+    is_held: bool,
     asked: Vec<String>,
     /// What everyone gets after that answer.
     held: Vec<u8>,
@@ -343,6 +345,12 @@ impl Chat {
     #[allow(dead_code)]
     pub(crate) fn asked(&self) -> Vec<String> {
         lock(&self.data).asked.clone()
+    }
+
+    /// What comes over live connections waits, such as new messages, until this is over.
+    #[allow(dead_code)]
+    pub(crate) fn hold(&self, is_held: bool) {
+        lock(&self.data).is_held = is_held;
     }
 
     #[allow(dead_code)]
@@ -1216,6 +1224,9 @@ fn talk(mut stream: TcpStream, head: &str, data: &Mutex<Data>) {
     let mut websocket = websocket::Connection::new(websocket::Limits::default(), Instant::now());
     let mut input = Vec::new();
     loop {
+        while lock(data).is_held {
+            std::thread::sleep(Duration::from_millis(1));
+        }
         // Each answer goes out whole, between those that other threads send.
         let mut data = lock(data);
         if stream.write_all(&out).is_err() {

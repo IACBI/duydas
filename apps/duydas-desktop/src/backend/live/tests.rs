@@ -1593,7 +1593,18 @@ fn files_are_sent_and_saved() {
     let long: Vec<u8> = (0..700_000_usize).map(|at| (at / 7) as u8).collect();
     let paths = [folder.write("büyük.bin", &long), folder.write("boş", b"")];
     hands.live.saves_to = Some(folder.0.clone());
+    // Once the message is written, nothing more is told of its files.
+    chat.hold(true);
     let mut events = hands.act(|live, tell| live.send(with_files(&paths), &tell));
+    let is_there = |event: &Event| match event {
+        Event::Pending(all) => all.first().is_some_and(|first| first.uploaded == 700_000),
+        _ => false,
+    };
+    while !events.iter().any(is_there) {
+        let news = hands.next();
+        events.extend(hands.hear(news));
+    }
+    chat.hold(false);
     let mut is_written = false;
     while !is_written {
         let news = hands.next();
