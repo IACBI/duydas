@@ -3,6 +3,7 @@
 and fails on the first thing it does not find. Run by tests/start.rs on Linux, on a session bus
 with at-spi2-core."""
 
+import re
 import sys
 import time
 
@@ -379,9 +380,9 @@ check("the button named click", Atspi.Action.get_action_name(send, 0) == "click"
 check("the button pressed", Atspi.Action.do_action(send, 0))
 wait_for("the composer emptied", lambda: text_of(entry) == "")
 # Until the server has it, a line below it says that it is being sent.
-wait_for("the message in the history", lambda: last_message().endswith(message))
-check("the author of the message", last_message().startswith("ada"))
-check("what it answers", all(part in last_message() for part in ("bora", "genel 60")))
+# One look has to find all of it: the row is replaced once the server has the message.
+wait_for("the message in the history, with its author and what it answers",
+         lambda: re.fullmatch(f"ada.*bora.*genel 60.*{re.escape(message)}", last_message(), re.S))
 wait_for("its own buttons", lambda: "Merhaba" in here()[-5].get_name())
 press(here()[-2])
 if active:

@@ -234,10 +234,11 @@ Await 'the word selected' { $text.GetSelection()[0].GetText(-1) -ceq "d$([char]0
 
 (Pattern $send ([System.Windows.Automation.InvokePattern])).Invoke()
 Await 'the composer emptied' { (Pattern $edit ([System.Windows.Automation.ValuePattern])).Current.Value -ceq '' }
-Await 'the message in the history' { Ends $message }
-# Until the server has it, a line below it says that it is being sent.
-Check 'the author of the message' (@(Messages)[-1].StartsWith('ada'))
-Check 'what it answers' (@(Messages)[-1].Contains('bora') -and @(Messages)[-1].Contains('genel 60'))
+# Until the server has it, a line below it says that it is being sent. One look has to find all of it: the
+# row is replaced then.
+Await 'the message in the history, with its author and what it answers' {
+  @(Messages)[-1] -cmatch "(?s)^ada.*bora.*genel 60.*$([regex]::Escape($message))$"
+}
 Await 'its own buttons' { @(Here)[-5].Current.Name.Contains('Merhaba') }
 $answered = @(Here)[-2]
 Press $answered
