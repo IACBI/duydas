@@ -31,7 +31,7 @@ use super::{
 };
 
 /// How many messages are asked for at once.
-pub(crate) const PAGE: u32 = 50;
+const PAGE: u32 = 50;
 /// The same for entries of the record.
 const ENTRIES: u32 = 50;
 /// So many messages are shown before a message that was found, and as many after it.

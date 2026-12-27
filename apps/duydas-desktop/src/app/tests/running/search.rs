@@ -319,7 +319,10 @@ fn more_is_found_page_by_page() {
     assert_eq!(asked(&commands), slice::from_ref(&last));
     answer(&mut ui, last, found(&[(3, 5)], None));
     assert!(!has_button(&mut ui, &more));
-    assert_eq!(focused(&mut ui), words(Key::SearchLabel));
+    // Near what came, where the same key once more does nothing.
+    assert_eq!(focused(&mut ui), words(Key::SearchList));
+    press(&mut ui, KeyName::Enter, false);
+    assert_eq!(asked(&commands).len(), 0);
     for sequence in 5..10 {
         assert!(has_button(&mut ui, &show(sequence)), "{sequence}");
     }
@@ -374,6 +377,14 @@ fn it_is_said_that_the_message_on_the_page_was_deleted() {
     assert_eq!(ui.take_announcements(), [""; 0]);
     hear(&mut ui, deleted(50));
     assert_eq!(ui.take_announcements(), [words(Key::SearchGone)]);
+
+    // Once, if the answer was faster.
+    let (mut ui, _commands) = at_found(found(&[(3, 50)], None));
+    push(&mut ui, &show(50));
+    answer(&mut ui, around(3, 50), those(25..50));
+    ui.take_announcements();
+    hear(&mut ui, deleted(50));
+    assert_eq!(ui.take_announcements(), [""; 0]);
 }
 
 #[test]
@@ -434,6 +445,51 @@ fn the_channel_of_a_message_is_opened_at_it() {
     assert!(!is_row_in_view(&mut ui, "text 5"));
 }
 
+/// It can take long until the messages of a channel come.
+#[test]
+fn a_late_jump_takes_nobody_from_where_they_are() {
+    let empty = || Event::Shown {
+        channel_id: 9,
+        messages: Vec::new(),
+        older: Some(u64::MAX),
+    };
+    let older = |numbers: Range<u64>| Event::Older {
+        channel_id: 9,
+        older: Some(numbers.start),
+        messages: numbers.map(super::super::written).collect(),
+    };
+    let at = |event: Event| {
+        let (mut ui, _commands) = at_found(found(&[(9, 40)], None));
+        say_to(&mut ui, conversation::Message::ShowAt(9, 40));
+        hear(&mut ui, event);
+        ui
+    };
+    // The end is there, and the user reads.
+    let mut ui = at(shown(9, 60..100, true));
+    super::turn(&mut ui, 5.0);
+    let in_view = |ui: &mut Ui| {
+        let is_it = |number: &u64| is_row_in_view(ui, &format!("text {number}"));
+        (10..100).filter(is_it).collect::<Vec<_>>()
+    };
+    let before = in_view(&mut ui);
+    hear(&mut ui, older(10..60));
+    assert_eq!(in_view(&mut ui), before);
+
+    // They have written something.
+    let mut ui = at(empty());
+    type_text(&mut ui, "selam");
+    press(&mut ui, KeyName::Enter, false);
+    hear(&mut ui, older(10..100));
+    assert!(is_row_in_view(&mut ui, "text 99"));
+
+    // The number is another message's.
+    let mut ui = at(empty());
+    hear(&mut ui, empty());
+    hear(&mut ui, Event::NewLogs);
+    hear(&mut ui, older(10..100));
+    assert!(is_row_in_view(&mut ui, "text 99"));
+}
+
 #[test]
 fn what_is_deleted_is_not_found_any_more() {
     let (mut ui, _commands) = at_found(found(&[(9, 5), (3, 5), (3, 4)], None));
@@ -483,6 +539,13 @@ fn nothing_of_a_channel_stays_that_the_user_is_not_in() {
 /// The numbers are of other messages after a backup was restored.
 #[test]
 fn nothing_stays_with_other_logs() {
+    // Nothing is said about a search that never was.
+    let (mut ui, _commands) = at_with(Page::Search, Permissions::empty());
+    ui.take_announcements();
+    hear(&mut ui, Event::NewLogs);
+    assert_eq!(ui.take_announcements(), [""; 0]);
+    assert!(!is_in_tree(&mut ui, &words(Key::SearchAgain)));
+
     let (mut ui, commands) = at_found(found(&[(3, 5)], Some(place(5))));
     hear(&mut ui, Event::NewLogs);
     assert!(!has_button(&mut ui, &show(5)));
@@ -565,7 +628,8 @@ fn what_may_be_deleted_is_looked_for_again() {
     answer(&mut ui, around(3, 5), those(3..8));
     ui.take_announcements();
     hear(&mut ui, Event::Missed(3));
-    assert_eq!(ui.take_announcements(), [""; 0]);
+    assert_eq!(ui.take_announcements(), [words(Key::SearchAgain)]);
+    assert!(is_in_tree(&mut ui, &words(Key::SearchAgain)));
     assert_eq!(focused(&mut ui), words(Key::SearchLabel));
     assert_eq!(listed(&mut ui), [0; 0]);
     assert!(is_in_tree(&mut ui, &words(Key::SearchHeading)));
@@ -574,6 +638,46 @@ fn what_may_be_deleted_is_looked_for_again() {
     let (mut ui, _commands) = at_found(found(&[(3, 5)], None));
     hear(&mut ui, Event::Missed(3));
     assert_eq!(listed(&mut ui), [0; 0]);
+    // Said once, however many channels there are.
+    ui.take_announcements();
+    hear(&mut ui, Event::Missed(9));
+    assert_eq!(ui.take_announcements(), [""; 0]);
+    push(&mut ui, &words(Key::SearchFind));
+    assert!(!is_in_tree(&mut ui, &words(Key::SearchAgain)));
+
+    // An answer that is on its way may have it too.
+    hear(&mut ui, Event::Missed(3));
+    let first = in_turn(look_for("çay", 0, None), 1);
+    answer(&mut ui, first, found(&[(3, 5)], None));
+    assert_eq!(listed(&mut ui), [0; 0]);
+    let (mut ui, _commands) = at_found(found(&[(9, 20)], Some(place(19))));
+    push(&mut ui, &words(Key::SearchMore));
+    hear(&mut ui, Event::Missed(3));
+    let next = look_for("çay", 0, Some(place(19)));
+    answer(&mut ui, next, found(&[(3, 5)], None));
+    assert_eq!(listed(&mut ui), [0; 0]);
+}
+
+/// Without the button to try again, it would be about nothing.
+#[test]
+fn a_failure_goes_with_its_search() {
+    let (mut ui, _commands) = at_found(Err(Unmanaged::Unreachable));
+    assert!(is_in_tree(&mut ui, &words(Key::ListFailed)));
+    hear(&mut ui, Event::NewLogs);
+    assert!(!is_in_tree(&mut ui, &words(Key::ListFailed)));
+    assert!(is_in_tree(&mut ui, &words(Key::SearchAgain)));
+
+    let (mut ui, _commands) = at_found(found(&[], None));
+    say_to(&mut ui, conversation::Message::Show(9));
+    open_page(&mut ui, Page::Search);
+    ui.update(manage_search(SearchMessage::Only));
+    ui.update(manage_search(SearchMessage::Find));
+    let only = look_for("çay", 9, None);
+    answer(&mut ui, only, Err(Unmanaged::NotAllowed));
+    assert!(is_in_tree(&mut ui, &words(Key::SearchNotAllowed)));
+    hear(&mut ui, Event::Channels(vec![channel_of(3, "genel")]));
+    assert!(!is_in_tree(&mut ui, &words(Key::SearchNotAllowed)));
+    assert!(is_in_tree(&mut ui, &words(Key::SearchAgain)));
 }
 
 /// The user has gone on, and the next space or Enter would press something else.

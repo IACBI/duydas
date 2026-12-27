@@ -137,7 +137,9 @@ impl<'a, M> TextEditor<'a, M> {
 
     /// Takes the keyboard focus if the widget that has it goes away, and no
     /// [browsable list](super::VirtualList::browsable) around that takes it. So the user is never
-    /// nowhere, and unlike a button, a field does nothing if they press a key just then.
+    /// nowhere. If several widgets do that, the last one in the order of Tab gets it.
+    ///
+    /// Enter still [submits](Self::on_submit), also if it was meant for what is gone.
     #[must_use]
     pub fn catch_focus(mut self, catches: bool) -> Self {
         self.catches_focus = catches;

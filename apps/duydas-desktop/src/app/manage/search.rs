@@ -84,6 +84,10 @@ pub(super) struct Search {
     around: Option<Around>,
     /// A screen reader is still to be told that the message there is deleted.
     is_gone_untold: bool,
+    /// What was looked for last does not hold any more. It is said while nothing else is asked.
+    is_old: bool,
+    /// A screen reader is still to be told so.
+    is_old_untold: bool,
     /// Counts how often the list around a message goes to it.
     jumps: u64,
     /// Channels and numbers of what was deleted since the first search. An answer that was on its way
@@ -106,6 +110,8 @@ impl Search {
             came: None,
             around: None,
             is_gone_untold: false,
+            is_old: false,
+            is_old_untold: false,
             jumps: 0,
             gone: BTreeSet::new(),
             turn: 0,
@@ -374,6 +380,9 @@ impl Pages {
             && !is_in(channel_id)
         {
             // There is nothing more to be found there.
+            self.forget_failure();
+            self.search.is_old = true;
+            self.search.is_old_untold = true;
             self.search.asked = None;
             self.search.found = List::Loading;
             self.search.next = None;
@@ -400,26 +409,43 @@ impl Pages {
         if self.search.asked.is_some() {
             self.search.gone.insert((channel_id, sequence));
         }
-        self.keep_found(|of, number| (of, number) != (channel_id, sequence));
         let around = self.search.around.as_ref();
+        // The answer may have come without it already.
         self.search.is_gone_untold |= around.is_some_and(|around| {
-            matches!(around.messages, List::Here(_))
-                && (around.channel_id, around.sequence) == (channel_id, sequence)
+            (around.channel_id, around.sequence) == (channel_id, sequence)
+                && around.messages.has(|it| it.sequence == sequence)
         });
+        self.keep_found(|of, number| (of, number) != (channel_id, sequence));
     }
 
     /// Something may be deleted there, and nobody says what.
     pub(in super::super) fn found_may_be_gone(&mut self, channel_id: u64) {
         let around = self.search.around.as_ref();
         let is_around = around.is_some_and(|around| around.channel_id == channel_id);
-        if is_around || self.search.found.has(|(of, _)| *of == channel_id) {
+        let is_asked = matches!(self.search.asked, Some(Manage::Search { channel_id: of, .. })
+            if of == 0 || of == channel_id);
+        let is_coming = matches!(self.search.found, List::Loading) || self.search.is_going_on;
+        let is_found = self.search.found.has(|(of, _)| *of == channel_id);
+        if is_around || is_found || (is_asked && is_coming) {
             self.forget_found();
         }
     }
 
-    /// The numbers are of other messages now.
+    /// What is said of a search that is forgotten.
+    fn forget_failure(&mut self) {
+        if matches!(self.outcome, Some(Outcome::Not(Manage::Search { .. }, _))) {
+            self.outcome = None;
+        }
+    }
+
+    /// The numbers can be of other messages now. It is not looked for again by itself, as this can
+    /// come for each channel, and the server allows only so many searches.
     pub(in super::super) fn forget_found(&mut self) {
+        self.forget_failure();
+        let was_asked = self.search.asked.is_some();
         self.search = Search {
+            is_old: self.search.is_old || was_asked,
+            is_old_untold: self.search.is_old_untold || was_asked,
             typed: std::mem::take(&mut self.search.typed),
             is_only: self.search.is_only,
             turn: self.search.turn + 1,
@@ -436,6 +462,9 @@ impl Pages {
     pub(super) fn take_found_came(&mut self, l: &Localizer) -> Option<String> {
         if std::mem::take(&mut self.search.is_gone_untold) && self.page == Page::Found {
             return Some(l.tr(Key::SearchGone));
+        }
+        if std::mem::take(&mut self.search.is_old_untold) && self.page == Page::Search {
+            return Some(l.tr(Key::SearchAgain));
         }
         let (came, is_first) = self.search.came.take()?;
         if self.page != Page::Search {
@@ -493,6 +522,9 @@ impl Pages {
         let is_told = matches!(self.outcome, Some(Outcome::Not(Manage::Search { .. }, _)));
         parts.extend(outcome);
         let Some(Manage::Search { text: asked, .. }) = &self.search.asked else {
+            if self.search.is_old {
+                parts.push(quiet(l.tr(Key::SearchAgain), theme).key("again"));
+            }
             return parts;
         };
         // The field and the box can say something else by now.
@@ -533,6 +565,7 @@ impl Pages {
                 .estimate(two_lines())
                 .revision(self.revision)
                 .browsable(true)
+                .catch_focus(true)
                 .label(l.tr(Key::SearchList));
                 // The row has to be there for its button to take the keys.
                 let list = match self.keys {

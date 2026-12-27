@@ -1,6 +1,6 @@
 search-heading = Mesajlarda ara
 search-label = Aranacak kelimeler
-search-hint = Yazdığınız kelimelerin hepsinin geçtiği mesajları bulur. Bir kelimenin başını yazmanız yeterli.
+search-hint = Yazdığınız kelimelerin hepsinin geçtiği mesajları bulur. Bir kelimenin ilk iki harfini yazmanız yeterli.
 search-only = Yalnızca #{ $channel } kanalında
 search-find = Ara
 search-no-word = En az bir kelime yazın.
@@ -8,6 +8,7 @@ search-too-long = Aramak için fazla uzun.
 search-for-all = Tüm kanallarda “{ $text }”
 search-for-in = #{ $channel } kanalında “{ $text }”
 search-not-allowed = Sunucu aramayı kabul etmedi. Sürümü bunun için eski olabilir.
+search-again = Bu arama artık güncel değil. Yeniden arayın.
 search-none = Hiçbir şey bulunamadı.
 search-list = Bulunan mesajlar
 search-found = { $countText } mesaj bulundu.

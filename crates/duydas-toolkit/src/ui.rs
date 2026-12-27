@@ -1091,7 +1091,8 @@ impl<M> Core<M> {
             interaction.focused = heir;
             keep(&mut interaction.focused, |i| i.focusable);
             let mut catchers = hits.iter().filter(|hit| hit.interest.catches_focus);
-            interaction.focused = interaction.focused.or(catchers.next().map(|hit| hit.id));
+            let catcher = || catchers.next_back().map(|hit| hit.id);
+            interaction.focused = interaction.focused.or_else(catcher);
             self.redraw = true;
         }
         keep(&mut interaction.ime_owner, |i| i.ime);

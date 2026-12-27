@@ -20,8 +20,7 @@ use duydas_ui::tokens::{radius, space, text as type_scale};
 use super::Message as AppMessage;
 use super::manage::{self, Page, Pages, Place, in_row, labelled};
 use crate::backend::{
-    Account, Command, Draft, Event, Manage, Offline, PAGE, Pending, Private, Refusal, State,
-    Unsaved,
+    Account, Command, Draft, Event, Manage, Offline, Pending, Private, Refusal, State, Unsaved,
 };
 
 pub(crate) mod files;
@@ -324,7 +323,10 @@ impl Conversation {
                 }
                 None
             }
-            Message::Send => self.send(),
+            Message::Send => {
+                self.wanted = None;
+                self.send()
+            }
             Message::Reply(sequence) => {
                 let channel_id = self.shown?;
                 self.written(sequence)?;
@@ -425,13 +427,9 @@ impl Conversation {
         self.goes_to = None;
     }
 
-    fn count_written(&self) -> usize {
-        let is_written = |row: &&Row| matches!(row, Row::Written(_));
-        self.rows.iter().filter(is_written).count()
-    }
-
     /// The list begins at the message that is wanted, if it is here. A channel that was not shown yet
-    /// has none or only the newest at first, and the others come by themselves.
+    /// can be empty at first, and its messages come by themselves. Once there are some, the user may
+    /// be reading, and is not taken elsewhere any more.
     fn go_to_wanted(&mut self) {
         let Some(wanted) = self.wanted else {
             return;
@@ -439,7 +437,7 @@ impl Conversation {
         if self.written(wanted).is_some() {
             self.goes_to = Some(wanted);
             self.jumps += 1;
-        } else if self.older.is_some() && self.count_written() < PAGE as usize {
+        } else if self.older.is_some() && !self.has_written() {
             return;
         }
         self.wanted = None;
@@ -650,6 +648,8 @@ impl Conversation {
                 self.forget_saves();
                 self.forget_pictures();
                 self.pages.forget_found();
+                // The numbers are of other messages now.
+                self.wanted = None;
             }
             Event::Missed(channel_id) => self.pages.found_may_be_gone(channel_id),
             Event::Pending(pending) => {

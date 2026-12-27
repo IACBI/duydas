@@ -1,6 +1,6 @@
 search-heading = メッセージを検索
 search-label = 検索する言葉
-search-hint = 入力した言葉をすべて含むメッセージを探します。言葉の先頭だけでも検索できます。
+search-hint = 入力した言葉をすべて含むメッセージを探します。アルファベットの言葉は先頭の 2 文字から検索できます。
 search-only = #{ $channel } のみ
 search-find = 検索
 search-no-word = 言葉を入力してください。
@@ -8,6 +8,7 @@ search-too-long = 検索する言葉が長すぎます。
 search-for-all = 「{ $text }」 すべてのチャンネル
 search-for-in = 「{ $text }」 #{ $channel }
 search-not-allowed = サーバーが検索を受け付けませんでした。サーバーのバージョンが古い可能性があります。
+search-again = この検索結果は古くなりました。もう一度検索してください。
 search-none = 見つかりませんでした。
 search-list = 見つかったメッセージ
 search-found = メッセージが { $countText } 件見つかりました。

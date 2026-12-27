@@ -5,7 +5,7 @@ search-heading = Search messages
 # The name of the field, for screen readers.
 search-label = Words to look for
 # Above the field.
-search-hint = Finds messages that have all of the words you type. The beginning of a word is enough.
+search-hint = Finds messages that have all of the words you type. The first two letters of a word are enough.
 # Checkbox below the field. It is off for all channels.
 # Variables:
 #   $channel (String) - channel name without the leading #
@@ -22,6 +22,8 @@ search-for-all = “{ $text }” in all channels
 search-for-in = “{ $text }” in #{ $channel }
 # The server may be one that cannot search yet.
 search-not-allowed = The server did not accept the search. It may be too old for it.
+# In place of what was found, for example after the user left the channel or a backup was restored.
+search-again = This search is out of date. Search again.
 search-none = Nothing was found.
 # What screen readers call the list of what was found.
 search-list = Messages that were found
