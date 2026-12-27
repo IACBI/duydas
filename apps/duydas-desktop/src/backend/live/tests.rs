@@ -457,7 +457,8 @@ impl Hands {
         let events = self.until(|news| matches!(news, News::Managed(..)));
         match events.into_iter().last() {
             Some(Event::Managed(asked, answer)) => {
-                assert_eq!(asked, *what);
+                // The secrets are not needed any more.
+                assert_eq!(asked, what.clone().without_secrets());
                 answer
             }
             other => panic!("{other:?}"),
@@ -1049,6 +1050,36 @@ fn an_authenticator_is_turned_on_and_off() {
     while has_one(&mut hands) {}
 }
 
+#[test]
+fn the_app_stays_signed_in_with_another_password() {
+    const NEW: &str = "neun Pferde im Regen";
+    let secret = |text: &str| Secret::new(text.to_owned());
+    let chat = Chat::new(&[(3, "genel", 2)]);
+    let mut hands = Hands::sign_in(&chat);
+    let is_online = |news: &News| matches!(news, News::Update(Update::Online { .. }));
+    hands.until(is_online);
+    let change = |old, new, code: Option<&str>| Manage::ChangePassword {
+        old: secret(old),
+        new: secret(new),
+        code: code.map(secret),
+    };
+    let refused = hands.manage(&change("yanlış", NEW, None));
+    assert_eq!(refused, Err(Unmanaged::NotAllowed));
+    let changed = hands.manage(&change(PASSWORD, NEW, None));
+    assert_eq!(changed, Ok(Managed::Done));
+    // The live connection comes back by itself.
+    hands.until(is_online);
+    chat.needs_code();
+    for (old, code, answer) in [
+        (NEW, None, Err(Unmanaged::CodeNeeded)),
+        (NEW, Some("000000"), Err(Unmanaged::CodeWrong)),
+        (PASSWORD, Some(CODE), Err(Unmanaged::NotAllowed)),
+        (NEW, Some(CODE), Ok(Managed::Done)),
+    ] {
+        assert_eq!(hands.manage(&change(old, PASSWORD, code)), answer);
+    }
+}
+
 /// What the user sees has to be how it is, also when nobody knows whether it was done.
 #[test]
 fn after_a_change_of_the_second_step_the_app_looks_whether_it_is_on() {
@@ -1068,6 +1099,11 @@ fn after_a_change_of_the_second_step_the_app_looks_whether_it_is_on() {
         password: secret(),
         code: secret(),
     };
+    let change = || Manage::ChangePassword {
+        old: secret(),
+        new: secret(),
+        code: None,
+    };
     for (what, answer, asks) in [
         (begin(), Ok(Managed::Authenticator(secret())), false),
         (begin(), Err(Error::NoAnswer), false),
@@ -1078,6 +1114,11 @@ fn after_a_change_of_the_second_step_the_app_looks_whether_it_is_on() {
         (remove(), Ok(Managed::Done), true),
         (remove(), Err(Error::NoAnswer), true),
         (remove(), refused(ErrorCode::NOT_ALLOWED), true),
+        (change(), Ok(Managed::Done), true),
+        (change(), Err(Error::NoAnswer), true),
+        (change(), refused(ErrorCode::CODE_WRONG), false),
+        (change(), refused(ErrorCode::CODE_NEEDED), true),
+        (change(), refused(ErrorCode::NOT_ALLOWED), true),
     ] {
         let case = format!("{what:?} {answer:?}");
         hands.live.asked.clear();

@@ -62,10 +62,10 @@ Await 'the first channel, at its end' { Ends 'genel 60' }
 Check 'the author with the message' (@(Messages)[-1].StartsWith('bora'))
 
 function Press($button) { (Pattern $button ([System.Windows.Automation.InvokePattern])).Invoke() }
-Await 'nine buttons beside the messages: two channels, six pages, and to sign out' {
-  (All $window $C::Button).Count -gt 10
+Await 'ten buttons beside the messages: two channels, seven pages, and to sign out' {
+  (All $window $C::Button).Count -gt 11
 }
-$genel, $oyun, $newChannel, $invites, $roles, $bans, $record, $second, $signOut, $people = All $window $C::Button | Select-Object -First 10
+$genel, $oyun, $newChannel, $invites, $roles, $bans, $record, $change, $second, $signOut, $people = All $window $C::Button | Select-Object -First 11
 Check 'the channels by name' ($genel.Current.Name -ceq '#genel' -and $oyun.Current.Name -ceq '#oyun')
 (Pattern $oyun ([System.Windows.Automation.InvokePattern])).Invoke()
 Await 'the other channel' { Ends 'oyun 1' }
@@ -150,6 +150,19 @@ Press @(Here)[2]
 Await 'the recovery codes' { (All $window $C::Edit).Count -eq 0 -and @(Here).Count -eq 3 }
 Press @(Here)[2]
 Await 'it is on' { (All $window $C::Edit).Count -eq 2 }
+# Another password, which takes a code now. The page has the button for the messages, the one that
+# shows the new password, and the one that changes it.
+Press $change
+Await 'the fields for the passwords and a code' { (All $window $C::Edit).Count -eq 3 }
+$fields = All $window $C::Edit
+Check 'two passwords' ($fields[0].Current.IsPassword -and $fields[1].Current.IsPassword)
+$new = 'neun Pferde im Regen'
+$typed = $password, $new, '123456'
+0..2 | ForEach-Object {
+  (Pattern $fields[$_] ([System.Windows.Automation.ValuePattern])).SetValue($typed[$_])
+}
+Press @(Here)[2]
+Await 'the password changed' { (All $window $C::Edit).Count -eq 0 -and @(Here).Count -eq 1 }
 Press @(Here)[0]
 Await 'the messages again' { (One $C::Edit).Current.Name.Contains('#yeni') }
 Press $genel

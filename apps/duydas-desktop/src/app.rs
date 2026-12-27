@@ -123,15 +123,30 @@ impl App {
                 self.screen = Screen::Conversation(Box::new(Conversation::new(account)));
             }
             Event::SignedOut(problem) => {
-                // What was typed stays, if that is where the user is.
-                if !matches!(self.screen, Screen::SignIn(_)) {
-                    self.screen = Screen::SignIn(Box::new(Form::new()));
-                }
-                if let Screen::SignIn(form) = &mut self.screen {
-                    form.answered(problem);
-                    if let Some(trouble) = form.trouble(&self.l10n) {
-                        cx.announce(trouble);
+                let form = match &mut self.screen {
+                    // What was typed stays.
+                    Screen::SignIn(form) => {
+                        form.answered(problem);
+                        None
                     }
+                    // They did not want to sign out, and most of them come back.
+                    Screen::Conversation(conversation) if problem == Some(Problem::SessionOver) => {
+                        let may_be_new = conversation.may_have_new_password();
+                        Some(Form::come_back(&conversation.account, may_be_new))
+                    }
+                    _ => {
+                        let mut form = Form::new();
+                        form.answered(problem);
+                        Some(form)
+                    }
+                };
+                if let Some(form) = form {
+                    self.screen = Screen::SignIn(Box::new(form));
+                }
+                if let Screen::SignIn(form) = &self.screen
+                    && let Some(trouble) = form.trouble(&self.l10n)
+                {
+                    cx.announce(trouble);
                 }
             }
             event => {

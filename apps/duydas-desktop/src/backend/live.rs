@@ -20,7 +20,7 @@ use duydas_client::session::Session;
 use duydas_proto::requests::{Channels, HistoryMessage, Me, Messages};
 use duydas_proto::v1::ErrorCode;
 
-use super::{Draft, Event, Manage, Managed, Problem, Unmanaged, Work};
+use super::{Draft, Event, Manage, Managed, Problem, Unmanaged, Work, device};
 
 /// How many messages are asked for at once.
 const PAGE: u32 = 50;
@@ -373,9 +373,14 @@ impl Live {
                         | Manage::TakeRole { .. }
                         | Manage::ConfirmAuthenticator(_)
                         | Manage::RemoveAuthenticator { .. }
+                        // It is off if the server took one without a code.
+                        | Manage::ChangePassword { .. }
                 );
                 let is_refused = answer == Err(Unmanaged::NotAllowed);
-                let is_on_already = answer == Err(Unmanaged::HasAuthenticator);
+                let is_on_already = matches!(
+                    answer,
+                    Err(Unmanaged::HasAuthenticator | Unmanaged::CodeNeeded)
+                );
                 // The live connection tells of the channels too, if there is one.
                 let asks_channels = is_refused || (is_about_channels && may_be_done);
                 let asks_me = is_refused || is_on_already || (is_about_me && may_be_done);
@@ -697,7 +702,7 @@ fn requests(
             },
             Request::Manage(what) => {
                 let answer = manage(&mut session, &what);
-                News::Managed(what, answer)
+                News::Managed(what.without_secrets(), answer)
             }
         };
         drop(session);
@@ -772,6 +777,9 @@ fn manage(session: &mut Session, what: &Manage) -> Result<Managed, Error> {
             .map(Managed::RecoveryCodes),
         Manage::RemoveAuthenticator { password, code } => session
             .remove_authenticator(password, code)
+            .map(|()| Managed::Done),
+        Manage::ChangePassword { old, new, code } => session
+            .change_password(old, new, code.as_ref(), device())
             .map(|()| Managed::Done),
     }
 }

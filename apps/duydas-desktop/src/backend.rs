@@ -134,6 +134,12 @@ pub(crate) enum Manage {
         password: Secret,
         code: Secret,
     },
+    ChangePassword {
+        old: Secret,
+        new: Secret,
+        /// If the user has two-step sign-in.
+        code: Option<Secret>,
+    },
 }
 
 impl Manage {
@@ -146,6 +152,11 @@ impl Manage {
             Self::RemoveAuthenticator { password, code } => {
                 *password = Secret::default();
                 *code = Secret::default();
+            }
+            Self::ChangePassword { old, new, code } => {
+                *old = Secret::default();
+                *new = Secret::default();
+                *code = None;
             }
             _ => {}
         }
@@ -181,6 +192,8 @@ pub(crate) enum Unmanaged {
     TooMany,
     /// Too many requests in a short time.
     TooFast,
+    /// The user has two-step sign-in, which this app did not know.
+    CodeNeeded,
     CodeWrong,
     /// There were too many wrong codes. Only a recovery code is taken now.
     CodesPaused,
@@ -203,6 +216,7 @@ impl From<&Error> for Unmanaged {
                 ErrorCode::NAME_TAKEN => Self::NameTaken,
                 ErrorCode::TOO_MANY => Self::TooMany,
                 ErrorCode::RATE_LIMITED => Self::TooFast,
+                ErrorCode::CODE_NEEDED => Self::CodeNeeded,
                 ErrorCode::CODE_WRONG => Self::CodeWrong,
                 ErrorCode::CODES_PAUSED => Self::CodesPaused,
                 ErrorCode::HAS_AUTHENTICATOR => Self::HasAuthenticator,
