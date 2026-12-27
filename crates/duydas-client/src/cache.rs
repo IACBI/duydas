@@ -21,6 +21,7 @@ use duydas_proto::requests::{Channel, HistoryMessage, Messages, Reaction};
 use duydas_proto::v1::{self, ErrorCode};
 use duydas_sys::crypto::{self, HmacSha256, fill_random, wipe};
 
+use crate::attached::Attached;
 use crate::gateway::{LogId, Update};
 use crate::outbox::{Outbox, SendId, Unsent};
 use journal::{AROUND, Journal};
@@ -854,12 +855,18 @@ impl Cache {
                     let Ok(send_id) = SendId::try_from(message.send_id) else {
                         continue;
                     };
+                    // Without one of them, it would not be what the user wrote.
+                    let files = message.files.into_iter().map(attached).collect();
+                    let Some(files) = files else {
+                        continue;
+                    };
                     let code = |code: u32| ErrorCode(code.cast_signed());
                     let message = Unsent {
                         send_id,
                         channel_id: message.channel_id,
                         content: message.content,
                         reply_to: message.reply_to,
+                        files,
                         refused: message.refused.map(code),
                     };
                     match self.unsent.iter_mut().find(|m| m.send_id == send_id) {
@@ -908,6 +915,9 @@ impl Cache {
         if self.log_id.is_some() && self.log_id != log_id {
             for message in &mut self.unsent {
                 message.reply_to = 0;
+                for file in &mut message.files {
+                    file.file_id = 0;
+                }
             }
         }
         self.log_id = log_id;
@@ -1092,7 +1102,31 @@ fn added(message: &Unsent) -> device::Unsent {
         content: message.content.clone(),
         refused: message.refused.map(|code| code.0.cast_unsigned()),
         reply_to: message.reply_to,
+        files: message.files.iter().map(unsent_file).collect(),
     }
+}
+
+fn unsent_file(file: &Attached) -> device::UnsentFile {
+    device::UnsentFile {
+        upload_id: file.upload_id.to_vec(),
+        // Only one whose path is text can be there.
+        path: file.path.to_string_lossy().into_owned(),
+        name: file.name.clone(),
+        bytes: file.bytes,
+        changed_ns: file.changed_ns,
+        file_id: file.file_id,
+    }
+}
+
+fn attached(file: device::UnsentFile) -> Option<Attached> {
+    Some(Attached {
+        upload_id: file.upload_id.try_into().ok()?,
+        path: file.path.into(),
+        name: file.name,
+        bytes: file.bytes,
+        changed_ns: file.changed_ns,
+        file_id: file.file_id,
+    })
 }
 
 fn make_folder(folder: &Path) -> io::Result<()> {

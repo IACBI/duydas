@@ -235,7 +235,8 @@ fn only_so_much_is_taken() {
 fn the_last_room_is_given_once() {
     in_database!("duydas_f_last", |config| {
         let connection = &mut open(config);
-        let ada = user(connection);
+        // One user's uploads begin one after the other anyway.
+        let users = [(); 4].map(|()| user(connection));
         let room = Room {
             longest: 10_000,
             all: 10_000,
@@ -245,12 +246,13 @@ fn the_last_room_is_given_once() {
             connection.batch(empty).expect("none");
             let ready = &Barrier::new(4);
             let begun = thread::scope(|scope| {
-                let all: Vec<_> = (0..4_u8)
-                    .map(|n| {
+                let all: Vec<_> = users
+                    .into_iter()
+                    .map(|user| {
                         scope.spawn(move || {
                             let connection = &mut open(config);
                             ready.wait();
-                            file::begin(connection, ada, [n; 16], "a", 6000, room).is_ok()
+                            file::begin(connection, user, [1; 16], "a", 6000, room).is_ok()
                         })
                     })
                     .collect();
@@ -610,6 +612,26 @@ fn a_piece_can_come_twice_at_once() {
             let there = file::piece(connection, ada, begun.file, number as i64);
             assert!(there.expect("there") == piece);
         }
+    });
+}
+
+/// Both begin at once, and neither has been there before.
+#[test]
+fn an_upload_can_begin_twice_at_once() {
+    in_database!("duydas_f_begins", |config| {
+        let connection = &mut open(config);
+        let ada = user(connection);
+        let mut other = open(config);
+        let mut other = other.begin(Isolation::ReadCommitted).expect("begun");
+        other.batch("SELECT FROM users FOR UPDATE").expect("locked");
+        thread::scope(|scope| {
+            let twice = [(); 2].map(|()| scope.spawn(|| begin(&mut open(config), ada, 1, "a", 5)));
+            waiting(config, BOTH_LOCKED);
+            other.commit().expect("released");
+            let [one, two] = twice.map(|begun| begun.join().expect("no panic").expect("begun"));
+            assert_eq!(one, two);
+        });
+        assert_eq!(count(connection, "SELECT count(*) FROM files"), 1);
     });
 }
 

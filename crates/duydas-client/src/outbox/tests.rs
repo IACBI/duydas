@@ -1,3 +1,5 @@
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use super::*;
 use duydas_net::websocket::Limits;
 use duydas_proto::Message as _;
@@ -7,6 +9,47 @@ const LONGEST: u32 = 10;
 
 fn add(outbox: &Outbox, channel_id: u64, content: &str) -> SendId {
     outbox.add(channel_id, content.to_owned()).expect("random")
+}
+
+fn reply(channel_id: u64, content: &str, reply_to: u64, log_id: Option<LogId>) -> New {
+    New {
+        channel_id,
+        content: content.to_owned(),
+        reply_to,
+        log_id,
+        files: Vec::new(),
+    }
+}
+
+/// A file that the server has under this number, or not yet.
+fn file(file_id: u64) -> Attached {
+    static NUMBER: AtomicU64 = AtomicU64::new(0);
+    let number = NUMBER.fetch_add(1, Ordering::Relaxed);
+    Attached {
+        upload_id: u128::from(number).to_ne_bytes(),
+        path: "a".into(),
+        name: "a".to_owned(),
+        bytes: 100,
+        changed_ns: 1,
+        file_id,
+    }
+}
+
+fn with_files(outbox: &Outbox, channel_id: u64, files: Vec<Attached>) -> SendId {
+    let new = New {
+        channel_id,
+        files,
+        ..New::default()
+    };
+    outbox.send(new).expect("random")
+}
+
+/// What is to be uploaded now.
+fn upload(outbox: &Outbox, now: Instant) -> Option<(SendId, Attached)> {
+    match outbox.next_upload(now) {
+        NextUpload::Upload(send_id, file) => Some((send_id, file)),
+        _ => None,
+    }
 }
 
 /// What is sent now.
@@ -164,9 +207,9 @@ fn what_may_be_written_is_not_refused_without_asking() {
 fn what_fits_into_no_frame_is_not_sent() {
     let now = Instant::now();
     let outbox = Outbox::default();
-    outbox
-        .add(u64::MAX, "x".repeat(MOST_BYTES))
-        .expect("random");
+    let mut new = reply(u64::MAX, &"x".repeat(MOST_BYTES), u64::MAX, None);
+    new.files = (0..MOST_FILES).map(|_| file(u64::MAX)).collect();
+    outbox.send(new).expect("random");
     let Next::Send(message) = outbox.next(u32::MAX, now) else {
         panic!("it is not sent");
     };
@@ -176,6 +219,9 @@ fn what_fits_into_no_frame_is_not_sent() {
 
     let long = "x".repeat(MOST_BYTES + 1);
     assert!(matches!(outbox.add(1, long.clone()), Err(Error::TooLong)));
+    let mut new = reply(1, "x", 0, None);
+    new.files = (0..=MOST_FILES).map(|_| file(0)).collect();
+    assert!(matches!(outbox.send(new), Err(Error::TooManyFiles)));
     assert_eq!(outbox.messages().len(), 1);
     // Nor one that was there already, from another version.
     let long = Unsent {
@@ -189,7 +235,7 @@ fn what_fits_into_no_frame_is_not_sent() {
 #[test]
 fn what_a_message_answers_goes_with_it() {
     let (outbox, now) = (Outbox::default(), Instant::now());
-    outbox.reply(1, "a".to_owned(), 41, None).expect("random");
+    outbox.send(reply(1, "a", 41, None)).expect("random");
     add(&outbox, 2, "b");
     // Also after the app ended before it was sent.
     let outbox = Outbox::new(outbox.messages());
@@ -205,16 +251,19 @@ fn what_a_message_answers_goes_with_it() {
 #[test]
 fn what_is_answered_belongs_to_the_logs_it_is_from() {
     let outbox = Outbox::default();
-    let reply = |log_id: Option<u8>| {
+    let answers = |log_id: Option<u8>| {
         let log_id = log_id.map(|log_id| [log_id; 16]);
-        let send_id = outbox.reply(1, "a".to_owned(), 41, log_id);
+        let send_id = outbox.send(reply(1, "a", 41, log_id));
         let message = outbox.remove(&send_id.expect("random"));
         message.expect("it is there").reply_to
     };
     // The connection has not found out yet which ones the server has.
-    assert_eq!([reply(None), reply(Some(4))], [41, 41]);
+    assert_eq!([answers(None), answers(Some(4))], [41, 41]);
     outbox.forget_answered([5; 16]);
-    assert_eq!([reply(None), reply(Some(4)), reply(Some(5))], [0, 0, 41]);
+    assert_eq!(
+        [answers(None), answers(Some(4)), answers(Some(5))],
+        [0, 0, 41]
+    );
 }
 
 /// The one after it does not overtake it, and other channels go on.
@@ -311,4 +360,106 @@ fn the_text_is_not_shown() {
     add(&outbox, 1, "hidden");
     let shown = format!("{outbox:?} {:?}", outbox.messages());
     assert!(!shown.contains("hidden"), "{shown}");
+}
+
+/// The server names its logs in the moment when an upload ends. The number is of another file then.
+#[test]
+fn numbers_of_other_logs_do_not_count() {
+    let (outbox, now) = (Outbox::default(), Instant::now());
+    let send_id = with_files(&outbox, 1, vec![file(0)]);
+    let (_, file) = upload(&outbox, now).expect("an upload");
+    assert!(outbox.uploading(&send_id, &file, 7, 100));
+    outbox.forget_answered(LogId::default());
+    outbox.uploaded(&send_id, &file, 7);
+    assert_eq!(outbox.messages()[0].files[0].file_id, 0);
+    assert!(!outbox.uploading(&send_id, &file, 7, 100));
+    // It begins again, and gives up nothing that is not its own.
+    assert_eq!(upload(&outbox, now), Some((send_id, file.clone())));
+    assert!(outbox.uploading(&send_id, &file, 8, 100));
+    outbox.uploaded(&send_id, &file, 8);
+    assert_eq!(outbox.messages()[0].files[0].file_id, 8);
+}
+
+/// The message comes too late, and the server has deleted its files.
+#[test]
+fn files_that_are_gone_go_once_more() {
+    let (outbox, now) = (Outbox::default(), Instant::now());
+    let send_id = with_files(&outbox, 1, vec![file(0)]);
+    for (number, is_told) in [(7, false), (8, true)] {
+        let (_, file) = upload(&outbox, now).expect("an upload");
+        assert!(outbox.uploading(&send_id, &file, number, 100));
+        outbox.uploaded(&send_id, &file, number);
+        assert!(matches!(outbox.next(LONGEST, now), Next::Send(_)));
+        let told = outbox.failed(&send_id, ErrorCode::FILE_GONE, None, now);
+        assert_eq!(told, is_told.then_some(send_id));
+    }
+    assert_eq!(outbox.messages()[0].refused, Some(ErrorCode::FILE_GONE));
+    assert_eq!(upload(&outbox, now), None);
+}
+
+/// Otherwise the waits of a long upload would grow, though it gets on.
+#[test]
+fn an_upload_that_gets_on_waits_as_at_first() {
+    let (outbox, mut now) = (Outbox::default(), Instant::now());
+    let send_id = with_files(&outbox, 1, vec![file(0)]);
+    let (_, file) = upload(&outbox, now).expect("an upload");
+    let mut there = 0;
+    for (gets_on, seconds) in [(false, 1), (false, 2), (false, 4), (true, 1), (false, 2)] {
+        there += u64::from(gets_on);
+        assert!(outbox.uploading(&send_id, &file, 7, there));
+        outbox.upload_failed(&send_id, &file, None, None, now);
+        assert_eq!(upload(&outbox, now), None);
+        now += Duration::from_secs(seconds);
+        assert_eq!(upload(&outbox, now), Some((send_id, file.clone())));
+    }
+}
+
+/// The server has only so many files of a user that are in no message.
+#[test]
+fn too_many_files_wait_for_those_before() {
+    let (outbox, now) = (Outbox::default(), Instant::now());
+    let first = with_files(&outbox, 1, vec![file(7)]);
+    let second = with_files(&outbox, 1, vec![file(0)]);
+    let (_, file) = upload(&outbox, now).expect("an upload");
+    let too_many = Some(ErrorCode::TOO_MANY);
+    outbox.upload_failed(&second, &file, too_many, None, now);
+    assert_eq!(outbox.messages()[1].refused, None);
+    // Once those are gone, it is something else that takes the room.
+    assert!(outbox.written(&first, 1));
+    outbox.upload_failed(&second, &file, too_many, None, now);
+    assert_eq!(outbox.messages()[0].refused, too_many);
+}
+
+#[test]
+fn what_is_given_up_is_told_later_if_need_be() {
+    let (outbox, now) = (Outbox::default(), Instant::now());
+    let first = with_files(&outbox, 1, vec![file(7), file(0)]);
+    let (_, going) = upload(&outbox, now).expect("an upload");
+    assert!(outbox.uploading(&first, &going, 8, 10));
+    outbox.remove(&first).expect("there");
+    // It hears of that, and does not have it given up twice.
+    assert!(!outbox.uploading(&first, &going, 8, 20));
+    assert_eq!(outbox.next_upload(now), NextUpload::GiveUp(8));
+    outbox.give_up_failed(8, now);
+    let later = now + LONGEST_WAIT;
+    assert_eq!(outbox.next_upload(now), NextUpload::Wait(Some(later)));
+    // Uploads do not wait for that.
+    let second = with_files(&outbox, 1, vec![file(0)]);
+    assert_eq!(upload(&outbox, now).map(|(id, _)| id), Some(second));
+    assert_eq!(outbox.next_upload(later), NextUpload::GiveUp(8));
+    assert_eq!(outbox.next_upload(later), NextUpload::GiveUp(7));
+    outbox.remove(&second).expect("there");
+    assert_eq!(outbox.next_upload(later), NextUpload::Wait(None));
+}
+
+/// Nobody makes such a message, but it does not keep the uploads busy for ever.
+#[test]
+fn the_same_file_twice_is_uploaded_once() {
+    let (outbox, now) = (Outbox::default(), Instant::now());
+    let twice = file(0);
+    let send_id = with_files(&outbox, 1, vec![twice.clone(), twice.clone()]);
+    upload(&outbox, now).expect("an upload");
+    assert!(outbox.uploading(&send_id, &twice, 7, 100));
+    outbox.uploaded(&send_id, &twice, 7);
+    assert_eq!(outbox.next_upload(now), NextUpload::Wait(None));
 }

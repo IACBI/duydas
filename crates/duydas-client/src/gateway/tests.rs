@@ -4,6 +4,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, TryRecvError};
 use std::thread::{self, JoinHandle};
 
 use super::*;
+use crate::outbox::New;
 use crate::session::Memory;
 use crate::stand_in::{Asked, Reply, StandIn, Talk, answer, nobody, refuse, written};
 use duydas_proto::requests::Tokens;
@@ -61,8 +62,8 @@ fn ready() -> Frame {
         server_version: "test".to_owned(),
         user_id: 7,
         max_content_bytes: 4000,
+        max_file_bytes: 1 << 20,
         log_id: LOG.to_vec(),
-        max_file_bytes: 0,
     })
 }
 
@@ -98,6 +99,7 @@ const LOG: LogId = [4; 16];
 const ONLINE: Update = Update::Online {
     user_id: 7,
     max_content_bytes: 4000,
+    max_file_bytes: 1 << 20,
 };
 
 fn told(channel_id: u64, sequence: u64) -> Update {
@@ -635,8 +637,13 @@ fn what_is_still_to_be_sent_answers_nothing_in_other_logs() {
         })
     });
     let client = Client::start(&stand_in, &[], quick());
-    let reply = client.outbox.reply(3, "x".to_owned(), 7, None);
-    reply.expect("random");
+    let reply = New {
+        channel_id: 3,
+        content: "x".to_owned(),
+        reply_to: 7,
+        ..New::default()
+    };
+    client.outbox.send(reply).expect("random");
     assert_eq!(client.next(), ONLINE);
     client.lost();
     assert_eq!(client.next(), Update::NewLog { log_id: [5; 16] });

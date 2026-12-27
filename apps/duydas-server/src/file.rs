@@ -120,7 +120,8 @@ pub fn begin(
 ) -> Result<Upload, FileError> {
     check_file_name(name).map_err(|_| FileError::Invalid)?;
     let mut transaction = connection.begin(Isolation::ReadCommitted)?;
-    // Whoever is just being taken out of everything begins nothing that would stay behind.
+    // Whoever is just being taken out of everything begins nothing that would stay behind. And if the
+    // same upload comes twice, the second one finds the first.
     ban::lock(&mut transaction, user)?;
     may_send(&mut transaction, user)?;
     if room.longest == 0 {
@@ -133,14 +134,10 @@ pub fn begin(
     if let Some(upload) = before(&mut transaction, user, upload_id, length)? {
         return Ok(upload);
     }
-    // One of these at a time, so that several together are not more than there is room for. The same
-    // one may have come twice.
+    // One of these at a time, so that several together are not more than there is room for.
     let sql = "SELECT taken FROM file_room FOR UPDATE";
     let taken: Option<i64> = transaction.query_optional(sql, &[], |row| row.get(0))?;
     let taken = taken.ok_or(Error::Count)?;
-    if let Some(upload) = before(&mut transaction, user, upload_id, length)? {
-        return Ok(upload);
-    }
     let sql = "SELECT count(*) FROM files WHERE user_id = $1 AND message IS NULL AND NOT is_gone";
     let waiting: Option<i64> = transaction.query_optional(sql, &[user.into()], |row| row.get(0))?;
     if waiting.ok_or(Error::Count)? >= MOST_WAITING {

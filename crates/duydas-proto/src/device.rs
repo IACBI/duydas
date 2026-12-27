@@ -573,6 +573,7 @@ pub struct Unsent {
     pub refused: Option<u32>,
     /// The sequence of the message that it answers, or 0.
     pub reply_to: u64,
+    pub files: Vec<UnsentFile>,
 }
 
 impl Message for Unsent {
@@ -593,6 +594,9 @@ impl Message for Unsent {
         if self.reply_to != 0 {
             len += wire::number_len(5, self.reply_to);
         }
+        for value in &self.files {
+            len += wire::message_len(6, value);
+        }
         len
     }
 
@@ -612,6 +616,9 @@ impl Message for Unsent {
         if self.reply_to != 0 {
             wire::put_number(out, 5, self.reply_to);
         }
+        for value in &self.files {
+            wire::put_message(out, 6, value);
+        }
     }
 
     fn merge_field(&mut self, number: u32, value: Value<'_>) -> Result<(), DecodeError> {
@@ -621,6 +628,7 @@ impl Message for Unsent {
             (3, Value::Bytes(value)) => self.content = wire::text(value)?,
             (4, Value::Varint(value)) => self.refused = Some(value as u32),
             (5, Value::Varint(value)) => self.reply_to = value,
+            (6, Value::Bytes(value)) => self.files.push(UnsentFile::decode(value)?),
             _ => {}
         }
         Ok(())
@@ -635,6 +643,92 @@ impl fmt::Debug for Unsent {
             .field("content", &wire::Redacted(self.content.len()))
             .field("refused", &self.refused)
             .field("reply_to", &self.reply_to)
+            .field("files", &self.files)
+            .finish()
+    }
+}
+
+/// A file on this device that goes with a message.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct UnsentFile {
+    pub upload_id: Vec<u8>,
+    pub path: String,
+    pub name: String,
+    pub bytes: u64,
+    /// When it was changed last, in nanoseconds since 1970, or 0 if the system does not say.
+    pub changed_ns: u64,
+    /// Its number on the server once all of it is there, or 0.
+    pub file_id: u64,
+}
+
+impl Message for UnsentFile {
+    fn encoded_len(&self) -> usize {
+        let mut len = 0;
+        if !self.upload_id.is_empty() {
+            len += wire::bytes_len(1, self.upload_id.len());
+        }
+        if !self.path.is_empty() {
+            len += wire::bytes_len(2, self.path.len());
+        }
+        if !self.name.is_empty() {
+            len += wire::bytes_len(3, self.name.len());
+        }
+        if self.bytes != 0 {
+            len += wire::number_len(4, self.bytes);
+        }
+        if self.changed_ns != 0 {
+            len += wire::number_len(5, self.changed_ns);
+        }
+        if self.file_id != 0 {
+            len += wire::number_len(6, self.file_id);
+        }
+        len
+    }
+
+    fn encode_to(&self, out: &mut Vec<u8>) {
+        if !self.upload_id.is_empty() {
+            wire::put_bytes(out, 1, &self.upload_id);
+        }
+        if !self.path.is_empty() {
+            wire::put_bytes(out, 2, self.path.as_bytes());
+        }
+        if !self.name.is_empty() {
+            wire::put_bytes(out, 3, self.name.as_bytes());
+        }
+        if self.bytes != 0 {
+            wire::put_number(out, 4, self.bytes);
+        }
+        if self.changed_ns != 0 {
+            wire::put_number(out, 5, self.changed_ns);
+        }
+        if self.file_id != 0 {
+            wire::put_number(out, 6, self.file_id);
+        }
+    }
+
+    fn merge_field(&mut self, number: u32, value: Value<'_>) -> Result<(), DecodeError> {
+        match (number, value) {
+            (1, Value::Bytes(value)) => self.upload_id = value.to_vec(),
+            (2, Value::Bytes(value)) => self.path = wire::text(value)?,
+            (3, Value::Bytes(value)) => self.name = wire::text(value)?,
+            (4, Value::Varint(value)) => self.bytes = value,
+            (5, Value::Varint(value)) => self.changed_ns = value,
+            (6, Value::Varint(value)) => self.file_id = value,
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+impl fmt::Debug for UnsentFile {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("UnsentFile")
+            .field("upload_id", &self.upload_id)
+            .field("path", &wire::Redacted(self.path.len()))
+            .field("name", &wire::Redacted(self.name.len()))
+            .field("bytes", &self.bytes)
+            .field("changed_ns", &self.changed_ns)
+            .field("file_id", &self.file_id)
             .finish()
     }
 }
