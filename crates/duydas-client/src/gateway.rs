@@ -46,6 +46,7 @@ pub enum Update {
     /// the app does not know any yet. What it has of all channels is to be thrown away, but for
     /// what is still to be sent. An [`Online`](Self::Online) follows, and then a
     /// [`Resync`](Self::Resync) for each channel.
+    /// What the messages in the [`Outbox`] answered is forgotten too.
     NewLog {
         /// Their name, for the next [`Gateway::new`].
         log_id: LogId,
@@ -487,6 +488,7 @@ impl Gateway {
                 if self.log_id != Some(log_id) {
                     self.log_id = Some(log_id);
                     self.positions.clear();
+                    outbox.forget_answered(log_id);
                     tell(Update::NewLog { log_id });
                 }
                 *stage = Stage::Ready {
@@ -523,9 +525,14 @@ impl Gateway {
                 if position.checked_add(1) != Some(sequence) {
                     return broken();
                 }
-                if let Some(EventKind::MessageDeleted(deleted)) = &event.kind
-                    && !(1..=sequence).contains(&deleted.sequence)
-                {
+                let is_possible = match &event.kind {
+                    Some(EventKind::MessageDeleted(deleted)) => {
+                        (1..=sequence).contains(&deleted.sequence)
+                    }
+                    Some(EventKind::MessageCreated(message)) => message.reply_to < sequence,
+                    _ => true,
+                };
+                if !is_possible {
                     return broken();
                 }
                 *position = sequence;

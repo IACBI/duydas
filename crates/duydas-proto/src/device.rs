@@ -273,6 +273,8 @@ pub struct KeptMessage {
     pub send_id: Vec<u8>,
     /// The author's name when the message came.
     pub author_name: String,
+    /// The sequence of the message that it answers, or 0.
+    pub reply_to: u64,
 }
 
 impl Message for KeptMessage {
@@ -296,6 +298,9 @@ impl Message for KeptMessage {
         if !self.author_name.is_empty() {
             len += wire::bytes_len(6, self.author_name.len());
         }
+        if self.reply_to != 0 {
+            len += wire::number_len(7, self.reply_to);
+        }
         len
     }
 
@@ -318,6 +323,9 @@ impl Message for KeptMessage {
         if !self.author_name.is_empty() {
             wire::put_bytes(out, 6, self.author_name.as_bytes());
         }
+        if self.reply_to != 0 {
+            wire::put_number(out, 7, self.reply_to);
+        }
     }
 
     fn merge_field(&mut self, number: u32, value: Value<'_>) -> Result<(), DecodeError> {
@@ -328,6 +336,7 @@ impl Message for KeptMessage {
             (4, Value::Bytes(value)) => self.content = wire::text(value)?,
             (5, Value::Bytes(value)) => self.send_id = value.to_vec(),
             (6, Value::Bytes(value)) => self.author_name = wire::text(value)?,
+            (7, Value::Varint(value)) => self.reply_to = value,
             _ => {}
         }
         Ok(())
@@ -343,6 +352,7 @@ impl fmt::Debug for KeptMessage {
             .field("content", &wire::Redacted(self.content.len()))
             .field("send_id", &self.send_id)
             .field("author_name", &self.author_name)
+            .field("reply_to", &self.reply_to)
             .finish()
     }
 }
@@ -425,6 +435,8 @@ pub struct Unsent {
     pub content: String,
     /// The code with which the server refused it.
     pub refused: Option<u32>,
+    /// The sequence of the message that it answers, or 0.
+    pub reply_to: u64,
 }
 
 impl Message for Unsent {
@@ -442,6 +454,9 @@ impl Message for Unsent {
         if let Some(value) = &self.refused {
             len += wire::number_len(4, u64::from(*value));
         }
+        if self.reply_to != 0 {
+            len += wire::number_len(5, self.reply_to);
+        }
         len
     }
 
@@ -458,6 +473,9 @@ impl Message for Unsent {
         if let Some(value) = &self.refused {
             wire::put_number(out, 4, u64::from(*value));
         }
+        if self.reply_to != 0 {
+            wire::put_number(out, 5, self.reply_to);
+        }
     }
 
     fn merge_field(&mut self, number: u32, value: Value<'_>) -> Result<(), DecodeError> {
@@ -466,6 +484,7 @@ impl Message for Unsent {
             (2, Value::Varint(value)) => self.channel_id = value,
             (3, Value::Bytes(value)) => self.content = wire::text(value)?,
             (4, Value::Varint(value)) => self.refused = Some(value as u32),
+            (5, Value::Varint(value)) => self.reply_to = value,
             _ => {}
         }
         Ok(())
@@ -479,6 +498,7 @@ impl fmt::Debug for Unsent {
             .field("channel_id", &self.channel_id)
             .field("content", &wire::Redacted(self.content.len()))
             .field("refused", &self.refused)
+            .field("reply_to", &self.reply_to)
             .finish()
     }
 }

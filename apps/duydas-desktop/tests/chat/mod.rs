@@ -374,6 +374,7 @@ fn event(channel_id: u64, message: HistoryMessage) -> ServerFrameKind {
             content: message.content,
             send_id: message.send_id,
             author_name: message.author_name,
+            reply_to: 0,
         })),
     })
 }
@@ -1061,6 +1062,7 @@ fn take(data: &mut Data, message: SendMessage) -> ServerFrameKind {
         channel_id,
         send_id,
         content,
+        reply_to: _,
     } = message;
     let refusal = match data.room(channel_id) {
         Some(_) => data.refusal.take(),

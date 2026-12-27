@@ -190,6 +190,9 @@ pub struct SendMessage {
     /// message is written.
     pub send_id: Vec<u8>,
     pub content: String,
+    /// The sequence of the message in the same channel that this one answers, or 0. It may be deleted
+    /// by now. If there never was one with this number, the answer is INVALID.
+    pub reply_to: u64,
 }
 
 impl Message for SendMessage {
@@ -204,6 +207,9 @@ impl Message for SendMessage {
         if !self.content.is_empty() {
             len += wire::bytes_len(3, self.content.len());
         }
+        if self.reply_to != 0 {
+            len += wire::number_len(4, self.reply_to);
+        }
         len
     }
 
@@ -217,6 +223,9 @@ impl Message for SendMessage {
         if !self.content.is_empty() {
             wire::put_bytes(out, 3, self.content.as_bytes());
         }
+        if self.reply_to != 0 {
+            wire::put_number(out, 4, self.reply_to);
+        }
     }
 
     fn merge_field(&mut self, number: u32, value: Value<'_>) -> Result<(), DecodeError> {
@@ -224,6 +233,7 @@ impl Message for SendMessage {
             (1, Value::Varint(value)) => self.channel_id = value,
             (2, Value::Bytes(value)) => self.send_id = value.to_vec(),
             (3, Value::Bytes(value)) => self.content = wire::text(value)?,
+            (4, Value::Varint(value)) => self.reply_to = value,
             _ => {}
         }
         Ok(())
@@ -236,6 +246,7 @@ impl fmt::Debug for SendMessage {
             .field("channel_id", &self.channel_id)
             .field("send_id", &self.send_id)
             .field("content", &wire::Redacted(self.content.len()))
+            .field("reply_to", &self.reply_to)
             .finish()
     }
 }
@@ -533,6 +544,10 @@ pub struct MessageCreated {
     pub send_id: Vec<u8>,
     /// The author's name when this was sent to the client.
     pub author_name: String,
+    /// The sequence of the message in this channel that it answers, or 0. That one may be deleted, or
+    /// too old for the client to have it. The page of one message before reply_to + 1 has it then, or
+    /// not if it is deleted.
+    pub reply_to: u64,
 }
 
 impl Message for MessageCreated {
@@ -553,6 +568,9 @@ impl Message for MessageCreated {
         if !self.author_name.is_empty() {
             len += wire::bytes_len(5, self.author_name.len());
         }
+        if self.reply_to != 0 {
+            len += wire::number_len(6, self.reply_to);
+        }
         len
     }
 
@@ -572,6 +590,9 @@ impl Message for MessageCreated {
         if !self.author_name.is_empty() {
             wire::put_bytes(out, 5, self.author_name.as_bytes());
         }
+        if self.reply_to != 0 {
+            wire::put_number(out, 6, self.reply_to);
+        }
     }
 
     fn merge_field(&mut self, number: u32, value: Value<'_>) -> Result<(), DecodeError> {
@@ -581,6 +602,7 @@ impl Message for MessageCreated {
             (3, Value::Bytes(value)) => self.content = wire::text(value)?,
             (4, Value::Bytes(value)) => self.send_id = value.to_vec(),
             (5, Value::Bytes(value)) => self.author_name = wire::text(value)?,
+            (6, Value::Varint(value)) => self.reply_to = value,
             _ => {}
         }
         Ok(())
@@ -595,6 +617,7 @@ impl fmt::Debug for MessageCreated {
             .field("content", &wire::Redacted(self.content.len()))
             .field("send_id", &self.send_id)
             .field("author_name", &self.author_name)
+            .field("reply_to", &self.reply_to)
             .finish()
     }
 }

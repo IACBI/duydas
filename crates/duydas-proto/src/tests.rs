@@ -61,6 +61,7 @@ fn the_bytes_are_those_of_protobuf() {
             channel_id: 7,
             send_id: (0..16).collect(),
             content: "Merhaba, dünya 日本 🎉".into(),
+            reply_to: 0,
         })),
         "123108071210000102030405060708090a0b0c0d0e0f1a1b4d6572686162612c2064c3bc6e796120e697a5e69c\
          ac20f09f8e89",
@@ -113,6 +114,7 @@ fn the_bytes_are_those_of_protobuf() {
                 content: "selam".into(),
                 send_id: (0..16).collect(),
                 author_name: "ada".into(),
+                reply_to: 0,
             })),
         })),
         "122e080710ad021a27082a10fbe08ee6a9341a0573656c616d2210000102030405060708090a0b0c0d0e0f\
@@ -360,12 +362,13 @@ fn what_users_write_stays_out_of_debug_output() {
         channel_id: 7,
         send_id: vec![1],
         content: "sır".into(),
+        reply_to: 6,
     };
     let shown = format!("{:?}", client(ClientFrameKind::SendMessage(send)));
     assert_eq!(
         shown,
         "ClientFrame { kind: Some(SendMessage(SendMessage { channel_id: 7, send_id: [1], \
-         content: <4 bytes> })) }"
+         content: <4 bytes>, reply_to: 6 })) }"
     );
     let created = MessageCreated {
         content: "sır".into(),

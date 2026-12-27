@@ -48,6 +48,7 @@ fn message(channel: i64, send_id: u128, content: &str) -> ClientFrameKind {
         channel_id: channel.cast_unsigned(),
         send_id: send_id.to_be_bytes().to_vec(),
         content: content.to_owned(),
+        reply_to: 0,
     })
 }
 
@@ -219,6 +220,59 @@ fn a_message_goes_to_everyone_in_the_channel() {
                 assert_eq!(named(&mut second), missed);
             }
             running.stop(vec![first, stranger]);
+        }
+    });
+}
+
+#[test]
+fn what_a_message_answers_goes_to_everyone() {
+    in_database!("duydas_g_replies", |config| {
+        let database = &mut open(config);
+        let ada = user(database);
+        let channel = store::create_channel(database, ada, "genel").expect("a channel");
+        let tokens = sign_in(database, ada);
+        let server = Running::new(config, None);
+        let mut wire = connect(&server, &tokens.access, &[]);
+        resync(&mut wire);
+        let reply = |send_id, reply_to| {
+            let ClientFrameKind::SendMessage(message) = message(channel, send_id, "x") else {
+                unreachable!("it is one");
+            };
+            ClientFrameKind::SendMessage(SendMessage {
+                reply_to,
+                ..message
+            })
+        };
+        for (send_id, reply_to) in [(1, 0), (2, 1), (3, 1)] {
+            wire.send(reply(send_id, reply_to)).expect("sent");
+            let answer = wire.next();
+            let sent = matches!(answer, Ok(ServerFrameKind::MessageSent(_)));
+            assert!(sent, "{answer:?}");
+            let Ok(ServerFrameKind::Event(event)) = wire.next() else {
+                panic!("no event");
+            };
+            let Some(EventKind::MessageCreated(message)) = event.kind else {
+                panic!("no message");
+            };
+            assert_eq!(
+                (event.sequence, message.reply_to),
+                (send_id as u64, reply_to)
+            );
+        }
+        for reply_to in [4, i64::MAX as u64 + 1, u64::MAX] {
+            wire.send(reply(4, reply_to)).expect("sent");
+            assert_eq!(error(&mut wire).code, ErrorCode::INVALID);
+        }
+        // Whoever comes later reads the same in the log.
+        let mut late = connect(&server, &tokens.access, &[(channel, 1)]);
+        for sequence in [2, 3] {
+            let Ok(ServerFrameKind::Event(event)) = late.next() else {
+                panic!("no event");
+            };
+            let Some(EventKind::MessageCreated(message)) = event.kind else {
+                panic!("no message");
+            };
+            assert_eq!((event.sequence, message.reply_to), (sequence, 1));
         }
     });
 }
@@ -529,7 +583,7 @@ fn a_client_that_was_away_gets_what_it_missed() {
             assert_eq!(event.sequence, *at);
         }
         // The same id again, with other words. What was written counts.
-        store::send_message(database, ada, channels[0], [5; 16], "ilk", 100).expect("sent");
+        store::send_reply(database, ada, channels[0], [5; 16], "ilk", Some(7), 100).expect("sent");
         let again = u128::from_be_bytes([5; 16]);
         wire.send(message(channels[0], again, "sonraki"))
             .expect("sent");
@@ -538,8 +592,15 @@ fn a_client_that_was_away_gets_what_it_missed() {
             other => panic!("{other:?}"),
         }
         // It was written past the gateway, which found it in the log.
-        let name = name_of(database, ada);
-        assert_eq!(named(&mut wire), (41, "ilk".to_owned(), name));
+        let Ok(ServerFrameKind::Event(from_log)) = wire.next() else {
+            panic!("no event");
+        };
+        let Some(EventKind::MessageCreated(first)) = from_log.kind else {
+            panic!("no message");
+        };
+        assert_eq!((from_log.sequence, first.content.as_str()), (41, "ilk"));
+        assert_eq!(first.author_name, name_of(database, ada));
+        assert_eq!(first.reply_to, 7);
         database
             .execute(of_another_kind, &[channels[0].into()])
             .expect("written");

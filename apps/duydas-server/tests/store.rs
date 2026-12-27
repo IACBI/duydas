@@ -13,8 +13,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use common::{PATIENCE, in_database, name_of, open, user, waiting};
 use duydas_core::ContentError;
-use duydas_postgres::{Connection, Isolation, migrate};
+use duydas_postgres::{Config, Connection, Isolation, migrate};
 use duydas_proto::v1::{Event, EventKind};
+use duydas_server::manage;
 use duydas_server::store::{self, MIGRATIONS, StoreError};
 
 const ALL: u32 = store::LONGEST_PAGE;
@@ -232,6 +233,106 @@ fn only_members_read_and_write() {
     });
 }
 
+/// What each message of a channel answers, by its number, from its events and from its history.
+fn answers(connection: &mut Connection, user: i64, channel: i64) -> Vec<(u64, u64)> {
+    let events = store::events_after(connection, user, channel, 0, ALL).expect("events");
+    let events = events.iter().filter_map(|event| match &event.kind {
+        Some(EventKind::MessageCreated(message)) => Some((event.sequence, message.reply_to)),
+        _ => None,
+    });
+    let events: Vec<_> = events.collect();
+    let history = store::messages_before(connection, user, channel, i64::MAX, ALL);
+    let history = history.expect("messages");
+    let history = history.iter().rev();
+    let history = history.map(|(sequence, message)| (sequence.cast_unsigned(), message.reply_to));
+    assert_eq!(events, history.collect::<Vec<_>>());
+    events
+}
+
+#[test]
+fn a_message_can_answer_another_one() {
+    in_database!("duydas_s_replies", |config| {
+        let connection = &mut open(config);
+        let [ada, bora] = [user(connection), user(connection)];
+        let other = store::create_channel(connection, ada, "genel").expect("a channel");
+        let channel = store::create_channel(connection, ada, "genel").expect("a channel");
+        store::add_member(connection, channel, bora).expect("in");
+        let mut reply = |author, channel, id, to| {
+            store::send_reply(connection, author, channel, [id; 16], "x", to, LONGEST)
+        };
+        for (author, id, to) in [(ada, 1, None), (bora, 2, Some(1)), (ada, 3, Some(2))] {
+            let sent = reply(author, channel, id, to).expect("sent");
+            assert_eq!(sent.sequence, i64::from(id));
+        }
+        // Neither itself nor one to come, and none of another channel.
+        for (place, to) in [
+            (channel, 4),
+            (channel, 0),
+            (channel, -1),
+            (channel, i64::MAX),
+            (other, 1),
+        ] {
+            let no = reply(ada, place, 4, Some(to));
+            assert!(matches!(no, Err(StoreError::NothingToAnswer)), "{no:?}");
+        }
+        // Whoever is not in the channel does not learn what is in it.
+        for to in [1, 9] {
+            not_allowed(reply(bora, other, 5, Some(to)));
+        }
+        // What was written counts, whatever it is said to answer now.
+        for to in [None, Some(2), Some(9)] {
+            let again = reply(bora, channel, 2, to).expect("sent before");
+            assert_eq!((again.sequence, again.new), (2, false));
+        }
+        is_whole(connection, channel, 3);
+        assert_eq!(answers(connection, ada, channel), [(1, 0), (2, 1), (3, 2)]);
+
+        // One that is deleted can be answered, as the author may not know of it yet. It does not
+        // say any more what it answered itself.
+        let deleted = manage::delete_message(connection, bora, channel, 2);
+        assert_eq!(deleted.expect("their own"), Some(4));
+        let late = store::send_reply(connection, ada, channel, [6; 16], "x", Some(2), LONGEST);
+        assert_eq!(late.expect("sent").sequence, 5);
+        // An entry of the log that is no message cannot.
+        let no = store::send_reply(connection, ada, channel, [7; 16], "x", Some(4), LONGEST);
+        assert!(matches!(no, Err(StoreError::NothingToAnswer)), "{no:?}");
+        assert_eq!(answers(connection, ada, channel), [(1, 0), (3, 2), (5, 2)]);
+        // An app that does not have the message asks for the page that ends with it.
+        for (answered, there) in [(1, 1), (2, 1), (3, 3)] {
+            let page = store::messages_before(connection, ada, channel, answered + 1, 1);
+            let numbers = page
+                .expect("messages")
+                .iter()
+                .map(|m| m.0)
+                .collect::<Vec<_>>();
+            assert_eq!(numbers, [there]);
+        }
+        let sql = "SELECT reply_to FROM messages WHERE sequence = 2";
+        let rows = connection.query(sql, &[]).expect("rows");
+        let left: Option<i64> = rows.get(0).expect("a row").get(0).expect("a number");
+        assert_eq!(left, None);
+
+        // The database itself does not take what cannot be.
+        for (sql, code) in [
+            (
+                "UPDATE messages SET reply_to = 3 WHERE sequence = 3",
+                "23514",
+            ),
+            (
+                "UPDATE messages SET reply_to = 1 WHERE sequence = 2",
+                "23514",
+            ),
+            (
+                "UPDATE messages SET reply_to = 0 WHERE sequence = 3",
+                "23503",
+            ),
+        ] {
+            let error = connection.batch(sql).expect_err(sql);
+            assert!(error.to_string().contains(code), "{sql}: {error}");
+        }
+    });
+}
+
 /// Whoever reads gets the author's name, not their own, also after the author has left.
 #[test]
 fn a_message_has_its_authors_name() {
@@ -438,41 +539,48 @@ fn who_is_taken_out_writes_nothing_more() {
     });
 }
 
+/// While a message that was sent again waits for whoever has the author's row, which is what `lock`
+/// does, the first try is written. That is the answer, whatever the second one is refused for.
+fn is_written_meanwhile(config: &Config, lock: &'static str, reply_to: Option<i64>) {
+    let connection = &mut open(config);
+    let ada = user(connection);
+    let channel = store::create_channel(connection, ada, "genel").expect("a channel");
+    let mut other = connection.begin(Isolation::ReadCommitted).expect("begun");
+    other.batch(lock).expect("locked");
+    thread::scope(|scope| {
+        let writer = scope.spawn(move || {
+            let connection = &mut open(config);
+            store::send_reply(connection, ada, channel, [1; 16], "bir", reply_to, LONGEST)
+        });
+        waiting(
+            config,
+            "SELECT count(*) FROM pg_stat_activity
+             WHERE datname = current_database() AND wait_event_type = 'Lock'",
+        );
+        other
+            .batch(
+                "UPDATE channels SET last_sequence = 1;
+                 INSERT INTO events SELECT id, 1, 1 FROM channels;
+                 INSERT INTO messages SELECT channels.id, 1, users.id,
+                     '01010101-0101-0101-0101-010101010101', now(), 'bir'
+                 FROM channels, users",
+            )
+            .expect("written");
+        other.commit().expect("done");
+        let sent = writer.join().expect("no panic").expect("sent");
+        assert_eq!((sent.channel, sent.sequence, sent.new), (channel, 1, false));
+    });
+    is_whole(connection, channel, 1);
+}
+
 #[test]
 fn what_is_written_is_never_refused() {
     in_database!("duydas_s_late", |config| {
-        let connection = &mut open(config);
-        let ada = user(connection);
-        let channel = store::create_channel(connection, ada, "genel").expect("a channel");
-        // While a message that was sent again waits to know whether its author is in the channel,
-        // the first try is written and the author is taken out.
-        let mut other = connection.begin(Isolation::ReadCommitted).expect("begun");
-        other
-            .batch("DELETE FROM channel_members")
-            .expect("taken out");
-        thread::scope(|scope| {
-            let writer = scope.spawn(move || {
-                store::send_message(&mut open(config), ada, channel, [1; 16], "bir", LONGEST)
-            });
-            waiting(
-                config,
-                "SELECT count(*) FROM pg_stat_activity
-                 WHERE datname = current_database() AND wait_event_type = 'Lock'",
-            );
-            other
-                .batch(
-                    "UPDATE channels SET last_sequence = 1;
-                     INSERT INTO events SELECT id, 1, 1 FROM channels;
-                     INSERT INTO messages SELECT channels.id, 1, users.id,
-                         '01010101-0101-0101-0101-010101010101', now(), 'bir'
-                     FROM channels, users",
-                )
-                .expect("written");
-            other.commit().expect("done");
-            let sent = writer.join().expect("no panic").expect("sent");
-            assert_eq!((sent.channel, sent.sequence, sent.new), (channel, 1, false));
-        });
-        is_whole(connection, channel, 1);
+        is_written_meanwhile(config, "DELETE FROM channel_members", None);
+    });
+    in_database!("duydas_s_late_reply", |config| {
+        let lock = "SELECT 1 FROM channel_members FOR UPDATE";
+        is_written_meanwhile(config, lock, Some(9));
     });
 }
 

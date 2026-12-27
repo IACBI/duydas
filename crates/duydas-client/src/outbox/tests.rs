@@ -186,6 +186,37 @@ fn what_fits_into_no_frame_is_not_sent() {
     assert_eq!(Outbox::new([long]).next(u32::MAX, now), refused);
 }
 
+#[test]
+fn what_a_message_answers_goes_with_it() {
+    let (outbox, now) = (Outbox::default(), Instant::now());
+    outbox.reply(1, "a".to_owned(), 41, None).expect("random");
+    add(&outbox, 2, "b");
+    // Also after the app ended before it was sent.
+    let outbox = Outbox::new(outbox.messages());
+    for (content, reply_to) in [("a", 41), ("b", 0)] {
+        let Next::Send(message) = outbox.next(LONGEST, now) else {
+            panic!("it is not sent");
+        };
+        assert_eq!((&*message.content, message.reply_to), (content, reply_to));
+    }
+}
+
+/// The user may answer something in the moment when the server says that it has others.
+#[test]
+fn what_is_answered_belongs_to_the_logs_it_is_from() {
+    let outbox = Outbox::default();
+    let reply = |log_id: Option<u8>| {
+        let log_id = log_id.map(|log_id| [log_id; 16]);
+        let send_id = outbox.reply(1, "a".to_owned(), 41, log_id);
+        let message = outbox.remove(&send_id.expect("random"));
+        message.expect("it is there").reply_to
+    };
+    // The connection has not found out yet which ones the server has.
+    assert_eq!([reply(None), reply(Some(4))], [41, 41]);
+    outbox.forget_answered([5; 16]);
+    assert_eq!([reply(None), reply(Some(4)), reply(Some(5))], [0, 0, 41]);
+}
+
 /// The one after it does not overtake it, and other channels go on.
 #[test]
 fn a_server_that_failed_is_asked_again_and_again_later() {

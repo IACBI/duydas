@@ -1771,6 +1771,7 @@ fn history(mut messages: Vec<(i64, MessageCreated)>, most: u32) -> Messages {
             content: message.content,
             send_id: message.send_id,
             author_name: message.author_name,
+            reply_to: message.reply_to,
         });
     Messages {
         messages: messages.collect(),

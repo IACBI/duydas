@@ -32,6 +32,7 @@ fn page(sequences: &[u64], more: bool) -> Messages {
         content: "selam".to_owned(),
         send_id: vec![1; 16],
         author_name: "ada".to_owned(),
+        reply_to: 0,
     };
     Messages {
         messages: sequences.iter().map(message).collect(),
@@ -81,6 +82,24 @@ fn a_page_of_the_record_goes_back() {
     let lines: Vec<_> = stand_in.lines().into_iter().map(|(_, line)| line).collect();
     let wanted = ["GET /v1/record?limit=1", "GET /v1/record?limit=100"];
     assert_eq!(lines, wanted);
+}
+
+/// It would lead nowhere, or in a circle.
+#[test]
+fn a_message_answers_one_before_it() {
+    for (sequence, reply_to, fits) in [
+        (9, 0, true),
+        (9, 8, true),
+        (9, 9, false),
+        (9, u64::MAX, false),
+        (0, 0, false),
+    ] {
+        let mut page = page(&[sequence], false);
+        page.messages[0].reply_to = reply_to;
+        let stand_in = StandIn::new(move |_, _| answer(200, &page));
+        let got = stand_in.server().history(&token(), 3, None, 50);
+        assert_eq!(got.is_ok(), fits, "{sequence} {reply_to} {got:?}");
+    }
 }
 
 #[test]
@@ -422,6 +441,7 @@ fn an_answer_that_is_too_long_is_not_read() {
                 content: "x".repeat(length),
                 send_id: vec![1; 16],
                 author_name: "x".repeat(32),
+                reply_to: 0,
             })
             .collect(),
         more: true,
