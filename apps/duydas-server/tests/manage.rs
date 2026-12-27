@@ -701,6 +701,34 @@ fn whoever_may_write_can_react() {
     });
 }
 
+/// Whoever asks for what is so already does not wait for those who write, nor they for them.
+#[test]
+fn a_reaction_that_is_there_waits_for_nobody() {
+    in_database!("duydas_m_again", |config| {
+        let connection = &mut open(config);
+        let [ada, bob] = users(connection, [("ada", MANAGE), ("bob", Permissions::empty())]);
+        let channel = store::create_channel(connection, ada, "genel").expect("a channel");
+        store::add_member(connection, channel, bob).expect("in");
+        write(connection, ada, channel, 1);
+        let there = manage::react(connection, ada, channel, 1, emoji(0), true);
+        assert!(there.expect("done").is_some());
+        let mut other = open(config);
+        let mut writer = other.begin(Isolation::ReadCommitted).expect("begun");
+        let lock = "SELECT 1 FROM channels WHERE id = $1 FOR UPDATE";
+        writer.query(lock, &[channel.into()]).expect("locked");
+        connection
+            .execute("SET lock_timeout = '300ms'", &[])
+            .expect("set");
+        for (user, add) in [(ada, true), (bob, false)] {
+            let same = manage::react(connection, user, channel, 1, emoji(0), add);
+            assert_eq!(same.expect("no wait"), None);
+        }
+        // Anything new has to wait.
+        manage::react(connection, bob, channel, 1, emoji(0), true).expect_err("locked");
+        writer.commit().expect("done");
+    });
+}
+
 /// What those who are connected hear last is how it is in the end, whatever came in between.
 #[test]
 fn reactions_of_many_at_once_are_counted_right() {
