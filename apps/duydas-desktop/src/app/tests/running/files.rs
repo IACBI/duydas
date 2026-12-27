@@ -700,9 +700,15 @@ fn pictures_are_asked_for_once_they_are_seen() {
     hear(&mut ui, Event::NewLogs);
     assert_eq!(shown(&mut ui, "a.png"), None);
     assert_eq!(wanted(&mut ui, &commands), Some((vec![9, 7], 1)));
+    // Also while they are on their way.
+    hear(&mut ui, Event::NewLogs);
+    assert_eq!(wanted(&mut ui, &commands), Some((vec![9, 7], 2)));
     // Nobody waits for pictures in a channel that is not shown.
     hear(&mut ui, with_files(&[], "x"));
-    assert_eq!(wanted(&mut ui, &commands), Some((vec![], 1)));
+    assert_eq!(wanted(&mut ui, &commands), Some((vec![], 2)));
+    // No honest server puts a file into a message twice.
+    hear(&mut ui, with_files(&[files[0], files[0]], ""));
+    assert_eq!(wanted(&mut ui, &commands), Some((vec![7], 2)));
 }
 
 #[test]
