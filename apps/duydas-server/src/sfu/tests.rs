@@ -652,9 +652,11 @@ fn whoever_is_taken_out_hears_of_it_also_the_second_time() {
     let mut net = Net::new(options());
     let ids = net.room(1, 2);
     let address = net.clients[&ids[0]].address;
-    for wait in 0..6 {
-        net.run(Duration::from_secs(wait));
+    // Right after a check, so that it is as long as can be until the next two.
+    while !net.flight.iter().any(|it| it.from == address) {
+        net.run(Duration::from_millis(1));
     }
+    net.run(2 * WAY);
     net.leave(ids[0]);
     let mut is_lost = false;
     for _ in 0..12_500 {
