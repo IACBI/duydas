@@ -28,6 +28,7 @@ On Linux, files come as `text/uri-list`. What is no `file://` address is left ou
 - **What has no path is not taken**: a picture out of a browser, or an attachment out of a mail program.
 - **From an app in a sandbox on Linux** the paths can be ones that only that app has. The app says then that the file cannot be read. The portal for this (`org.freedesktop.portal.FileTransfer`) is not used.
 - **While another program is slow to hand over its files, the window waits** on X11 and Wayland. If it takes longer than that, nothing comes of the drop, and the user has to drop the files again.
+- **Names of files from a Mac have letters and marks apart**, `g` and `˘` for `ğ`, as macOS gives them, also from the dialog. They are sent that way.
 - **If the app runs as administrator on Windows,** Windows keeps messages from the file manager away from it, so nothing can be dropped.
 
 ## How it was tested

@@ -172,6 +172,7 @@ pub(super) fn dropped() {
         .filter(|event| matches!(event, Event::FilesDropped(_)));
     assert_eq!(dropped.count(), 1);
     DRAGGED.set(None);
-    let files = vec!["/tmp/a ğ.txt".into()];
+    // The system gives paths with letters and marks apart, as its disks once had them.
+    let files = vec!["/tmp/a g\u{306}.txt".into()];
     assert_eq!(events.last(), Some(&Event::FilesDropped(files)));
 }
