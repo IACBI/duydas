@@ -5,7 +5,7 @@
 
 use duydas_client::secret::Secret;
 use duydas_core::permissions::Permissions;
-use duydas_core::{check_channel_name, check_user_name};
+use duydas_core::{PasswordError, check_channel_name, check_user_name};
 use duydas_i18n::{Key, Localizer, args, local_time};
 use duydas_proto::requests::{Channel, Invite, Me, Member};
 use duydas_toolkit::editor::{Action, Content};
@@ -20,11 +20,14 @@ use super::Message as AppMessage;
 use super::conversation;
 use crate::backend::{Command, Manage, Managed, Unmanaged};
 use moderation::{Moderation, Out};
+use password::NewPassword;
+pub(crate) use password::PasswordMessage;
 use roles::{RoleMessage, Roles};
 use second_step::SecondStep;
 pub(crate) use second_step::StepMessage;
 
 mod moderation;
+mod password;
 mod roles;
 mod second_step;
 pub(super) use second_step::is_blank;
@@ -67,6 +70,7 @@ pub(crate) enum Message {
     RemoveInvite(u64),
     Role(RoleMessage),
     Step(StepMessage),
+    Password(PasswordMessage),
     /// Asks for the list of the page once more.
     Reload,
 }
@@ -87,6 +91,8 @@ pub(crate) enum Page {
     Bans,
     /// What was done to others.
     Record,
+    /// Another password.
+    Password,
     /// Codes from an authenticator app for signing in.
     SecondStep,
 }
@@ -149,6 +155,11 @@ enum Outcome {
     StepOff,
     NoPassword,
     NoCode,
+    /// It cannot be one.
+    NewPassword(PasswordError),
+    PasswordChanged,
+    /// Told where the reason would mean nothing.
+    PasswordNotChanged,
     Not(Manage, Unmanaged),
 }
 
@@ -178,6 +189,8 @@ enum Keys {
     Invite,
     /// The field for a code beside the one for the password.
     Code,
+    /// The field for the new password.
+    NewPassword,
     /// The button that copies the recovery codes.
     RecoveryCodes,
 }
@@ -241,6 +254,9 @@ pub(super) struct Pages {
     roles: Roles,
     moderation: Moderation,
     step: SecondStep,
+    password: NewPassword,
+    /// The server did not say whether it changed it.
+    may_have_new_password: bool,
 }
 
 impl Pages {
@@ -273,6 +289,8 @@ impl Pages {
             roles: Roles::new(),
             moderation: Moderation::new(),
             step: SecondStep::new(),
+            password: NewPassword::new(),
+            may_have_new_password: false,
         }
     }
 
@@ -292,6 +310,7 @@ impl Pages {
         // The number of a person or a message can be that of another message too.
         self.keys.0 = Keys::Stay;
         self.step.leave();
+        self.password = NewPassword::new();
     }
 
     /// What the user was asked about beside no page is not there any more.
@@ -360,14 +379,17 @@ impl Pages {
     /// What had the keys is gone, and not by what the user did last. If that may have been a field,
     /// they go nowhere: the user may be typing, and the next space or Enter would press a button.
     fn send_keys_away(&mut self) {
-        let may_type = matches!(self.keys.0, Keys::Field | Keys::Code | Keys::Stay);
+        let may_type = matches!(
+            self.keys.0,
+            Keys::Field | Keys::NewPassword | Keys::Code | Keys::Stay
+        );
         self.send_keys(if may_type { Keys::Stay } else { Keys::Close });
     }
 
     /// Whether the page has a field to type in.
     fn has_field(&self) -> bool {
         match self.page {
-            Page::NewChannel | Page::SecondStep => true,
+            Page::NewChannel | Page::Password | Page::SecondStep => true,
             Page::People => self.may(Permissions::MANAGE_CHANNELS),
             Page::Messages | Page::Invites | Page::Bans | Page::Record => false,
             Page::Roles | Page::RolePeople(_) | Page::RoleForm(_) => self.has_field_for_roles(),
@@ -391,6 +413,7 @@ impl Pages {
             | Page::NewChannel
             | Page::Record
             | Page::RoleForm(_)
+            | Page::Password
             | Page::SecondStep => return,
         };
         if !is_there {
@@ -550,6 +573,7 @@ impl Pages {
             Message::RemoveInvite(id) => return self.change(Manage::RemoveInvite(id)),
             Message::Role(message) => return self.update_roles(message),
             Message::Step(message) => return self.update_step(message),
+            Message::Password(message) => return self.update_password(message),
             Message::Reload => {
                 // The button goes away.
                 self.send_keys(Keys::Close);
@@ -589,7 +613,7 @@ impl Pages {
     /// Has the list of the page come. The one that is there stays until then.
     fn load(&mut self, shown: Option<u64>) -> Option<Command> {
         match self.page {
-            Page::Messages | Page::NewChannel | Page::SecondStep => None,
+            Page::Messages | Page::NewChannel | Page::Password | Page::SecondStep => None,
             Page::People => {
                 let channel_id = shown?;
                 let is_here = self.people.0 == shown && matches!(self.people.1, List::Here(_));
@@ -713,6 +737,12 @@ impl Pages {
                             return None;
                         }
                     }
+                    Manage::ChangePassword { .. } => {
+                        if let Some(outcome) = self.password_not_done(why) {
+                            self.tell(outcome);
+                            return None;
+                        }
+                    }
                     _ => self.role_not_done(&what, why),
                 }
                 self.tell(Outcome::Not(what.without_secrets(), why));
@@ -821,6 +851,10 @@ impl Pages {
                 self.step_done(done);
                 return None;
             }
+            Manage::ChangePassword { .. } => {
+                self.password_done();
+                return None;
+            }
             Manage::Members(_) | Manage::Invites => {}
             _ => return self.role_done(what),
         }
@@ -868,6 +902,7 @@ impl Pages {
             Page::Roles | Page::RolePeople(_) | Page::RoleForm(_) => Some(self.role_title(l)),
             Page::Bans => Some(l.tr(Key::BansHeading)),
             Page::Record => Some(l.tr(Key::RecordHeading)),
+            Page::Password => Some(l.tr(Key::PasswordChangeHeading)),
             Page::SecondStep => Some(l.tr(Key::SecondStepHeading)),
         }
     }
@@ -909,6 +944,11 @@ impl Pages {
                 self.may(Permissions::ADMINISTRATOR),
                 Key::RecordHeading,
                 Page::Record,
+            ),
+            open(
+                self.me.is_some(),
+                Key::PasswordChangeHeading,
+                Page::Password,
             ),
             open(self.me.is_some(), Key::SecondStepHeading, Page::SecondStep),
         ];
@@ -956,6 +996,7 @@ impl Pages {
             }
             Page::Invites => self.invites_page(l, theme, place),
             Page::Roles | Page::RoleForm(_) => self.roles_page(l, theme),
+            Page::Password => self.password_page(l, theme),
             Page::SecondStep => self.step_page(l, theme),
         };
         parts.extend(page);
@@ -968,6 +1009,7 @@ impl Pages {
             Page::Invites => "invites",
             Page::Roles => "roles",
             Page::RoleForm(_) => "role",
+            Page::Password => "password",
             Page::SecondStep => "second-step",
             _ => "new",
         })
@@ -987,6 +1029,8 @@ impl Pages {
                 | Outcome::NotCopied
                 | Outcome::NoPassword
                 | Outcome::NoCode
+                | Outcome::NewPassword(_)
+                | Outcome::PasswordNotChanged
                 | Outcome::Not(..)
         );
         let is_shown = match outcome {
@@ -996,6 +1040,8 @@ impl Pages {
             Outcome::StepOn | Outcome::Not(_, Unmanaged::HasAuthenticator) => {
                 self.page != Page::SecondStep
             }
+            // They have to know it, wherever they are by then.
+            Outcome::PasswordChanged => true,
             // Beside the messages there is only what the user has to know.
             _ => is_wrong || self.page != Page::Messages,
         };
@@ -1033,7 +1079,9 @@ impl Pages {
             .size(type_scale::BODY)
             .padding(space::MD)
             .on_action(move |action| manage(edit(action)))
-            .on_submit(manage(submit));
+            .on_submit(manage(submit))
+            // A recovery code is as good as a password, but whoever types a code has to see it.
+            .reveal(label == Key::Code);
         let input = match self.focus(whose) {
             Some(revision) => input.focus(revision),
             None => input,
@@ -1499,6 +1547,9 @@ impl Pages {
             Outcome::StepOff => Key::SecondStepOff,
             Outcome::NoPassword => Key::PasswordMissing,
             Outcome::NoCode => Key::CodeMissing,
+            Outcome::NewPassword(why) => return password::is_wrong_with_it(l, *why),
+            Outcome::PasswordChanged => Key::PasswordChanged,
+            Outcome::PasswordNotChanged => Key::PasswordNotChanged,
             Outcome::Added(name, channel) => return both(Key::PersonAdded, name, channel),
             Outcome::Removed(name, channel) => return both(Key::PersonRemoved, name, channel),
             Outcome::Invited if self.page == Page::Invites => Key::InviteMade,
@@ -1537,12 +1588,15 @@ impl Pages {
                     Unmanaged::NotAllowed,
                     Manage::NewAuthenticator(_) | Manage::RemoveAuthenticator { .. },
                 ) => Key::SecondStepPasswordWrong,
+                (Unmanaged::NotAllowed, Manage::ChangePassword { .. }) => Key::PasswordOldWrong,
                 (Unmanaged::NotAllowed, Manage::ConfirmAuthenticator(_)) => Key::SecondStepKeyGone,
                 (Unmanaged::NotAllowed, _) => Key::ManageNotAllowed,
+                (Unmanaged::CodeNeeded, _) => Key::ErrorCodeNeeded,
                 (Unmanaged::CodeWrong, _) => Key::ErrorCodeWrong,
                 (Unmanaged::CodesPaused, _) => Key::ErrorCodesPaused,
                 (Unmanaged::HasAuthenticator, _) => Key::SecondStepIsOn,
                 (Unmanaged::MayBeDone, Manage::ConfirmAuthenticator(_)) => Key::SecondStepMayBeOn,
+                (Unmanaged::MayBeDone, Manage::ChangePassword { .. }) => Key::PasswordMayBeChanged,
                 (Unmanaged::NameTaken, _) => Key::RoleNameTaken,
                 (Unmanaged::TooMany, Manage::CreateRole { .. }) => Key::RolesTooMany,
                 (Unmanaged::TooMany, Manage::CreateInvite { .. }) => Key::InvitesTooMany,

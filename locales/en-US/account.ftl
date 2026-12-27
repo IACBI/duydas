@@ -19,10 +19,28 @@ password = Password
 # Buttons beside the password that show it as it is, and as dots again.
 password-show = Show
 password-hide = Hide
-# Below the password's field when someone makes an account.
+# Below the field for a new password.
 # Variables:
 #   $count (Number) - the fewest characters
 password-hint = At least { $count } characters. Several words are easy to remember.
+
+# Button in the sidebar, and the heading of the page for another password.
+password-change-heading = Change password
+# At the top of that page.
+password-change-about = All your other devices are signed out then. Sign in there with the new password.
+password-old = Current password
+password-new = New password
+# Button that changes it.
+password-change = Change
+# There is a field for the new one too, so it says which.
+password-old-wrong = The current password is wrong.
+# Once that is done. Also said by screen readers.
+password-changed = Your password is changed. All your other devices are signed out.
+# When the server did not say whether it did.
+password-may-be-changed = The server gave no clear answer, so your password may be changed already. Should you be signed out, try the new one first.
+# When the server refused it, but the user has left the page or begun anew.
+password-not-changed = Your password was not changed.
+
 # Label of the field for a code from the user's authenticator app, such as Aegis or Google
 # Authenticator.
 code = Code
@@ -74,7 +92,7 @@ error-unauthorized = The user name or the password is wrong.
 error-name-taken = Someone already has this user name.
 error-banned = You are banned from this server.
 code-missing = Enter the code.
-# After the password was right. Below it is the field for the code.
+# After the password was right. The field for the code is there then.
 error-code-needed = This account also needs a code from your authenticator app.
 error-code-wrong = This code is wrong, too old, or was used already. Enter the one that the app shows now.
 error-codes-paused = There were too many wrong codes. Enter one of your recovery codes, or try again later.
@@ -102,6 +120,8 @@ error-not-forgotten = You are signed out, but your system's password store may s
 error-system = Something that { app-name } needs is missing on this system.
 # After the server ended the session, such as because the password was changed on another device.
 error-session-over = The server ended your session. Sign in again.
+# The same, after a change of the password to which the server gave no clear answer.
+error-session-over-password = The server ended your session. Your password may be the new one already, so try that first.
 # Asks before signing out while messages have not been sent.
 # Variables:
 #   $count (Number) - number of messages; use only for choosing the plural form

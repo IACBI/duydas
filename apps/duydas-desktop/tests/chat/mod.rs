@@ -9,10 +9,10 @@ use std::time::{Duration, Instant};
 use duydas_net::{http, websocket};
 use duydas_proto::Message;
 use duydas_proto::requests::{
-    Act, Authenticator, Ban, Bans, Channel, ChannelId, Channels, ConfirmAuthenticator, Entry,
-    HistoryMessage, Invite, Invites, MadeInvite, Me, Member, Members, Messages, NewAuthenticator,
-    NewChannel, NewInvite, NewMember, NewRole, Record, RecoveryCode, RecoveryCodes,
-    RemoveAuthenticator, Role, Roles, Tokens,
+    Act, Authenticator, Ban, Bans, ChangePassword, Channel, ChannelId, Channels,
+    ConfirmAuthenticator, Entry, HistoryMessage, Invite, Invites, MadeInvite, Me, Member, Members,
+    Messages, NewAuthenticator, NewChannel, NewInvite, NewMember, NewRole, Record, RecoveryCode,
+    RecoveryCodes, RemoveAuthenticator, Role, Roles, Tokens,
 };
 use duydas_proto::v1::{
     self, ChannelGone, ClientFrame, ClientFrameKind, ErrorCode, Event, EventKind, Hello,
@@ -595,6 +595,7 @@ fn manage(
         }
         (_, ["v1", "roles", of @ ..]) => roles(data, method, of, body),
         ("POST", ["v1", "authenticator", what @ ..]) => authenticator(data, what, body),
+        ("POST", ["v1", "password"]) => change_password(data, body),
         ("DELETE", ["v1", "channels", _, "messages", _]) | (_, ["v1", "users" | "bans", ..]) => {
             moderate(data, method, &path[1..])
         }
@@ -604,6 +605,24 @@ fn manage(
         _ => return None,
     };
     Some(done)
+}
+
+/// As the server does, it ends the live connection too.
+fn change_password(data: &mut Data, body: &[u8]) -> Result<Vec<u8>, ErrorCode> {
+    let wanted = ChangePassword::decode(body).expect("a change");
+    if wanted.old_password != data.password {
+        return Err(ErrorCode::NOT_ALLOWED);
+    }
+    match (data.authenticator, &*wanted.code) {
+        (Some(true), "") => return Err(ErrorCode::CODE_NEEDED),
+        (Some(true), code) if code != CODE => return Err(ErrorCode::CODE_WRONG),
+        _ => {}
+    }
+    data.password = wanted.new_password;
+    for line in data.lines.drain(..) {
+        let _ = line.shutdown(std::net::Shutdown::Both);
+    }
+    Ok(answer(200, &tokens()))
 }
 
 fn authenticator(data: &mut Data, what: &[&str], body: &[u8]) -> Result<Vec<u8>, ErrorCode> {

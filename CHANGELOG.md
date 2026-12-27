@@ -167,6 +167,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - Users can have the server ask for a code from an authenticator app when they sign in, and get codes for recovery. The operator can turn it off for someone who lost both, with `duydas-server user drop-authenticator` (ADR 0094).
 - The app has a page for turning on two-step sign-in, and asks for the code when an account needs one (ADR 0095).
 - The key for the authenticator app is shown as a QR code too (ADR 0096). The code is made in `duydas-ui`, and `duydas-toolkit` has a widget for it.
+- The app has a page for changing the password (ADR 0097). When the server ends a session, the form for signing in has the server and the name in it.
 
 ### Changed
 

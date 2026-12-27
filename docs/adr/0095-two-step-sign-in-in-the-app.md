@@ -33,7 +33,6 @@ The server can ask for a code from an authenticator app when someone signs in (A
 - **Closing the window takes recovery codes that were not saved with it,** without a question.
 - **Whoever signs out while the first code is on its way** can find it turned on without having seen the recovery codes. The operator can turn it off.
 - **The app does not say when an account has been guessed at.** The server does not tell it (ADR 0094).
-- **There is no page for a new password in the app yet.** The client library can change it, with a code.
 
 ## Testing
 

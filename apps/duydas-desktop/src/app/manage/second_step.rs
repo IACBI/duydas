@@ -51,7 +51,7 @@ impl SecondStep {
     pub(super) fn new() -> Self {
         Self {
             password: Content::secret(),
-            code: Content::new(),
+            code: Content::secret(),
             key: None,
             picture: None,
             awaits_key: false,
@@ -88,7 +88,7 @@ impl SecondStep {
 }
 
 impl Pages {
-    fn has_step(&self) -> bool {
+    pub(super) fn has_step(&self) -> bool {
         self.me.as_ref().is_some_and(|me| me.has_authenticator)
     }
 
@@ -177,6 +177,7 @@ impl Pages {
         if self.has_step() == is_on {
             return;
         }
+        self.code_field_changes(is_on);
         if !is_on {
             // They went with it.
             self.step.codes = Vec::new();
@@ -198,10 +199,14 @@ impl Pages {
         }
     }
 
-    fn set_step(&mut self, is_on: bool) {
+    pub(super) fn set_has_step(&mut self, is_on: bool) {
         if let Some(me) = &mut self.me {
             me.has_authenticator = is_on;
         }
+    }
+
+    fn set_step(&mut self, is_on: bool) {
+        self.set_has_step(is_on);
         self.step.lacks_codes = false;
         self.step.is_unclear = false;
         self.step.leave();
@@ -242,7 +247,7 @@ impl Pages {
         let is_unclear = why == Unmanaged::MayBeDone;
         if is_code || is_unclear {
             // None is taken twice, and the next one is another.
-            self.step.code = Content::new();
+            self.step.code = Content::secret();
         }
         let is_first = matches!(what, Manage::ConfirmAuthenticator(_));
         // The user has left the page, and there it begins anew.

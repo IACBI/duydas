@@ -10,6 +10,7 @@ use super::*;
 use crate::backend::{Manage, Managed, Unmanaged};
 
 mod moderation;
+mod password;
 mod roles;
 mod second_step;
 

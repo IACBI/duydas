@@ -14,7 +14,7 @@ use duydas_ui::tokens::{radius, space, text as type_scale};
 
 use super::Message as AppMessage;
 use super::manage::is_blank;
-use crate::backend::{Command, Problem, SignIn};
+use crate::backend::{Account, Command, Problem, SignIn};
 
 const WIDTH: f32 = 400.0;
 
@@ -48,10 +48,19 @@ pub(super) enum Wrong {
     Name,
     NoPassword,
     Password(PasswordError),
+    /// The session is over, and nobody knows whether the password is a new one.
+    MayHaveNewPassword,
     Problem(Problem),
 }
 
 impl Wrong {
+    fn is_over(self) -> bool {
+        matches!(
+            self,
+            Self::MayHaveNewPassword | Self::Problem(Problem::SessionOver)
+        )
+    }
+
     /// Where the user corrects it. What is said about it is there too, or below all of them.
     fn field(self, is_new: bool) -> Field {
         match self {
@@ -66,7 +75,9 @@ impl Wrong {
             Self::Problem(Problem::CodeNeeded | Problem::CodeWrong | Problem::CodesPaused) => {
                 Field::Code
             }
-            Self::NoPassword | Self::Password(_) | Self::Problem(_) => Field::Password,
+            Self::NoPassword | Self::Password(_) | Self::MayHaveNewPassword | Self::Problem(_) => {
+                Field::Password
+            }
         }
     }
 
@@ -86,6 +97,7 @@ impl Wrong {
                 return l.tr_args(Key::PasswordTooShort, &args!(count = shortest));
             }
             Self::Password(PasswordError::TooLong) => Key::PasswordTooLong,
+            Self::MayHaveNewPassword => Key::ErrorSessionOverPassword,
             Self::Problem(problem) => match problem {
                 Problem::Unauthorized => Key::ErrorUnauthorized,
                 Problem::NameTaken => Key::ErrorNameTaken,
@@ -154,7 +166,7 @@ impl Form {
             address: Content::new(),
             name: Content::new(),
             password: Content::secret(),
-            code: Content::new(),
+            code: Content::secret(),
             needs_code: false,
             invite: Content::new(),
             is_revealed: false,
@@ -168,6 +180,21 @@ impl Form {
         }
     }
 
+    /// For someone whose session the server ended: only the password is missing.
+    pub(super) fn come_back(account: &Account, may_have_new_password: bool) -> Self {
+        let wrong = if may_have_new_password {
+            Wrong::MayHaveNewPassword
+        } else {
+            Wrong::Problem(Problem::SessionOver)
+        };
+        let mut form = Self::new();
+        form.address = Content::with_text(&account.server);
+        form.name = Content::with_text(&account.name);
+        form.last = Field::Password;
+        form.refuse(Some(wrong));
+        form
+    }
+
     /// Gives what is to be done, if anything.
     pub(super) fn update(&mut self, message: Message) -> Option<Command> {
         match message {
@@ -178,6 +205,8 @@ impl Form {
                 self.content(field).perform(action);
                 if self.account() != before {
                     self.ask_no_code();
+                    // That was the other one's.
+                    self.wrong = self.wrong.filter(|wrong| !wrong.is_over());
                 }
             }
             Message::Edit(..) => {}
@@ -252,7 +281,7 @@ impl Form {
                 )
             );
             if may_be_used {
-                self.code = Content::new();
+                self.code = Content::secret();
             }
             self.refuse(wrong);
         }
@@ -305,7 +334,7 @@ impl Form {
     /// Another account may need none.
     fn ask_no_code(&mut self) {
         self.needs_code = false;
-        self.code = Content::new();
+        self.code = Content::secret();
         if self.last == Field::Code {
             self.last = Field::Password;
         }
@@ -393,6 +422,8 @@ impl Form {
             } else {
                 input
             };
+            // A recovery code is as good as a password, but whoever types a code has to see it.
+            let input = input.reveal(field == Field::Code);
             if is_waiting {
                 return input;
             }

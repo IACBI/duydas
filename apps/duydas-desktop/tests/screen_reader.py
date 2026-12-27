@@ -178,9 +178,10 @@ def press(button):
     check(f"{button.get_name()} pressed", Atspi.Action.do_action(button, 0))
 
 
-wait_for("nine buttons beside the messages: two channels, six pages, and to sign out",
-         lambda: len(buttons_now()) > 10)
-genel, oyun, new_channel, invites, roles, bans, record, second, sign_out = buttons_now()[:9]
+wait_for("ten buttons beside the messages: two channels, seven pages, and to sign out",
+         lambda: len(buttons_now()) > 11)
+genel, oyun, new_channel, invites, roles, bans, record, change, second, sign_out = (
+    buttons_now()[:10])
 
 
 def here():
@@ -283,6 +284,15 @@ wait_for("the recovery codes", lambda: not descendants(frame, Atspi.Role.ENTRY)
          and len(here()) == 3)
 press(here()[2])
 wait_for("it is on", lambda: len(form()) == 2)
+# Another password, which takes a code now. The page has the button for the messages, the one that
+# shows the new password, and the one that changes it.
+press(change)
+wait_for("the fields for the passwords and a code", lambda: len(form()) == 3)
+check("two passwords", len(descendants(frame, Atspi.Role.PASSWORD_TEXT)) == 2)
+for field, typed in zip(form(), ("123456", PASSWORD, "neun Pferde im Regen")):
+    check("a field written", Atspi.EditableText.set_text_contents(field, typed))
+press(here()[2])
+wait_for("the password changed", lambda: not form() and len(here()) == 1)
 press(here()[0])
 wait_for("the messages again", lambda: "#yeni" in one(Atspi.Role.ENTRY).get_name())
 check("the first channel chosen again", Atspi.Action.do_action(genel, 0))

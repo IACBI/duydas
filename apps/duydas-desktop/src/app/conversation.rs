@@ -187,6 +187,10 @@ impl Conversation {
         self.unsent() > 0 || self.has_recovery_codes()
     }
 
+    pub(crate) fn may_have_new_password(&self) -> bool {
+        self.pages.may_have_new_password()
+    }
+
     /// Whether there are some that the user has not said to have saved.
     pub(crate) fn has_recovery_codes(&self) -> bool {
         self.pages.has_recovery_codes()
