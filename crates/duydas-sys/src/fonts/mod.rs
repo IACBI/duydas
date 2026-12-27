@@ -34,6 +34,9 @@ pub struct Query<'a> {
     pub language: Option<&'a str>,
     /// Characters the font must have.
     pub covers: &'a str,
+    /// Whether its glyphs are to have colors of their own, as emoji do. Others are never given
+    /// where this is not asked for, and the other way around.
+    pub colored: bool,
 }
 
 /// A font file's contents, mapped into memory: only what is read takes up memory, which programs

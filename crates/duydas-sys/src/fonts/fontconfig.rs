@@ -143,17 +143,18 @@ fn search(fc: &'static Fontconfig, query: &Query<'_>) -> Option<Vec<Face>> {
         sorted
             .fonts()
             .iter()
-            .filter_map(|&font| face(fc, font, query.covers))
+            .filter_map(|&font| face(fc, font, query))
             .filter(|face| seen.insert(face.clone()))
             .take(MAX_FACES)
             .collect(),
     )
 }
 
-/// A font's face, if it is one to draw text with and has these characters. `font` is a live
-/// pattern.
-fn face(fc: &Fontconfig, font: Ptr, covers: &str) -> Option<Face> {
-    if flag(fc, font, c"scalable") != Some(true) || flag(fc, font, c"color") == Some(true) {
+/// A font's face, if it is one to draw text with, and has the colors and characters that are asked
+/// for. `font` is a live pattern.
+fn face(fc: &Fontconfig, font: Ptr, query: &Query<'_>) -> Option<Face> {
+    let is_colored = flag(fc, font, c"color") == Some(true);
+    if flag(fc, font, c"scalable") != Some(true) || is_colored != query.colored {
         return None;
     }
     let mut characters = std::ptr::null_mut();
@@ -167,7 +168,7 @@ fn face(fc: &Fontconfig, font: Ptr, covers: &str) -> Option<Face> {
         // SAFETY: the pattern owns the set and is live.
         unsafe { (fc.FcCharSetHasChar)(characters, u32::from(c)) != 0 }
     };
-    if !covers.chars().all(has) {
+    if !query.covers.chars().all(has) {
         return None;
     }
     let file = string(fc, font, c"file")?;
@@ -306,6 +307,7 @@ mod tests {
             semibold: false,
             language: None,
             covers: "aş",
+            colored: false,
         };
         let faces = find(&query);
         if faces.is_empty() && std::env::var_os("DUYDAS_REQUIRE_FONTS").is_none() {

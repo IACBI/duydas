@@ -76,9 +76,9 @@ jobs:
       - uses: taiki-e/install-action@4fead11d320dd82fe0017341561c0da863a5896b # v2.91.7
         with:
           tool: cargo-nextest
-      - name: Install an X server, Wayland compositors, Japanese fonts and AT-SPI for the tests
+      - name: Install an X server, Wayland compositors, Japanese and emoji fonts and AT-SPI for the tests
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends xvfb libxtst6 ibus x11-utils sway weston fonts-ipaexfont-gothic at-spi2-core gir1.2-atspi-2.0 python3-gi gnome-keyring
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends xvfb libxtst6 ibus x11-utils sway weston fonts-ipaexfont-gothic fonts-noto-color-emoji at-spi2-core gir1.2-atspi-2.0 python3-gi gnome-keyring
       # -noreset: Xvfb would otherwise reset, refusing connections, each time a test process
       # (its last client) exits.
       - if: runner.os == 'Linux'

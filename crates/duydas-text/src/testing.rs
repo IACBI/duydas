@@ -37,6 +37,24 @@ pub fn colored_boxes(color: [u8; 4]) -> Arc<[u8]> {
     font(vec![(*b"COLR", colr), (*b"CPAL", cpal)])
 }
 
+/// The same as [`boxes`], but a wide box is this PNG file, which has so many pixels per em. Its lower
+/// left corner is where that of the box is, 0.05 em to the right and 0.1 em below the baseline.
+pub fn pictured_boxes(png: &[u8], pixels_per_em: u16) -> Arc<[u8]> {
+    // One size, which begins after 12 bytes. In it, only the last of the four glyphs has anything,
+    // which begins after 24 bytes and has 8 bytes before the file.
+    let mut sbix = Vec::new();
+    sbix.extend([0, 1, 0, 1, 0, 0, 0, 1, 0, 0, 0, 12]);
+    sbix.extend(pixels_per_em.to_be_bytes());
+    sbix.extend(72_u16.to_be_bytes());
+    for offset in [24, 24, 24, 24, 32 + png.len() as u32] {
+        sbix.extend(offset.to_be_bytes());
+    }
+    sbix.extend([0; 4]);
+    sbix.extend(b"png ");
+    sbix.extend(png);
+    font(vec![(*b"sbix", sbix)])
+}
+
 fn font(more: Vec<([u8; 4], Vec<u8>)>) -> Arc<[u8]> {
     let glyphs = [
         Vec::new(),

@@ -94,6 +94,7 @@ version = "0.0.1"
 name = "duydas-toolkit"
 version = "0.0.1"
 dependencies = [
+ "duydas-image",
  "duydas-render",
  "duydas-sys",
  "duydas-text",

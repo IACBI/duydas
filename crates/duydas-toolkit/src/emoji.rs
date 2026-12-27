@@ -1,10 +1,12 @@
-//! Glyphs in several colors, which are made pictures of once and then drawn as such.
+//! Glyphs in several colors and those that are pictures. Each is made a picture of the right size
+//! once, and then drawn as such.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use duydas_image::png;
 use duydas_render::{Color, Image};
-use duydas_text::font::{ColorLayer, Font, GlyphId, GlyphImage, Rasterizer};
+use duydas_text::font::{Font, GlyphId, GlyphImage, GlyphPicture, Rasterizer};
 
 #[cfg(test)]
 mod tests;
@@ -12,14 +14,15 @@ mod tests;
 /// Once the pictures take more bytes than this, those that were not drawn of late are dropped.
 const MOST_BYTES: usize = 8 << 20;
 /// What a glyph may take, so that a strange font cannot ask for any amount of it.
-const MOST_PIXELS: u64 = 1 << 22;
+const MOST_PIXELS: u32 = 1 << 22;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct Key {
     font: u64,
     glyph: GlyphId,
     size: u32,
-    /// Of the text around it, which parts of it may have.
+    /// Of the text around it, which parts of it may have. A picture has only the last one, alpha,
+    /// so that it is not decoded for each color.
     color: [u8; 4],
 }
 
@@ -31,9 +34,17 @@ pub(crate) struct Placed {
     pub(crate) image: Arc<Image>,
 }
 
-struct Entry {
+/// What there is to draw.
+#[derive(Clone)]
+pub(crate) enum Look {
+    /// It has no colors of its own, and is drawn as any other glyph.
+    Plain,
     /// `None` if there is nothing to see.
-    placed: Option<Placed>,
+    Picture(Option<Placed>),
+}
+
+struct Entry {
+    look: Look,
     pass: u64,
 }
 
@@ -46,33 +57,30 @@ pub(crate) struct Emoji {
 }
 
 impl Emoji {
-    /// The picture of a glyph that has these layers.
+    /// How a glyph of a font with colors looks in text of this size and color.
     pub(crate) fn get(
         &mut self,
         (font, glyph): (&Font, GlyphId),
-        layers: impl Iterator<Item = ColorLayer>,
         size: f32,
         color: Color,
         pass: u64,
-    ) -> Option<Placed> {
+    ) -> Look {
+        let has_layers = font.color_layers(glyph).is_some();
+        let [red, green, blue] =
+            [color.r, color.g, color.b].map(|c| if has_layers { c } else { 0 });
         let key = Key {
             font: font.id(),
             glyph,
             size: size.to_bits(),
-            color: [color.r, color.g, color.b, color.a],
+            color: [red, green, blue, color.a],
         };
         let entry = self.entries.entry(key).or_insert_with(|| {
-            let parts = layers.filter_map(|layer| {
-                // A part that cannot be drawn is left out.
-                let drawn = self.rasterizer.rasterize(font, layer.glyph, size, 0.0, 0.0);
-                Some((drawn.ok()??, layer.color))
-            });
-            let placed = stacked(&parts.collect::<Vec<_>>(), color);
-            self.bytes += bytes(placed.as_ref());
-            Entry { placed, pass }
+            let look = look((font, glyph), size, color, &mut self.rasterizer);
+            self.bytes += bytes(&look);
+            Entry { look, pass }
         });
         entry.pass = pass;
-        entry.placed.clone()
+        entry.look.clone()
     }
 
     /// How many pictures there are.
@@ -86,14 +94,62 @@ impl Emoji {
         if self.bytes > MOST_BYTES {
             self.entries.retain(|_, entry| entry.pass + 1 >= pass);
             let left = self.entries.values();
-            self.bytes = left.map(|entry| bytes(entry.placed.as_ref())).sum();
+            self.bytes = left.map(|entry| bytes(&entry.look)).sum();
         }
     }
 }
 
 /// With something for the entry itself, as there may be many that show nothing.
-fn bytes(placed: Option<&Placed>) -> usize {
-    64 + placed.map_or(0, |placed| placed.image.pixels().len() * 4)
+fn bytes(look: &Look) -> usize {
+    let pixels = match look {
+        Look::Picture(Some(placed)) => placed.image.pixels().len(),
+        _ => 0,
+    };
+    64 + pixels * 4
+}
+
+fn look(
+    (font, glyph): (&Font, GlyphId),
+    size: f32,
+    color: Color,
+    rasterizer: &mut Rasterizer,
+) -> Look {
+    if let Some(layers) = font.color_layers(glyph) {
+        let parts = layers.filter_map(|layer| {
+            // A part that cannot be drawn is left out.
+            let drawn = rasterizer.rasterize(font, layer.glyph, size, 0.0, 0.0);
+            Some((drawn.ok()??, layer.color))
+        });
+        return Look::Picture(stacked(&parts.collect::<Vec<_>>(), color));
+    }
+    match font.picture(glyph, size) {
+        Some(picture) => Look::Picture(scaled(&picture, size, color.a)),
+        None => Look::Plain,
+    }
+}
+
+/// The font's picture in the size of the text.
+fn scaled(picture: &GlyphPicture<'_>, size: f32, alpha: u8) -> Option<Placed> {
+    let decoded = png::decode(picture.png, MOST_PIXELS).ok()?;
+    let (width, height) = (decoded.width, decoded.height);
+    let image = Image::from_rgba8(width, height, &decoded.rgba)?;
+    let times_size = size / f32::from(picture.pixels_per_em);
+    let [width, height] = [width, height].map(|side| (side as f32 * times_size).round().max(1.0));
+    if width * height > MOST_PIXELS as f32 {
+        return None;
+    }
+    let (width, height) = (width as u32, height as u32);
+    let mut image = image.resized(width, height)?;
+    if alpha < 255 {
+        let faint = |pixel: &u32| u32::from_be_bytes(pixel.to_be_bytes().map(|c| times(c, alpha)));
+        let pixels = image.pixels().iter().map(faint).collect();
+        image = Image::from_premultiplied(width, height, pixels)?;
+    }
+    Some(Placed {
+        left: (picture.left * size).round() as i32,
+        top: -(picture.top * size).round() as i32,
+        image: Arc::new(image),
+    })
 }
 
 /// Puts the parts on each other. Text that is partly transparent makes the whole so, and not each
@@ -111,7 +167,7 @@ fn stacked(parts: &[(GlyphImage, Option<[u8; 4]>)], text: Color) -> Option<Place
     let width = u32::try_from(right - i64::from(left)).ok()?;
     let height = u32::try_from(bottom - i64::from(top)).ok()?;
     let pixels = u64::from(width) * u64::from(height);
-    if pixels > MOST_PIXELS {
+    if pixels > u64::from(MOST_PIXELS) {
         return None;
     }
     // Red, green, blue and alpha, multiplied by it.
