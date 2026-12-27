@@ -138,7 +138,13 @@ pub(super) fn add(hwnd: Handle, title: &str) -> bool {
     true
 }
 
-/// Shows the notification of the icon that is there, in place of the one before.
+/// Takes the notification back and leaves the icon. Otherwise the next one could wait until this one
+/// had its time.
+pub(super) fn hide(hwnd: Handle) -> bool {
+    tell(NIM_MODIFY, &NotifyIconDataW::new(hwnd, NIF_INFO))
+}
+
+/// Shows a notification at the icon that is there.
 pub(super) fn show(hwnd: Handle, notice: &Notice) -> bool {
     let mut data = NotifyIconDataW::new(hwnd, NIF_INFO | NIF_TIP | NIF_SHOWTIP);
     data.tip = field(&notice.title);
@@ -157,8 +163,8 @@ pub(super) fn show(hwnd: Handle, notice: &Notice) -> bool {
 }
 
 /// Takes the icon away, and its notification.
-pub(super) fn remove(hwnd: Handle) {
-    tell(NIM_DELETE, &NotifyIconDataW::new(hwnd, 0));
+pub(super) fn remove(hwnd: Handle) -> bool {
+    tell(NIM_DELETE, &NotifyIconDataW::new(hwnd, 0))
 }
 
 /// Whether the user chose the icon or its notification, from the second argument of its message.
@@ -186,6 +192,8 @@ pub(super) mod tests {
             const { RefCell::new(Some(Vec::new())) };
         /// The thread's window talks to the real one.
         pub(in super::super) static IS_REAL: Cell<bool> = const { Cell::new(false) };
+        /// The taskbar has the icon.
+        pub(in super::super) static HAS_ICON: Cell<bool> = const { Cell::new(false) };
     }
 
     pub(in super::super) fn told() -> Vec<String> {
@@ -201,10 +209,23 @@ pub(super) mod tests {
             String::from_utf16(&units[..end.expect("a zero at the end")]).expect("whole characters")
         };
         assert_eq!((data.size, data.id), (976, ID));
+        if TOLD.with_borrow(Option::is_none) {
+            return false;
+        }
+        let had_icon = HAS_ICON.get();
+        match message {
+            NIM_ADD => HAS_ICON.set(true),
+            NIM_DELETE => HAS_ICON.set(false),
+            _ => {}
+        }
+        if had_icon == (message == NIM_ADD) {
+            return false;
+        }
         let line = match message {
             NIM_ADD => format!("add {}", text(&data.tip)),
             NIM_SETVERSION => format!("version {}", data.version),
-            NIM_MODIFY if data.flags & NIF_INFO == 0 => return false,
+            NIM_MODIFY if data.flags & NIF_INFO == 0 => format!("change {}", text(&data.tip)),
+            NIM_MODIFY if data.info[0] == 0 => "hide".to_owned(),
             NIM_MODIFY => format!(
                 "show {}: {}{}",
                 text(&data.info_title),

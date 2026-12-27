@@ -1103,6 +1103,7 @@ impl Handler for Told {
                     }
                     2 => {
                         // A new taskbar has no icon.
+                        notice::tests::HAS_ICON.set(false);
                         let message = STATE.with(|state| state.new_taskbar.get());
                         assert!(message >= 0xC000);
                         // SAFETY: plain values.
@@ -1148,6 +1149,7 @@ fn notices_are_shown_and_chosen() {
                 add("Ayşe"),
                 version(),
                 "show Ayşe: selam".to_owned(),
+                "hide".to_owned(),
                 "show Can: selam (quiet)".to_owned()
             ],
             vec![],
@@ -1159,6 +1161,56 @@ fn notices_are_shown_and_chosen() {
     );
     // The window takes it along.
     assert_eq!(notice::tests::told(), ["remove"]);
+}
+
+/// The taskbar does not answer once while there is a notice.
+#[derive(Default)]
+struct Hung {
+    told: Vec<Vec<String>>,
+}
+
+impl Handler for Hung {
+    fn event(&mut self, cx: &mut Context, event: Event) {
+        if !matches!(event, Event::Resized { .. }) {
+            return;
+        }
+        let notice = |title: &str| Notice {
+            title: title.to_owned(),
+            text: "selam".to_owned(),
+            count: 1,
+            is_quiet: false,
+        };
+        let hung = |cx: &mut Context, next: Option<&Notice>| {
+            cx.notify(Some(&notice("Ayşe")));
+            notice::tests::told();
+            notice::tests::TOLD.set(None);
+            cx.notify(next);
+            notice::tests::TOLD.set(Some(Vec::new()));
+        };
+        hung(cx, Some(&notice("Can")));
+        // Windows says that the taskbar is new after other changes too, with the icon still there.
+        assert!(notice::add(cx.imp.hwnd(), "Can"));
+        let change = ["change Can", "version 4"].map(str::to_owned);
+        assert_eq!(notice::tests::told(), change);
+        cx.notify(None);
+        self.told.push(notice::tests::told());
+        hung(cx, None);
+        cx.notify(None);
+        self.told.push(notice::tests::told());
+        cx.notify(None);
+        self.told.push(notice::tests::told());
+        hung(cx, None);
+        cx.exit();
+    }
+}
+
+#[test]
+fn no_icon_stays_after_the_taskbar_hung() {
+    let hung = window::run(WindowOptions::default(), Hung::default()).expect("run");
+    let remove = || vec!["remove".to_owned()];
+    assert_eq!(hung.told, [remove(), remove(), vec![]]);
+    // At the window's end.
+    assert_eq!(notice::tests::told(), remove());
 }
 
 struct Shown;

@@ -1379,6 +1379,7 @@ impl<M> Core<M> {
         };
         let mut messages = Vec::new();
         let window = self.window();
+        let popup = self.interaction.popup;
         let mut cx = EventCx {
             messages: &mut messages,
             store: &mut self.store,
@@ -1401,6 +1402,14 @@ impl<M> Core<M> {
             crate::Status::Ignored
         };
         self.redraw |= cx.redraw;
+        // Its owner may be scrolled out of view, when it opens by a key or by assistive technology.
+        // What the pointer pressed is in view, and stays where it is.
+        if let Some((owner, _)) = self.interaction.popup
+            && self.interaction.popup != popup
+            && !matches!(event, Event::PointerPressed { .. })
+        {
+            self.reveal = Some(owner);
+        }
         (status, messages)
     }
 }

@@ -1076,11 +1076,10 @@ fn handle(state: &State, hwnd: Handle, msg: u32, wparam: usize, lparam: isize) -
             }
             Some(0)
         }
-        _ if msg == state.new_taskbar.get() && msg != 0 => {
+        _ if msg == state.new_taskbar.get() && msg != 0 && !state.destroyed.get() => {
             let title = state.notice.borrow().clone();
-            if let Some(title) = title {
-                state.has_icon.set(notice::add(hwnd, &title));
-            }
+            let has_icon = title.is_some_and(|title| notice::add(hwnd, &title));
+            state.has_icon.set(has_icon);
             None
         }
         WM_APP_EXIT => {
@@ -1382,8 +1381,9 @@ impl Context {
         let has_icon = self.with_state(|s| s.has_icon.get());
         let Some(notice) = notice else {
             if has_icon {
-                self.with_state(|s| s.has_icon.set(false));
-                notice::remove(self.hwnd);
+                // The taskbar may not answer now, but does at the next time or at the window's end.
+                let is_gone = notice::remove(self.hwnd);
+                self.with_state(|s| s.has_icon.set(!is_gone));
             }
             return;
         };
@@ -1394,14 +1394,11 @@ impl Context {
             self.with_state(|s| s.new_taskbar.set(message));
         }
         // The icon is gone if the taskbar was started anew and did not say so yet.
-        let mut has_icon = has_icon && notice::show(self.hwnd, notice);
-        if !has_icon {
-            has_icon = notice::add(self.hwnd, &notice.title);
-            if has_icon {
-                notice::show(self.hwnd, notice);
-            }
+        let is_shown = has_icon && notice::hide(self.hwnd) && notice::show(self.hwnd, notice);
+        if !is_shown && notice::add(self.hwnd, &notice.title) {
+            self.with_state(|s| s.has_icon.set(true));
+            notice::show(self.hwnd, notice);
         }
-        self.with_state(|s| s.has_icon.set(has_icon));
     }
 
     pub(crate) fn choose_files(&mut self, title: &str) {

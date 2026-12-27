@@ -471,7 +471,9 @@ fn parse_dpi(resources: &str) -> Option<f32> {
 /// The time at the end of a startup notification's id.
 fn click_time(id: &str) -> Option<ffi::Time> {
     let (_, time) = id.rsplit_once("_TIME")?;
-    time.parse().ok()
+    // Times have 32 bits, and 0 stands for no time.
+    let time = time.parse::<u32>().ok().filter(|time| *time != 0)?;
+    Some(time.into())
 }
 
 fn scaled(size: (u32, u32), scale: f32) -> (u32, u32) {

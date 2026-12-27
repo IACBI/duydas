@@ -157,6 +157,17 @@ impl App {
         cx.notify(self.notices.notice(&self.l10n, self.kept.notices, is_quiet));
     }
 
+    /// The notice that is there may say something else now.
+    fn say_anew(&mut self, cx: &mut AppCx<'_, Message>) {
+        let is_there = self.notices.is_there();
+        if self.kept.notices == Shown::Nothing {
+            self.notices.clear();
+        }
+        if is_there {
+            self.notify(true, cx);
+        }
+    }
+
     fn arrived(
         &mut self,
         channel_id: u64,
@@ -212,9 +223,16 @@ impl App {
                 let gone = (*channel_id, *sequence);
                 (self.notices).take_back(|item| (item.channel_id, item.sequence) == gone)
             }
-            Event::Channels(channels) => self
-                .notices
-                .take_back(|item| !channels.iter().any(|c| c.id == item.channel_id)),
+            Event::Channels(channels) => {
+                // A list from before the user came into a channel does not have that one yet.
+                let was_there = |id| match &self.screen {
+                    Screen::Conversation(it) | Screen::Leaving(it) => it.channel_name(id).is_some(),
+                    _ => false,
+                };
+                let is_there = |id| channels.iter().any(|c| c.id == id);
+                self.notices
+                    .take_back(|item| was_there(item.channel_id) && !is_there(item.channel_id))
+            }
             _ => false,
         };
         if is_gone {
@@ -346,6 +364,9 @@ impl App {
                 Screen::Leaving(conversation)
             }
             _ => {
+                if self.notices.clear() {
+                    self.notify(true, cx);
+                }
                 self.ask(Command::SignOut, cx);
                 return;
             }
@@ -533,11 +554,13 @@ impl toolkit::App for App {
                 self.keep();
                 cx.set_language(locale.tag());
                 cx.set_title(self.l10n.tr(Key::AppName));
+                self.say_anew(cx);
             }
             Message::ColorScheme(scheme) => self.theme = duydas_ui::theme(scheme),
             Message::Notices(shown) => {
                 self.kept.notices = shown;
                 self.keep();
+                self.say_anew(cx);
             }
             Message::Focused(is_focused) => {
                 if self.notices.focus(is_focused) {

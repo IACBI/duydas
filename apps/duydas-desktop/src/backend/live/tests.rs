@@ -1116,13 +1116,16 @@ fn whatever_others_write_is_told() {
     }
     chat.write_as_user(3, "benden");
     chat.write_as_user(9, "benden");
+    chat.write_as_user(9, "sil");
     chat.reply(3, "bora", "bana", 3);
     chat.reply(9, "bora", "bana", 2);
     // To someone else.
     chat.reply(3, "bora", "ona", 1);
     // That one is not there any more.
-    chat.delete(9, 2);
-    chat.reply(9, "cem", "kime?", 2);
+    chat.delete(9, 3);
+    chat.reply(9, "cem", "kime?", 3);
+    let long = format!("  {}", "ü".repeat(600));
+    chat.write(9, "cem", &long);
     chat.write(3, "cem", "hiç");
     chat.write(9, "cem", "son");
     let is_last = |news: &News| matches!(news, News::Update(Update::Message { message, .. }) if message.content == "son");
@@ -1152,7 +1155,14 @@ fn whatever_others_write_is_told() {
             .collect::<Vec<_>>()
     };
     assert_eq!(of(3), [("bana", true), ("ona", false), ("hiç", false)]);
-    assert_eq!(of(9), [("bana", true), ("kime?", false), ("son", false)]);
+    let start = "ü".repeat(500);
+    let of_9 = [
+        ("bana", true),
+        ("kime?", false),
+        (&*start, false),
+        ("son", false),
+    ];
+    assert_eq!(of(9), of_9);
     assert_eq!(on_screen, 4, "only of the channel that is shown");
 }
 

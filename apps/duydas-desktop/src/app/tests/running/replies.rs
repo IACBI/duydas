@@ -118,7 +118,7 @@ fn a_message_is_answered_in_every_language_and_size() {
 }
 
 /// Whether a message that ends with this is in view. The buttons beside others may say the same.
-fn is_row_in_view(ui: &mut Ui, content: &str) -> bool {
+pub(super) fn is_row_in_view(ui: &mut Ui, content: &str) -> bool {
     let is_it = |node: &Node| node.role == Role::ListItem && node.name.ends_with(content);
     walk(ui, is_it).is_some_and(|node| !node.offscreen)
 }

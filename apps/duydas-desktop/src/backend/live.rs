@@ -898,7 +898,7 @@ impl Live {
                     Event::Arrived {
                         channel_id,
                         is_answer: self.is_answer(channel_id, message.reply_to),
-                        message: message.clone(),
+                        message: start_of(&message),
                     }
                 });
                 if is_shown {
@@ -985,7 +985,7 @@ impl Live {
     /// Whether the message with this number is one of the user's. Of a channel that nobody looks at,
     /// only the last ones are here.
     fn is_answer(&self, channel_id: u64, reply_to: u64) -> bool {
-        let timeline = self.cache.timeline(channel_id).filter(|_| reply_to != 0);
+        let timeline = self.cache.timeline(channel_id);
         timeline.is_some_and(|timeline| {
             let answered = timeline.messages().rev().find(|m| m.sequence == reply_to);
             answered.is_some_and(|message| self.user_id == Some(message.author_id))
@@ -1121,6 +1121,24 @@ impl Live {
         if let Some(pending) = self.changed_pending(written) {
             tell(Event::Pending(pending));
         }
+    }
+}
+
+/// As much of a message as someone is told of it who does not look: many may come at once.
+fn start_of(message: &HistoryMessage) -> HistoryMessage {
+    const LONGEST: usize = 500;
+    let start = |text: &str| text.trim_start().chars().take(LONGEST).collect::<String>();
+    let file = message.files.first().map(|file| v1::File {
+        name: start(&file.name),
+        ..*file
+    });
+    HistoryMessage {
+        content: start(&message.content),
+        author_name: start(&message.author_name),
+        send_id: message.send_id.clone(),
+        files: file.into_iter().collect(),
+        reactions: Vec::new(),
+        ..*message
     }
 }
 

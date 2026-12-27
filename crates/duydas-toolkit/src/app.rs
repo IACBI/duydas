@@ -128,7 +128,11 @@ impl<M> AppCx<'_, M> {
 
     /// Tells the user something outside of the window, in the system's own way, in place of the notice
     /// before. `None` takes that one back.
-    pub fn notify(&mut self, notice: Option<Notice>) {
+    pub fn notify(&mut self, mut notice: Option<Notice>) {
+        // The one before may not have got to the system yet, and its sound goes on to this one.
+        if let (Some(new), Some(Some(old))) = (&mut notice, &*self.notice) {
+            new.is_quiet &= old.is_quiet;
+        }
         *self.notice = Some(notice);
     }
 }

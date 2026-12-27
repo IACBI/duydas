@@ -187,6 +187,9 @@ fn a_startup_id_has_the_time_of_the_click() {
     assert_eq!(click_time("a_TIME1_TIME2"), Some(2));
     assert_eq!(click_time("a_TIME"), None);
     assert_eq!(click_time("a_TIME-1"), None);
+    // The X server would take these for no time at all.
+    assert_eq!(click_time("a_TIME0"), None);
+    assert_eq!(click_time("a_TIME4294967296"), None);
     assert_eq!(click_time("3b6e"), None);
 }
 

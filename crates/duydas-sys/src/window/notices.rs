@@ -29,7 +29,7 @@ pub(super) type Chosen = Option<String>;
 /// The notifications of a window, of which there is one at a time.
 pub(super) struct Notices {
     /// `None` only while this is dropped.
-    to: Option<Sender<Option<Notice>>>,
+    to: Option<Sender<()>>,
     /// Hangs up once the last one is taken back.
     end: Receiver<()>,
     state: Arc<Mutex<State>>,
@@ -37,6 +37,9 @@ pub(super) struct Notices {
 
 #[derive(Default)]
 struct State {
+    /// What is to be told next. Only the newest counts, so that nothing piles up if the desktop is
+    /// slow.
+    next: Option<Option<Notice>>,
     /// The notification that is there. 0 is none.
     shown: u32,
     /// The one that the user may still choose, also from the desktop's list of old ones.
@@ -47,6 +50,18 @@ struct State {
     chosen: Option<Chosen>,
     /// The connection, to end it from another thread.
     stream: Option<UnixStream>,
+    /// The window is gone.
+    is_over: bool,
+}
+
+impl State {
+    /// Ends the connection, and with it the thread that reads.
+    fn hang_up(&mut self) {
+        (self.shown, self.last, self.asked, self.token) = (0, 0, None, None);
+        if let Some(stream) = self.stream.take() {
+            let _ = stream.shutdown(Shutdown::Both);
+        }
+    }
 }
 
 impl fmt::Debug for Notices {
@@ -62,7 +77,7 @@ fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
 impl Notices {
     /// Starts without a word to the desktop. `app` is the app's name for the user. `nudge` runs on
     /// another thread once there is something to [take](Self::take).
-    pub(super) fn start(app: &str, nudge: impl Fn() + Send + 'static) -> Self {
+    pub(super) fn start(app: &str, nudge: impl Fn() + Clone + Send + 'static) -> Self {
         #[cfg(test)]
         let session = {
             // Tests do not show anything on the desktop they run on.
@@ -92,9 +107,16 @@ impl Notices {
         }
     }
 
-    pub(super) fn tell(&self, notice: Option<Notice>) {
-        if let Some(to) = &self.to {
-            let _ = to.send(notice);
+    pub(super) fn tell(&self, mut notice: Option<Notice>) {
+        let mut state = lock(&self.state);
+        if let (Some(new), Some(Some(old))) = (&mut notice, &state.next) {
+            // It makes the sound of the one that it takes the place of.
+            new.is_quiet &= old.is_quiet;
+        }
+        let is_known = state.next.replace(notice).is_some();
+        drop(state);
+        if let Some(to) = self.to.as_ref().filter(|_| !is_known) {
+            let _ = to.send(());
         }
     }
 
@@ -109,41 +131,33 @@ impl Drop for Notices {
         self.to = None;
         let _ = self.end.recv_timeout(END);
         // The desktop may not answer. Both threads end with the connection.
-        if let Some(stream) = lock(&self.state).stream.take() {
-            let _ = stream.shutdown(Shutdown::Both);
-        }
+        let mut state = lock(&self.state);
+        state.is_over = true;
+        state.hang_up();
     }
 }
 
 fn run(
-    notices: &Receiver<Option<Notice>>,
+    notices: &Receiver<()>,
     app: &str,
     state: &Arc<Mutex<State>>,
     connect: impl Fn() -> io::Result<UnixStream>,
-    nudge: impl Fn() + Send + 'static,
+    nudge: impl Fn() + Clone + Send + 'static,
 ) {
-    let mut nudge = Some(nudge);
     let mut desktop = None;
-    while let Ok(mut notice) = notices.recv() {
-        // Only the newest counts, but it makes the sound of those that it took the place of.
-        while let Ok(mut newer) = notices.try_recv() {
-            if let (Some(newer), Some(old)) = (&mut newer, &notice) {
-                newer.is_quiet &= old.is_quiet;
-            }
-            notice = newer;
-        }
-        if desktop.is_none() {
-            // Without the bus of the session there will not be one later either.
-            let Some(nudge) = notice.as_ref().and_then(|_| nudge.take()) else {
-                continue;
-            };
-            desktop = connect()
-                .and_then(|bus| Desktop::open(bus, state, nudge))
-                .ok();
+    while notices.recv().is_ok() {
+        let Some(notice) = lock(state).next.take() else {
+            continue;
+        };
+        // The desktop's notifications may start later than the app, or anew.
+        if desktop.is_none() && notice.is_some() {
+            let opened = connect().and_then(|bus| Desktop::open(bus, state, nudge.clone()));
+            desktop = opened.map_err(|_| lock(state).hang_up()).ok();
         }
         if let Some(it) = &mut desktop
             && it.tell(app, notice.as_ref()).is_err()
         {
+            lock(state).hang_up();
             desktop = None;
         }
     }
@@ -167,7 +181,12 @@ impl Desktop {
         state: &Arc<Mutex<State>>,
         nudge: impl Fn() + Send + 'static,
     ) -> io::Result<Self> {
-        lock(state).stream = Some(stream.try_clone()?);
+        let mut shared = lock(state);
+        if shared.is_over {
+            return Err(io::ErrorKind::BrokenPipe.into());
+        }
+        shared.stream = Some(stream.try_clone()?);
+        drop(shared);
         let (mut bus, _) = Connection::join(stream)?;
         let rule = format!(
             "type='signal',sender='{}',interface='{}'",
@@ -178,7 +197,9 @@ impl Desktop {
         let has_markup = loop {
             let message = bus.receive()?;
             if message.reply_to == Some(asked) {
-                break has_markup(&message).unwrap_or(false);
+                // Whoever does not know this must not guess: a message could be taken for markup.
+                let known = (message.kind == dbus::METHOD_RETURN).then(|| has_markup(&message));
+                break known.flatten().ok_or(io::ErrorKind::InvalidData)?;
             }
         };
         let (answered, answers) = channel();
@@ -271,11 +292,14 @@ fn read(mut incoming: Incoming, state: &Mutex<State>, answered: &Sender<()>, nud
                 continue;
             }
             state.asked = None;
-            // An error, if the desktop has no notifications.
+            // After an error, the one before is still there.
             let id = (message.kind == dbus::METHOD_RETURN)
                 .then(|| message.body("u").and_then(|mut body| body.u32()));
-            let id = id.flatten().unwrap_or(0);
-            (state.shown, state.last, state.token) = (id, id, None);
+            if let Some(id) = id.flatten() {
+                // The user may just be choosing the one that it takes the place of.
+                state.token = state.token.take().filter(|_| state.last == id);
+                (state.shown, state.last) = (id, id);
+            }
             drop(state);
             if answered.send(()).is_err() {
                 return;
@@ -514,6 +538,47 @@ pub(super) mod tests {
         assert_eq!(notified(&mut desktop, 10).0, 0);
     }
 
+    /// Such as one that starts later than the app.
+    #[test]
+    fn nothing_is_told_until_the_desktop_says_what_it_can() {
+        let Some(bus) = Bus::start() else {
+            return;
+        };
+        let mut desktop = desktop(&bus);
+        let (notices, news) = start(&bus);
+        notices.tell(notice("Ayşe", false));
+        let asked = desktop.serve();
+        assert_eq!(asked.member.as_deref(), Some("GetCapabilities"));
+        let error = "org.freedesktop.DBus.Error.NoReply";
+        desktop.answer(&asked, Err(error)).expect("answered");
+        // Once the connection is given up, the next one is tried on another.
+        notices.tell(notice("Can", false));
+        capabilities(&mut desktop, &["body-markup"]);
+        let (_, title, text, _) = notified(&mut desktop, 7);
+        assert_eq!((title.as_str(), text.contains('<')), ("Can", false));
+        // One that is refused leaves the one before.
+        notices.tell(notice("Deniz", false));
+        let refused = desktop.serve();
+        assert_eq!(refused.member.as_deref(), Some("Notify"));
+        desktop.answer(&refused, Err(error)).expect("answered");
+        let about = |id: u32, text: &str| Body::default().u32(id).str(text);
+        emit(&mut desktop, "ActionInvoked", &about(7, "default"));
+        news.recv_timeout(LONG).expect("news");
+        assert_eq!(notices.take(), Some(None));
+        // The user chooses it while the next one takes its place.
+        notices.tell(notice("Ece", false));
+        let asked = desktop.serve();
+        assert_eq!(asked.member.as_deref(), Some("Notify"));
+        emit(&mut desktop, "ActivationToken", &about(7, "token"));
+        let answer = Body::default().u32(7);
+        desktop.answer(&asked, Ok(&answer)).expect("answered");
+        emit(&mut desktop, "ActionInvoked", &about(7, "default"));
+        news.recv_timeout(LONG).expect("news");
+        assert_eq!(notices.take(), Some(Some("token".to_owned())));
+        drop(notices);
+        assert_eq!(closed(&mut desktop), 7);
+    }
+
     #[test]
     fn a_desktop_without_notifications_is_no_trouble() {
         let Some(bus) = Bus::without_services() else {
@@ -541,6 +606,13 @@ pub(super) mod tests {
         notices.tell(notice("Ayşe", false));
         capabilities(&mut desktop, &[]);
         assert_eq!(desktop.serve().member.as_deref(), Some("Notify"));
+        // What comes meanwhile does not pile up.
+        for _ in 0..100 {
+            notices.tell(notice("Can", false));
+        }
+        notices.tell(notice("Deniz", true));
+        let next = lock(&notices.state).next.clone().flatten();
+        assert_eq!(next, notice("Deniz", false));
         drop(notices);
         // Both threads are over.
         let end = news.recv_timeout(LONG);

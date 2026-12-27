@@ -1292,12 +1292,24 @@ pub(super) fn author(l: &Localizer, message: &HistoryMessage) -> String {
     message.author_name.clone()
 }
 
-/// The beginning of a message, in one line.
+/// The beginning of a message, in one line. It has at most `longest` UTF-16 units, as emoji are wide
+/// and Windows counts so. What turns the direction of text is left out: it could turn what is around
+/// it too, such as who wrote it.
 pub(super) fn one_line(content: &str, longest: usize) -> String {
-    let mut chars = content.trim_start().chars();
+    let content = content.trim_start();
+    let mut units = 0;
+    let end = content.char_indices().find(|(_, c)| {
+        units += c.len_utf16();
+        units > longest
+    });
     let one = |c: char| if c.is_whitespace() { ' ' } else { c };
-    let mut start: String = chars.by_ref().take(longest).map(one).collect();
-    if chars.next().is_some() {
+    let is_shown = |c: &char| {
+        (c.is_whitespace() || !c.is_control())
+            && !matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+    };
+    let start = end.map_or(content, |(at, _)| &content[..at]);
+    let mut start: String = start.chars().filter(is_shown).map(one).collect();
+    if end.is_some() {
         start.push('…');
     }
     start

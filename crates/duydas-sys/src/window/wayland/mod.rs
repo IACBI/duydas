@@ -861,6 +861,8 @@ impl Inner {
             let token = Arg::Str(Some(token));
             let surface = Arg::Object(self.surface);
             self.request(activation, xdg_activation_v1::ACTIVATE, [token, surface]);
+            #[cfg(test)]
+            tests::ACTIVATED.set(true);
         }
     }
 

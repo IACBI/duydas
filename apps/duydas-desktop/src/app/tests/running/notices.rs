@@ -2,6 +2,8 @@
 
 use duydas_toolkit::Notice;
 
+use super::replies::is_row_in_view;
+
 use super::*;
 
 fn arrived(channel_id: u64, sequence: u64, is_answer: bool) -> Event {
@@ -108,6 +110,16 @@ fn only_the_first_of_many_makes_a_sound() {
     hear(&mut ui, arrived(3, 10, false));
     assert!(!sounds(&mut ui));
 
+    // Several can come before the system hears of the first.
+    let (mut ui, _commands) = away();
+    hear(&mut ui, arrived(3, 8, false));
+    hear(&mut ui, arrived(3, 9, false));
+    hear(&mut ui, deleted(3, 9));
+    assert!(sounds(&mut ui));
+    hear(&mut ui, arrived(3, 10, false));
+    hear(&mut ui, arrived(3, 11, false));
+    assert!(!sounds(&mut ui));
+
     let mut notices = super::super::super::notices::Notices::default();
     let start = Instant::now();
     let after = |seconds| start + Duration::from_secs(seconds);
@@ -138,8 +150,8 @@ fn what_nobody_can_read_any_more_is_not_told() {
     hear(&mut ui, deleted(3, 9));
     let notice = ui.take_notice().flatten().expect("the other one is new");
     let expected = Notice {
-        title: "Duydaş".to_owned(),
-        text: "1 new message".to_owned(),
+        title: "ğ1 (#genel)".to_owned(),
+        text: "text 10".to_owned(),
         count: 1,
         is_quiet: true,
     };
@@ -149,7 +161,17 @@ fn what_nobody_can_read_any_more_is_not_told() {
     hear(&mut ui, arrived(9, 1, false));
     ui.take_notice();
     hear(&mut ui, Event::Channels(vec![channel_of(3, "genel")]));
-    assert_eq!(told(&mut ui), is("Duydaş", "1 new message", 1));
+    assert_eq!(told(&mut ui), is("ğ1 (#genel)", "text 10", 1));
+    // One that the notice only counts.
+    hear(&mut ui, arrived(3, 11, false));
+    ui.take_notice();
+    hear(&mut ui, deleted(3, 10));
+    assert_eq!(told(&mut ui), is("ğ2 (#genel)", "text 11", 1));
+    // They came into a channel, and the list is from before that.
+    hear(&mut ui, arrived(4, 1, false));
+    ui.take_notice();
+    hear(&mut ui, Event::Channels(vec![channel_of(3, "genel")]));
+    assert_eq!(told(&mut ui), None);
     // The logs are others.
     hear(&mut ui, Event::NewLogs);
     assert_eq!(told(&mut ui), Some(None));
@@ -210,6 +232,23 @@ fn a_notice_leads_to_its_channel() {
         assert_eq!(shown(&commands), None);
     }
 
+    // The one before is still there.
+    say_to(&mut ui, conversation::Message::Show(3));
+    focus(&mut ui, false);
+    hear(&mut ui, arrived(9, 5, false));
+    hear(&mut ui, arrived(3, 5, false));
+    hear(&mut ui, deleted(3, 5));
+    commands.try_iter().count();
+    choose(&mut ui);
+    assert_eq!(shown(&commands), Some(9));
+
+    // Of a channel that is not in the list yet, there is nothing to show.
+    focus(&mut ui, false);
+    hear(&mut ui, arrived(4, 1, false));
+    commands.try_iter().count();
+    choose(&mut ui);
+    assert_eq!(shown(&commands), None);
+
     // From a page, it leads back to the messages, also of the channel from before.
     open_page(&mut ui, Page::Password);
     focus(&mut ui, false);
@@ -260,10 +299,24 @@ fn the_user_says_what_notices_show() {
     hear(&mut ui, arrived(3, 9, false));
     assert_eq!(told(&mut ui), is("Duydaş", "2 new messages", 2));
 
-    focus(&mut ui, true);
-    ui.take_notice();
+    // It holds for the notice that is there, as the list can be used without the keyboard.
+    choose(&mut ui, Shown::Text);
+    let text = "text 8\n2 new messages";
+    assert_eq!(told(&mut ui), is("ğ2 replied to you (#genel)", text, 2));
+    commands.try_iter().count();
+    ui.update(Message::Language(UiLocale::TrTr));
+    let expected = Kept {
+        notices: Shown::Text,
+        language: Some(UiLocale::TrTr),
+    };
+    assert_eq!(kept(&commands), Some(expected));
+    let text = "text 8\n2 yeni mesaj";
+    assert_eq!(told(&mut ui), is("ğ2 size yanıt verdi (#genel)", text, 2));
     choose(&mut ui, Shown::Nothing);
-    focus(&mut ui, false);
+    assert_eq!(told(&mut ui), Some(None));
+    choose(&mut ui, Shown::Count);
+    assert_eq!(told(&mut ui), None);
+    choose(&mut ui, Shown::Nothing);
     hear(&mut ui, arrived(3, 10, true));
     assert_eq!(told(&mut ui), None);
 
@@ -283,6 +336,30 @@ fn the_user_says_what_notices_show() {
         in_tree(&mut ui, &list).value.as_deref(),
         Some("Adlar ve metinle")
     );
+}
+
+#[test]
+fn many_messages_are_counted_and_not_all_kept() {
+    let (mut ui, commands) = away();
+    hear(&mut ui, arrived(9, 1, true));
+    for sequence in 1..=250 {
+        hear(&mut ui, arrived(3, sequence, false));
+    }
+    let title = "ğ1 replied to you (#oyun)";
+    let text = "text 1\n251 new messages";
+    assert_eq!(told(&mut ui), is(title, text, 251));
+    for sequence in 150..=250 {
+        hear(&mut ui, deleted(3, sequence));
+    }
+    let text = "text 1\n152 new messages";
+    assert_eq!(told(&mut ui), is(title, text, 152));
+    // What the others were is forgotten.
+    hear(&mut ui, deleted(9, 1));
+    assert_eq!(told(&mut ui), is("Duydaş", "151 new messages", 151));
+    commands.try_iter().count();
+    focus(&mut ui, true);
+    ui.event(WindowEvent::NoticeChosen);
+    assert_eq!(commands.try_iter().count(), 0);
 }
 
 #[test]
@@ -310,6 +387,21 @@ fn a_notice_says_something_short_of_everything() {
     let (title, text) = tell(&mut ui, long);
     assert_eq!(title, format!("x {}…", "y".repeat(30)));
     assert_eq!(text, format!("a b {}…", "ğ".repeat(146)));
+    // The rest of the title would be read from the right after this.
+    let turned = HistoryMessage {
+        content: "\u{202e}gpj\u{202c}\u{7}.exe\u{2066}".to_owned(),
+        author_name: "\u{202e}ada".to_owned(),
+        ..written(1)
+    };
+    let expected = ("ada".to_owned(), "gpj.exe".to_owned());
+    assert_eq!(tell(&mut ui, turned), expected);
+    // Windows counts UTF-16 units, and has room for 255 of them with the number of messages.
+    let emoji = HistoryMessage {
+        content: "😀".repeat(100),
+        ..written(1)
+    };
+    let (_, text) = tell(&mut ui, emoji);
+    assert_eq!(text, format!("{}…", "😀".repeat(75)));
     let nameless = HistoryMessage {
         content: String::new(),
         author_name: String::new(),
@@ -325,4 +417,29 @@ fn a_notice_says_something_short_of_everything() {
         tell(&mut ui, nameless),
         ("User 77".to_owned(), "a.png".to_owned())
     );
+}
+
+/// As with a screen reader, which presses buttons of a window that has no keyboard.
+#[test]
+fn signing_out_takes_the_notice_back_at_once() {
+    let (mut ui, commands) = away();
+    hear(&mut ui, arrived(3, 8, false));
+    ui.take_notice();
+    ui.update(Message::SignOut);
+    assert_eq!(told(&mut ui), Some(None));
+    let last = commands.try_iter().last();
+    assert!(matches!(last, Some(Command::SignOut)));
+}
+
+/// The user had scrolled up in the channel that is shown.
+#[test]
+fn a_notice_leads_to_the_end_of_its_channel() {
+    let (mut ui, _commands) = away();
+    hear(&mut ui, shown(3, 1..101, false));
+    say_to(&mut ui, conversation::Message::GoTo(30));
+    assert!(!is_row_in_view(&mut ui, "text 100"));
+    hear(&mut ui, arrived(3, 100, false));
+    ui.event(WindowEvent::NoticeChosen);
+    draw(&mut ui);
+    assert!(is_row_in_view(&mut ui, "text 100"));
 }
