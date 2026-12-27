@@ -1074,6 +1074,7 @@ impl<'a, T, M: Clone> Widget<M> for VirtualList<'a, T, M> {
                 hover: gutter > 0.0,
                 focusable: self.focusable || self.browsable,
                 inherits_focus: self.browsable,
+                catches_focus: false,
                 ..Interest::default()
             });
         match extent {

@@ -31,9 +31,13 @@ use super::{
 };
 
 /// How many messages are asked for at once.
-const PAGE: u32 = 50;
+pub(crate) const PAGE: u32 = 50;
 /// The same for entries of the record.
 const ENTRIES: u32 = 50;
+/// So many messages are shown before a message that was found, and as many after it.
+const AROUND: usize = 25;
+/// So many numbers after it are looked through for them, as reactions and deletions have some too.
+const NUMBERS: u32 = 100;
 /// What is asked for again after it did not work waits so long, and twice as long each time.
 const AGAIN: Duration = Duration::from_secs(2);
 const LONGEST_AGAIN: Duration = Duration::from_secs(60);
@@ -578,6 +582,8 @@ impl Live {
                 | Manage::RoleMembers(_)
                 | Manage::Bans
                 | Manage::Record(_)
+                | Manage::Search { .. }
+                | Manage::Around { .. }
         );
         if is_list {
             // Whoever opens a page again and again does not hold up all that comes after.
@@ -953,6 +959,7 @@ impl Live {
                     self.ask(Ask::Channels);
                 }
                 self.tell_pending(None, tell);
+                tell(Event::Missed(channel_id));
                 if self.shown == Some(channel_id) {
                     self.tell_shown(tell);
                     self.fill();
@@ -1298,6 +1305,22 @@ fn manage(session: &mut Session, what: &Manage) -> Result<Managed, Error> {
         Manage::LetBack { user_id, .. } => session.let_back(*user_id).map(|()| Managed::Done),
         Manage::Bans => session.bans().map(Managed::Bans),
         Manage::Record(before) => session.record(*before, ENTRIES).map(Managed::Record),
+        Manage::Search {
+            text,
+            channel_id,
+            before,
+            turn: _,
+        } => {
+            let only = (*channel_id != 0).then_some(*channel_id);
+            session
+                .search(&text.0, only, before.clone())
+                .map(Managed::Found)
+        }
+        Manage::Around {
+            channel_id,
+            sequence,
+            turn: _,
+        } => around(session, *channel_id, *sequence).map(Managed::Around),
         Manage::NewAuthenticator(password) => session
             .new_authenticator(password)
             .map(Managed::Authenticator),
@@ -1311,6 +1334,35 @@ fn manage(session: &mut Session, what: &Manage) -> Result<Managed, Error> {
             .change_password(old, new, code.as_ref(), device())
             .map(|()| Managed::Done),
     }
+}
+
+/// A message and those around it without a gap, the newest first. It is not among them if it is
+/// deleted.
+fn around(
+    session: &mut Session,
+    channel_id: u64,
+    sequence: u64,
+) -> Result<Vec<HistoryMessage>, Error> {
+    let mut messages: Vec<HistoryMessage> = Vec::new();
+    let mut before = sequence.checked_add(u64::from(NUMBERS) + 1);
+    // The server says less at once if messages are long.
+    loop {
+        let mut page = session.history(channel_id, before, NUMBERS)?;
+        before = page.messages.last().map(|oldest| oldest.sequence);
+        messages.append(&mut page.messages);
+        let older = messages
+            .iter()
+            .rev()
+            .take_while(|it| it.sequence < sequence);
+        if !page.more || before.is_none() || older.count() >= AROUND {
+            break;
+        }
+    }
+    let newer = messages.iter().take_while(|it| it.sequence > sequence);
+    messages.drain(..newer.count().saturating_sub(AROUND));
+    let newer_and_it = messages.iter().take_while(|it| it.sequence >= sequence);
+    messages.truncate(newer_and_it.count() + AROUND);
+    Ok(messages)
 }
 
 #[cfg(test)]

@@ -20,7 +20,8 @@ use duydas_ui::tokens::{radius, space, text as type_scale};
 use super::Message as AppMessage;
 use super::manage::{self, Page, Pages, Place, in_row, labelled};
 use crate::backend::{
-    Account, Command, Draft, Event, Manage, Offline, Pending, Private, Refusal, State, Unsaved,
+    Account, Command, Draft, Event, Manage, Offline, PAGE, Pending, Private, Refusal, State,
+    Unsaved,
 };
 
 pub(crate) mod files;
@@ -50,6 +51,8 @@ pub(crate) enum Message {
     NoReply,
     /// Goes to a message that is here.
     GoTo(u64),
+    /// Leaves the search and shows this channel, at the message with this number if it is here.
+    ShowAt(u64, u64),
     /// The message with the first number answers an older one with the second.
     LookUp(u64, u64),
     /// Opens or closes the choice of emoji below this message.
@@ -225,6 +228,8 @@ pub(crate) struct Conversation {
     logs: u64,
     /// Where it goes, if not to its end.
     goes_to: Option<u64>,
+    /// The same, once the messages of the channel are here.
+    wanted: Option<u64>,
     /// Counts the channels that were shown. The keys go to the composer each time.
     visits: u64,
     /// What can be there in place of the messages.
@@ -262,6 +267,7 @@ impl Conversation {
             revision: 0,
             jumps: 0,
             goes_to: None,
+            wanted: None,
             visits: 0,
         }
     }
@@ -296,6 +302,7 @@ impl Conversation {
         match message {
             Message::Show(channel_id) => {
                 self.close();
+                self.wanted = None;
                 self.show(Some(channel_id))
             }
             Message::Close => {
@@ -338,6 +345,15 @@ impl Conversation {
                 self.jumps += 1;
                 self.pages.send_keys_to_message(sequence);
                 None
+            }
+            Message::ShowAt(channel_id, sequence) => {
+                self.close();
+                self.wanted = Some(sequence);
+                if self.shown == Some(channel_id) {
+                    self.go_to_wanted();
+                    return None;
+                }
+                self.show(Some(channel_id))
             }
             Message::LookUp(from, sequence) => {
                 if self.looked_up.contains_key(&sequence) {
@@ -409,6 +425,26 @@ impl Conversation {
         self.goes_to = None;
     }
 
+    fn count_written(&self) -> usize {
+        let is_written = |row: &&Row| matches!(row, Row::Written(_));
+        self.rows.iter().filter(is_written).count()
+    }
+
+    /// The list begins at the message that is wanted, if it is here. A channel that was not shown yet
+    /// has none or only the newest at first, and the others come by themselves.
+    fn go_to_wanted(&mut self) {
+        let Some(wanted) = self.wanted else {
+            return;
+        };
+        if self.written(wanted).is_some() {
+            self.goes_to = Some(wanted);
+            self.jumps += 1;
+        } else if self.older.is_some() && self.count_written() < PAGE as usize {
+            return;
+        }
+        self.wanted = None;
+    }
+
     /// Goes to the channel that the user has just made, once it is there.
     fn go_to_made(&mut self) -> Option<Command> {
         let made = self.pages.take_made(&self.channels)?;
@@ -460,6 +496,9 @@ impl Conversation {
         self.visits += 1;
         self.not_taken = None;
         self.left = None;
+        if channel_id.is_none() {
+            self.wanted = None;
+        }
         self.set_messages(Vec::new(), Some(u64::MAX));
         Some(Command::Show(channel_id))
     }
@@ -547,7 +586,10 @@ impl Conversation {
                 channel_id,
                 messages,
                 older,
-            } if self.shown == Some(channel_id) => self.set_messages(messages, older),
+            } if self.shown == Some(channel_id) => {
+                self.set_messages(messages, older);
+                self.go_to_wanted();
+            }
             Event::Message {
                 channel_id,
                 message,
@@ -575,6 +617,7 @@ impl Conversation {
                 let mut all: Vec<_> = messages.into_iter().map(Written::from).collect();
                 all.extend(self.take_written());
                 self.set_written(all);
+                self.go_to_wanted();
             }
             Event::Deleted {
                 channel_id,
@@ -606,7 +649,9 @@ impl Conversation {
                 self.forget_reacting();
                 self.forget_saves();
                 self.forget_pictures();
+                self.pages.forget_found();
             }
+            Event::Missed(channel_id) => self.pages.found_may_be_gone(channel_id),
             Event::Pending(pending) => {
                 self.set_pending(pending);
                 self.drop_pending_rows();
@@ -673,6 +718,7 @@ impl Conversation {
 
     /// A message is deleted.
     fn take_away(&mut self, channel_id: u64, sequence: u64) {
+        self.pages.found_is_deleted(channel_id, sequence);
         if self.shown == Some(channel_id) {
             if let Some(looked_up) = self.looked_up.get_mut(&sequence) {
                 *looked_up = LookedUp::Gone;

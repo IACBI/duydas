@@ -1,5 +1,6 @@
 //! What can be asked of a server over HTTPS (ADR 0071).
 
+use std::collections::BTreeSet;
 use std::fmt;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -11,8 +12,8 @@ use duydas_net::tls::ClientConfig;
 use duydas_net::websocket::Offer;
 use duydas_proto::Message;
 use duydas_proto::requests::{
-    ChangePassword, Channels, Messages, NewFile, Reaction, Record, Refresh, SignIn, SignUp, Tokens,
-    Upload,
+    ChangePassword, Channels, FoundMessage, FoundMessages, FoundPlace, Messages, NewFile, Reaction,
+    Record, Refresh, Search, SignIn, SignUp, Tokens, Upload,
 };
 use duydas_proto::v1::{self, ErrorCode};
 use duydas_sys::crypto::{self, wipe};
@@ -305,6 +306,55 @@ impl Server {
                 .is_none_or(|first| before.is_none_or(|before| first.sequence < before))
             && !(page.more && messages.is_empty());
         if fits {
+            Ok(page)
+        } else {
+            Err(Error::NotDuydas(answer.status.0))
+        }
+    }
+
+    pub(crate) fn search(
+        &mut self,
+        token: &Secret,
+        search: &Search,
+    ) -> Result<FoundMessages, Error> {
+        let mut body = search.encode();
+        let sent = Some((PROTOBUF, &body[..]));
+        let answer = self.ask(
+            "POST",
+            "/v1/search",
+            Some(token),
+            sent,
+            PAGE,
+            Again::Harmless,
+        );
+        wipe(&mut body);
+        let answer = answer?;
+        let page: FoundMessages = read(&answer)?;
+        let place = |place: &FoundPlace| (place.created_at_us, place.channel_id, place.sequence);
+        let goes_on = |next: &FoundPlace| {
+            !page.messages.is_empty()
+                && search
+                    .before
+                    .as_ref()
+                    .is_none_or(|before| place(next) < place(before))
+        };
+        let is_one = |found: &FoundMessage| {
+            let message = found.message.as_ref();
+            found.channel_id != 0
+                && (search.channel_id == 0 || search.channel_id == found.channel_id)
+                && message.is_some_and(|message| message.reply_to < message.sequence)
+        };
+        let mut numbers = BTreeSet::new();
+        let mut is_new = |found: &FoundMessage| {
+            let number = found.message.as_ref().map(|message| message.sequence);
+            numbers.insert((found.channel_id, number))
+        };
+        // As for the messages of a channel: whoever goes on does not go round in circles.
+        let mut messages = page.messages.iter();
+        if page.messages.len() <= LONGEST_PAGE as usize
+            && messages.all(|found| is_one(found) && is_new(found))
+            && page.next.as_ref().is_none_or(goes_on)
+        {
             Ok(page)
         } else {
             Err(Error::NotDuydas(answer.status.0))

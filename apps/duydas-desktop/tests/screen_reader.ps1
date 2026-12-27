@@ -62,10 +62,10 @@ Await 'the first channel, at its end' { Ends 'genel 60' }
 Check 'the author with the message' (@(Messages)[-1].StartsWith('bora'))
 
 function Press($button) { (Pattern $button ([System.Windows.Automation.InvokePattern])).Invoke() }
-Await 'ten buttons beside the messages: two channels, seven pages, and to sign out' {
-  (All $window $C::Button).Count -gt 11
+Await 'eleven buttons beside the messages: two channels, eight pages, and to sign out' {
+  (All $window $C::Button).Count -gt 12
 }
-$genel, $oyun, $newChannel, $invites, $roles, $bans, $record, $change, $second, $signOut, $people = All $window $C::Button | Select-Object -First 11
+$genel, $oyun, $search, $newChannel, $invites, $roles, $bans, $record, $change, $second, $signOut, $people = All $window $C::Button | Select-Object -First 12
 Check 'the channels by name' ($genel.Current.Name -ceq '#genel' -and $oyun.Current.Name -ceq '#oyun')
 (Pattern $oyun ([System.Windows.Automation.InvokePattern])).Invoke()
 Await 'the other channel' { Ends 'oyun 1' }
@@ -88,13 +88,35 @@ Await 'no message' { @(Messages).Count -eq 0 -and @(Here).Count -eq 2 }
 (Pattern $genel ([System.Windows.Automation.InvokePattern])).Invoke()
 Await 'the first channel again' { Ends 'genel 60' }
 
-# A new channel, someone in it, and an invite into it and one more. The first button of each page
-# brings the messages back.
+# A message that is not among the last ones, found by its words. Then a new channel, someone in it, and an
+# invite into it and one more. The first button of each page brings the messages back.
 function Write-Field($text) {
   $field = One $C::Edit
   (Pattern $field ([System.Windows.Automation.ValuePattern])).SetValue($text)
   Await "$text written" { (Pattern $field ([System.Windows.Automation.ValuePattern])).Current.Value -ceq $text }
 }
+Press $search
+Await 'the page for a search' {
+  @(Here).Count -eq 2 -and (All $window $C::CheckBox).Count -eq 1 -and (All $window $C::List).Count -eq 0
+}
+Write-Field 'genel 7'
+Press @(Here)[1]
+Await 'what was found, with who wrote it and where' {
+  @(Messages).Count -eq 1 -and @(Messages)[0] -cmatch '(?s)^bora.*#genel.*genel 7$'
+}
+Check 'a button that says what it shows' (@(Here)[2].Current.Name.Contains('genel 7'))
+Press @(Here)[2]
+Await 'the message among those around it' {
+  $now = @(Messages)
+  $now.Count -gt 2 -and @($now | Where-Object { $_.EndsWith('genel 8') }).Count -eq 1 -and
+    @($now | Where-Object { $_.EndsWith('genel 7') }).Count -eq 1
+}
+Check 'the ways back and into the channel' `
+  (@(Here).Count -eq 3 -and @(Here)[2].Current.Name.Contains('#genel'))
+Press @(Here)[1]
+Await 'what was found, once more' { @(Messages).Count -eq 1 -and @(Here).Count -eq 3 }
+Check 'what was looked for still there' `
+  ((Pattern (One $C::Edit) ([System.Windows.Automation.ValuePattern])).Current.Value -ceq 'genel 7')
 Press $newChannel
 Await 'the page for a new channel' { @(Here).Count -eq 2 -and (All $window $C::List).Count -eq 0 }
 Write-Field 'yeni'

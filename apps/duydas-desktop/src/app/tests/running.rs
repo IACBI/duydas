@@ -16,6 +16,7 @@ mod password;
 mod reactions;
 mod replies;
 mod roles;
+mod search;
 mod second_step;
 
 const ALL: Permissions = Permissions::ADMINISTRATOR;
@@ -327,6 +328,7 @@ fn what_a_button_is_called_begins_with_what_it_shows() {
             (Key::Cancel, l.tr_args(Key::CancelAsked, &question)),
             (Key::AnsweredGoTo, l.tr_args(Key::AnsweredGoToLabel, &start)),
             (Key::AnsweredShow, l.tr_args(Key::AnsweredShowLabel, &start)),
+            (Key::SearchShow, l.tr_args(Key::SearchShowLabel, &start)),
             (Key::FileDetach, l.tr_args(Key::FileDetachLabel, &file)),
             (Key::FileSave, l.tr_args(Key::FileSaveLabel, &file)),
             (Key::FileStop, l.tr_args(Key::FileStopLabel, &file)),
@@ -1023,7 +1025,7 @@ fn the_keys_are_somewhere_also_when_their_place_is_gone() {
     permit(&mut ui, ALL);
     push(&mut ui, &words(Key::InvitesHeading));
     push(&mut ui, &words(Key::PageClose));
-    assert_eq!(focused(&mut ui), words(Key::ChannelNew));
+    assert_eq!(focused(&mut ui), words(Key::SearchHeading));
 }
 
 /// The keys went to the first channel once, and are not to follow whichever is first later.

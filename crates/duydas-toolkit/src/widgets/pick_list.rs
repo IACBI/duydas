@@ -172,6 +172,7 @@ where
             names_row: false,
             in_current_row: false,
             inherits_focus: false,
+            catches_focus: false,
             ime: false,
             secret: false,
             cursor: Some(Cursor::Pointer),

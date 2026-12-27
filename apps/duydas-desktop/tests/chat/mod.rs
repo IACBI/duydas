@@ -11,9 +11,10 @@ use duydas_net::{http, websocket};
 use duydas_proto::Message;
 use duydas_proto::requests::{
     Act, Authenticator, Ban, Bans, ChangePassword, Channel, ChannelId, Channels,
-    ConfirmAuthenticator, Entry, HistoryMessage, Invite, Invites, MadeInvite, Me, Member, Members,
-    Messages, NewAuthenticator, NewChannel, NewFile, NewInvite, NewMember, NewRole, Reaction,
-    Record, RecoveryCode, RecoveryCodes, RemoveAuthenticator, Role, Roles, Tokens, Upload,
+    ConfirmAuthenticator, Entry, FoundMessage, FoundMessages, FoundPlace, HistoryMessage, Invite,
+    Invites, MadeInvite, Me, Member, Members, Messages, NewAuthenticator, NewChannel, NewFile,
+    NewInvite, NewMember, NewRole, Reaction, Record, RecoveryCode, RecoveryCodes,
+    RemoveAuthenticator, Role, Roles, Search, Tokens, Upload,
 };
 use duydas_proto::v1::{
     self, ChannelGone, ClientFrame, ClientFrameKind, ErrorCode, Event, EventKind, Hello,
@@ -25,6 +26,8 @@ use duydas_proto::v1::{
 const USER: u64 = 1;
 /// Who else has an account.
 const OTHERS: [(u64, &str); 3] = [(2, "bora"), (4, "cem"), (5, "deniz")];
+/// So many messages are found at once.
+const FOUND: usize = 25;
 /// What the user's authenticator app always shows.
 pub(crate) const CODE: &str = "123456";
 
@@ -61,6 +64,8 @@ struct Data {
     is_over: bool,
     /// So many requests for messages fail.
     failures: usize,
+    /// So many messages are in an answer at most, if it is not 0.
+    most: usize,
     /// How long the answer about the channels is on its way.
     slowness: Duration,
     /// The name of the logs is made of this.
@@ -332,6 +337,11 @@ impl Chat {
     #[allow(dead_code)]
     pub(crate) fn fail(&self, count: usize) {
         lock(&self.data).failures = count;
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn say_at_most(&self, most: usize) {
+        lock(&self.data).most = most;
     }
 
     /// As if the server were not there, or as if it were back.
@@ -611,6 +621,10 @@ fn serve(mut stream: TcpStream, data: &Mutex<Data>) {
                     ..v1::Error::default()
                 };
                 answer(401, &error)
+            }
+            ("POST", "/v1/search") => {
+                let search = Search::decode(&body).expect("a search");
+                answer(200, &found(&lock(data), &search))
             }
             ("POST", _) => answer(200, &tokens()),
             ("GET", "/v1/gateway") => return talk(stream, &head, data),
@@ -1159,6 +1173,45 @@ fn record(data: &Data, target: &str) -> Record {
     Record { entries, more }
 }
 
+/// Messages with words that begin like all of these, as the real one finds them (ADR 0112).
+fn found(data: &Data, search: &Search) -> FoundMessages {
+    let has_all = |message: &HistoryMessage| {
+        let mut wanted = search.text.split_whitespace();
+        wanted.all(|word| {
+            let mut words = message.content.split_whitespace();
+            words.any(|one| one.starts_with(word))
+        })
+    };
+    let place = |channel_id: u64, message: &HistoryMessage| {
+        (message.created_at_ms * 1000, channel_id, message.sequence)
+    };
+    let mut all = Vec::new();
+    for room in &data.rooms {
+        if search.channel_id == 0 || search.channel_id == room.id {
+            let there = room.messages.iter().filter(|message| has_all(message));
+            all.extend(there.map(|message| (place(room.id, message), message)));
+        }
+    }
+    all.sort_by_key(|(place, _)| std::cmp::Reverse(*place));
+    if let Some(before) = &search.before {
+        let before = (before.created_at_us, before.channel_id, before.sequence);
+        all.retain(|(place, _)| *place < before);
+    }
+    let more = all.len() > FOUND;
+    all.truncate(FOUND);
+    let next = all.last().filter(|_| more).map(|(place, _)| FoundPlace {
+        created_at_us: place.0,
+        channel_id: place.1,
+        sequence: place.2,
+    });
+    let one = |((_, channel_id, _), message): (_, &HistoryMessage)| FoundMessage {
+        channel_id,
+        message: Some(message.clone()),
+    };
+    let messages = all.into_iter().map(one).collect();
+    FoundMessages { messages, next }
+}
+
 /// `/v1/channels/3/messages?limit=50&before=7`
 fn page(data: &mut Data, target: &str) -> Option<Messages> {
     let (path, query) = target.split_once('?').expect("a query");
@@ -1169,6 +1222,11 @@ fn page(data: &mut Data, target: &str) -> Option<Messages> {
     };
     let before = number("before=").unwrap_or(u64::MAX);
     let limit = usize::try_from(number("limit=").expect("a limit")).expect("a small one");
+    let limit = if data.most == 0 {
+        limit
+    } else {
+        limit.min(data.most)
+    };
     let room = data.room(id.expect("a channel"))?;
     let older = room.messages.iter().rev().filter(|m| m.sequence < before);
     let more = older.clone().count() > limit;
