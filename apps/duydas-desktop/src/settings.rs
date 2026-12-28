@@ -5,6 +5,7 @@ use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::Path;
 
+use duydas_client::voice::Config;
 use duydas_i18n::UiLocale;
 
 /// Its name in the app's folder.
@@ -16,6 +17,11 @@ const LONGEST: u64 = 4096;
 
 const LANGUAGE: &str = "language";
 const NOTICES: &str = "notices";
+const MICROPHONE: &str = "microphone";
+const SPEAKERS: &str = "speakers";
+
+/// The systems have shorter names for their devices.
+const LONGEST_DEVICE: usize = 1024;
 
 /// What the system shows of new messages while the user is not in the app's window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -41,11 +47,19 @@ impl Notices {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct Settings {
     /// `None` for that of the system.
     pub(crate) language: Option<UiLocale>,
     pub(crate) notices: Notices,
+    /// Those for calls.
+    pub(crate) devices: Config,
+}
+
+/// One that does not fit into a line is as if nobody had chosen it at the next start.
+fn is_kept(device: &str) -> bool {
+    let is_line = !device.contains(char::is_control) && device.trim() == device;
+    is_line && (1..=LONGEST_DEVICE).contains(&device.len())
 }
 
 impl Settings {
@@ -64,6 +78,7 @@ impl Settings {
     /// A newer app may have written what this one does not know.
     fn parse(content: &str) -> Self {
         let mut settings = Self::default();
+        let device = |id: &str| is_kept(id).then(|| id.to_owned());
         for line in content.lines() {
             let Some((name, value)) = line.split_once('=') else {
                 continue;
@@ -78,6 +93,8 @@ impl Settings {
                     let chosen = Notices::ALL.into_iter().find(|it| it.name() == value);
                     settings.notices = chosen.unwrap_or_default();
                 }
+                MICROPHONE => settings.devices.microphone = device(value),
+                SPEAKERS => settings.devices.speakers = device(value),
                 _ => {}
             }
         }
@@ -85,12 +102,20 @@ impl Settings {
     }
 
     /// The old file stays until the new one is there. Only one app at a time may do this in a folder.
-    pub(crate) fn write(self, folder: &Path) -> io::Result<()> {
+    pub(crate) fn write(&self, folder: &Path) -> io::Result<()> {
         let mut content = String::new();
         if let Some(language) = self.language {
             content += &format!("{LANGUAGE} = {}\n", language.tag());
         }
         content += &format!("{NOTICES} = {}\n", self.notices.name());
+        for (name, device) in [
+            (MICROPHONE, &self.devices.microphone),
+            (SPEAKERS, &self.devices.speakers),
+        ] {
+            if let Some(id) = device.as_deref().filter(|id| is_kept(id)) {
+                content += &format!("{name} = {id}\n");
+            }
+        }
         let new = folder.join(NEW);
         let mut file = File::create(&new)?;
         file.write_all(content.as_bytes())?;
@@ -115,7 +140,14 @@ mod tests {
             (None, Notices::Nothing),
             (Some(UiLocale::JaJp), Notices::Text),
         ] {
-            let settings = Settings { language, notices };
+            let settings = Settings {
+                language,
+                notices,
+                devices: Config {
+                    microphone: language.map(|_| "{0.0.1}.{a=b} ğ #1".to_owned()),
+                    speakers: Some("x".repeat(LONGEST_DEVICE)),
+                },
+            };
             settings.write(&folder).expect("written");
             assert_eq!(Settings::read(Some(&folder)), settings);
         }
@@ -132,6 +164,7 @@ mod tests {
         let expected = Settings {
             language: Some(UiLocale::TrTr),
             notices: Notices::Nothing,
+            ..Settings::default()
         };
         assert_eq!(
             parse("colour = red\nnotices=off\r\n\n=\nlanguage = tr-TR \nx"),
@@ -139,5 +172,25 @@ mod tests {
         );
         assert_eq!(parse("notices = loud\nlanguage = tlh"), Settings::default());
         assert_eq!(parse("\u{FFFD}\0"), Settings::default());
+        assert_eq!(parse("microphone =\nspeakers = "), Settings::default());
+    }
+
+    /// Whatever a driver calls its device, it cannot write other settings.
+    #[test]
+    fn a_device_that_does_not_fit_into_a_line_is_not_kept() {
+        let folder = std::env::temp_dir().join(format!("duydas-device-{}", std::process::id()));
+        fs::create_dir_all(&folder).expect("a folder");
+        for id in [
+            "a\nnotices = off",
+            " a",
+            "",
+            &"x".repeat(LONGEST_DEVICE + 1),
+        ] {
+            let mut settings = Settings::default();
+            settings.devices.microphone = Some(id.to_owned());
+            settings.write(&folder).expect("written");
+            assert_eq!(Settings::read(Some(&folder)), Settings::default(), "{id:?}");
+        }
+        fs::remove_dir_all(&folder).expect("removed");
     }
 }

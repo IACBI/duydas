@@ -293,6 +293,7 @@ fn the_user_says_what_notices_show() {
     let expected = Kept {
         notices: Shown::Count,
         language: None,
+        ..Kept::default()
     };
     assert_eq!(kept(&commands), Some(expected));
     hear(&mut ui, arrived(3, 8, true));
@@ -309,6 +310,7 @@ fn the_user_says_what_notices_show() {
     let expected = Kept {
         notices: Shown::Text,
         language: Some(UiLocale::TrTr),
+        ..Kept::default()
     };
     assert_eq!(kept(&commands), Some(expected));
     let text = "text 8\n2 yeni mesaj";
@@ -327,6 +329,7 @@ fn the_user_says_what_notices_show() {
     let expected = Kept {
         notices: Shown::Text,
         language: Some(UiLocale::TrTr),
+        ..Kept::default()
     };
     assert_eq!(kept(&commands), Some(expected));
     hear(&mut ui, arrived(3, 11, true));

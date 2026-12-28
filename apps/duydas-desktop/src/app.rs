@@ -4,6 +4,7 @@ use std::fmt;
 use std::path::PathBuf;
 use std::time::Instant;
 
+use duydas_client::voice::{Config, Connected, Device};
 use duydas_i18n::{Key, Localizer, UiLocale, args};
 use duydas_proto::requests::HistoryMessage;
 use duydas_toolkit::widgets::{
@@ -39,6 +40,10 @@ pub(crate) struct App {
     languages: Vec<Language>,
     kept: Kept,
     ways: Vec<Way>,
+    /// The devices for calls that are connected, and the lists of them.
+    connected: Connected,
+    microphones: Vec<Choice>,
+    speakers: Vec<Choice>,
     notices: Notices,
     /// Starts the thread that has the session.
     connect: Option<Connect>,
@@ -72,6 +77,9 @@ pub(crate) enum Message {
     Language(UiLocale),
     ColorScheme(Option<ColorScheme>),
     Notices(Shown),
+    /// The user chose this microphone for calls, or `None` for that of the system.
+    Microphone(Option<String>),
+    Speakers(Option<String>),
     Focused(bool),
     NoticeChosen,
     Conversation(conversation::Message),
@@ -103,6 +111,52 @@ impl fmt::Display for Way {
     }
 }
 
+/// A device for calls, by what the system calls it.
+#[derive(Debug, Clone, PartialEq)]
+struct Choice {
+    /// `None` for whichever is the default at the time.
+    id: Option<String>,
+    name: String,
+}
+
+impl fmt::Display for Choice {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.name)
+    }
+}
+
+/// The devices to choose from. One that was chosen stays there when it is not connected.
+fn choices(l: &Localizer, connected: Option<&Vec<Device>>, chosen: Option<&String>) -> Vec<Choice> {
+    // If the system does not tell, it may be there, and is tried.
+    let away = match connected {
+        Some(_) => Key::DeviceAway,
+        None => Key::DeviceChosen,
+    };
+    let connected = connected.map_or(&[][..], Vec::as_slice);
+    let default = connected.iter().find(|device| device.default);
+    let default = default.map_or_else(
+        || l.tr(Key::DeviceDefault),
+        |device| {
+            let name = args!(name = device.name.as_str());
+            l.tr_args(Key::DeviceDefaultNamed, &name)
+        },
+    );
+    let default = Choice {
+        id: None,
+        name: default,
+    };
+    let chosen_one = chosen.filter(|id| !connected.iter().any(|device| device.id == **id));
+    let away = chosen_one.map(|id| Choice {
+        id: Some(id.clone()),
+        name: l.tr(away),
+    });
+    let connected = connected.iter().map(|device| Choice {
+        id: Some(device.id.clone()),
+        name: device.name.clone(),
+    });
+    [default].into_iter().chain(connected).chain(away).collect()
+}
+
 fn ways(l: &Localizer) -> Vec<Way> {
     let name = |shown| match shown {
         Shown::Text => Key::NoticesText,
@@ -116,7 +170,7 @@ fn ways(l: &Localizer) -> Vec<Way> {
 impl App {
     /// `l10n` is for the language that is kept, or else for that of the system.
     pub(crate) fn new(l10n: Localizer, kept: Kept, connect: Connect, probe: Option<Probe>) -> Self {
-        Self {
+        let mut app = Self {
             kept,
             ways: ways(&l10n),
             notices: Notices::default(),
@@ -127,6 +181,39 @@ impl App {
             commands: None,
             screen: Screen::Opening,
             probe,
+            connected: Connected::default(),
+            microphones: Vec::new(),
+            speakers: Vec::new(),
+        };
+        app.list_devices();
+        app
+    }
+
+    fn list_devices(&mut self) {
+        let (l, chosen) = (&self.l10n, &self.kept.devices);
+        let connected = &self.connected;
+        self.microphones = choices(
+            l,
+            connected.microphones.as_ref(),
+            chosen.microphone.as_ref(),
+        );
+        self.speakers = choices(l, connected.speakers.as_ref(), chosen.speakers.as_ref());
+    }
+
+    /// The user chose others for calls. A call that they are in goes on with those.
+    fn choose_devices(&mut self, devices: Config, cx: &mut AppCx<'_, Message>) {
+        self.kept.devices = devices.clone();
+        self.keep();
+        self.list_devices();
+        let Screen::Conversation(conversation) = &mut self.screen else {
+            return;
+        };
+        let command = conversation.use_devices(devices);
+        for alert in conversation.take_alerts(&self.l10n) {
+            cx.announce(alert);
+        }
+        if let Some(command) = command {
+            self.ask(command, cx);
         }
     }
 
@@ -149,7 +236,7 @@ impl App {
     /// Keeps what the user chose for the next start.
     fn keep(&self) {
         if let Some(commands) = &self.commands {
-            commands(Command::Keep(self.kept));
+            commands(Command::Keep(self.kept.clone()));
         }
     }
 
@@ -251,6 +338,10 @@ impl App {
                 message,
                 is_answer,
             } => self.arrived(channel_id, &message, is_answer, cx),
+            Event::Connected(connected) => {
+                self.connected = connected;
+                self.list_devices();
+            }
             Event::RunsAlready => {
                 self.screen = Screen::AlreadyOpen;
                 cx.announce(self.l10n.tr(Key::AlreadyOpenHeading));
@@ -263,7 +354,10 @@ impl App {
                     return self.ask(Command::SignOut, cx);
                 }
                 cx.announce(self.signed_in_as(&account));
-                self.screen = Screen::Conversation(Box::new(Conversation::new(account)));
+                let mut conversation = Conversation::new(account);
+                // They are in no call yet.
+                conversation.use_devices(self.kept.devices.clone());
+                self.screen = Screen::Conversation(Box::new(conversation));
             }
             Event::SignedOut(problem) => {
                 let form = match &mut self.screen {
@@ -327,9 +421,15 @@ impl App {
     fn converse(&mut self, message: conversation::Message, cx: &mut AppCx<'_, Message>) {
         let conversation = match &mut self.screen {
             Screen::Conversation(conversation) => conversation,
-            // The dialog may still have been open.
+            // The dialog may still have been open, and the call goes on.
             Screen::Leaving(conversation)
-                if matches!(message, conversation::Message::Chosen(_)) =>
+                if matches!(
+                    message,
+                    conversation::Message::Chosen(_)
+                        | conversation::Message::JoinCall(_)
+                        | conversation::Message::LeaveCall
+                        | conversation::Message::Mute
+                ) =>
             {
                 conversation
             }
@@ -364,7 +464,8 @@ impl App {
     /// Asks first if something would be lost.
     fn sign_out(&mut self, cx: &mut AppCx<'_, Message>) {
         self.screen = match std::mem::replace(&mut self.screen, Screen::SigningOut) {
-            Screen::Conversation(conversation) if conversation.would_lose() => {
+            Screen::Conversation(mut conversation) if conversation.would_lose() => {
+                conversation.settle_call_keys();
                 for lost in self.would_be_lost(&conversation) {
                     cx.announce(lost);
                 }
@@ -432,6 +533,37 @@ impl App {
             .width(Length::Fill)
     }
 
+    /// The devices for calls, each list with its name above it.
+    fn devices(&self) -> [Element<'_, Message>; 4] {
+        type Choose = fn(Option<String>) -> Message;
+        let list = |choices, chosen: &Option<String>, key, choose: Choose| {
+            let choices: &Vec<Choice> = choices;
+            let shown = choices.iter().find(|it| it.id == *chosen).cloned();
+            pick_list(choices, shown, move |choice| choose(choice.id))
+                .label(self.l10n.tr(key))
+                .width(Length::Fill)
+        };
+        let chosen = &self.kept.devices;
+        let microphones = list(
+            &self.microphones,
+            &chosen.microphone,
+            Key::SettingsMicrophone,
+            Message::Microphone,
+        );
+        let speakers = list(
+            &self.speakers,
+            &chosen.speakers,
+            Key::SettingsSpeakers,
+            Message::Speakers,
+        );
+        [
+            self.caption(Key::SettingsMicrophone).into(),
+            microphones.into(),
+            self.caption(Key::SettingsSpeakers).into(),
+            speakers.into(),
+        ]
+    }
+
     fn caption(&self, key: Key) -> Text<'static> {
         text(self.l10n.tr(key))
             .size(type_scale::CAPTION)
@@ -453,26 +585,44 @@ impl App {
                 .heading(2)
                 .weight(Weight::Semibold)
                 .into(),
-            conversation.list().key("channels"),
+            conversation.list(l, self.theme).key("channels"),
         ];
         let rows = [
             horizontal_rule().into(),
             text(self.signed_in_as(account)).into(),
             sign_out.into(),
-            self.caption(Key::SettingsNotices).into(),
-            self.notice_ways().into(),
-            self.caption(Key::SettingsLanguage).into(),
-            self.languages().into(),
         ];
+        let devices = conversation.has_calls().then(|| self.devices());
+        let rows = (rows.into_iter())
+            .chain(devices.into_iter().flatten())
+            .chain([
+                self.caption(Key::SettingsNotices).into(),
+                self.notice_ways().into(),
+                self.caption(Key::SettingsLanguage).into(),
+                self.languages().into(),
+            ]);
         let rows = channels.into_iter().chain(manage).chain(rows);
         let rows = column(rows.chain(not_kept))
             .spacing(space::SM)
             .padding(space::XL)
             .width(Length::Fill);
-        scrollable(rows)
-            .width(SIDEBAR_WIDTH)
-            .height(Length::Fill)
-            .into()
+        let rows = scrollable(rows).width(Length::Fill).height(Length::Fill);
+        let own_call = self.own_call(conversation).into_iter();
+        column(
+            [Element::from(rows).key("rows")]
+                .into_iter()
+                .chain(own_call),
+        )
+        .width(SIDEBAR_WIDTH)
+        .height(Length::Fill)
+        .into()
+    }
+
+    /// The call that the user is in. It is there on each screen: their microphone may be on.
+    fn own_call<'a>(&'a self, conversation: &'a Conversation) -> Option<Element<'a, Message>> {
+        let call = conversation.own_call(&self.l10n, self.theme)?;
+        let call = column([horizontal_rule().into(), call]).width(Length::Fill);
+        Some(Element::from(call).key("call"))
     }
 
     fn leaving<'a>(&'a self, conversation: &'a Conversation) -> Element<'a, Message> {
@@ -484,7 +634,10 @@ impl App {
                 .padding(space::MD)
         };
         let buttons = row([
-            act(Key::Cancel, ButtonStyle::Primary, Message::Stay).into(),
+            act(Key::Cancel, ButtonStyle::Primary, Message::Stay)
+                .focus(0)
+                .catch_focus(true)
+                .into(),
             act(Key::SignOutAnyway, ButtonStyle::Secondary, Message::SignOut).into(),
         ])
         .spacing(space::SM);
@@ -557,6 +710,7 @@ impl toolkit::App for App {
                 // it. Text shaping and the title bar are the toolkit's.
                 self.l10n = Localizer::new(locale);
                 self.ways = ways(&self.l10n);
+                self.list_devices();
                 self.kept.language = Some(locale);
                 self.keep();
                 cx.set_language(locale.tag());
@@ -573,6 +727,27 @@ impl toolkit::App for App {
                 if self.notices.focus(is_focused) {
                     self.notify(true, Change::Message, cx);
                 }
+                // Maybe they come back because they have connected another device.
+                if is_focused && matches!(&self.screen, Screen::Conversation(it) if it.has_calls())
+                {
+                    self.ask(Command::LookForDevices, cx);
+                }
+            }
+            Message::Microphone(microphone) => {
+                let speakers = self.kept.devices.speakers.clone();
+                let devices = Config {
+                    microphone,
+                    speakers,
+                };
+                self.choose_devices(devices, cx);
+            }
+            Message::Speakers(speakers) => {
+                let microphone = self.kept.devices.microphone.clone();
+                let devices = Config {
+                    microphone,
+                    speakers,
+                };
+                self.choose_devices(devices, cx);
             }
             Message::NoticeChosen => self.follow_notice(cx),
             Message::Conversation(message) => self.converse(message, cx),
@@ -582,6 +757,8 @@ impl toolkit::App for App {
                 self.screen = match std::mem::replace(&mut self.screen, Screen::Opening) {
                     Screen::Leaving(mut conversation) => {
                         conversation.stay();
+                        conversation.settle_call_keys();
+                        conversation.send_keys_back();
                         Screen::Conversation(conversation)
                     }
                     other => other,
@@ -598,7 +775,11 @@ impl toolkit::App for App {
             Screen::SigningOut => self.middle(self.caption(Key::SigningOut).into()),
             Screen::AlreadyOpen => self.middle(self.already_open()),
             Screen::SignIn(form) => self.middle(form.view(&self.l10n, &self.theme)),
-            Screen::Leaving(conversation) => self.middle(self.leaving(conversation)),
+            Screen::Leaving(conversation) => {
+                let question = self.middle(self.leaving(conversation)).key("question");
+                let own_call = self.own_call(conversation).into_iter();
+                column([question].into_iter().chain(own_call)).into()
+            }
             Screen::Conversation(conversation) => row([
                 self.sidebar(conversation),
                 vertical_rule().into(),

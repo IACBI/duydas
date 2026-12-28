@@ -413,7 +413,8 @@ impl Pages {
     /// Whether the page has a field to type in.
     fn has_field(&self) -> bool {
         match self.page {
-            Page::NewChannel | Page::Password | Page::SecondStep | Page::Search => true,
+            Page::NewChannel | Page::SecondStep | Page::Search => true,
+            Page::Password => !matches!(self.outcome, Some(Outcome::PasswordChanged)),
             Page::People => self.may(Permissions::MANAGE_CHANNELS),
             Page::Messages | Page::Invites | Page::Bans | Page::Record | Page::Found => false,
             Page::Roles | Page::RolePeople(_) | Page::RoleForm(_) => self.has_field_for_roles(),
@@ -449,7 +450,7 @@ impl Pages {
         }
     }
 
-    fn send_keys_to_start(&mut self) {
+    pub(super) fn send_keys_to_start(&mut self) {
         let start = if self.page == Page::SecondStep && self.step.has_codes() {
             Keys::RecoveryCodes
         } else if self.has_field() {

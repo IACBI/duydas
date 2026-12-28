@@ -265,18 +265,19 @@ pub(super) fn devices(direction: Direction) -> Result<Vec<Device>, Error> {
             Err(Error::NoDevice) => None,
             Err(error) => return Err(error),
         };
-        enumerator
-            .active(flow)?
-            .iter()
-            .map(|device| {
-                let id = device.id(apartment)?;
-                Ok(Device {
-                    default: default.as_ref() == Some(&id),
-                    name: device.name(apartment)?,
-                    id,
-                })
+        let described = |device: &Com<MmDevice>| {
+            let id = device.id(apartment)?;
+            Ok::<_, Error>(Device {
+                default: default.as_ref() == Some(&id),
+                name: device.name(apartment)?,
+                id,
             })
-            .collect()
+        };
+        // One that is taken out just now, or has no name, does not keep the others from the list.
+        let devices = enumerator.active(flow)?;
+        Ok((devices.iter())
+            .filter_map(|device| described(device).ok())
+            .collect())
     })
 }
 

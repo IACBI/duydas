@@ -132,6 +132,8 @@ fn only_who_may_send_files_can_choose_some() {
     let none = Event::Online {
         longest: 100,
         longest_file: 0,
+        user_id: 1,
+        most_in_call: 0,
     };
     hear(&mut ui, none);
     assert!(!has_button(&mut ui, &attach), "the server takes none");
@@ -689,6 +691,8 @@ fn pictures_are_asked_for_once_they_are_seen() {
     let online = || Event::Online {
         longest: 100,
         longest_file: 1000,
+        user_id: 1,
+        most_in_call: 0,
     };
     hear(&mut ui, online());
     assert_eq!(wanted(&mut ui, &commands), Some((vec![9], 0)));

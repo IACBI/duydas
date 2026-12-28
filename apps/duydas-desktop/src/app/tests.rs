@@ -65,6 +65,8 @@ fn online() -> Event {
     Event::Online {
         longest: 100,
         longest_file: 1 << 20,
+        user_id: 1,
+        most_in_call: 0,
     }
 }
 

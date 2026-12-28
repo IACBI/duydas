@@ -781,6 +781,26 @@ fn a_field_can_take_the_focus_of_what_goes_away() {
     assert_eq!(content(&ui).text(), "a");
 }
 
+/// A button too, if nothing else is there to type in.
+#[test]
+fn a_button_can_take_the_focus_of_what_goes_away() {
+    fn view(fields: &Fields) -> Element<'_, Msg> {
+        let other = button(text("sil")).on_press(Msg::Send);
+        let other = fields[1].is_empty().then(|| Element::from(other));
+        let close = button(text("kapat")).on_press(Msg::Send).catch_focus(true);
+        column([Element::from(close).key("close")].into_iter().chain(other)).into()
+    }
+    let mut ui = editor_ui("", view);
+    key(&mut ui, Key::Tab, false);
+    let close = ui.focused().expect("the button");
+    key(&mut ui, Key::Tab, false);
+    ui.layout_tree();
+    assert_ne!(ui.focused(), Some(close));
+    disable(&mut ui, true);
+    ui.layout_tree();
+    assert_eq!(ui.focused(), Some(close));
+}
+
 /// The last one that can takes it: the list, unless it goes too.
 #[test]
 fn of_several_the_last_takes_the_focus_of_what_goes_away() {

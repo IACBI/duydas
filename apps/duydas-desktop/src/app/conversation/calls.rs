@@ -1,0 +1,471 @@
+//! Calls: who is in one, and the user's own place in it (ADR 0117).
+
+use std::collections::HashMap;
+
+use duydas_client::calls::{News, State, Why};
+use duydas_client::voice::Config;
+use duydas_core::permissions::Permissions;
+use duydas_i18n::{Key, Localizer, args};
+use duydas_proto::v1::{CallMember, ErrorCode};
+use duydas_toolkit::widgets::{Button, ButtonStyle, button, column, row, text};
+use duydas_toolkit::{Element, Length, Padding, Theme, Weight};
+use duydas_ui::tokens::{space, text as type_scale};
+
+use super::super::Message as AppMessage;
+use super::{Alert, Conversation, Message, Status, one_line};
+use crate::backend::Command;
+
+/// How much of a channel's name is shown with the call, in UTF-16 units.
+const LONGEST_NAME: usize = 40;
+
+/// What the conversation knows of calls.
+#[derive(Default)]
+pub(super) struct Calls {
+    /// So many can be in one. 0 if the server has none.
+    most: u32,
+    /// The user's number.
+    user_id: u64,
+    /// Who is in the call of each channel that has one.
+    members: HashMap<u64, Vec<CallMember>>,
+    own: Option<Own>,
+    is_muted: bool,
+    /// Those that the user chose.
+    devices: Config,
+    /// Counts the calls that the user went into. The keys go to one of the call's buttons each time,
+    /// unless the user has gone on to something else.
+    visits: u64,
+    takes_keys: bool,
+}
+
+/// The call that the user is in, wants to be in, or was in until something ended it.
+struct Own {
+    channel_id: u64,
+    /// It is not in the list any more once the user is taken out of it.
+    channel: String,
+    stage: Stage,
+    /// The sources that speak.
+    speaking: Vec<u32>,
+    microphone_works: bool,
+    speakers_work: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    Joining,
+    In,
+    Over(Why),
+}
+
+/// What a screen reader is told of calls.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Told {
+    /// Where the user is by now, and how it is there.
+    Own,
+    Left,
+    /// The user can only listen from now on.
+    Listens,
+    /// The others can hear them again.
+    Speaks,
+    /// Which devices work again.
+    Works {
+        microphone: bool,
+        speakers: bool,
+    },
+    Muted(bool),
+    Came(String),
+    Went(String),
+}
+
+fn why(why: Why) -> Key {
+    match why {
+        Why::Refused(code) => match code {
+            ErrorCode::NOT_ALLOWED => Key::CallErrorNotAllowed,
+            ErrorCode::TOO_MANY => Key::CallErrorFull,
+            ErrorCode::RATE_LIMITED => Key::CallErrorTooFast,
+            ErrorCode::CALL_ELSEWHERE => Key::CallErrorElsewhere,
+            ErrorCode::CALL_NO_VOICE => Key::CallErrorNoVoice,
+            _ => Key::CallErrorOther,
+        },
+        Why::Microphone => Key::CallErrorMicrophone,
+        Why::Speakers => Key::CallErrorSpeakers,
+        Why::NoWay => Key::CallErrorNoWay,
+        Why::Offline => Key::CallErrorOffline,
+        _ => Key::CallErrorOther,
+    }
+}
+
+impl Own {
+    /// With the channel's name as `channel` has it.
+    fn say(&self, l: &Localizer, channel: &str) -> String {
+        let key = match self.stage {
+            Stage::Joining => Key::CallJoining,
+            Stage::In => Key::CallIn,
+            Stage::Over(reason) => return l.tr(why(reason)),
+        };
+        l.tr_args(key, &args!(channel = channel))
+    }
+
+    /// What does not work, although the user is in the call.
+    fn broken(&self, l: &Localizer) -> Vec<String> {
+        let mut broken = Vec::new();
+        if self.stage == Stage::In && !self.microphone_works {
+            broken.push(l.tr(Key::CallMicrophoneBroken));
+        }
+        if self.stage == Stage::In && !self.speakers_work {
+            broken.push(l.tr(Key::CallSpeakersBroken));
+        }
+        broken
+    }
+}
+
+impl Conversation {
+    /// The server is there anew. It tells of the calls that there are.
+    pub(super) fn has_calls_for(&mut self, most: u32, user_id: u64) -> Option<Command> {
+        (self.calls.most, self.calls.user_id) = (most, user_id);
+        self.calls.members.clear();
+        self.has_calls().then_some(Command::LookForDevices)
+    }
+
+    /// Without a connection nobody knows who is in a call.
+    pub(super) fn forget_calls(&mut self) {
+        self.calls.members.clear();
+    }
+
+    /// The user is not in this channel any more. The server does not say who is in its call now, nor
+    /// that nobody is if they come back.
+    pub(super) fn forget_call(&mut self, channel_id: u64) {
+        self.calls.members.remove(&channel_id);
+    }
+
+    /// The user has gone on to something else, which the keys stay with.
+    pub(crate) fn settle_call_keys(&mut self) {
+        self.calls.takes_keys = false;
+    }
+
+    pub(crate) fn has_calls(&self) -> bool {
+        self.calls.most > 0
+    }
+
+    /// The user's call goes on with these, if they are in one or on the way there.
+    pub(crate) fn use_devices(&mut self, devices: Config) -> Option<Command> {
+        if self.calls.devices == devices {
+            return None;
+        }
+        self.calls.devices = devices;
+        let own = self.calls.own.as_ref()?;
+        match own.stage {
+            Stage::Joining | Stage::In => self.join_call(own.channel_id),
+            Stage::Over(_) => None,
+        }
+    }
+
+    pub(super) fn join_call(&mut self, channel_id: u64) -> Option<Command> {
+        let channel = self.channel_name(channel_id)?.to_owned();
+        self.calls.own = Some(Own {
+            channel_id,
+            channel,
+            stage: Stage::Joining,
+            speaking: Vec::new(),
+            microphone_works: true,
+            speakers_work: true,
+        });
+        self.alerts.push(Alert::Call(Told::Own));
+        let devices = self.calls.devices.clone();
+        Some(Command::JoinCall(channel_id, devices))
+    }
+
+    /// The user presses the button at the channel, which goes away.
+    pub(super) fn go_into_call(&mut self, channel_id: u64) -> Option<Command> {
+        let command = self.join_call(channel_id)?;
+        self.calls.visits += 1;
+        self.calls.takes_keys = true;
+        self.pages.keep_keys();
+        Some(command)
+    }
+
+    /// The user leaves the call, or has read why it is over.
+    pub(super) fn leave_call(&mut self) -> Option<Command> {
+        let own = self.calls.own.take()?;
+        // The button that has the keys goes away.
+        self.send_keys_back();
+        if !matches!(own.stage, Stage::Over(_)) {
+            self.alerts.push(Alert::Call(Told::Left));
+        }
+        // Also if it is over: that may be late news, and the user on the way into another one.
+        Some(Command::LeaveCall)
+    }
+
+    pub(super) fn mute(&mut self) -> Command {
+        self.calls.is_muted = !self.calls.is_muted;
+        let is_muted = self.calls.is_muted;
+        self.alerts.push(Alert::Call(Told::Muted(is_muted)));
+        Command::Mute(is_muted)
+    }
+
+    pub(super) fn hear_call(&mut self, news: News) -> Option<Command> {
+        match news {
+            News::State(state) => self.hear_own(state),
+            News::Speaking(sources) => {
+                if let Some(own) = &mut self.calls.own {
+                    own.speaking = sources;
+                }
+            }
+            News::Devices {
+                microphone,
+                speakers,
+            } => {
+                let own = self.calls.own.as_mut()?;
+                let is_news = (own.microphone_works, own.speakers_work) != (microphone, speakers);
+                let works = Told::Works {
+                    microphone: microphone && !own.microphone_works,
+                    speakers: speakers && !own.speakers_work,
+                };
+                (own.microphone_works, own.speakers_work) = (microphone, speakers);
+                if is_news && own.stage == Stage::In {
+                    let none = Told::Works {
+                        microphone: false,
+                        speakers: false,
+                    };
+                    let told = if works == none { Told::Own } else { works };
+                    self.alerts.push(Alert::Call(told));
+                }
+                return is_news.then_some(Command::LookForDevices);
+            }
+        }
+        None
+    }
+
+    fn hear_own(&mut self, state: State) {
+        let (channel_id, stage) = match state {
+            State::Joining { channel_id } => (channel_id, Stage::Joining),
+            State::In { channel_id } => (channel_id, Stage::In),
+            State::Out { why: Some(why) } => {
+                // Otherwise they have left meanwhile, and need not know.
+                if let Some(own) = &mut self.calls.own {
+                    own.stage = Stage::Over(why);
+                    own.speaking.clear();
+                    self.alerts.push(Alert::Call(Told::Own));
+                }
+                return;
+            }
+            // The user left, and this knows it already.
+            State::Out { why: None } => return,
+        };
+        // What was still on its way when the user went elsewhere, or left.
+        if let Some(own) = &mut self.calls.own
+            && own.channel_id == channel_id
+            && own.stage != stage
+        {
+            // The end was that of the call before, which the user has just joined anew or gone on from.
+            // The button that had the keys was away meanwhile.
+            if matches!(own.stage, Stage::Over(_)) && self.calls.takes_keys {
+                self.calls.visits += 1;
+            }
+            own.stage = stage;
+            own.speaking.clear();
+            (own.microphone_works, own.speakers_work) = (true, true);
+            self.alerts.push(Alert::Call(Told::Own));
+        }
+    }
+
+    pub(super) fn hear_members(&mut self, channel_id: u64, members: Vec<CallMember>) {
+        let me = self.calls.user_id;
+        let listened = self.listens_only();
+        let before = self.calls.members.remove(&channel_id).unwrap_or_default();
+        let is_in = |all: &[CallMember], id| all.iter().any(|member| member.user_id == id);
+        // They may be there with another device.
+        let is_here = (self.calls.own.as_ref())
+            .is_some_and(|own| own.channel_id == channel_id && own.stage == Stage::In);
+        // Those who were there before the user came are in the list.
+        if is_here && is_in(&before, me) && is_in(&members, me) {
+            let came = members.iter().filter(|it| !is_in(&before, it.user_id));
+            let went = before.iter().filter(|it| !is_in(&members, it.user_id));
+            let came = came.map(|it| Told::Came(it.name.clone()));
+            let told = came.chain(went.map(|it| Told::Went(it.name.clone())));
+            self.alerts.extend(told.map(Alert::Call));
+        }
+        if !members.is_empty() {
+            self.calls.members.insert(channel_id, members);
+        }
+        if !listened && self.listens_only() {
+            self.alerts.push(Alert::Call(Told::Listens));
+        }
+        // Not if they are not in the list any more.
+        let is_still_in = (self.calls.members.get(&channel_id)).is_some_and(|all| is_in(all, me));
+        if listened && is_here && is_still_in && !self.listens_only() {
+            self.alerts.push(Alert::Call(Told::Speaks));
+        }
+    }
+
+    pub(super) fn say_call(&self, l: &Localizer, told: Told) -> String {
+        match told {
+            Told::Own => {
+                let own = self.calls.own.as_ref();
+                let said = own.map(|own| {
+                    let mut said = vec![own.say(l, &own.channel)];
+                    let is_over = matches!(own.stage, Stage::Over(_));
+                    said.extend((self.calls.is_muted && !is_over).then(|| l.tr(Key::CallMutedNow)));
+                    said.extend(own.broken(l));
+                    said.extend(self.listens_only().then(|| l.tr(Key::CallListenOnly)));
+                    said.join(" ")
+                });
+                said.unwrap_or_default()
+            }
+            Told::Left => l.tr(Key::CallLeft),
+            Told::Listens => l.tr(Key::CallListenOnly),
+            Told::Speaks => [l.tr(Key::CallMaySpeak), self.say_microphone(l)].join(" "),
+            Told::Works {
+                microphone,
+                speakers,
+            } => {
+                let works = match (microphone, speakers) {
+                    (true, true) => Key::CallDevicesWork,
+                    (true, false) => Key::CallMicrophoneWorks,
+                    (false, _) => Key::CallSpeakersWork,
+                };
+                let broken = self.calls.own.as_ref().map(|own| own.broken(l));
+                let mut said = vec![l.tr(works)];
+                said.extend(broken.unwrap_or_default());
+                said.join(" ")
+            }
+            Told::Muted(_) => self.say_microphone(l),
+            Told::Came(name) => l.tr_args(Key::CallCame, &args!(name = name.as_str())),
+            Told::Went(name) => l.tr_args(Key::CallWent, &args!(name = name.as_str())),
+        }
+    }
+
+    /// Whether it is on, and if so, what keeps the others from hearing the user nevertheless.
+    fn say_microphone(&self, l: &Localizer) -> String {
+        if self.calls.is_muted {
+            return l.tr(Key::CallMutedNow);
+        }
+        let own = self.calls.own.as_ref();
+        let is_broken = own.is_some_and(|own| own.stage == Stage::In && !own.microphone_works);
+        let but = [
+            (self.listens_only(), Key::CallListenOnly),
+            (is_broken, Key::CallMicrophoneBroken),
+        ];
+        let but = but.into_iter().filter(|(is_so, _)| *is_so);
+        let said = [Key::CallHeardNow].into_iter().chain(but.map(|it| it.1));
+        said.map(|key| l.tr(key)).collect::<Vec<_>>().join(" ")
+    }
+
+    /// Whether the user is in a call where the server does not let the others hear them.
+    fn listens_only(&self) -> bool {
+        let own = self.calls.own.as_ref();
+        let own = own.filter(|own| own.stage == Stage::In);
+        let members = own.and_then(|own| self.calls.members.get(&own.channel_id));
+        members.is_some_and(|members| {
+            let me = |it: &&CallMember| it.user_id == self.calls.user_id;
+            members.iter().find(me).is_some_and(|it| !it.may_speak)
+        })
+    }
+
+    /// The button beside the title of the channel that is shown.
+    pub(super) fn call_button(&self, l: &Localizer) -> Option<Element<'static, AppMessage>> {
+        let channel_id = self.shown?;
+        let own = self.calls.own.as_ref();
+        let is_there = own
+            .is_some_and(|it| it.channel_id == channel_id && !matches!(it.stage, Stage::Over(_)));
+        let can = self.has_calls()
+            && self.status == Status::Online
+            && self.pages.may(Permissions::CONNECT);
+        (can && !is_there).then(|| {
+            let join = act(l.tr(Key::CallJoin), Message::JoinCall(channel_id));
+            Element::from(join).key("join-call")
+        })
+    }
+
+    /// Below the name of a channel: who is in its call.
+    pub(super) fn members_of<'a>(
+        &'a self,
+        l: &Localizer,
+        theme: Theme,
+        channel_id: u64,
+    ) -> Option<Element<'a, AppMessage>> {
+        let members = self.calls.members.get(&channel_id)?;
+        let own = self.calls.own.as_ref();
+        let own = own.filter(|own| own.channel_id == channel_id && own.stage == Stage::In);
+        let members = members.iter().map(|member| {
+            let is_silent = member.muted || !member.may_speak;
+            let speaks = !is_silent && own.is_some_and(|own| own.speaking.contains(&member.ssrc));
+            let name = args!(name = member.name.as_str());
+            let said = if is_silent {
+                l.tr_args(Key::CallMuted, &name)
+            } else if speaks {
+                l.tr_args(Key::CallSpeaking, &name)
+            } else {
+                member.name.clone()
+            };
+            let color = if speaks { theme.text } else { theme.text_muted };
+            let said = text(said).size(type_scale::CAPTION).color(color);
+            Element::from(said.width(Length::Fill)).key(member.user_id)
+        });
+        let members = column(members).spacing(space::XS).padding(Padding {
+            left: space::LG,
+            ..Padding::ZERO
+        });
+        Some(members.width(Length::Fill).into())
+    }
+
+    /// Below the channels, whatever else is shown: the call that the user is in.
+    pub(crate) fn own_call(&self, l: &Localizer, theme: Theme) -> Option<Element<'_, AppMessage>> {
+        let own = self.calls.own.as_ref()?;
+        let is_over = matches!(own.stage, Stage::Over(_));
+        // A long name would leave no room for the channels.
+        let said = text(own.say(l, &one_line(&own.channel, LONGEST_NAME))).weight(Weight::Semibold);
+        let said = said.color(if is_over { theme.danger } else { theme.text });
+        let mut parts = vec![Element::from(said).key("where")];
+        let broken = own.broken(l).into_iter();
+        parts.extend(broken.map(|broken| text(broken).color(theme.danger).into()));
+        if self.listens_only() {
+            let only = text(l.tr(Key::CallListenOnly)).color(theme.text_muted);
+            parts.push(only.size(type_scale::CAPTION).into());
+        }
+        let again = |key| act(l.tr(key), Message::JoinCall(own.channel_id));
+        if own.stage == Stage::In && !(own.microphone_works && own.speakers_work) {
+            parts.push(Element::from(again(Key::CallReconnect)).key("reconnect"));
+        }
+        // The call may end just as the user presses a button in the last line. So none that opens the
+        // microphone comes there.
+        if is_over {
+            if self.is_in(own.channel_id) {
+                parts.push(Element::from(again(Key::CallJoinAgain)).key("again"));
+            }
+            let close = act(l.tr(Key::CallClose), Message::LeaveCall).catch_focus(true);
+            parts.push(Element::from(close).key("close"));
+        } else {
+            let is_muted = self.calls.is_muted;
+            let mute = if is_muted {
+                Key::CallUnmute
+            } else {
+                Key::CallMute
+            };
+            // The user may press twice to join. That is not to open the microphone either.
+            let mute = act(l.tr(mute), Message::Mute);
+            let leave = act(l.tr(Key::CallLeave), Message::LeaveCall);
+            let (mute, leave) = match (self.calls.takes_keys, is_muted) {
+                (false, _) => (mute, leave),
+                (true, false) => (mute.focus(self.calls.visits), leave),
+                (true, true) => (mute, leave.focus(self.calls.visits)),
+            };
+            let buttons = row([
+                Element::from(mute).key("mute"),
+                Element::from(leave).key("leave"),
+            ]);
+            parts.push(Element::from(buttons.spacing(space::SM)).key("buttons"));
+        }
+        let parts = column(parts)
+            .spacing(space::SM)
+            .padding(space::XL)
+            .width(Length::Fill);
+        Some(parts.into())
+    }
+}
+
+fn act(said: String, message: Message) -> Button<'static, AppMessage> {
+    button(text(said))
+        .style(ButtonStyle::Secondary)
+        .on_press(AppMessage::Conversation(message))
+        .padding(space::SM)
+}

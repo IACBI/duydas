@@ -400,6 +400,80 @@ fn muted_sends_no_voice_but_still_reports() {
 }
 
 #[test]
+fn whoever_speaks_is_told_from_the_others() {
+    let mut call = steady(20);
+    let voice = testing::speech(20.0, 4);
+    let (a, b) = (call.a.ssrc(), call.b.ssrc());
+    // Steps in which there was a word a moment before, and in which there was none for a second.
+    let (mut in_word, mut in_pause) = ((0, 0, 0), (0, 0));
+    let mut last_word = None;
+    for (step, hop) in voice.samples.as_chunks::<HOP>().0.iter().enumerate() {
+        call.tick(hop, &[0.0; HOP]);
+        let now = call.now();
+        let (at_a, at_b): (Vec<_>, Vec<_>) = (
+            call.a.speaking(now).collect(),
+            call.b.speaking(now).collect(),
+        );
+        assert!(!at_a.contains(&b) && !at_b.contains(&b), "it says nothing");
+        let is_word = voice.words[step * HOP..(step + 1) * HOP]
+            .iter()
+            .all(|it| *it);
+        if is_word {
+            last_word = Some(step);
+        }
+        // What the noise suppressor has to learn at first does not count, nor does the way.
+        if step < 200 {
+            continue;
+        }
+        if is_word
+            && step >= 12
+            && voice.words[(step - 12) * HOP..step * HOP]
+                .iter()
+                .all(|it| *it)
+        {
+            in_word.0 += 1;
+            in_word.1 += usize::from(at_a == [a]);
+            in_word.2 += usize::from(at_b == [a]);
+        }
+        if last_word.is_none_or(|last| step - last > 100) {
+            in_pause.0 += 1;
+            in_pause.1 += usize::from(!at_a.is_empty() || !at_b.is_empty());
+        }
+    }
+    assert!(in_word.0 > 100, "{in_word:?}");
+    assert!(
+        in_word.1 * 100 >= in_word.0 * 98 && in_word.2 * 100 >= in_word.0 * 95,
+        "{in_word:?}"
+    );
+    assert_eq!(in_pause.1, 0, "{in_pause:?}");
+
+    // Muting ends it at once here, and there once the last of it was heard.
+    let word = (0..voice.samples.len() / HOP - 40)
+        .find(|hop| {
+            voice.words[hop * HOP..(hop + 40) * HOP]
+                .iter()
+                .all(|it| *it)
+        })
+        .expect("a long word");
+    let hops = voice.samples.as_chunks::<HOP>().0;
+    let mut call = steady(20);
+    for hop in &hops[word..word + 40] {
+        call.tick(hop, &[0.0; HOP]);
+    }
+    let speaks = |media: &Media, now| media.speaking(now).count();
+    let now = call.now();
+    assert_eq!((speaks(&call.a, now), speaks(&call.b, now)), (1, 1));
+    call.a.set_muted(true);
+    call.tick(&hops[word], &[0.0; HOP]);
+    call.tick(&hops[word], &[0.0; HOP]);
+    assert_eq!(speaks(&call.a, call.now()), 0);
+    for _ in 0..60 {
+        call.tick(&hops[word], &[0.0; HOP]);
+    }
+    assert_eq!(speaks(&call.b, call.now()), 0);
+}
+
+#[test]
 fn nothing_said_while_muted_is_sent_after() {
     let start = Instant::now();
     let mut media = media(start);
@@ -1037,4 +1111,13 @@ fn cost_of_a_call() {
         100.0 * busy.as_secs_f64() / audio.as_secs_f64(),
         worst
     );
+}
+
+/// What is left of a room's noise is not a voice, and a quiet voice is one.
+#[test]
+fn only_what_is_loud_enough_is_a_voice() {
+    let frame = |decibels: f32| [10.0f32.powf(decibels / 20.0); FRAME];
+    for (decibels, is_voice) in [(-60.0, false), (-51.0, false), (-49.0, true), (-10.0, true)] {
+        assert_eq!(is_loud(&frame(decibels)), is_voice, "{decibels}");
+    }
 }

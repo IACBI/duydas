@@ -25,7 +25,9 @@ use std::sync::mpsc::{Receiver, Sender, SyncSender, TryRecvError, channel, sync_
 use std::thread::{self, JoinHandle, Thread};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use duydas_sys::{audio, crypto};
+pub use duydas_sys::audio::Device;
+use duydas_sys::audio::{self, Direction};
+use duydas_sys::crypto;
 use duydas_voice::dtls::{Certificate, FINGERPRINT};
 use duydas_voice::ice::{self, Agent, Candidate, Credentials, Mode, Path};
 use duydas_voice::media::{self, FRAME, HOP, Media, SourceStats};
@@ -55,6 +57,8 @@ const MOST_PIECE: usize = 4800;
 const QUEUE: usize = 256;
 /// Datagrams taken before the audio is seen to again, so that a flood cannot hold it up.
 const BATCH: usize = 64;
+/// How often it is looked at whether the devices work.
+const LOOK_AGAIN: Duration = Duration::from_secs(1);
 /// No UDP payload is longer, so none is cut short, which Windows reports as an error.
 const DATAGRAM: usize = 65_535;
 
@@ -64,12 +68,52 @@ pub type Hears = Box<dyn FnMut(&[f32]) + Send>;
 pub type Plays = Box<dyn FnMut(&mut [f32]) + Send>;
 
 /// What a call is started with.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Config {
-    /// The microphone, by [`audio::Device::id`]; `None` for the default for calls.
+    /// The microphone, by [`Device::id`]; `None` for the default for calls.
     pub microphone: Option<String>,
     /// The speakers, the same way.
     pub speakers: Option<String>,
+}
+
+impl Config {
+    /// The same with the default in place of each device that is not connected. This may take a while.
+    #[must_use]
+    pub(crate) fn or_default(self) -> Self {
+        self.among(&Connected::now())
+    }
+
+    /// If the system does not tell which devices there are, the one that was chosen may be there.
+    fn among(self, connected: &Connected) -> Self {
+        let is_there = |id: &String, devices: &Option<Vec<Device>>| {
+            (devices.as_ref()).is_none_or(|all| all.iter().any(|device| device.id == *id))
+        };
+        Self {
+            microphone: (self.microphone).filter(|id| is_there(id, &connected.microphones)),
+            speakers: (self.speakers).filter(|id| is_there(id, &connected.speakers)),
+        }
+    }
+}
+
+/// The devices that are connected, or `None` where the system did not tell.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Connected {
+    /// Those that a [`Config`] can have as the microphone.
+    pub microphones: Option<Vec<Device>>,
+    /// The same as the speakers.
+    pub speakers: Option<Vec<Device>>,
+}
+
+impl Connected {
+    /// Those of now. This may take a while.
+    #[must_use]
+    pub fn now() -> Self {
+        let of = |direction| audio::devices(direction).ok();
+        Self {
+            microphones: of(Direction::Input),
+            speakers: of(Direction::Output),
+        }
+    }
 }
 
 /// Who this end is in one call. Each call has a new one, so that nobody can tell that two are of the
@@ -173,10 +217,21 @@ impl std::error::Error for Error {
 }
 
 /// Something that happened to a call.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Event {
     /// Voice goes both ways.
     Connected,
+    /// From now on these sources speak, this end's own among them, and no others. Nobody does before
+    /// the first of these.
+    Speaking(Vec<u32>),
+    /// Whether the devices work changed. They do before the first of these. The call goes on without
+    /// one that does not.
+    Devices {
+        /// The microphone does.
+        microphone: bool,
+        /// The speakers do.
+        speakers: bool,
+    },
     /// The call could not be connected. It is over, and its devices are released.
     Failed(Failure),
     /// The SFU no longer answers, or let this client go. The call is over, and its devices are
@@ -406,6 +461,10 @@ impl Call {
                         commands: commanded,
                         datagrams,
                         tell: Box::new(tell),
+                        speaking: Vec::new(),
+                        speak_now: Vec::new(),
+                        works: (true, true),
+                        look_at: now,
                         shared,
                     };
                     engine.run(devices, listeners);
@@ -748,6 +807,12 @@ struct Engine {
     commands: Receiver<Command>,
     datagrams: Receiver<Datagram>,
     tell: Box<dyn FnMut(Event) + Send>,
+    /// Those of whom it was told that they speak, in order, and those who do now.
+    speaking: Vec<u32>,
+    speak_now: Vec<u32>,
+    /// Whether the microphone and the speakers work, as it was told, and when to look again.
+    works: (bool, bool),
+    look_at: Instant,
     shared: Arc<Shared>,
 }
 
@@ -794,15 +859,46 @@ impl Engine {
             }
         }
         self.flush();
+        if self.connected {
+            self.tell_who_speaks(now);
+            self.look_at_devices(now, devices);
+        }
         if more {
             return Some(now);
         }
-        let report = self.connected.then(|| self.media.poll_timeout());
+        let report = (self.connected).then(|| self.media.poll_timeout().min(self.look_at));
         self.transport
             .poll_timeout()
             .into_iter()
             .chain(report)
             .min()
+    }
+
+    fn tell_who_speaks(&mut self, now: Instant) {
+        self.speak_now.clear();
+        self.speak_now.extend(self.media.speaking(now));
+        self.speak_now.sort_unstable();
+        if self.speak_now != self.speaking {
+            self.speaking.clone_from(&self.speak_now);
+            (self.tell)(Event::Speaking(self.speaking.clone()));
+        }
+    }
+
+    /// Without a device nothing wakes this thread for it. So it is looked at now and then.
+    fn look_at_devices(&mut self, now: Instant, devices: &impl Devices) {
+        if now < self.look_at {
+            return;
+        }
+        self.look_at = now + LOOK_AGAIN;
+        let works = |stats: DeviceStats| stats.failed.is_none();
+        let (microphone, speakers) = (works(devices.microphone()), works(devices.speakers()));
+        if self.works != (microphone, speakers) {
+            self.works = (microphone, speakers);
+            (self.tell)(Event::Devices {
+                microphone,
+                speakers,
+            });
+        }
     }
 
     fn obey(&mut self, now: Instant, devices: &impl Devices) {

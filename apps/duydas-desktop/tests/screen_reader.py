@@ -208,7 +208,7 @@ def press(button):
 
 
 wait_for("eleven buttons beside the messages: two channels, eight pages, and to sign out",
-         lambda: len(buttons_now()) > 12)
+         lambda: len(buttons_now()) > 13)
 genel, oyun, search, new_channel, invites, roles, bans, record, change, second, sign_out = (
     buttons_now()[:11])
 
@@ -233,14 +233,30 @@ def rows():
 check("the channels by name", (genel.get_name(), oyun.get_name()) == ("#genel", "#oyun"))
 check("the other channel chosen", Atspi.Action.do_action(oyun, 0))
 wait_for("the other channel", lambda: last_message().endswith("oyun 1"))
-# The people in the channel, to answer the message, react to it and delete it, and to send. The question has
-# two buttons where the one that deletes was.
-buttons = once("the buttons on the message", here, lambda found: len(found) == 5)
+# The call of the channel, the people in it, to answer the message, react to it and delete it, and to send.
+# The question has two buttons where the one that deletes was.
+buttons = once("the buttons on the message", here, lambda found: len(found) == 6)
 check("buttons that say to which message",
-      all("oyun 1" in button.get_name() for button in buttons[1:4]))
-press(buttons[3])
-press(once("the question", here, lambda found: len(found) == 6)[3])
-wait_for("no message", lambda: not rows() and len(here()) == 2)
+      all("oyun 1" in button.get_name() for button in buttons[2:5]))
+press(buttons[4])
+press(once("the question", here, lambda found: len(found) == 7)[4])
+wait_for("no message", lambda: not rows() and len(here()) == 3)
+
+
+def said():
+    return [label.get_name() for label in descendants(frame, Atspi.Role.LABEL)]
+
+
+# Who is in the call of this channel, one of them muted. The server says that it is full: then there are
+# two buttons below the channels, to join again and to close that, and why it is over.
+wait_for("who is in the call",
+         lambda: "bora" in said() and len([one for one in said() if one.startswith("cem ")]) == 1)
+before = said()
+press(here()[0])
+buttons = once("the buttons for a call that is over", here, lambda found: len(found) == 5)
+wait_for("why there is no call", lambda: len([one for one in said() if one not in before]) == 1)
+press(buttons[1])
+wait_for("nothing of that any more", lambda: len(here()) == 3 and len(said()) == len(before))
 check("the first channel chosen", Atspi.Action.do_action(genel, 0))
 wait_for("the first channel again", lambda: last_message().endswith("genel 60"))
 
@@ -289,7 +305,7 @@ write("yeni")
 press(here()[1])
 wait_for("the new channel", lambda: buttons_now()[2].get_name() == "#yeni")
 wait_for("its messages", lambda: "#yeni" in one(Atspi.Role.ENTRY).get_name())
-press(here()[0])
+press(here()[1])
 wait_for("the people in it", lambda: [row.split()[0] for row in rows()] == ["ada"])
 write("cem")
 press(here()[1])
@@ -382,11 +398,13 @@ send = once("what is answered above the composer", here, lambda found: [
     "genel 60" in button.get_name() for button in found[-5:]] == [True] * 4 + [False])[-1]
 
 entry = one(Atspi.Role.ENTRY)
-# What notifications show, and the language.
-notices, combo = once("two lists to choose from", lambda: descendants(frame, Atspi.Role.COMBO_BOX),
-                      lambda found: len(found) == 2)
+# The microphone, the speakers, what notifications show, and the language.
+microphone, speakers, notices, combo = once(
+    "four lists to choose from", lambda: descendants(frame, Atspi.Role.COMBO_BOX),
+    lambda found: len(found) == 4)
+check("a microphone chosen", len(microphone.get_attributes().get("valuetext", "")) > 0)
 history = one(Atspi.Role.LIST)
-for node in (entry, send, notices, combo, history):
+for node in (entry, send, microphone, speakers, notices, combo, history):
     check(f"a name for the {node.get_role_name()}", len(node.get_name()) > 0)
     check(f"the {node.get_role_name()} in the frame", node.get_parent() is not None)
 

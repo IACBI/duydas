@@ -23,6 +23,7 @@ use crate::backend::{
     Account, Command, Draft, Event, Manage, Offline, Pending, Private, Refusal, State, Unsaved,
 };
 
+mod calls;
 pub(crate) mod files;
 mod pictures;
 mod reactions;
@@ -35,6 +36,8 @@ const COMPOSER_MAX_HEIGHT: f32 = 240.0;
 
 /// How much of a message is above another one that answers it, in characters.
 const LONGEST_QUOTE: usize = 80;
+/// A channel's name with more characters is above the buttons and not beside them.
+const LONGEST_BESIDE: usize = 30;
 /// The same above the composer, where the messages have to keep their room in a small window.
 const LONGEST_ABOVE_COMPOSER: usize = 40;
 const LONGEST_NAME_ABOVE_COMPOSER: usize = 16;
@@ -76,6 +79,12 @@ pub(crate) enum Message {
     StopSaving(u64),
     ShowInFolder(u64),
     Manage(manage::Message),
+    /// Into the call of this channel.
+    JoinCall(u64),
+    /// Out of the call. If it is over already, the user has read why.
+    LeaveCall,
+    /// Turns the user's voice off, or on again.
+    Mute,
     /// Back to the messages.
     Close,
 }
@@ -176,6 +185,7 @@ enum Alert {
     NotChosen(files::NotChosen),
     /// The file with this name is saved, or why it is not.
     Saved(String, Option<Unsaved>),
+    Call(calls::Told),
 }
 
 pub(crate) struct Conversation {
@@ -209,6 +219,7 @@ pub(crate) struct Conversation {
     reacting: Vec<reactions::Asked>,
     files: files::Files,
     pictures: pictures::Pictures,
+    calls: calls::Calls,
     /// For the channel that is shown while there is none.
     nothing: Content,
     /// The last draft that could not be sent from here, where, and why.
@@ -258,6 +269,7 @@ impl Conversation {
             reacting: Vec::new(),
             files: files::Files::default(),
             pictures: pictures::Pictures::default(),
+            calls: calls::Calls::default(),
             nothing: Content::new(),
             not_taken: None,
             left: None,
@@ -298,6 +310,7 @@ impl Conversation {
     }
 
     pub(crate) fn update(&mut self, message: Message) -> Option<Command> {
+        self.settle_call_keys();
         match message {
             Message::Show(channel_id) => {
                 self.close();
@@ -398,6 +411,9 @@ impl Conversation {
             Message::Save(file_id) => self.save(file_id),
             Message::StopSaving(file_id) => self.stop_saving(file_id),
             Message::ShowInFolder(file_id) => self.show_in_folder(file_id),
+            Message::JoinCall(channel_id) => self.go_into_call(channel_id),
+            Message::LeaveCall => self.leave_call(),
+            Message::Mute => Some(self.mute()),
         }
     }
 
@@ -405,6 +421,18 @@ impl Conversation {
     fn send_keys_to_composer(&mut self) {
         self.visits += 1;
         self.pages.keep_keys();
+    }
+
+    /// What had the keys goes away: they go to where the user does something else next.
+    pub(crate) fn send_keys_back(&mut self) {
+        if self.pages.page != Page::Messages {
+            self.pages.send_keys_to_start();
+        } else if self.shown.is_some() {
+            self.send_keys_to_composer();
+        } else {
+            let first = self.channels.first().map(|channel| channel.id);
+            self.pages.send_keys_to_channels(first);
+        }
     }
 
     /// Brings the messages back, and the keys to the composer.
@@ -538,13 +566,25 @@ impl Conversation {
             Event::Online {
                 longest,
                 longest_file,
+                user_id,
+                most_in_call,
             } => {
                 self.takes_files_of(longest_file);
                 self.try_pictures_again();
                 self.status = Status::Online;
                 self.longest = Some(longest);
+                return self.has_calls_for(most_in_call, user_id);
             }
-            Event::Offline(offline) => self.status = Status::Offline(offline),
+            Event::Offline(offline) => {
+                self.status = Status::Offline(offline);
+                self.forget_calls();
+            }
+            Event::InCall {
+                channel_id,
+                members,
+            } => self.hear_members(channel_id, members),
+            Event::Call(news) => return self.hear_call(news),
+            Event::Left(channel_id) => self.forget_call(channel_id),
             Event::Channels(channels) => {
                 // An empty list may only mean that nobody asked yet.
                 self.is_known |= !channels.is_empty() || self.status == Status::Online;
@@ -894,6 +934,7 @@ impl Conversation {
                 None => l.tr_args(Key::FileSavedName, &args!(name = name.as_str())),
                 Some(why) => format!("{name}: {}", l.tr(files::unsaved(why))),
             },
+            Alert::Call(told) => self.say_call(l, told),
         };
         let mut said: Vec<String> = alerts.into_iter().map(say).collect();
         // Only what the screen offers now. The others have their turn once this one is dealt with.
@@ -958,7 +999,7 @@ impl Conversation {
     }
 
     /// The channels, one below the other.
-    pub(crate) fn list(&self) -> Element<'_, AppMessage> {
+    pub(crate) fn list(&self, l: &Localizer, theme: Theme) -> Element<'_, AppMessage> {
         let channels = self.channels.iter().map(|channel| {
             let is_shown = self.shown == Some(channel.id);
             let mut name = button(text(format!("#{}", channel.name)).width(Length::Fill))
@@ -973,7 +1014,11 @@ impl Conversation {
             if let Some(revision) = self.pages.channel_focus(channel.id) {
                 name = name.focus(revision);
             }
-            Element::from(name).key(channel.id)
+            let name = Element::from(name).key("name");
+            let members = self.members_of(l, theme, channel.id);
+            let all = [name].into_iter().chain(members);
+            let all = column(all).spacing(space::XS).width(Length::Fill);
+            Element::from(all).key(channel.id)
         });
         column(channels)
             .spacing(space::XS)
@@ -996,6 +1041,8 @@ impl Conversation {
         let quiet = move |said: String| text(said).color(theme.text_muted);
         let mut parts: Vec<Element<'a, AppMessage>> = Vec::new();
         if let Some(title) = self.title() {
+            // Beside the buttons a long name would take the room of the messages.
+            let is_long = title.chars().count() > LONGEST_BESIDE;
             let title = text(title)
                 .size(type_scale::TITLE)
                 .heading(1)
@@ -1006,10 +1053,22 @@ impl Conversation {
                 .style(ButtonStyle::Secondary)
                 .on_press(AppMessage::Conversation(Message::Manage(open)))
                 .padding(space::SM);
-            let line = row([title.into(), people.into()])
-                .spacing(space::SM)
-                .align_items(Alignment::Center);
-            parts.push(Element::from(line).key("title"));
+            let call = self.call_button(l).into_iter();
+            let people = Element::from(people).key("people");
+            let line = |parts: Vec<_>| {
+                let line = row(parts).spacing(space::SM);
+                Element::from(line.align_items(Alignment::Center))
+            };
+            let title = Element::from(title).key("name");
+            if is_long {
+                parts.push(title);
+                // The button for the call comes and goes, and must not do so where the other one is.
+                let all = [people].into_iter().chain(call);
+                parts.push(line(all.collect()).key("buttons"));
+            } else {
+                let all = [title].into_iter().chain(call).chain([people]);
+                parts.push(line(all.collect()).key("title"));
+            }
         }
         if let Some(trouble) = self.trouble(l) {
             let is_waiting = self.status == Status::Connecting;

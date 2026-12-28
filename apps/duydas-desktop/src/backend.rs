@@ -11,12 +11,14 @@ use std::time::{Duration, Instant};
 use duydas_client::address::Address;
 use duydas_client::attached::{AttachError, Attached};
 use duydas_client::cache::{self, OnlyApp};
+use duydas_client::calls;
 use duydas_client::download::{self, SaveError};
 use duydas_client::keychain::Keychain;
 use duydas_client::outbox::SendId;
 use duydas_client::secret::Secret;
 use duydas_client::server::{Error, Server};
 use duydas_client::session::{Memory, Session, Vault, VaultError};
+use duydas_client::voice::{Config, Connected};
 use duydas_client::{ConnectError, Interrupt};
 use duydas_core::Emoji;
 use duydas_core::permissions::Permissions;
@@ -25,7 +27,7 @@ use duydas_proto::requests::{
     Bans, Channel, FoundMessages, FoundPlace, HistoryMessage, Invite, Me, Member, Reaction, Record,
     Role,
 };
-use duydas_proto::v1::{self, ErrorCode};
+use duydas_proto::v1::{self, CallMember, ErrorCode};
 use duydas_toolkit::Image;
 
 use crate::settings::Settings;
@@ -86,6 +88,13 @@ pub(crate) enum Command {
     /// Does not send it any more.
     Discard(SendId),
     Manage(Manage),
+    /// Goes into the call of this channel, with these devices, or anew if the user is in it.
+    JoinCall(u64, Config),
+    LeaveCall,
+    /// The others are not to hear the user, or are to again. It holds for later calls too.
+    Mute(bool),
+    /// Looks which devices for calls are connected.
+    LookForDevices,
 }
 
 /// Which files someone has, or what they look for, is nobody's business who reads what the app prints for debugging.
@@ -372,6 +381,11 @@ pub(crate) enum Event {
         longest: usize,
         /// And files of so many, or none at all if it is 0.
         longest_file: u64,
+        /// The user's number.
+        user_id: u64,
+        /// So many can be in a call, or 0 if the server has none. Nobody is in one until
+        /// [`InCall`](Self::InCall) says so.
+        most_in_call: u32,
     },
     Offline(Offline),
     /// The channels the user is in.
@@ -455,6 +469,15 @@ pub(crate) enum Event {
     Me(Me),
     /// The answer to that.
     Managed(Manage, Result<Managed, Unmanaged>),
+    /// These are in the call of this channel now.
+    InCall {
+        channel_id: u64,
+        members: Vec<CallMember>,
+    },
+    /// What the user's own place in a call has new.
+    Call(calls::News),
+    /// The devices for calls that are connected.
+    Connected(Connected),
 }
 
 /// What the user wrote, and where.
@@ -693,11 +716,11 @@ fn start_in(
 ) -> io::Result<Commands> {
     let (sender, work) = mpsc::channel();
     let own = sender.clone();
-    let (settings, to_keep) = mpsc::channel();
+    let (settings, to_keep) = mpsc::channel::<Settings>();
     let (writing, written) = mpsc::channel();
     let keep = move |folder: PathBuf| {
         while let Ok(settings) = to_keep.recv() {
-            let _ = Settings::write(settings, &folder);
+            let _ = settings.write(&folder);
         }
         drop(writing);
     };
@@ -813,6 +836,12 @@ impl<T: Fn(Event)> Worker<'_, T> {
             Command::Retry(send_id) => self.with(|live| live.retry(&send_id, tell)),
             Command::Discard(send_id) => self.with(|live| live.discard(&send_id, tell)),
             Command::Manage(manage) => self.with(|live| live.manage(manage)),
+            Command::JoinCall(channel_id, devices) => {
+                self.with(|live| live.calls.join(channel_id, devices));
+            }
+            Command::LeaveCall => self.with(|live| live.calls.leave()),
+            Command::Mute(is_muted) => self.with(|live| live.calls.set_muted(is_muted)),
+            Command::LookForDevices => self.with(Live::look_for_devices),
         }
     }
 
@@ -974,9 +1003,10 @@ mod tests {
         let [first, last] = [UiLocale::JaJp, UiLocale::TrTr].map(|language| Settings {
             language: Some(language),
             notices: crate::settings::Notices::Count,
+            ..Settings::default()
         });
-        commands.send(Command::Keep(first));
-        commands.send(Command::Keep(last));
+        commands.send(Command::Keep(first.clone()));
+        commands.send(Command::Keep(last.clone()));
         // Another app that has the same folder does not write to it.
         let other = start();
         other.send(Command::Keep(first));

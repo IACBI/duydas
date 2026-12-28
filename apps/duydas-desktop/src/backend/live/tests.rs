@@ -7,8 +7,8 @@ use duydas_client::session::{Vault, VaultError};
 use duydas_core::Emoji;
 use duydas_core::permissions::Permissions;
 
-use super::super::Unattachable;
 use super::super::pictures::{png, png_with};
+use super::super::{Command, Keeping, Unattachable, Worker};
 use super::*;
 use crate::chat::{CODE, Chat};
 
@@ -2152,4 +2152,130 @@ fn what_cannot_be_sent_is_known_at_once() {
         (Private("yok".to_owned()), Unattachable::Unreadable),
     ];
     assert_eq!(not, expected);
+}
+
+/// What the user presses gets to the microphone, or to its end. The devices are only played.
+#[test]
+fn the_microphone_does_what_the_user_wants() {
+    use duydas_client::voice::Config;
+
+    /// Tells when it is released.
+    struct Open(Sender<Option<Config>>);
+    impl Drop for Open {
+        fn drop(&mut self) {
+            let _ = self.0.send(None);
+        }
+    }
+
+    let chat = Chat::new(&[(3, "genel", 2)]);
+    chat.take_calls_of(7);
+    let nobody = std::net::UdpSocket::bind(("127.0.0.1", 0)).expect("a port");
+    chat.give_places_at(nobody.local_addr().expect("bound").port());
+    let (work, _news) = channel();
+    let (say, opened) = channel();
+    let tell = |_| {};
+    let session = signed_in(&chat, Kept::default());
+    let live = Live::start_with(1, session, None, &work, &tell, |tell| {
+        Calls::on_devices(
+            move |config, _, _| {
+                let _ = say.send(Some(config.clone()));
+                Ok(Box::new(Open(say.clone())))
+            },
+            tell,
+        )
+    });
+    let mut worker = Worker {
+        folder: None,
+        keeping: Keeping::Nothing,
+        own: &work,
+        tell: &tell,
+        number: 1,
+        live: Some(live.expect("threads")),
+    };
+    let mut all = Vec::new();
+    let mut is_asked = |what: &str| {
+        all.push(what.to_owned());
+        let begun = Instant::now();
+        while chat.in_calls() != all {
+            assert!(
+                begun.elapsed() < PATIENCE,
+                "{all:?}, but {:?}",
+                chat.in_calls()
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    };
+    let devices = Config {
+        microphone: Some("m".to_owned()),
+        speakers: Some("s".to_owned()),
+    };
+    worker.run(Command::Mute(true));
+    worker.run(Command::JoinCall(3, devices.clone()));
+    is_asked("joins 3, muted");
+    assert_eq!(opened.recv_timeout(PATIENCE), Ok(Some(devices)));
+    worker.run(Command::Mute(false));
+    is_asked("muted: false");
+    worker.run(Command::LeaveCall);
+    is_asked("leaves");
+    assert_eq!(opened.recv_timeout(PATIENCE), Ok(None));
+
+    worker.run(Command::JoinCall(3, Config::default()));
+    is_asked("joins 3");
+    let default = Ok(Some(Config::default()));
+    assert_eq!(opened.recv_timeout(PATIENCE), default);
+    worker.run(Command::SignOut);
+    assert_eq!(opened.recv_timeout(PATIENCE), Ok(None));
+}
+
+/// All the way to the server and back. It refuses, so that no microphone is opened here.
+#[test]
+fn the_server_is_asked_for_a_place_in_a_call() {
+    use duydas_client::calls::{News as Call, State as At, Why};
+    use duydas_client::voice::Config;
+
+    let chat = Chat::new(&[(3, "genel", 2)]);
+    chat.take_calls_of(7);
+    chat.call(3, &["bora", "cem"]);
+    let mut hands = Hands::sign_in(&chat);
+    let told = hands.until(|news| matches!(news, News::Update(Update::Online { .. })));
+    let is_told = |event: &Event| {
+        matches!(
+            event,
+            Event::Online {
+                user_id: 1,
+                most_in_call: 7,
+                ..
+            }
+        )
+    };
+    assert!(told.iter().any(is_told), "{told:?}");
+    let told = hands.until(|news| matches!(news, News::Update(Update::InCall { .. })));
+    let [
+        Event::InCall {
+            channel_id: 3,
+            members,
+        },
+    ] = &told[..]
+    else {
+        panic!("{told:?}");
+    };
+    let members: Vec<_> = members.iter().map(|it| (&*it.name, it.muted)).collect();
+    assert_eq!(members, [("bora", false), ("cem", true)]);
+
+    hands.live.calls.join(3, Config::default());
+    let is_out = |news: &News| matches!(news, News::Call(Call::State(At::Out { .. })));
+    let told = hands.until(is_out);
+    let full = Why::Refused(ErrorCode::TOO_MANY);
+    let out = Event::Call(Call::State(At::Out { why: Some(full) }));
+    assert_eq!(told, [out]);
+    assert_eq!(chat.joins(), [3]);
+
+    // Whoever asks again meanwhile gets a newer answer.
+    hands.live.look_for_devices();
+    hands.live.look_for_devices();
+    for _ in 0..2 {
+        let told = hands.until(|news| matches!(news, News::Connected(_)));
+        assert!(matches!(told.last(), Some(Event::Connected(_))));
+    }
+    assert_eq!(hands.live.looks, None);
 }

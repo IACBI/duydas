@@ -68,6 +68,24 @@ pub enum State {
     },
 }
 
+/// What the user's place in a call has new.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum News {
+    /// The user is somewhere else now.
+    State(State),
+    /// From now on these sources speak and no others, as [`voice::Event::Speaking`] has it. The server
+    /// says whose they are. Nobody does once the voice is over, which is told too.
+    Speaking(Vec<u32>),
+    /// Whether the devices work changed, as [`voice::Event::Devices`] has it. After each
+    /// [`State::In`] they do, until this says otherwise.
+    Devices {
+        /// The microphone does.
+        microphone: bool,
+        /// The speakers do.
+        speakers: bool,
+    },
+}
+
 /// Why the user is in no call any more.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -155,7 +173,7 @@ impl Calls {
     /// # Errors
     ///
     /// The system's, if there is no thread.
-    pub fn new(tell: impl FnMut(State) + Send + 'static) -> std::io::Result<Self> {
+    pub fn new(tell: impl FnMut(News) + Send + 'static) -> std::io::Result<Self> {
         Self::with(Devices, tell)
     }
 
@@ -169,14 +187,14 @@ impl Calls {
         + Send
         + Sync
         + 'static,
-        tell: impl FnMut(State) + Send + 'static,
+        tell: impl FnMut(News) + Send + 'static,
     ) -> std::io::Result<Self> {
         Self::with(Others(Arc::new(open)), tell)
     }
 
     fn with(
         voices: impl Voices + Send + 'static,
-        tell: impl FnMut(State) + Send + 'static,
+        tell: impl FnMut(News) + Send + 'static,
     ) -> std::io::Result<Self> {
         let (words, heard) = channel();
         let line = Arc::default();
@@ -191,8 +209,9 @@ impl Calls {
         })
     }
 
-    /// Goes into the call of this channel, with these devices, and out of any other. In the same
-    /// channel it joins anew, such as with other devices. From then on it comes back by itself for
+    /// Goes into the call of this channel, with these devices, and out of any other. In place of one
+    /// that is not connected the default is used. In the same channel it joins anew, such as with
+    /// other devices. From then on it comes back by itself for
     /// two minutes whenever the call breaks. Whether they are muted stays as it is.
     pub fn join(&self, channel_id: u64, config: Config) {
         self.say(Word::Join(channel_id, config));
@@ -304,6 +323,11 @@ type Tell = Box<dyn FnMut(voice::Event) + Send>;
 trait Voices {
     type Voice: Voice + Send;
 
+    /// What to start with when the user goes into a call, and to stay with for as long as it lasts.
+    fn choose(&self, config: Config) -> Config {
+        config
+    }
+
     fn start(
         &mut self,
         config: &Config,
@@ -319,6 +343,10 @@ struct Devices;
 
 impl Voices for Devices {
     type Voice = Call;
+
+    fn choose(&self, config: Config) -> Config {
+        config.or_default()
+    }
 
     fn start(
         &mut self,
@@ -416,7 +444,7 @@ enum Step {
 /// What the thread runs.
 struct Seat<V: Voices> {
     voices: V,
-    tell: Box<dyn FnMut(State) + Send>,
+    tell: Box<dyn FnMut(News) + Send>,
     line: Arc<Mutex<Line>>,
     words: Sender<Word>,
     /// The connection, and for how many the server has calls.
@@ -435,13 +463,15 @@ struct Seat<V: Voices> {
     not_before: Option<Instant>,
     /// With the number that was asked with for its place. It goes on while another place is asked for.
     voice: Option<(u64, V::Voice)>,
+    /// As it was told.
+    is_anyone_speaking: bool,
     told: State,
 }
 
 impl<V: Voices> Seat<V> {
     fn new(
         voices: V,
-        tell: Box<dyn FnMut(State) + Send>,
+        tell: Box<dyn FnMut(News) + Send>,
         line: Arc<Mutex<Line>>,
         words: Sender<Word>,
     ) -> Self {
@@ -460,6 +490,7 @@ impl<V: Voices> Seat<V> {
             mute_not_before: None,
             not_before: None,
             voice: None,
+            is_anyone_speaking: false,
             told: State::Out { why: None },
         }
     }
@@ -481,7 +512,7 @@ impl<V: Voices> Seat<V> {
             }
             self.look(Moment::now());
         }
-        self.end_voice();
+        drop(self.voice.take());
         self.give_back();
     }
 
@@ -510,6 +541,10 @@ impl<V: Voices> Seat<V> {
             Word::Join(channel_id, config) => {
                 self.end_voice();
                 self.give_back();
+                // Not when there is a place: that may be later, or for a call that comes back by
+                // itself. The user may be elsewhere then, and their headset with them, and no other
+                // microphone is to be opened, nor the call played to a room.
+                let config = self.voices.choose(config);
                 self.wish = Some(Wish {
                     channel_id,
                     config,
@@ -662,18 +697,19 @@ impl<V: Voices> Seat<V> {
     }
 
     fn joined(&mut self, joined: CallJoined, now: Moment) {
+        let is_asked = |wish: &Wish| matches!(wish.step, Step::Asked { .. });
+        if joined.join_id != self.join_id || !self.wish.as_ref().is_some_and(is_asked) {
+            return;
+        }
+        // Before the new voice, as not every system opens a device twice.
+        self.end_voice();
+        let number = self.join_id;
         let Some(wish) = &mut self.wish else {
             return;
         };
         let Step::Asked { at, identity } = &wish.step else {
             return;
         };
-        if joined.join_id != self.join_id {
-            return;
-        }
-        // Before the new voice, as not every system opens a device twice.
-        drop(self.voice.take());
-        let number = self.join_id;
         let words = self.words.clone();
         let tell = Box::new(move |event| {
             let _ = words.send(Word::Voice(number, event));
@@ -737,6 +773,19 @@ impl<V: Voices> Seat<V> {
                 self.lost(why, now);
             }
             voice::Event::Disconnected => self.lost(Why::NoWay, now),
+            voice::Event::Speaking(who) => {
+                self.is_anyone_speaking = !who.is_empty();
+                (self.tell)(News::Speaking(who));
+            }
+            voice::Event::Devices {
+                microphone,
+                speakers,
+            } => {
+                (self.tell)(News::Devices {
+                    microphone,
+                    speakers,
+                });
+            }
         }
     }
 
@@ -806,6 +855,9 @@ impl<V: Voices> Seat<V> {
     /// The others hear a goodbye.
     fn end_voice(&mut self) {
         drop(self.voice.take());
+        if mem::take(&mut self.is_anyone_speaking) {
+            (self.tell)(News::Speaking(Vec::new()));
+        }
     }
 
     fn say(&self, kind: ClientFrameKind) {
@@ -821,7 +873,7 @@ impl<V: Voices> Seat<V> {
     fn tell(&mut self, state: State) {
         if self.told != state && !lock(&self.line).is_over {
             self.told = state.clone();
-            (self.tell)(state);
+            (self.tell)(News::State(state));
         }
     }
 }

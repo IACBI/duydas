@@ -14,6 +14,7 @@ struct Played {
     muted: bool,
     volume: f32,
     fails: Option<fn() -> voice::Error>,
+    is_headset_away: bool,
 }
 
 #[derive(Clone, Default)]
@@ -46,6 +47,14 @@ impl Drop for Playing {
 impl Voices for Player {
     type Voice = Playing;
 
+    fn choose(&self, config: Config) -> Config {
+        if self.played().is_headset_away {
+            Config::default()
+        } else {
+            config
+        }
+    }
+
     fn start(
         &mut self,
         config: &Config,
@@ -74,6 +83,8 @@ struct World {
     heard: Receiver<Word>,
     player: Player,
     told: Arc<Mutex<Vec<State>>>,
+    /// What else was told.
+    other: Arc<Mutex<Vec<News>>>,
     now: Moment,
 }
 
@@ -93,16 +104,21 @@ impl World {
     fn new() -> Self {
         let (words, heard) = channel();
         let player = Player::default();
-        let told = Arc::default();
+        let (told, other) = (Arc::default(), Arc::default());
         let tell = {
             let told: Arc<Mutex<Vec<State>>> = Arc::clone(&told);
-            move |state| told.lock().expect("no panic").push(state)
+            let other: Arc<Mutex<Vec<News>>> = Arc::clone(&other);
+            move |news| match news {
+                News::State(state) => told.lock().expect("no panic").push(state),
+                news => other.lock().expect("no panic").push(news),
+            }
         };
         Self {
             seat: Seat::new(player.clone(), Box::new(tell), Arc::default(), words),
             heard,
             player,
             told,
+            other,
             now: Moment::now(),
         }
     }
@@ -329,6 +345,89 @@ fn a_call_comes_back_with_the_connection() {
     assert_eq!(world.told(), []);
     world.voice(voice::Event::Connected);
     assert_eq!(world.told(), [IN]);
+}
+
+#[test]
+fn who_speaks_and_what_is_broken_is_over_with_the_voice() {
+    let mut world = World::in_call();
+    let broken = News::Devices {
+        microphone: false,
+        speakers: true,
+    };
+    let is_broken = voice::Event::Devices {
+        microphone: false,
+        speakers: true,
+    };
+    let other = |world: &World| std::mem::take(&mut *world.other.lock().expect("no panic"));
+    world.voice(voice::Event::Speaking(vec![99]));
+    world.voice(is_broken.clone());
+    assert_eq!(other(&world), [News::Speaking(vec![99]), broken]);
+    // It goes on without the connection, until there is another voice.
+    world.disconnect();
+    world.connect(25);
+    let join_id = world.asked().join_id;
+    assert_eq!(other(&world), []);
+    // That the devices work again is nothing to tell: they are other ones.
+    world.told();
+    world.say(Word::Joined(Box::new(a_place(join_id))));
+    assert_eq!(other(&world), [News::Speaking(vec![])]);
+    // And if there is nothing to take back, nothing is told.
+    world.voice(voice::Event::Connected);
+    assert_eq!(world.told(), [IN]);
+    world.voice(voice::Event::Speaking(vec![99]));
+    world.voice(voice::Event::Speaking(vec![]));
+    other(&world);
+    world.say(Word::Leave);
+    assert_eq!(other(&world), []);
+}
+
+/// The list of the system is only read. Where there is none, as on some machines that run the tests, the
+/// device stays.
+#[test]
+fn the_real_devices_are_asked_for() {
+    let away = Config {
+        microphone: Some("nobody's".to_owned()),
+        speakers: None,
+    };
+    let connected = voice::Connected::now();
+    let chosen = Devices.choose(away.clone());
+    let is_told = connected.microphones.is_some();
+    assert_eq!(chosen, if is_told { Config::default() } else { away });
+}
+
+/// In place of a headset that is away the default is used, but only if the user is there and wants to
+/// go into the call.
+#[test]
+fn no_other_device_is_opened_without_the_user() {
+    let headset = Config {
+        microphone: Some("headset".to_owned()),
+        speakers: Some("headset".to_owned()),
+    };
+    let mut world = World::new();
+    world.connect(25);
+    world.say(Word::Join(CHANNEL, headset.clone()));
+    world.get_in();
+    let opened = |world: &World| {
+        let played = world.player.played();
+        played.started.last().expect("a voice").0.clone()
+    };
+    world.player.played().is_headset_away = true;
+    world.voice(voice::Event::Disconnected);
+    world.get_in();
+    assert_eq!(opened(&world), headset);
+    world.say(Word::Join(CHANNEL, headset.clone()));
+    world.get_in();
+    assert_eq!(opened(&world), Config::default());
+    // It stays with those too.
+    world.player.played().is_headset_away = false;
+    world.voice(voice::Event::Disconnected);
+    world.get_in();
+    assert_eq!(opened(&world), Config::default());
+    // Between the user's wish and the place they may have gone.
+    world.say(Word::Join(CHANNEL, headset.clone()));
+    world.player.played().is_headset_away = true;
+    world.get_in();
+    assert_eq!(opened(&world), headset);
 }
 
 /// Whoever closes their laptop during a call and opens it the next day is not heard then.
@@ -934,8 +1033,10 @@ fn nothing_begins_once_it_is_over() {
 fn dropping_it_ends_the_call() {
     let player = Player::default();
     let (tell, told) = channel();
-    let calls = Calls::with(player.clone(), move |state| {
-        let _ = tell.send(state);
+    let calls = Calls::with(player.clone(), move |news| {
+        if let News::State(state) = news {
+            let _ = tell.send(state);
+        }
     });
     let calls = calls.expect("a thread");
     lock(&calls.line).number = 1;

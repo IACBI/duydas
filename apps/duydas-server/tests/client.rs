@@ -17,7 +17,7 @@ use common::{PATIENCE, in_database, open, waiting};
 use duydas_client::Interrupt;
 use duydas_client::attached::{Attached, upload};
 use duydas_client::cache::{Added, Cache};
-use duydas_client::calls::{Calls, State, Why};
+use duydas_client::calls::{self, Calls, State, Why};
 use duydas_client::download::download;
 use duydas_client::gateway::{End, Gateway, Reason, Update};
 use duydas_client::outbox::{New, Outbox};
@@ -780,8 +780,10 @@ impl Caller {
         let its_loudest = Arc::clone(&loudest);
         let calls = Calls::on_devices(
             move |_, hears, plays| Ok(Box::new(Card::new(hears, plays, Arc::clone(&its_loudest)))),
-            move |state| {
-                let _ = tell.send(state);
+            move |news| {
+                if let calls::News::State(state) = news {
+                    let _ = tell.send(state);
+                }
             },
         );
         let calls = Arc::new(calls.expect("a thread"));
