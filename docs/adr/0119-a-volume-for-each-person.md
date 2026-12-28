@@ -11,7 +11,7 @@ In a call some are too loud and others too quiet, as each has another microphone
 
 **A press on someone's name in the user's own call opens a list with how loud the user hears them:** silent, 25, 50, 75, 100, 150 and 200 %. 100 % is the voice as it comes. Anything else is shown beside their name, so nobody wonders later why they do not hear someone. The user's own name has no list, and nor has anyone in a call that the user is not in.
 
-**The keyboard goes to the list when it opens,** so that a screen reader says what it is and nobody has to look for it. A second press on the name closes it. If the person goes away meanwhile, the keyboard goes to where messages are written, and the list does not open by itself when they come back.
+**The keyboard goes to the list when it opens,** so that a screen reader says what it is and nobody has to look for it. A second press on the name closes it. If the person goes away meanwhile, the keyboard goes to the name of the call's channel, and the list does not open by itself when they come back. It does not go to where messages are written, as an Enter meant for the list would send what was begun there.
 
 **A screen reader does not hear at the name that someone speaks.** It may read a name that has the keyboard each time it changes, which would be with every sentence. The user hears who speaks.
 

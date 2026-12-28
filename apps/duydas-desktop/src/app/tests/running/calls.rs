@@ -1215,9 +1215,23 @@ fn the_keys_are_enough_for_a_volume() {
     assert_eq!(focused(&mut ui), list);
     assert!(has_button(&mut ui, &change(&at_volume("ğ5", "75"))));
 
-    // The keys do not get lost with whoever goes, and the list does not come back with them.
+    // A press closes it. A screen reader's does not take the keys to the name by itself.
+    let name = change(&at_volume("ğ5", "75"));
+    push(&mut ui, &name);
+    assert!(!is_in_tree(&mut ui, &list));
+    assert_eq!(focused(&mut ui), name);
+    push(&mut ui, &name);
+    assert_eq!(focused(&mut ui), list);
+
+    // The keys do not get lost with whoever goes, and the list does not come back with them. An Enter
+    // that was meant for it does not send what was begun.
+    say_to(&mut ui, Say::Edit(Action::Insert("a".to_owned())));
+    commands.try_iter().count();
     hear(&mut ui, members(3, &two[..1]));
-    type_text(&mut ui, "a");
+    assert_eq!(focused(&mut ui), "#genel");
+    press(&mut ui, KeyName::Enter, false);
+    let sent = |command: Command| matches!(command, Command::Send(_));
+    assert!(!commands.try_iter().any(sent));
     assert_eq!(conversation(&ui).draft().text(), "a");
     hear(&mut ui, members(3, &two));
     assert!(!is_in_tree(&mut ui, &list));
@@ -1225,8 +1239,7 @@ fn the_keys_are_enough_for_a_volume() {
     assert_eq!(focused(&mut ui), list);
     // The same if the connection breaks.
     hear(&mut ui, Event::Offline(Offline::Unreachable));
-    type_text(&mut ui, "b");
-    assert_eq!(conversation(&ui).draft().text(), "ab");
+    assert_eq!(focused(&mut ui), "#genel");
     push(&mut ui, &words(Key::CallMute));
     hear(&mut ui, has_calls(25));
     hear(&mut ui, members(3, &two));

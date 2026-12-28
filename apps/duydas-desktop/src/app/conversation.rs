@@ -1029,6 +1029,10 @@ impl Conversation {
             if let Some(revision) = self.pages.channel_focus(channel.id) {
                 name = name.focus(revision);
             }
+            // Those in the call come and go, and with them what has the keys. Enter does no harm here, but
+            // on a page it would close that.
+            let is_messages = self.pages.page == Page::Messages;
+            let name = name.catch_focus(is_messages && self.is_calling_in(channel.id));
             let name = Element::from(name).key("name");
             let members = self.members_of(l, theme, channel.id, loudness);
             let all = [name].into_iter().chain(members);
@@ -1391,9 +1395,7 @@ impl Conversation {
             .size(type_scale::BODY)
             .padding(space::MD)
             .max_height(COMPOSER_MAX_HEIGHT)
-            .focus(self.visits)
-            // The names of those in the call come and go with what is below them.
-            .catch_focus(self.is_calling());
+            .focus(self.visits);
         let send = button(text(l.tr(Key::ComposerSend)))
             .on_press(AppMessage::Conversation(Message::Send))
             .padding(space::MD);
