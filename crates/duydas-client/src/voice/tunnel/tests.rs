@@ -208,6 +208,27 @@ fn one_that_breaks_is_opened_again_without_what_is_too_late() {
 }
 
 #[test]
+fn what_comes_wakes_the_voice_thread() {
+    let server = server(|_, talk| {
+        talk.raw(b"open");
+        while let Some(data) = talk.datagram() {
+            talk.raw(&data);
+        }
+    });
+    let mut way = way(&server);
+    way.open();
+    assert_eq!(way.next(), b"open");
+    // Whatever came before is used up.
+    thread::park_timeout(Duration::ZERO);
+    way.line.send(b"echo");
+    let start = Instant::now();
+    thread::park_timeout(SOON);
+    assert!(start.elapsed() < SOON / 2);
+    assert_eq!(way.next(), b"echo");
+    way.end();
+}
+
+#[test]
 fn a_ticket_that_is_no_good_is_not_shown_again() {
     let server = StandIn::new(|_, _| refuse(401, ErrorCode::UNAUTHORIZED, None));
     let mut way = way(&server);

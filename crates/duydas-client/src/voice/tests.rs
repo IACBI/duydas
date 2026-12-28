@@ -1016,7 +1016,8 @@ fn the_tunnel_is_closed_once_udp_works() {
         let tell = tell.lock().expect("no panic").clone();
         Reply::Talk(Box::new(move |talk| {
             let _ = tell.send("open");
-            talk.sleep();
+            // It answers pings, so that only the client ends it.
+            while talk.datagram().is_some() {}
             let _ = tell.send("closed");
         }))
     });
