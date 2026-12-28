@@ -15,6 +15,7 @@ mod dbus;
 pub mod downloads;
 pub mod files;
 pub mod fonts;
+pub mod held;
 pub mod keychain;
 pub mod locale;
 #[cfg(target_os = "macos")]

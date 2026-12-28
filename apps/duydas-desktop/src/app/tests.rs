@@ -31,6 +31,23 @@ type Ui = UserInterface<App>;
 
 /// The app as it starts, and what it asks the thread with the session.
 fn open(locale: UiLocale, size: (u32, u32), scale: f32) -> (Ui, Receiver<Command>) {
+    let keys = vec![Held::F(8), Held::RightControl, Held::ScrollLock];
+    open_with(
+        Kept::default(),
+        held::Choice::Keys(keys),
+        locale,
+        size,
+        scale,
+    )
+}
+
+fn open_with(
+    kept: Kept,
+    keys: held::Choice,
+    locale: UiLocale,
+    size: (u32, u32),
+    scale: f32,
+) -> (Ui, Receiver<Command>) {
     let font = Font::from_data(boxes(), 0).expect("the box font parses");
     let fonts = Fonts::new(vec![font], Vec::new());
     let (sender, commands) = channel();
@@ -39,7 +56,7 @@ fn open(locale: UiLocale, size: (u32, u32), scale: f32) -> (Ui, Receiver<Command
         let send: Commands = Box::new(move |command| drop(sender.send(command)));
         Some(send)
     });
-    let app = App::new(Localizer::new(locale), Kept::default(), connect, None);
+    let app = App::new(Localizer::new(locale), kept, keys, connect, None);
     let mut ui = Ui::new(app, fonts, size, scale);
     ui.set_language(locale.tag());
     draw(&mut ui);
@@ -49,7 +66,10 @@ fn open(locale: UiLocale, size: (u32, u32), scale: f32) -> (Ui, Receiver<Command
 
 /// The app after someone signed in who is in two channels, with a message in the first.
 fn start(locale: UiLocale, size: (u32, u32), scale: f32) -> (Ui, Receiver<Command>) {
-    let (mut ui, commands) = open(locale, size, scale);
+    signed_in(open(locale, size, scale))
+}
+
+fn signed_in((mut ui, commands): (Ui, Receiver<Command>)) -> (Ui, Receiver<Command>) {
     hear(&mut ui, Event::SignedIn(account()));
     hear(
         &mut ui,

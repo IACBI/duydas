@@ -24,6 +24,17 @@ call-may-speak = You can speak in this call now.
 call-microphone-broken = Your microphone stopped working. The others cannot hear you.
 call-speakers-broken = Your speakers stopped working. You cannot hear the others.
 call-reconnect = Reconnect
+# The same for whoever talks only while they hold a key: which one, and that they hold it.
+# Variables:
+#   $key (String) - what the key is called, e.g. "F8"
+call-hold-key = Hold { $key } to talk.
+# If the user's system knows the key and the app does not. There may be none.
+call-hold-system-key = Hold your push-to-talk key to talk. You can set it in your system's settings.
+call-talking = The others can hear you.
+# What keeps the key from working. Each is followed by a button to reconnect, which tries it again.
+call-key-none = You have no push-to-talk key, so nobody hears you. Choose another way to talk, or reconnect.
+call-key-taken = Another program uses your push-to-talk key, so nobody hears you. Choose another one.
+call-key-unsupported = Your system does not let { app-name } use a push-to-talk key, so nobody hears you.
 # Said by screen readers when they work again by themselves.
 call-devices-work = Your microphone and speakers work again.
 call-microphone-works = Your microphone works again.

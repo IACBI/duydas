@@ -260,9 +260,9 @@ impl Connection {
         read_one(&mut self.stream)
     }
 
-    /// How long each part of a message may take from now on, when receiving it.
-    pub(crate) fn wait_at_most(&self, time: Duration) -> io::Result<()> {
-        self.stream.set_read_timeout(Some(time))
+    /// How long each part of a message may take from now on, when receiving it. `None` is for ever.
+    pub(crate) fn wait_at_most(&self, time: impl Into<Option<Duration>>) -> io::Result<()> {
+        self.stream.set_read_timeout(time.into())
     }
 }
 

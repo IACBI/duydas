@@ -23,3 +23,19 @@ device-default-named = System default ({ $name })
 device-away = Not connected. The default is used.
 # The same if the system does not say which devices are connected.
 device-chosen = The device you chose
+# Label of the list with when the others in a call hear the user, and what is in it: always, or only
+# while they hold a key (push-to-talk).
+# Variables:
+#   $key (String) - what the key is called, e.g. "F8"
+settings-talk = Talking
+talk-always = Microphone stays on
+talk-hold = Push-to-talk: { $key }
+# If the user's system asks them for the key.
+talk-hold-system = Push-to-talk
+# In place of a key that there is not on this system.
+talk-no-key = Push-to-talk: no key
+# What the system says the key is for, when it asks for it.
+talk-purpose = Push-to-talk
+# Names of keys, as they are printed on them or usually called.
+key-right-control = Right Ctrl
+key-scroll-lock = Scroll Lock

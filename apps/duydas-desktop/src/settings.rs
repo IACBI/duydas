@@ -5,6 +5,7 @@ use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::Path;
 
+use duydas_client::calls::held::Key;
 use duydas_client::voice::Config;
 use duydas_i18n::UiLocale;
 
@@ -19,6 +20,7 @@ const LANGUAGE: &str = "language";
 const NOTICES: &str = "notices";
 const MICROPHONE: &str = "microphone";
 const SPEAKERS: &str = "speakers";
+const TALK: &str = "talk";
 
 /// The systems have shorter names for their devices.
 const LONGEST_DEVICE: usize = 1024;
@@ -47,6 +49,38 @@ impl Notices {
     }
 }
 
+/// When the others in a call hear the user.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum Talk {
+    #[default]
+    Always,
+    /// While they hold this key. `None` if the system asks them for it, or if this app does not know
+    /// the one that they chose.
+    Held(Option<Key>),
+}
+
+impl Talk {
+    const ALWAYS: &str = "always";
+    /// For a key that has no name here.
+    const KEY: &str = "key";
+
+    fn name(self) -> String {
+        match self {
+            Self::Always => Self::ALWAYS.to_owned(),
+            Self::Held(None) => Self::KEY.to_owned(),
+            Self::Held(Some(key)) => key.to_string(),
+        }
+    }
+
+    /// Whoever chose a key is not to be heard without one, whatever this app knows of it.
+    fn from_name(name: &str) -> Self {
+        match name {
+            "" | Self::ALWAYS => Self::Always,
+            key => Self::Held(key.parse().ok()),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct Settings {
     /// `None` for that of the system.
@@ -54,6 +88,7 @@ pub(crate) struct Settings {
     pub(crate) notices: Notices,
     /// Those for calls.
     pub(crate) devices: Config,
+    pub(crate) talk: Talk,
 }
 
 /// One that does not fit into a line is as if nobody had chosen it at the next start.
@@ -95,6 +130,7 @@ impl Settings {
                 }
                 MICROPHONE => settings.devices.microphone = device(value),
                 SPEAKERS => settings.devices.speakers = device(value),
+                TALK => settings.talk = Talk::from_name(value),
                 _ => {}
             }
         }
@@ -116,6 +152,7 @@ impl Settings {
                 content += &format!("{name} = {id}\n");
             }
         }
+        content += &format!("{TALK} = {}\n", self.talk.name());
         let new = folder.join(NEW);
         let mut file = File::create(&new)?;
         file.write_all(content.as_bytes())?;
@@ -135,10 +172,14 @@ mod tests {
         let folder = std::env::temp_dir().join(name);
         fs::create_dir_all(&folder).expect("a folder");
         assert_eq!(Settings::read(Some(&folder)), Settings::default());
-        for (language, notices) in [
-            (Some(UiLocale::TrTr), Notices::Count),
-            (None, Notices::Nothing),
-            (Some(UiLocale::JaJp), Notices::Text),
+        for (language, notices, talk) in [
+            (Some(UiLocale::TrTr), Notices::Count, Talk::Held(None)),
+            (None, Notices::Nothing, Talk::Always),
+            (
+                Some(UiLocale::JaJp),
+                Notices::Text,
+                Talk::Held(Some(Key::RightControl)),
+            ),
         ] {
             let settings = Settings {
                 language,
@@ -147,6 +188,7 @@ mod tests {
                     microphone: language.map(|_| "{0.0.1}.{a=b} ğ #1".to_owned()),
                     speakers: Some("x".repeat(LONGEST_DEVICE)),
                 },
+                talk,
             };
             settings.write(&folder).expect("written");
             assert_eq!(Settings::read(Some(&folder)), settings);
@@ -173,6 +215,21 @@ mod tests {
         assert_eq!(parse("notices = loud\nlanguage = tlh"), Settings::default());
         assert_eq!(parse("\u{FFFD}\0"), Settings::default());
         assert_eq!(parse("microphone =\nspeakers = "), Settings::default());
+    }
+
+    /// A newer app may have keys that this one does not know.
+    #[test]
+    fn whoever_chose_a_key_is_not_heard_without_one() {
+        for (content, talk) in [
+            ("talk = f8", Talk::Held(Some(Key::F(8)))),
+            ("talk = f99", Talk::Held(None)),
+            ("talk = mouse-4", Talk::Held(None)),
+            ("talk = always", Talk::Always),
+            ("talk =", Talk::Always),
+            ("", Talk::Always),
+        ] {
+            assert_eq!(Settings::parse(content).talk, talk, "{content}");
+        }
     }
 
     /// Whatever a driver calls its device, it cannot write other settings.

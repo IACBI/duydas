@@ -10,6 +10,7 @@ mod conn;
 mod drop;
 mod ffi;
 mod ime;
+pub(in crate::window) mod keyboard;
 pub(super) mod keys;
 mod keysyms;
 mod present;

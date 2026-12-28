@@ -177,6 +177,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - Notices of new messages while the user is in another window (ADR 0111), on Windows and Linux, and as a number at the Dock icon on macOS. The user chooses whether they show names and text, only how many messages there are, or nothing. That choice and the language are kept from one start to the next.
 - A search in the messages of one channel or of all that the user is in, also in Turkish and Japanese (ADRs 0112 and 0113). After the update the server prepares the messages from before in the background.
 - Calls (ADRs 0114 to 0117). Each channel can have one, once the operator says at which address clients reach the server for voice. Everyone in the channel sees who is there. The user mutes themselves, chooses the microphone and the speakers, and the app goes back into the call after a break in the network. Two permissions say who may join and who may speak, and an upgrade gives both to everyone if they may write.
+- Push-to-talk (ADR 0118). The user can choose a key that they hold to be heard, also while another program has the keyboard: F1 to F24, the right Ctrl key or Scroll Lock on Windows, the same without F20 to F23 on X11, and F1 to F20 on macOS. On Wayland the desktop asks for the key, if it has the portal for that. The app looks at that one key only, and only during a call.
 
 ### Changed
 

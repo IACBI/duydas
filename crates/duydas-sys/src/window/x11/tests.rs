@@ -2854,3 +2854,62 @@ fn x11_the_user_comes_back_by_a_notice() {
     manager.close();
     assert_eq!(asked, 1);
 }
+
+/// A server takes 256 of them or so, and each call has a new one.
+#[test]
+fn x11_a_key_that_is_no_longer_watched_leaves_no_connection() {
+    let Some(_server) = x_server() else {
+        return;
+    };
+    for time in 0..600 {
+        let keyboard = super::keyboard::Keyboard::open(0xffc5, 66);
+        assert!(keyboard.is_some(), "after {time}");
+    }
+}
+
+/// Whoever plays has no window of the app in front, and holds other keys too. It presses keys for all
+/// programs, so it needs to be asked for.
+#[test]
+fn x11_a_key_is_seen_without_a_window() {
+    use crate::held::{Event as Told, Key as Held, Watch};
+    use std::sync::mpsc::channel;
+
+    const LONG: Duration = Duration::from_secs(10);
+    if std::env::var_os("DUYDAS_TEST_KEYBOARD").is_none() {
+        return;
+    }
+    let Some(_server) = x_server() else {
+        return;
+    };
+    let conn = Conn::open(ffi::xlib().expect("libX11")).expect("a connection");
+    let fake_key: FakeKey = symbol(XTST, c"XTestFakeKeyEvent");
+    let press = |code: c_uint, down: bool| {
+        // SAFETY: a live display, and a code that its keyboard has.
+        unsafe { fake_key(conn.dpy, code, Bool::from(down), 0) };
+        conn.sync();
+    };
+    let other = keycode(&conn, 0x61);
+    // Many layouts have no F13, and then the place of the key counts.
+    let f13 = 183 + 8;
+    for (key, code) in [
+        (Held::F(8), keycode(&conn, 0xffc5)),
+        (Held::RightControl, keycode(&conn, 0xffe4)),
+        (Held::F(13), f13),
+    ] {
+        let (say, told) = channel();
+        let tell = move |event| {
+            let _ = say.send(event);
+        };
+        let _watch = Watch::start(Some(key), "", tell);
+        let is_quiet = || told.recv_timeout(Duration::from_millis(100)).is_err();
+        press(other, true);
+        assert!(is_quiet(), "{key}: that is another one");
+        press(code, true);
+        assert_eq!(told.recv_timeout(LONG), Ok(Told::Held(true)), "{key}");
+        press(other, false);
+        assert!(is_quiet(), "{key}: it is still held");
+        press(code, false);
+        assert_eq!(told.recv_timeout(LONG), Ok(Told::Held(false)), "{key}");
+    }
+    conn.close();
+}

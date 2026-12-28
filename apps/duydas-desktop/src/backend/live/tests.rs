@@ -2157,6 +2157,7 @@ fn what_cannot_be_sent_is_known_at_once() {
 /// What the user presses gets to the microphone, or to its end. The devices are only played.
 #[test]
 fn the_microphone_does_what_the_user_wants() {
+    use duydas_client::calls::{News as Call, State as At, Talk, held};
     use duydas_client::voice::Config;
 
     /// Tells when it is released.
@@ -2171,7 +2172,7 @@ fn the_microphone_does_what_the_user_wants() {
     chat.take_calls_of(7);
     let nobody = std::net::UdpSocket::bind(("127.0.0.1", 0)).expect("a port");
     chat.give_places_at(nobody.local_addr().expect("bound").port());
-    let (work, _news) = channel();
+    let (work, news) = channel();
     let (say, opened) = channel();
     let tell = |_| {};
     let session = signed_in(&chat, Kept::default());
@@ -2210,7 +2211,7 @@ fn the_microphone_does_what_the_user_wants() {
         speakers: Some("s".to_owned()),
     };
     worker.run(Command::Mute(true));
-    worker.run(Command::JoinCall(3, devices.clone()));
+    worker.run(Command::JoinCall(3, devices.clone(), Talk::Open));
     is_asked("joins 3, muted");
     assert_eq!(opened.recv_timeout(PATIENCE), Ok(Some(devices)));
     worker.run(Command::Mute(false));
@@ -2219,8 +2220,27 @@ fn the_microphone_does_what_the_user_wants() {
     is_asked("leaves");
     assert_eq!(opened.recv_timeout(PATIENCE), Ok(None));
 
-    worker.run(Command::JoinCall(3, Config::default()));
+    // How the others hear them comes first, so that the microphone is not open until then.
+    let on_the_way = |news: &Receiver<Work>| {
+        let call = |work| match work {
+            Work::News(_, News::Call(Call::State(At::Joining { .. }))) => Some("joins"),
+            Work::News(_, News::Call(Call::Key(None))) => Some("looks at a key"),
+            _ => None,
+        };
+        news.try_iter().filter_map(call).collect::<Vec<_>>()
+    };
+    assert_eq!(on_the_way(&news), ["joins"]);
+    let held = |number| Talk::Held {
+        key: Some(held::Key::F(number)),
+        purpose: "talk".to_owned(),
+    };
+    worker.run(Command::JoinCall(3, Config::default(), held(8)));
     is_asked("joins 3");
+    assert_eq!(on_the_way(&news), ["looks at a key", "joins"]);
+    worker.run(Command::Talk(held(9)));
+    worker.run(Command::Mute(true));
+    is_asked("muted: true");
+    assert_eq!(on_the_way(&news), ["looks at a key"]);
     let default = Ok(Some(Config::default()));
     assert_eq!(opened.recv_timeout(PATIENCE), default);
     worker.run(Command::SignOut);

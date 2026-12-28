@@ -1,6 +1,7 @@
 //! Calls: who is in one, the user's own, and the devices for it.
 
-use duydas_client::calls::{News, State as At, Why};
+use duydas_client::calls::held::Why as NoKey;
+use duydas_client::calls::{News, State as At, Talk, Why};
 use duydas_client::voice::{Config, Connected, Device};
 use duydas_proto::v1::{CallMember, ErrorCode};
 
@@ -79,7 +80,7 @@ fn device(id: &str, name: &str, default: bool) -> Device {
 
 fn joined(commands: &Receiver<Command>) -> Option<(u64, Config)> {
     commands.try_iter().find_map(|command| match command {
-        Command::JoinCall(channel_id, devices) => Some((channel_id, devices)),
+        Command::JoinCall(channel_id, devices, Talk::Open) => Some((channel_id, devices)),
         _ => None,
     })
 }
@@ -796,4 +797,282 @@ fn the_user_chooses_their_devices() {
     assert_eq!(listed(&ui)[0][1..], [some("m2", &chosen)]);
     hear(&mut ui, Event::Connected(connected));
     assert_eq!(listed(&ui)[0][2..], [some("m2", "Kulaklık")]);
+}
+
+/// The list of how to talk, and what is chosen in it.
+fn ways_to_talk(ui: &Ui) -> (Vec<String>, Option<String>) {
+    let app = ui.app();
+    let chosen = app.talks.iter().find(|it| it.0 == app.kept.talk);
+    (
+        app.talks.iter().map(|it| it.1.clone()).collect(),
+        chosen.map(|it| it.1.clone()),
+    )
+}
+
+fn with_key(key: Key, name: &str) -> String {
+    Localizer::new(UiLocale::SHIPPED[0]).tr_args(key, &duydas_i18n::args!(key = name))
+}
+
+fn holding(key: Option<Held>) -> Talk {
+    Talk::Held {
+        key,
+        purpose: words(Key::TalkPurpose),
+    }
+}
+
+fn choose(ui: &mut Ui, talk: Talks) {
+    ui.update(Message::Talk(talk));
+    draw(ui);
+}
+
+fn news(ui: &mut Ui, news: News) {
+    hear(ui, Event::Call(news));
+}
+
+/// How the user is to be heard in the call that they join or are in, as it was told last.
+fn told_to_talk(commands: &Receiver<Command>) -> Option<Talk> {
+    let talk = |command| match command {
+        Command::JoinCall(_, _, talk) | Command::Talk(talk) => Some(talk),
+        _ => None,
+    };
+    commands.try_iter().filter_map(talk).last()
+}
+
+#[test]
+fn the_user_chooses_a_key_to_talk() {
+    let (mut ui, commands) = at_calls();
+    let always = words(Key::TalkAlways);
+    let hold = |name: &str| with_key(Key::TalkHold, name);
+    let right = words(Key::KeyRightControl);
+    let all = vec![
+        always.clone(),
+        hold("F8"),
+        hold(&right),
+        hold(&words(Key::KeyScrollLock)),
+    ];
+    assert_eq!(ways_to_talk(&ui), (all.clone(), Some(always)));
+    assert!(is_in_tree(&mut ui, &words(Key::SettingsTalk)));
+
+    choose(&mut ui, Talks::Held(Some(Held::F(8))));
+    assert_eq!(ways_to_talk(&ui), (all, Some(hold("F8"))));
+    assert!(ui.take_announcements().is_empty(), "they are in no call");
+    let kept = commands.try_iter().find_map(|command| match command {
+        Command::Keep(kept) => Some(kept.talk),
+        _ => None,
+    });
+    assert_eq!(kept, Some(Talks::Held(Some(Held::F(8)))));
+
+    push(&mut ui, &words(Key::CallJoin));
+    assert_eq!(told_to_talk(&commands), Some(holding(Some(Held::F(8)))));
+    news(&mut ui, News::Key(None));
+    ui.take_announcements();
+    is(&mut ui, At::In { channel_id: 3 });
+    // It is said once, and seen for as long as it is so.
+    let how = with_key(Key::CallHoldKey, "F8");
+    let there = of("genel", Key::CallIn);
+    assert_eq!(ui.take_announcements(), [format!("{there} {how}")]);
+    assert!(!in_tree(&mut ui, &how).offscreen);
+    let talking = words(Key::CallTalking);
+    for _ in 0..2 {
+        news(&mut ui, News::Talks(true));
+        assert!(is_in_tree(&mut ui, &talking) && !is_in_tree(&mut ui, &how));
+        news(&mut ui, News::Talks(false));
+        assert!(!is_in_tree(&mut ui, &talking) && is_in_tree(&mut ui, &how));
+    }
+    assert!(
+        ui.take_announcements().is_empty(),
+        "it would talk over them"
+    );
+
+    // Whoever is muted is not heard with the key either.
+    push(&mut ui, &words(Key::CallMute));
+    news(&mut ui, News::Talks(true));
+    assert!(!is_in_tree(&mut ui, &talking) && !is_in_tree(&mut ui, &how));
+    assert_eq!(ui.take_announcements(), [words(Key::CallMutedNow)]);
+    news(&mut ui, News::Talks(false));
+    push(&mut ui, &words(Key::CallUnmute));
+    assert_eq!(ui.take_announcements(), [how]);
+
+    // Another choice counts in the call that they are in.
+    commands.try_iter().count();
+    choose(&mut ui, Talks::Held(Some(Held::RightControl)));
+    let other = holding(Some(Held::RightControl));
+    assert_eq!(told_to_talk(&commands), Some(other));
+    assert_eq!(
+        ui.take_announcements(),
+        [with_key(Key::CallHoldKey, &right)]
+    );
+    choose(&mut ui, Talks::Always);
+    assert_eq!(told_to_talk(&commands), Some(Talk::Open));
+    assert_eq!(ui.take_announcements(), [words(Key::CallHeardNow)]);
+    assert!(!is_in_tree(&mut ui, &with_key(Key::CallHoldKey, &right)));
+    // And the same one again changes nothing.
+    choose(&mut ui, Talks::Always);
+    assert_eq!(told_to_talk(&commands), None);
+}
+
+#[test]
+fn it_is_said_why_a_key_does_not_work() {
+    let (mut ui, commands) = at_calls();
+    choose(&mut ui, Talks::Held(Some(Held::F(8))));
+    for (why, said) in [
+        (NoKey::NoKey, Key::CallKeyNone),
+        (NoKey::Taken, Key::CallKeyTaken),
+        (NoKey::Unsupported, Key::CallKeyUnsupported),
+    ] {
+        let (said, how) = (words(said), with_key(Key::CallHoldKey, "F8"));
+        push(&mut ui, &words(Key::CallJoin));
+        ui.take_announcements();
+        // Before they are there it is not said, but is then.
+        news(&mut ui, News::NoKey(why));
+        assert!(ui.take_announcements().is_empty());
+        is(&mut ui, At::In { channel_id: 3 });
+        let there = of("genel", Key::CallIn);
+        assert_eq!(ui.take_announcements(), [format!("{there} {said}")]);
+        assert!(is_in_tree(&mut ui, &said) && !is_in_tree(&mut ui, &how));
+        // They can have it tried again.
+        commands.try_iter().count();
+        push(&mut ui, &words(Key::CallReconnect));
+        assert_eq!(told_to_talk(&commands), Some(holding(Some(Held::F(8)))));
+        news(&mut ui, News::Key(None));
+        is(&mut ui, At::In { channel_id: 3 });
+        assert!(!is_in_tree(&mut ui, &said) && is_in_tree(&mut ui, &how));
+        ui.take_announcements();
+        news(&mut ui, News::NoKey(why));
+        assert_eq!(ui.take_announcements(), std::slice::from_ref(&said));
+        // It is still so in another language.
+        ui.update(Message::Language(UiLocale::TrTr));
+        draw(&mut ui);
+        assert!(has_button(
+            &mut ui,
+            &Localizer::new(UiLocale::TrTr).tr(Key::CallReconnect)
+        ));
+        ui.update(Message::Language(UiLocale::SHIPPED[0]));
+        draw(&mut ui);
+        assert!(is_in_tree(&mut ui, &said));
+        assert!(ui.take_announcements().is_empty());
+        // Whoever needs none has no trouble with it, also if that comes late.
+        choose(&mut ui, Talks::Always);
+        news(&mut ui, News::NoKey(why));
+        assert!(!is_in_tree(&mut ui, &said));
+        assert!(!has_button(&mut ui, &words(Key::CallReconnect)));
+        choose(&mut ui, Talks::Held(Some(Held::F(8))));
+        assert!(!is_in_tree(&mut ui, &said) && is_in_tree(&mut ui, &how));
+        push(&mut ui, &words(Key::CallLeave));
+    }
+}
+
+/// What is said in one place is not denied in another.
+#[test]
+fn a_key_does_not_help_without_a_microphone() {
+    let (mut ui, _commands) = at_calls();
+    choose(&mut ui, Talks::Held(Some(Held::F(8))));
+    push(&mut ui, &words(Key::CallJoin));
+    is(&mut ui, At::In { channel_id: 3 });
+    news(&mut ui, News::Talks(true));
+    let (how, talking) = (with_key(Key::CallHoldKey, "F8"), words(Key::CallTalking));
+    for works in [false, true] {
+        let devices = News::Devices {
+            microphone: works,
+            speakers: true,
+        };
+        news(&mut ui, devices);
+        assert_eq!(is_in_tree(&mut ui, &talking), works);
+        assert!(!is_in_tree(&mut ui, &how));
+    }
+    // Whoever is muted learns of a lost key when it matters.
+    push(&mut ui, &words(Key::CallMute));
+    ui.take_announcements();
+    news(&mut ui, News::NoKey(NoKey::Unsupported));
+    let said = words(Key::CallKeyUnsupported);
+    assert!(is_in_tree(&mut ui, &said));
+    assert!(ui.take_announcements().is_empty());
+    push(&mut ui, &words(Key::CallUnmute));
+    assert_eq!(ui.take_announcements(), [said]);
+}
+
+/// The end of the call before can come late, when they are on the way into another.
+#[test]
+fn a_choice_after_the_end_counts_too() {
+    let (mut ui, commands) = at_calls();
+    push(&mut ui, &words(Key::CallJoin));
+    let why = Some(Why::Offline);
+    is(&mut ui, At::Out { why });
+    commands.try_iter().count();
+    choose(&mut ui, Talks::Held(Some(Held::F(8))));
+    assert_eq!(told_to_talk(&commands), Some(holding(Some(Held::F(8)))));
+}
+
+/// On Wayland the desktop asks for the key, and tells what it is called.
+#[test]
+fn the_system_can_have_the_key() {
+    let kept = Kept {
+        // From when they used another desktop.
+        talk: Talks::Held(Some(Held::F(8))),
+        ..Kept::default()
+    };
+    let locale = UiLocale::SHIPPED[0];
+    let system = held::Choice::System;
+    let (mut ui, commands) = signed_in(open_with(kept, system, locale, SIZES[0], 1.0));
+    permit(&mut ui, Permissions::CONNECT);
+    hear(&mut ui, has_calls(25));
+    let only = words(Key::TalkHoldSystem);
+    let all = vec![words(Key::TalkAlways), only.clone()];
+    assert_eq!(ways_to_talk(&ui), (all.clone(), Some(only.clone())));
+    commands.try_iter().count();
+    push(&mut ui, &words(Key::CallJoin));
+    assert_eq!(told_to_talk(&commands), Some(holding(Some(Held::F(8)))));
+    news(&mut ui, News::Key(None));
+    is(&mut ui, At::In { channel_id: 3 });
+    // Nobody knows yet which one it is.
+    assert!(is_in_tree(&mut ui, &words(Key::CallHoldSystemKey)));
+    ui.take_announcements();
+    let how = with_key(Key::CallHoldKey, "Super+K");
+    for said in [std::slice::from_ref(&how), &[]] {
+        news(&mut ui, News::Key(Some("Super+K".to_owned())));
+        assert!(is_in_tree(&mut ui, &how));
+        assert_eq!(ui.take_announcements(), said, "it is said once");
+    }
+    // The name is still known in another language, and what the desktop is told is in that.
+    ui.update(Message::Language(UiLocale::TrTr));
+    draw(&mut ui);
+    let l = Localizer::new(UiLocale::TrTr);
+    let how = l.tr_args(Key::CallHoldKey, &duydas_i18n::args!(key = "Super+K"));
+    assert!(is_in_tree(&mut ui, &how));
+    let purpose = l.tr(Key::TalkPurpose);
+    let key = Some(Held::F(8));
+    assert_eq!(told_to_talk(&commands), Some(Talk::Held { key, purpose }));
+    ui.update(Message::Language(locale));
+    news(&mut ui, News::Key(Some(String::new())));
+    assert!(is_in_tree(&mut ui, &words(Key::CallHoldSystemKey)));
+    choose(&mut ui, Talks::Always);
+    ui.take_announcements();
+    news(&mut ui, News::Key(Some("Super+L".to_owned())));
+    assert!(ui.take_announcements().is_empty(), "it came late");
+    choose(&mut ui, Talks::Held(None));
+    assert_eq!(told_to_talk(&commands), Some(holding(None)));
+    assert_eq!(ways_to_talk(&ui), (all, Some(only)));
+}
+
+/// It is not as if they had chosen the open microphone.
+#[test]
+fn a_key_that_is_not_here_stays_chosen() {
+    for talk in [Talks::Held(None), Talks::Held(Some(Held::F(24)))] {
+        let kept = Kept {
+            talk,
+            ..Kept::default()
+        };
+        let keys = held::Choice::Keys(vec![Held::F(8)]);
+        let locale = UiLocale::SHIPPED[0];
+        let (mut ui, commands) = signed_in(open_with(kept, keys, locale, SIZES[0], 1.0));
+        permit(&mut ui, Permissions::CONNECT);
+        hear(&mut ui, has_calls(25));
+        let (all, chosen) = ways_to_talk(&ui);
+        assert_eq!((all.len(), chosen), (3, Some(words(Key::TalkNoKey))));
+        commands.try_iter().count();
+        push(&mut ui, &words(Key::CallJoin));
+        assert!(matches!(told_to_talk(&commands), Some(Talk::Held { .. })));
+        choose(&mut ui, Talks::Held(Some(Held::F(8))));
+        assert_eq!(ways_to_talk(&ui).0.len(), 2, "it cannot be chosen again");
+    }
 }

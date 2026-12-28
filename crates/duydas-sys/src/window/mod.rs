@@ -62,6 +62,9 @@ mod wayland;
 #[cfg(target_os = "linux")]
 mod x11;
 
+#[cfg(target_os = "linux")]
+pub(crate) use x11::keyboard::Keyboard as X11Keyboard;
+
 #[cfg(target_os = "macos")]
 #[path = "cocoa/mod.rs"]
 mod imp;

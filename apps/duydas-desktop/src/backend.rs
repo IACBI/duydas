@@ -12,6 +12,7 @@ use duydas_client::address::Address;
 use duydas_client::attached::{AttachError, Attached};
 use duydas_client::cache::{self, OnlyApp};
 use duydas_client::calls;
+use duydas_client::calls::Talk;
 use duydas_client::download::{self, SaveError};
 use duydas_client::keychain::Keychain;
 use duydas_client::outbox::SendId;
@@ -88,8 +89,11 @@ pub(crate) enum Command {
     /// Does not send it any more.
     Discard(SendId),
     Manage(Manage),
-    /// Goes into the call of this channel, with these devices, or anew if the user is in it.
-    JoinCall(u64, Config),
+    /// Goes into the call of this channel, with these devices, or anew if the user is in it. The others
+    /// hear them as the last one says.
+    JoinCall(u64, Config, Talk),
+    /// The same for the call that the user is in, which goes on.
+    Talk(Talk),
     LeaveCall,
     /// The others are not to hear the user, or are to again. It holds for later calls too.
     Mute(bool),
@@ -836,9 +840,12 @@ impl<T: Fn(Event)> Worker<'_, T> {
             Command::Retry(send_id) => self.with(|live| live.retry(&send_id, tell)),
             Command::Discard(send_id) => self.with(|live| live.discard(&send_id, tell)),
             Command::Manage(manage) => self.with(|live| live.manage(manage)),
-            Command::JoinCall(channel_id, devices) => {
-                self.with(|live| live.calls.join(channel_id, devices));
-            }
+            // First how they are heard, so that the microphone is never open for longer.
+            Command::JoinCall(channel_id, devices, talk) => self.with(|live| {
+                live.calls.set_talk(talk);
+                live.calls.join(channel_id, devices);
+            }),
+            Command::Talk(talk) => self.with(|live| live.calls.set_talk(talk)),
             Command::LeaveCall => self.with(|live| live.calls.leave()),
             Command::Mute(is_muted) => self.with(|live| live.calls.set_muted(is_muted)),
             Command::LookForDevices => self.with(Live::look_for_devices),
