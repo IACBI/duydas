@@ -674,7 +674,7 @@ impl Site {
                                 let entering = enter(http, &request, wait, &mut out, ticket);
                                 let is_none = entering.is_none();
                                 let entering = entering.filter(|(_, ticket)| {
-                                    self.gateway.enter_tunnel(link.id(), ticket, now)
+                                    self.gateway.enter_tunnel(link.id(), ticket)
                                 });
                                 if taken && (is_none || entering.is_some()) {
                                     self.web.token_was_not_wrong(place);

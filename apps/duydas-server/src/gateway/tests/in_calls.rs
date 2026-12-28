@@ -109,9 +109,8 @@ impl World {
     fn enter_tunnel(&mut self, ticket: &str) -> (bool, u32) {
         self.next += 1;
         let connection = self.next;
-        let now = self.now;
         let entered = VoiceTicket::parse(ticket)
-            .is_some_and(|ticket| self.gateway.enter_tunnel(connection, &ticket, now));
+            .is_some_and(|ticket| self.gateway.enter_tunnel(connection, &ticket));
         if entered {
             self.tunnels.insert(connection, ticket.to_owned());
         }
@@ -844,6 +843,9 @@ fn a_tunnel_carries_only_so_much() {
     assert_eq!(carried(&mut world, tunnel, 1000), 200);
     world.now += Duration::from_secs(1);
     assert_eq!(carried(&mut world, tunnel, 1000), 100);
+    // Nor does another one with the same ticket carry more.
+    let (_, tunnel) = world.enter_tunnel(&ticket);
+    assert_eq!(carried(&mut world, tunnel, 1000), 0);
     // As much as voice takes never comes to an end.
     for _ in 0..500 {
         world.now += Duration::from_millis(20);

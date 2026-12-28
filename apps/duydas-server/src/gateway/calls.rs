@@ -105,14 +105,6 @@ impl fmt::Debug for Ticket {
     }
 }
 
-/// The WebSocket that a place's voice goes through.
-#[derive(Debug)]
-struct Tunnel<C> {
-    connection: C,
-    /// When all that came through it is allowed again.
-    until: Instant,
-}
-
 /// Someone's place in a call.
 #[derive(Debug)]
 struct Place<C> {
@@ -129,7 +121,10 @@ struct Place<C> {
     stage: Stage,
     /// The client has it once it knows how to get to the voice.
     ticket: Option<Ticket>,
-    tunnel: Option<Tunnel<C>>,
+    /// The WebSocket that the voice goes through, if it does.
+    tunnel: Option<C>,
+    /// When all that came through its tunnels is allowed again. A new one does not begin anew.
+    tunnelled_until: Instant,
 }
 
 #[derive(Debug)]
@@ -280,6 +275,7 @@ impl<C: Copy + Eq + Hash> Gateway<C> {
             stage: Stage::Asking(Box::new(client)),
             ticket: None,
             tunnel: None,
+            tunnelled_until: now,
         };
         self.calls.places.insert(number, place);
         if let Some(peer) = self.peers.get_mut(&connection) {
@@ -387,8 +383,8 @@ impl<C: Copy + Eq + Hash> Gateway<C> {
             News::Gone(number) => self.end_place(number, Some(ErrorCode::CALL_LOST)),
             News::Tunnel(number, datagram) => {
                 let place = self.calls.places.get(&number);
-                if let Some(tunnel) = place.and_then(|place| place.tunnel.as_ref()) {
-                    self.acts.push(Act::Tunnel(tunnel.connection, datagram));
+                if let Some(tunnel) = place.and_then(|place| place.tunnel) {
+                    self.acts.push(Act::Tunnel(tunnel, datagram));
                 }
             }
             News::Look => self.look_at_calls(),
@@ -443,20 +439,16 @@ impl<C: Copy + Eq + Hash> Gateway<C> {
 
     /// The voice of the ticket's place goes through this connection from now on, if the ticket holds.
     /// Says whether it does. The connection is told of as any other from then on.
-    pub(crate) fn enter_tunnel(&mut self, connection: C, ticket: &Ticket, now: Instant) -> bool {
+    pub(crate) fn enter_tunnel(&mut self, connection: C, ticket: &Ticket) -> bool {
         let place = self.calls.places.get_mut(&ticket.number);
         let Some(place) = place.filter(|it| it.ticket.as_ref().is_some_and(|its| its.is(ticket)))
         else {
             return false;
         };
-        let tunnel = Tunnel {
-            connection,
-            until: now,
-        };
-        let before = place.tunnel.replace(tunnel);
+        let before = place.tunnel.replace(connection);
         self.calls.tunnels.insert(connection, ticket.number);
         if let Some(before) = before {
-            self.give_up_tunnel(before.connection);
+            self.give_up_tunnel(before);
         }
         true
     }
@@ -473,11 +465,10 @@ impl<C: Copy + Eq + Hash> Gateway<C> {
             // What comes until it is closed is for nobody.
             return self.calls.given_up.contains(&connection);
         };
-        let tunnel = (self.calls.places.get_mut(&number)).and_then(|it| it.tunnel.as_mut());
-        if let Some(tunnel) = tunnel {
-            let until = tunnel.until.max(now) + EACH_DATAGRAM;
+        if let Some(place) = self.calls.places.get_mut(&number) {
+            let until = place.tunnelled_until.max(now) + EACH_DATAGRAM;
             if until <= now + EACH_DATAGRAM * DATAGRAMS {
-                tunnel.until = until;
+                place.tunnelled_until = until;
                 let command = Command::Tunnelled(number, bytes.to_vec());
                 self.acts.push(Act::Voice(command));
             }
@@ -513,7 +504,7 @@ impl<C: Copy + Eq + Hash> Gateway<C> {
             self.acts.push(Act::Voice(Command::Leave(number)));
         }
         if let Some(tunnel) = place.tunnel {
-            self.give_up_tunnel(tunnel.connection);
+            self.give_up_tunnel(tunnel);
         }
         if let Some(there) = self.calls.channels.get_mut(&place.channel)
             && there.remove(&number)
@@ -680,7 +671,7 @@ impl<C: Copy + Eq + Hash> Gateway<C> {
         let calls = &self.calls;
         for (connection, number) in &calls.tunnels {
             let tunnel = calls.places[number].tunnel.as_ref();
-            assert!(tunnel.is_some_and(|it| it.connection == *connection));
+            assert!(tunnel == Some(connection));
         }
         let have = calls.places.values().filter(|it| it.tunnel.is_some());
         assert_eq!(have.count(), calls.tunnels.len());

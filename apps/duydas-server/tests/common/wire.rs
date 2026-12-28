@@ -55,25 +55,25 @@ impl Running {
         tls: Option<Arc<ServerConfig>>,
         rules: Rules,
     ) -> Self {
-        let free = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("a port");
-        let address = free.local_addr().expect("an address");
-        drop(free);
-        Self::with_voice_at(config, tls, rules, address, address)
+        Self::with_voice_at(config, tls, rules, None)
     }
 
-    /// The same with voice at the second address, of which the clients are told that it is the first.
+    /// The same, but the clients are told that voice is at this address.
     pub(crate) fn with_voice_at(
         config: &Config,
         tls: Option<Arc<ServerConfig>>,
         rules: Rules,
-        told: SocketAddr,
-        address: SocketAddr,
+        told: Option<SocketAddr>,
     ) -> Self {
         let log = store::log_id(&mut super::open(config)).expect("a name");
+        let free = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("a port");
+        let address = free.local_addr().expect("an address");
         let addresses = Addresses {
-            public: vec![told],
+            public: vec![told.unwrap_or(address)],
             local: Some(vec![address]),
         };
+        // Right before it is taken again, so that nobody else gets it.
+        drop(free);
         let calls = Calls {
             sockets: Sockets::open(&addresses).expect("a socket"),
             most_in_call: 25,
@@ -245,6 +245,14 @@ impl Wire {
             .expect("open");
         self.stream.send(&message, &mut out).expect("open");
         self.socket.write_all(&out)
+    }
+
+    /// Sends a text, which no datagram is.
+    pub(crate) fn send_text(&mut self, text: &str) {
+        let (mut message, mut out) = (Vec::new(), Vec::new());
+        self.websocket.send_text(&mut message, text).expect("open");
+        self.stream.send(&message, &mut out).expect("open");
+        self.socket.write_all(&out).expect("sent");
     }
 
     /// The datagrams that are there within a moment, or how the WebSocket was closed.

@@ -1,3 +1,4 @@
+use std::net::{Ipv4Addr, TcpListener};
 use std::sync::mpsc::{RecvTimeoutError, channel};
 
 use super::*;
@@ -110,6 +111,59 @@ fn datagrams_go_both_ways_and_none_is_lost_at_either_end() {
     assert_eq!(all, [&b"first"[..], b"echo", b"goodbye"]);
 }
 
+/// However late whoever drops it gets to run on after the wake.
+#[test]
+fn one_that_is_dropped_ends_whatever_wakes_it() {
+    let (tell, told) = channel();
+    let tell = Mutex::new(tell);
+    let server = StandIn::new(move |_, _| {
+        let tell = tell.lock().expect("no panic").clone();
+        Reply::Talk(Box::new(move |talk| {
+            let mut send = talk.sender();
+            let is_over = Arc::new(Mutex::new(false));
+            let its_end = Arc::clone(&is_over);
+            // Wakes the tunnel's thread again and again, without a word from its other end.
+            let thread = thread::spawn(move || {
+                while !*its_end.lock().expect("no panic") {
+                    send(b"more");
+                    thread::sleep(Duration::from_millis(5));
+                }
+            });
+            // Until it is closed.
+            while talk.datagram().is_some() {}
+            let _ = tell.send(());
+            *is_over.lock().expect("no panic") = true;
+            thread.join().expect("no panic");
+        }))
+    });
+    let mut way = way(&server);
+    way.open();
+    assert_eq!(way.next(), b"more");
+    // Dropping gets no further than to the wake.
+    let state = Arc::clone(&way.line.state);
+    let held = lock(&state);
+    let line = way.line;
+    let dropping = thread::spawn(move || drop(line));
+    assert_eq!(told.recv_timeout(SOON), Ok(()), "it stays open");
+    drop(held);
+    dropping.join().expect("no panic");
+}
+
+/// The system says nothing if the network forgets a connection.
+#[test]
+fn one_that_is_silent_is_replaced() {
+    let server = server(|before, talk| {
+        talk.raw(&[before as u8]);
+        talk.sleep();
+    });
+    let mut way = way(&server);
+    way.open();
+    let start = Instant::now();
+    assert_eq!([way.next(), way.next()], [[0], [1]]);
+    assert!(start.elapsed() >= PING_AFTER + ANSWER_WITHIN);
+    way.end();
+}
+
 #[test]
 fn one_that_breaks_is_opened_again_without_what_is_too_late() {
     let (tell, told) = channel();
@@ -212,46 +266,33 @@ fn one_that_is_not_open_ends_at_once() {
 
 #[test]
 fn voice_is_dropped_while_the_line_is_stuck() {
-    let (go_on, wait) = channel::<()>();
-    let (tell, told) = channel();
-    let wait = Mutex::new(wait);
-    let server = server(move |_, talk| {
-        talk.raw(b"open");
-        // Takes nothing.
-        let _ = wait.lock().expect("no panic").recv();
-        while let Some(data) = talk.datagram() {
-            let _ = tell.send(data);
-        }
-    });
-    let mut way = way(&server);
-    way.open();
-    assert_eq!(way.next(), b"open");
-    // What the server's system takes for it differs, so this is far more than that.
-    let most = 16_000u32;
-    for number in 0..most {
-        let mut data = vec![0; 1000];
-        data[..4].copy_from_slice(&number.to_be_bytes());
-        way.line.send(&data);
-        if number % 32 == 0 {
-            thread::sleep(Duration::from_micros(200));
-        }
+    // The system takes the connection, and nobody listens to it.
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a port");
+    let port = listener.local_addr().expect("an address").port();
+    let address: Address = format!("http://127.0.0.1:{port}").parse().expect("one");
+    let trust = StandIn::new(|_, _| Reply::Nothing).trust();
+    let interrupt = Interrupt::new();
+    let mut wire = Wire::open(&address, &trust, &interrupt).expect("a connection");
+    let most = 20_000;
+    let (queue, waiting) = sync_channel(most);
+    for _ in 0..most {
+        queue.try_send(vec![0; 1000]).expect("room");
     }
-    go_on.send(()).expect("sent");
-    // The first that is sent once there is room arrives.
-    let mut came = Vec::new();
-    let start = Instant::now();
-    loop {
-        assert!(start.elapsed() < SOON, "nothing gets through any more");
-        way.line.send(b"now");
-        match told.recv_timeout(Duration::from_millis(20)) {
-            Ok(data) if data == b"now" => break,
-            Ok(data) => came.push(data),
-            Err(_) => {}
-        }
-    }
-    assert!(came.len() < most as usize, "all of it was kept");
-    assert!(came.is_sorted(), "they are in order");
-    way.end();
+    drop(queue);
+    let runner = Runner {
+        server: Server::new(address, trust, interrupt.clone()),
+        ticket: Secret::default(),
+        interrupt,
+        state: Arc::default(),
+        waiting,
+        came: sync_channel(1).0,
+        shared: shared(),
+        voice: thread::current(),
+    };
+    runner.carry(&mut wire);
+    // All the rest is gone, except for one more datagram and the close.
+    let unsent = wire.unsent();
+    assert!((UNSENT..UNSENT + 1100).contains(&unsent), "{unsent}");
 }
 
 /// The voice thread may be behind, or gone.

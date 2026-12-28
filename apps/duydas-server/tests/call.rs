@@ -410,7 +410,7 @@ fn someone_without_udp_talks_too() {
         let [ada, bob] = [(); 2].map(|()| user(database));
         let channel = store::create_channel(database, ada, "genel").expect("a channel");
         store::add_member(database, channel, bob).expect("in");
-        let server = Running::with_voice(config, None, Rules::default());
+        let mut server = Running::with_voice(config, None, Rules::default());
         let mut a = Client::new(&server, &sign_in(database, ada));
         let token = sign_in(database, bob);
         let mut b = Client::new(&server, &token);
@@ -424,7 +424,8 @@ fn someone_without_udp_talks_too() {
 
         // The connection breaks, and another one goes on with the same call.
         let ticket = b.joined.as_ref().expect("in a call").ticket.clone();
-        let open = |ticket: &str| Wire::open(server.address, None, VOICE, Some(ticket));
+        let address = server.address;
+        let open = |ticket: &str| Wire::open(address, None, VOICE, Some(ticket));
         b.tunnel = Some(open(&ticket).expect("open"));
         let said = b.say(2);
         a.wait("heard", |it| it.heard.last() == Some(&said));
@@ -445,15 +446,32 @@ fn someone_without_udp_talks_too() {
         b.wire
             .send(ClientFrameKind::LeaveCall(leave))
             .expect("sent");
-        let start = Instant::now();
-        let tunnel = b.tunnel.as_mut().expect("a tunnel");
-        let code = loop {
-            assert!(start.elapsed() < PATIENCE);
-            if let Err(code) = tunnel.datagrams() {
-                break code;
+        let closed = |tunnel: &mut Wire| {
+            let start = Instant::now();
+            loop {
+                assert!(start.elapsed() < PATIENCE);
+                if let Err(code) = tunnel.datagrams() {
+                    break code;
+                }
             }
         };
-        assert_eq!(code, Some(Code::NORMAL));
+        assert_eq!(
+            closed(b.tunnel.as_mut().expect("a tunnel")),
+            Some(Code::NORMAL)
+        );
         assert_eq!(open(&ticket).err(), refused);
+
+        // What no datagram can be ends a tunnel, but not the call.
+        b.join(channel, false);
+        let ticket = b.joined.as_ref().expect("in a call").ticket.clone();
+        let too_long = b.tunnel.as_mut().expect("a tunnel");
+        too_long.send_datagram(&[0; 2049]).expect("sent");
+        assert_eq!(closed(too_long), Some(Code::TOO_BIG));
+        let mut text = open(&ticket).expect("open");
+        text.send_text("hello");
+        assert_eq!(closed(&mut text), Some(Code::UNSUPPORTED_DATA));
+        let last = open(&ticket).expect("open");
+        // The server says so to whoever is in one when it stops.
+        server.stop(vec![last]);
     });
 }

@@ -146,14 +146,10 @@ impl Site {
     /// One whose voice cannot be reached over UDP: at the address that the clients are told, nobody
     /// answers.
     fn without_udp(config: &Config) -> (Self, UdpSocket) {
-        let [silent, free] = [(); 2].map(|()| {
-            let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("a port");
-            let address = socket.local_addr().expect("an address");
-            (socket, address)
-        });
-        drop(free.0);
-        let site = Self::with(|tls| Running::with_voice_at(config, tls, RULES, silent.1, free.1));
-        (site, silent.0)
+        let silent = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("a port");
+        let told = Some(silent.local_addr().expect("an address"));
+        let site = Self::with(|tls| Running::with_voice_at(config, tls, RULES, told));
+        (site, silent)
     }
 
     fn with(run: impl FnOnce(Option<Arc<ServerConfig>>) -> Running) -> Self {

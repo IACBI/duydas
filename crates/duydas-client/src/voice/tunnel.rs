@@ -32,6 +32,11 @@ const LONGEST: usize = 2048;
 /// What may wait here, and about as much in the system, before voice is dropped: about two seconds
 /// of it.
 const UNSENT: usize = 8 * 1024;
+/// How long the server may be silent until it is pinged, and how long it may take to answer. It
+/// answers a check of ICE every six seconds at most. After 30 seconds without one the call is lost, so
+/// a connection that is dead without anybody saying so has to be noticed well before.
+const PING_AFTER: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 8 });
+const ANSWER_WITHIN: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 4 });
 /// How long after a WebSocket broke, or did not open, the next is tried.
 const AGAIN: Duration = Duration::from_secs(1);
 
@@ -46,10 +51,11 @@ pub struct Tunnel {
     pub ticket: Secret,
 }
 
-/// The voice thread's end of a tunnel. Once this is dropped, what still waits is sent, if the
-/// WebSocket is open, and then it is closed. Nobody waits for that.
+/// The voice thread's end of a tunnel. Once this is dropped, what still waits is sent, as far as an
+/// open WebSocket takes it at once, and then that is closed. Nobody waits for it.
 pub(super) struct Line {
-    queue: SyncSender<Vec<u8>>,
+    /// Taken when this is dropped, which tells the thread that nothing more comes.
+    queue: Option<SyncSender<Vec<u8>>>,
     state: Arc<Mutex<State>>,
     interrupt: Interrupt,
     /// The other end, until the tunnel is opened.
@@ -67,7 +73,7 @@ impl Line {
     pub(super) fn new(tunnel: Tunnel) -> Self {
         let (queue, waiting) = sync_channel(QUEUE);
         Self {
-            queue,
+            queue: Some(queue),
             state: Arc::default(),
             interrupt: Interrupt::new(),
             unopened: Some((tunnel, waiting)),
@@ -102,7 +108,8 @@ impl Line {
 
     /// Sends a datagram, now or once the tunnel is open. It is lost if too many wait.
     pub(super) fn send(&self, data: &[u8]) {
-        if self.queue.try_send(data.to_vec()).is_ok()
+        let queue = self.queue.as_ref();
+        if queue.is_some_and(|queue| queue.try_send(data.to_vec()).is_ok())
             && let Some(nudge) = &lock(&self.state).nudge
         {
             nudge.wake();
@@ -112,6 +119,8 @@ impl Line {
 
 impl Drop for Line {
     fn drop(&mut self) {
+        // Before the wake, or the thread may look too early and then wait on.
+        self.queue = None;
         let mut state = lock(&self.state);
         state.is_over = true;
         match &state.nudge {
@@ -187,6 +196,8 @@ impl Runner {
         let _ = wire.set_send_buffer(UNSENT as u32);
         let limits = Limits {
             message: LONGEST,
+            ping_after: PING_AFTER,
+            answer_within: ANSWER_WITHIN,
             ..Limits::default()
         };
         let mut websocket = Connection::client(limits, Instant::now());

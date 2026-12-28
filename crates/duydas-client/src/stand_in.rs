@@ -99,8 +99,13 @@ impl<'a> Talk<'a> {
                 Some(websocket::Event::Binary(bytes)) => return Some(bytes),
                 Some(websocket::Event::Close { .. }) => return None,
                 Some(websocket::Event::Text(text)) => panic!("{text}"),
-                None if !self.peer.more() => return None,
-                None => {}
+                None => {
+                    // The last of it may come together with the end.
+                    let before = self.peer.stream.input().len();
+                    if !self.peer.more() && self.peer.stream.input().len() == before {
+                        return None;
+                    }
+                }
             }
         }
     }
