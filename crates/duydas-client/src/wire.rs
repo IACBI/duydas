@@ -11,6 +11,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use duydas_net::tls::{ClientConfig, Failure, Stream};
 use duydas_sys::crypto::wipe;
+use duydas_sys::tcp;
 use duydas_sys::wait::{Waiter, Waker};
 
 use crate::address::Address;
@@ -359,6 +360,11 @@ impl Wire {
             }
         }
         Ok(wire)
+    }
+
+    /// Has the system keep no more than about so much of what is sent. See [`tcp::set_send_buffer`].
+    pub(crate) fn set_send_buffer(&self, bytes: u32) -> io::Result<()> {
+        tcp::set_send_buffer(self.waiter.socket(), bytes)
     }
 
     /// How much waits for the server to take it.

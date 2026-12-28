@@ -82,6 +82,12 @@ impl<'a> Talk<'a> {
 
     /// What the client says next. `None` once it leaves.
     pub(crate) fn next(&mut self) -> Option<ClientFrameKind> {
+        let bytes = self.datagram()?;
+        ClientFrame::decode(&bytes).expect("a frame").kind
+    }
+
+    /// The same as it came.
+    pub(crate) fn datagram(&mut self) -> Option<Vec<u8>> {
         loop {
             let mut out = Vec::new();
             let input = self.peer.stream.input();
@@ -90,9 +96,7 @@ impl<'a> Talk<'a> {
             self.peer.stream.consume(used);
             self.peer.say(&out);
             match event {
-                Some(websocket::Event::Binary(bytes)) => {
-                    return ClientFrame::decode(&bytes).expect("a frame").kind;
-                }
+                Some(websocket::Event::Binary(bytes)) => return Some(bytes),
                 Some(websocket::Event::Close { .. }) => return None,
                 Some(websocket::Event::Text(text)) => panic!("{text}"),
                 None if !self.peer.more() => return None,
@@ -117,6 +121,16 @@ impl<'a> Talk<'a> {
         let mut out = Vec::new();
         websocket::binary(&mut out, bytes);
         self.peer.say(&out);
+    }
+
+    /// Has another thread send messages too, if there is no TLS. Then this one is to send nothing.
+    pub(crate) fn sender(&self) -> impl FnMut(&[u8]) + Send + 'static {
+        let mut socket = self.peer.socket.try_clone().expect("a socket");
+        move |bytes| {
+            let mut out = Vec::new();
+            websocket::binary(&mut out, bytes);
+            let _ = socket.write_all(&out);
+        }
     }
 
     pub(crate) fn text(&mut self, text: &str) {

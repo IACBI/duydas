@@ -179,6 +179,11 @@ impl Server {
         }
     }
 
+    /// Where it is, and whom to trust for its certificate.
+    pub(crate) fn origin(&self) -> (Address, Arc<ClientConfig>) {
+        (self.address.clone(), Arc::clone(&self.trust))
+    }
+
     /// Where it is.
     #[must_use]
     pub fn address(&self) -> &Address {
@@ -513,19 +518,28 @@ impl Server {
 
     /// The same server, for connections that something else ends.
     pub(crate) fn another(&self, interrupt: &Interrupt) -> Self {
-        let (address, trust) = (self.address.clone(), Arc::clone(&self.trust));
+        let (address, trust) = self.origin();
         Self::new(address, trust, interrupt.clone())
     }
 
-    /// A new connection that the server made a WebSocket of.
+    /// A new connection that the server made a WebSocket of, for the user's messages.
     pub(crate) fn gateway(&self, token: &Secret) -> Result<Wire, Error> {
+        self.websocket("/v1/gateway", token)
+    }
+
+    /// The same for the voice of the one call that the ticket is for.
+    pub(crate) fn voice(&self, ticket: &Secret) -> Result<Wire, Error> {
+        self.websocket("/v1/voice", ticket)
+    }
+
+    fn websocket(&self, target: &str, token: &Secret) -> Result<Wire, Error> {
         let offer = Offer::new().map_err(Error::Random)?;
         let host = self.address.host();
         let bearer = Secret::new(format!("Bearer {}", token.text()));
         let ask = Ask {
             method: "GET",
             host: &host,
-            target: "/v1/gateway",
+            target,
             fields: &[("Authorization", bearer.text())],
         };
         let mut line = self.line()?;

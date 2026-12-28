@@ -6,7 +6,7 @@ mod common;
 use common::codes::code;
 
 use std::collections::BTreeMap;
-use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
@@ -140,11 +140,28 @@ struct Site {
 
 impl Site {
     fn new(config: &Config) -> Self {
+        Self::with(|tls| Running::with_voice(config, tls, RULES))
+    }
+
+    /// One whose voice cannot be reached over UDP: at the address that the clients are told, nobody
+    /// answers.
+    fn without_udp(config: &Config) -> (Self, UdpSocket) {
+        let [silent, free] = [(); 2].map(|()| {
+            let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("a port");
+            let address = socket.local_addr().expect("an address");
+            (socket, address)
+        });
+        drop(free.0);
+        let site = Self::with(|tls| Running::with_voice_at(config, tls, RULES, silent.1, free.1));
+        (site, silent.0)
+    }
+
+    fn with(run: impl FnOnce(Option<Arc<ServerConfig>>) -> Running) -> Self {
         let own = issue(&Request::default(), None).expect("a certificate");
         let tls = ServerConfig::new(own.certificate.as_bytes(), own.key.as_bytes());
         let trust = ClientConfig::new(own.certificate.as_bytes()).expect("an authority");
         let tls = Some(Arc::new(tls.expect("they fit")));
-        let running = Running::with_voice(config, tls, RULES);
+        let running = run(tls);
         Self {
             between: Between::new(running.address),
             running,
@@ -843,52 +860,63 @@ impl Caller {
 #[test]
 fn people_talk_to_each_other() {
     in_database!("duydas_client_calls", |config| {
-        let site = Site::new(config);
-        let sessions = ["ada", "bora"].map(|name| {
-            let session = site.sign_up_with(&Shared::default(), name, None);
-            session.expect("a user")
-        });
-        let database = &mut open(config);
-        let [ada_id, bora_id] = ["ada", "bora"].map(|name| {
-            let user = account::password_of(database, name).expect("read");
-            user.expect("a user").0
-        });
-        let id = store::create_channel(database, ada_id, "genel").expect("a channel");
-        store::add_member(database, id, bora_id).expect("in it");
-        let channel_id = u64::try_from(id).expect("a number");
-        let [ada, bora] = sessions.map(Caller::new);
-        for caller in [&ada, &bora] {
-            caller.calls.join(channel_id, voice::Config::default());
-            assert_eq!(caller.state(), State::Joining { channel_id });
-            assert_eq!(caller.state(), State::In { channel_id });
-        }
-        ada.hears();
-        bora.hears();
-        bora.calls.set_muted(true);
-        ada.sees(&[("ada", false), ("bora", true)]);
-        bora.calls.set_muted(false);
-        ada.sees(&[("ada", false), ("bora", false)]);
-
-        // Both come back by themselves.
-        site.between.cut();
-        for caller in [&ada, &bora] {
-            assert_eq!(caller.state(), State::Joining { channel_id });
-            assert_eq!(caller.state(), State::In { channel_id });
-        }
-        ada.hears();
-        bora.hears();
-
-        assert!(store::remove_member(database, id, bora_id).expect("out of it"));
-        site.running.tell(News::changed(bora_id));
-        let why = Some(Why::Refused(ErrorCode::NOT_ALLOWED));
-        assert_eq!(bora.state(), State::Out { why });
-        ada.sees(&[("ada", false)]);
-        ada.calls.leave();
-        assert_eq!(ada.state(), State::Out { why: None });
-        ada.sees(&[]);
-        ada.stop();
-        bora.stop();
+        talk(&Site::new(config), config);
     });
+}
+
+#[test]
+fn people_talk_to_each_other_without_udp() {
+    in_database!("duydas_client_tunnel", |config| {
+        let (site, _silent) = Site::without_udp(config);
+        talk(&site, config);
+    });
+}
+
+fn talk(site: &Site, config: &Config) {
+    let sessions = ["ada", "bora"].map(|name| {
+        let session = site.sign_up_with(&Shared::default(), name, None);
+        session.expect("a user")
+    });
+    let database = &mut open(config);
+    let [ada_id, bora_id] = ["ada", "bora"].map(|name| {
+        let user = account::password_of(database, name).expect("read");
+        user.expect("a user").0
+    });
+    let id = store::create_channel(database, ada_id, "genel").expect("a channel");
+    store::add_member(database, id, bora_id).expect("in it");
+    let channel_id = u64::try_from(id).expect("a number");
+    let [ada, bora] = sessions.map(Caller::new);
+    for caller in [&ada, &bora] {
+        caller.calls.join(channel_id, voice::Config::default());
+        assert_eq!(caller.state(), State::Joining { channel_id });
+        assert_eq!(caller.state(), State::In { channel_id });
+    }
+    ada.hears();
+    bora.hears();
+    bora.calls.set_muted(true);
+    ada.sees(&[("ada", false), ("bora", true)]);
+    bora.calls.set_muted(false);
+    ada.sees(&[("ada", false), ("bora", false)]);
+
+    // Both come back by themselves.
+    site.between.cut();
+    for caller in [&ada, &bora] {
+        assert_eq!(caller.state(), State::Joining { channel_id });
+        assert_eq!(caller.state(), State::In { channel_id });
+    }
+    ada.hears();
+    bora.hears();
+
+    assert!(store::remove_member(database, id, bora_id).expect("out of it"));
+    site.running.tell(News::changed(bora_id));
+    let why = Some(Why::Refused(ErrorCode::NOT_ALLOWED));
+    assert_eq!(bora.state(), State::Out { why });
+    ada.sees(&[("ada", false)]);
+    ada.calls.leave();
+    assert_eq!(ada.state(), State::Out { why: None });
+    ada.sees(&[]);
+    ada.stop();
+    bora.stop();
 }
 
 /// The connection is cut again and again while files are uploaded. The message arrives once with all

@@ -608,6 +608,7 @@ fn place(join_id: u64, port: Option<u16>) -> ServerFrameKind {
             ip: vec![127, 0, 0, 1],
             port: port.into(),
         }],
+        ticket: String::new(),
     })
 }
 

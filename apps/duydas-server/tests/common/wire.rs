@@ -55,13 +55,24 @@ impl Running {
         tls: Option<Arc<ServerConfig>>,
         rules: Rules,
     ) -> Self {
-        let log = store::log_id(&mut super::open(config)).expect("a name");
         let free = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("a port");
         let address = free.local_addr().expect("an address");
         drop(free);
+        Self::with_voice_at(config, tls, rules, address, address)
+    }
+
+    /// The same with voice at the second address, of which the clients are told that it is the first.
+    pub(crate) fn with_voice_at(
+        config: &Config,
+        tls: Option<Arc<ServerConfig>>,
+        rules: Rules,
+        told: SocketAddr,
+        address: SocketAddr,
+    ) -> Self {
+        let log = store::log_id(&mut super::open(config)).expect("a name");
         let addresses = Addresses {
-            public: vec![address],
-            local: None,
+            public: vec![told],
+            local: Some(vec![address]),
         };
         let calls = Calls {
             sockets: Sockets::open(&addresses).expect("a socket"),

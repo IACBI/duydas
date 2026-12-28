@@ -1491,7 +1491,9 @@ fn only_so_much_waits_for_the_server() {
     let address = format!("http://localhost:{port}").parse().expect("one");
     let trust = StandIn::new(|_, _| Reply::Nothing).trust();
     let mut wire = Wire::open(&address, &trust, &Interrupt::new()).expect("a connection");
+    let server = Server::new(address, trust, Interrupt::new());
     let mut line = Line {
+        server: &server,
         websocket: Connection::client(Limits::default(), Instant::now()),
         wire: &mut wire,
         token: Secret::default(),

@@ -414,7 +414,7 @@ impl Gateway {
         calls: &Calls,
         tell: &mut dyn FnMut(Update),
     ) -> Over {
-        let (mut wire, token, token_until) = match open(tokens) {
+        let (server, mut wire, token, token_until) = match open(tokens) {
             Ok(opened) => opened,
             Err(over) => return over,
         };
@@ -422,6 +422,7 @@ impl Gateway {
         let start = Instant::now();
         let mut line = Line {
             websocket: Connection::client(self.pace.websocket.clone(), start),
+            server: &server,
             wire: &mut wire,
             token,
             out: Vec::new(),
@@ -482,7 +483,7 @@ impl Gateway {
                 let was_new = matches!(stage, Stage::New(_));
                 self.frame(frame, &mut stage, (outbox, calls), tell)?;
                 if was_new && let Stage::Ready { most_in_call, .. } = stage {
-                    calls.connected(line.wire.nudge(), most_in_call);
+                    calls.connected(line.wire.nudge(), line.server, most_in_call);
                 }
             }
             came = false;
@@ -782,8 +783,8 @@ impl Tokens<'_> {
     }
 }
 
-/// A connection that the server let in, with its token, and until when that is good.
-fn open(tokens: &mut Tokens<'_>) -> Result<(Wire, Secret, Instant), Over> {
+/// A connection that the server let in, with that server, its token, and until when that is good.
+fn open(tokens: &mut Tokens<'_>) -> Result<(Server, Wire, Secret, Instant), Over> {
     let mut again = true;
     loop {
         let Access {
@@ -792,7 +793,7 @@ fn open(tokens: &mut Tokens<'_>) -> Result<(Wire, Secret, Instant), Over> {
             until,
         } = tokens.wait()?;
         let error = match server.gateway(&token) {
-            Ok(wire) => return Ok((wire, token, until)),
+            Ok(wire) => return Ok((server, wire, token, until)),
             Err(error) => error,
         };
         let code = ErrorCode::UNAUTHORIZED;
@@ -811,6 +812,7 @@ fn open(tokens: &mut Tokens<'_>) -> Result<(Wire, Secret, Instant), Over> {
 /// A WebSocket and the connection below it.
 struct Line<'a> {
     websocket: Connection,
+    server: &'a Server,
     wire: &'a mut Wire,
     /// The last one that the server was told.
     token: Secret,
