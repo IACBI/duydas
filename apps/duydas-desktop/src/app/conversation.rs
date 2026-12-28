@@ -24,6 +24,7 @@ use crate::backend::{
 };
 
 mod calls;
+pub(crate) use calls::Loudness;
 pub(crate) mod files;
 mod pictures;
 mod reactions;
@@ -85,6 +86,10 @@ pub(crate) enum Message {
     LeaveCall,
     /// Turns the user's voice off, or on again.
     Mute,
+    /// Opens or closes the list with how loud the user hears this person.
+    ShowVolume(u64),
+    /// They want to hear them this loud, in percent.
+    Volume(u64, u16),
     /// Back to the messages.
     Close,
 }
@@ -414,6 +419,11 @@ impl Conversation {
             Message::JoinCall(channel_id) => self.go_into_call(channel_id),
             Message::LeaveCall => self.leave_call(),
             Message::Mute => Some(self.mute()),
+            Message::ShowVolume(user_id) => {
+                self.show_volume(user_id);
+                None
+            }
+            Message::Volume(user_id, percent) => self.set_volume(user_id, percent),
         }
     }
 
@@ -582,7 +592,7 @@ impl Conversation {
             Event::InCall {
                 channel_id,
                 members,
-            } => self.hear_members(channel_id, members),
+            } => return self.hear_members(channel_id, members),
             Event::Call(news) => return self.hear_call(news),
             Event::Left(channel_id) => self.forget_call(channel_id),
             Event::Channels(channels) => {
@@ -999,7 +1009,12 @@ impl Conversation {
     }
 
     /// The channels, one below the other.
-    pub(crate) fn list(&self, l: &Localizer, theme: Theme) -> Element<'_, AppMessage> {
+    pub(crate) fn list<'a>(
+        &'a self,
+        l: &Localizer,
+        theme: Theme,
+        loudness: &'a [Loudness],
+    ) -> Element<'a, AppMessage> {
         let channels = self.channels.iter().map(|channel| {
             let is_shown = self.shown == Some(channel.id);
             let mut name = button(text(format!("#{}", channel.name)).width(Length::Fill))
@@ -1015,7 +1030,7 @@ impl Conversation {
                 name = name.focus(revision);
             }
             let name = Element::from(name).key("name");
-            let members = self.members_of(l, theme, channel.id);
+            let members = self.members_of(l, theme, channel.id, loudness);
             let all = [name].into_iter().chain(members);
             let all = column(all).spacing(space::XS).width(Length::Fill);
             Element::from(all).key(channel.id)

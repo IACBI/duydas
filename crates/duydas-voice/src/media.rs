@@ -341,8 +341,11 @@ impl Media {
     /// come. Anything beyond is taken for the nearer of the two ends, and NaN for silence.
     pub fn set_source_volumes(&mut self, mut volumes: Vec<(u32, f32)>) {
         for (_, volume) in &mut volumes {
-            // NaN is no more than 0 either.
-            *volume = volume.max(0.0).min(MOST_SOURCE_VOLUME);
+            *volume = if volume.is_nan() {
+                0.0
+            } else {
+                volume.clamp(0.0, MOST_SOURCE_VOLUME)
+            };
         }
         self.source_volumes = volumes;
     }

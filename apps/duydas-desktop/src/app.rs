@@ -21,8 +21,8 @@ use duydas_ui::tokens::{space, text as type_scale};
 
 use crate::backend::{Account, Command, Event, Private, Problem};
 use crate::perf::Probe;
-use crate::settings::{Notices as Shown, Settings as Kept, Talk as Talks};
-use conversation::Conversation;
+use crate::settings::{Notices as Shown, Settings as Kept, Talk as Talks, Volumes};
+use conversation::{Conversation, Loudness};
 use notices::{Change, Item, Notices};
 use sign_in::Form;
 
@@ -49,6 +49,8 @@ pub(crate) struct App {
     /// Who decides on the key to talk here, and the list of what the user can choose.
     keys: held::Choice,
     talks: Vec<Talking>,
+    /// How loud the user can hear someone.
+    loudness: Vec<Loudness>,
     notices: Notices,
     /// Starts the thread that has the session.
     connect: Option<Connect>,
@@ -231,6 +233,7 @@ impl App {
         let mut app = Self {
             kept,
             ways: ways(&l10n),
+            loudness: Loudness::all(&l10n),
             notices: Notices::default(),
             l10n,
             theme: duydas_ui::theme(None),
@@ -318,9 +321,17 @@ impl App {
 
     /// Keeps what the user chose for the next start.
     fn keep(&self) {
-        if let Some(commands) = &self.commands {
-            commands(Command::Keep(self.kept.clone()));
+        let Some(commands) = &self.commands else {
+            return;
+        };
+        let mut kept = self.kept.clone();
+        // Nothing is to say later whom they were with.
+        if let Screen::Conversation(it) | Screen::Leaving(it) = &self.screen
+            && !it.account.is_kept
+        {
+            kept.volumes = Volumes::default();
         }
+        commands(Command::Keep(kept));
     }
 
     /// Brings the notice up to date.
@@ -440,6 +451,14 @@ impl App {
                 let mut conversation = Conversation::new(account);
                 // They are in no call yet.
                 conversation.use_devices(self.kept.devices.clone());
+                // Another server's people may have the same numbers.
+                let server = &conversation.account.server;
+                let volumes = if self.kept.volumes.is_at(server) {
+                    self.kept.volumes.clone()
+                } else {
+                    Volumes::at(server)
+                };
+                conversation.use_volumes(volumes);
                 self.screen = Screen::Conversation(Box::new(conversation));
                 self.use_talk();
             }
@@ -520,7 +539,9 @@ impl App {
             _ => return,
         };
         let was_shown = (conversation.shown, conversation.page(&self.l10n));
+        let is_volume = matches!(message, conversation::Message::Volume(..));
         let command = conversation.update(message);
+        let volumes = is_volume.then(|| conversation.volumes().clone());
         let page = conversation.page(&self.l10n);
         if (conversation.shown, &page) != (was_shown.0, &was_shown.1)
             && let Some(title) = page.or_else(|| conversation.title())
@@ -540,6 +561,10 @@ impl App {
         for alert in conversation.take_alerts(&self.l10n) {
             cx.announce(alert);
         }
+        if let Some(volumes) = volumes {
+            self.kept.volumes = volumes;
+            self.keep();
+        }
         if let Some(command) = command {
             self.ask(command, cx);
         }
@@ -558,6 +583,10 @@ impl App {
             _ => {
                 if self.notices.clear() {
                     self.notify(true, Change::Message, cx);
+                }
+                if self.kept.volumes != Volumes::default() {
+                    self.kept.volumes = Volumes::default();
+                    self.keep();
                 }
                 self.ask(Command::SignOut, cx);
                 return;
@@ -675,7 +704,9 @@ impl App {
                 .heading(2)
                 .weight(Weight::Semibold)
                 .into(),
-            conversation.list(l, self.theme).key("channels"),
+            conversation
+                .list(l, self.theme, &self.loudness)
+                .key("channels"),
         ];
         let rows = [
             horizontal_rule().into(),
@@ -800,6 +831,7 @@ impl toolkit::App for App {
                 // it. Text shaping and the title bar are the toolkit's.
                 self.l10n = Localizer::new(locale);
                 self.ways = ways(&self.l10n);
+                self.loudness = Loudness::all(&self.l10n);
                 self.list_devices();
                 self.list_talks();
                 self.kept.language = Some(locale);

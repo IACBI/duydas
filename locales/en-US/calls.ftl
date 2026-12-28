@@ -44,6 +44,24 @@ call-speakers-work = Your speakers work again.
 #   $name (String) - their name
 call-speaking = { $name } · speaking
 call-muted = { $name } · muted
+# The same, and how loud the user hears them, if they changed that.
+# Variables:
+#   $member (String) - one of the two above, or only the name
+#   $volume (String) - call-volume-none or call-volume-percent
+call-member-volume = { $member } · { $volume }
+# Label of the list with how loud the user hears someone. It opens with a press on their name.
+# Variables:
+#   $name (String) - their name
+call-volume-of = Volume of { $name }
+# What a screen reader says of their name in a call, as a press on it opens that list.
+# Variables:
+#   $member (String) - one of the above
+call-volume-change = { $member }, change volume
+# The user does not hear them at all. Nobody else knows.
+call-volume-none = silent for you
+# Variables:
+#   $percent (String) - formatted for the language, e.g. "150"; 100 is as loud as the voice comes
+call-volume-percent = { $percent }%
 # Said by screen readers when someone comes into the call that the user is in, or leaves it.
 call-came = { $name } joined the call.
 call-went = { $name } left the call.

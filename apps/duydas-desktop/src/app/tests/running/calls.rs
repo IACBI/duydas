@@ -449,6 +449,7 @@ fn everyone_sees_who_is_in_a_call_and_who_speaks() {
     let (mut ui, _commands) = at_calls();
     let speaking = |id| named(Key::CallSpeaking, &format!("ğ{id}"));
     let muted = |id| named(Key::CallMuted, &format!("ğ{id}"));
+    // In the user's own call each name but theirs is a button.
     hear(&mut ui, members(9, &[(4, false, true), (5, true, true)]));
     assert!(is_in_tree(&mut ui, "ğ4") && is_in_tree(&mut ui, &muted(5)));
     hear(&mut ui, members(3, &[(6, false, true)]));
@@ -464,15 +465,16 @@ fn everyone_sees_who_is_in_a_call_and_who_speaks() {
     let came = named(Key::CallCame, "ğ7");
     assert_eq!(ui.take_announcements(), [came]);
     // The server does not pass on what this one says. A source of nobody's is one who has just left.
-    assert!(is_in_tree(&mut ui, &muted(7)));
+    assert!(is_in_tree(&mut ui, &change(&muted(7))));
     hear(&mut ui, Event::Call(News::Speaking(vec![1, 4, 7, 99])));
     assert!(is_in_tree(&mut ui, &speaking(1)));
-    assert!(is_in_tree(&mut ui, "ğ6") && !is_in_tree(&mut ui, &speaking(6)));
+    assert!(is_in_tree(&mut ui, &change("ğ6")));
+    assert!(!is_in_tree(&mut ui, &change(&speaking(6))));
     // The sources of another call have nothing to do with those of this one.
     assert!(is_in_tree(&mut ui, "ğ4") && !is_in_tree(&mut ui, &speaking(4)));
-    assert!(is_in_tree(&mut ui, &muted(7)));
+    assert!(is_in_tree(&mut ui, &change(&muted(7))));
     hear(&mut ui, Event::Call(News::Speaking(vec![6])));
-    assert!(is_in_tree(&mut ui, &speaking(6)) && !is_in_tree(&mut ui, &speaking(1)));
+    assert!(is_in_tree(&mut ui, &change(&speaking(6))) && !is_in_tree(&mut ui, &speaking(1)));
     hear(&mut ui, members(3, &[all[1]]));
     let went = ["ğ6", "ğ7"].map(|name| named(Key::CallWent, name));
     assert_eq!(ui.take_announcements(), went);
@@ -1075,4 +1077,151 @@ fn a_key_that_is_not_here_stays_chosen() {
         choose(&mut ui, Talks::Held(Some(Held::F(8))));
         assert_eq!(ways_to_talk(&ui).0.len(), 2, "it cannot be chosen again");
     }
+}
+
+fn change(name: &str) -> String {
+    let member = duydas_i18n::args!(member = name);
+    Localizer::new(UiLocale::SHIPPED[0]).tr_args(Key::CallVolumeChange, &member)
+}
+
+fn at_volume(name: &str, percent: &str) -> String {
+    let l = Localizer::new(UiLocale::SHIPPED[0]);
+    let volume = match percent {
+        "0" => l.tr(Key::CallVolumeNone),
+        _ => l.tr_args(
+            Key::CallVolumePercent,
+            &duydas_i18n::args!(percent = percent),
+        ),
+    };
+    let both = duydas_i18n::args!(member = name, volume = volume);
+    l.tr_args(Key::CallMemberVolume, &both)
+}
+
+fn volume_of(name: &str) -> String {
+    named(Key::CallVolumeOf, name)
+}
+
+/// What the call was told of the volumes, each time.
+fn told_volumes(commands: &Receiver<Command>) -> Vec<Vec<(u32, f32)>> {
+    let volumes = |command| match command {
+        Command::Volumes(volumes) => Some(volumes),
+        _ => None,
+    };
+    commands.try_iter().filter_map(volumes).collect()
+}
+
+fn hear_at(ui: &mut Ui, user_id: u64, percent: u16) {
+    say_to(ui, Say::Volume(user_id, percent));
+}
+
+#[test]
+fn each_person_has_a_volume() {
+    let (mut ui, commands) = at_calls();
+    let three = [(1, false, true), (5, false, true), (6, true, true)];
+    hear(&mut ui, members(3, &three));
+    // From outside there is nothing to hear.
+    assert!(is_in_tree(&mut ui, "ğ5") && !has_button(&mut ui, &change("ğ5")));
+    push(&mut ui, &words(Key::CallJoin));
+    assert!(!has_button(&mut ui, &change("ğ5")));
+    is(&mut ui, At::In { channel_id: 3 });
+    assert!(!has_button(&mut ui, &change("ğ1")), "it is the user");
+    let list = volume_of("ğ5");
+    assert!(!is_in_tree(&mut ui, &list));
+    push(&mut ui, &change("ğ5"));
+    assert!(is_in_tree(&mut ui, &list));
+    push(&mut ui, &change("ğ5"));
+    assert!(!is_in_tree(&mut ui, &list));
+    push(&mut ui, &change("ğ5"));
+    let muted = named(Key::CallMuted, "ğ6");
+    push(&mut ui, &change(&muted));
+    assert!(!is_in_tree(&mut ui, &list), "one is enough");
+    assert!(is_in_tree(&mut ui, &volume_of("ğ6")));
+
+    commands.try_iter().count();
+    hear_at(&mut ui, 5, 150);
+    let all: Vec<_> = commands.try_iter().collect();
+    let kept = all.iter().find_map(|command| match command {
+        Command::Keep(kept) => Some(kept.volumes.of(5)),
+        _ => None,
+    });
+    assert_eq!(kept, Some(150));
+    let told = |command: &Command| matches!(command, Command::Volumes(it) if *it == [(5, 1.5)]);
+    assert!(all.iter().any(told));
+    assert!(has_button(&mut ui, &change(&at_volume("ğ5", "150"))));
+    hear_at(&mut ui, 6, 0);
+    assert_eq!(told_volumes(&commands), [[(5, 1.5), (6, 0.0)]]);
+    assert!(has_button(&mut ui, &change(&at_volume(&muted, "0"))));
+    // Nothing new is nothing to tell.
+    hear(&mut ui, members(3, &three));
+    assert!(told_volumes(&commands).is_empty());
+
+    // Who comes back has another source.
+    hear(&mut ui, members(3, &three[..2]));
+    assert_eq!(told_volumes(&commands), [[(5, 1.5)]]);
+    let Event::InCall {
+        channel_id,
+        mut members,
+    } = members(3, &three)
+    else {
+        unreachable!()
+    };
+    members[2].ssrc = 60;
+    hear(
+        &mut ui,
+        Event::InCall {
+            channel_id,
+            members,
+        },
+    );
+    assert_eq!(told_volumes(&commands), [[(5, 1.5), (60, 0.0)]]);
+    hear_at(&mut ui, 5, 100);
+    hear_at(&mut ui, 6, 100);
+    assert_eq!(told_volumes(&commands), [vec![(60, 0.0)], vec![]]);
+    assert!(has_button(&mut ui, &change("ğ5")));
+}
+
+#[test]
+fn volumes_are_kept_until_the_user_signs_out() {
+    let (mut ui, commands) = in_call();
+    let two = members(3, &[(1, false, true), (5, false, true)]);
+    hear(&mut ui, two.clone());
+    hear_at(&mut ui, 5, 50);
+    commands.try_iter().count();
+    // The session may end by itself, and they come back.
+    let here = conversation(&ui).account.clone();
+    hear(&mut ui, Event::SignedOut(Some(Problem::SessionOver)));
+    hear(&mut ui, Event::SignedIn(here.clone()));
+    hear(&mut ui, two.clone());
+    assert_eq!(told_volumes(&commands), [[(5, 0.5)]]);
+    // The same number is someone else on another server.
+    let there = Account {
+        server: "elsewhere.example".to_owned(),
+        ..here.clone()
+    };
+    hear(&mut ui, Event::SignedIn(there));
+    hear(&mut ui, two.clone());
+    assert!(told_volumes(&commands).is_empty());
+
+    hear(&mut ui, Event::SignedIn(here.clone()));
+    let kept = |commands: &Receiver<Command>| {
+        let kept = |command| match command {
+            Command::Keep(kept) => Some(kept.volumes),
+            _ => None,
+        };
+        commands.try_iter().filter_map(kept).last()
+    };
+    hear_at(&mut ui, 5, 50);
+    assert_eq!(kept(&commands).map(|it| it.of(5)), Some(50));
+    ui.update(Message::SignOut);
+    assert_eq!(kept(&commands), Some(Volumes::default()));
+
+    // What is not to be there at the next start is not written.
+    let passing = Account {
+        is_kept: false,
+        ..here
+    };
+    hear(&mut ui, Event::SignedIn(passing));
+    hear_at(&mut ui, 5, 50);
+    assert_eq!(conversation(&ui).volumes().of(5), 50);
+    assert_eq!(kept(&commands), Some(Volumes::default()));
 }

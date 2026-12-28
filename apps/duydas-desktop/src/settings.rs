@@ -1,5 +1,5 @@
-//! What the user chose for the app on this device. It is a small file of lines, which has nothing
-//! private and is there before anybody signs in.
+//! What the user chose for the app on this device. It is a small file of lines, which is there before
+//! anybody signs in. Nothing in it is private but the volumes, which go when the user signs out.
 
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
@@ -14,16 +14,62 @@ const NAME: &str = "settings.txt";
 /// While it is being written.
 const NEW: &str = "settings.new";
 /// No file of ours is longer.
-const LONGEST: u64 = 4096;
+const LONGEST: u64 = 16 * 1024;
 
 const LANGUAGE: &str = "language";
 const NOTICES: &str = "notices";
 const MICROPHONE: &str = "microphone";
 const SPEAKERS: &str = "speakers";
 const TALK: &str = "talk";
+/// The server that the volumes are for, and then one for each person.
+const VOLUMES_AT: &str = "volumes-at";
+const VOLUME: &str = "volume";
 
 /// The systems have shorter names for their devices.
 const LONGEST_DEVICE: usize = 1024;
+
+/// More than that and the first ones are forgotten.
+const MOST_VOLUMES: usize = 200;
+const LONGEST_SERVER: usize = 2048;
+
+/// How loud the user hears others on the server that they are signed in to.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) struct Volumes {
+    server: String,
+    /// Their numbers there and the volumes in percent. Whoever is not here is heard as they come.
+    all: Vec<(u64, u16)>,
+}
+
+impl Volumes {
+    pub(crate) const AS_IT_COMES: u16 = 100;
+    pub(crate) const MOST: u16 = 200;
+
+    pub(crate) fn at(server: &str) -> Self {
+        Self {
+            server: server.to_owned(),
+            all: Vec::new(),
+        }
+    }
+
+    pub(crate) fn is_at(&self, server: &str) -> bool {
+        self.server == server
+    }
+
+    pub(crate) fn of(&self, user_id: u64) -> u16 {
+        let its = self.all.iter().find(|(id, _)| *id == user_id);
+        its.map_or(Self::AS_IT_COMES, |(_, percent)| *percent)
+    }
+
+    pub(crate) fn set(&mut self, user_id: u64, percent: u16) {
+        self.all.retain(|(id, _)| *id != user_id);
+        if percent != Self::AS_IT_COMES && percent <= Self::MOST {
+            if self.all.len() == MOST_VOLUMES {
+                self.all.remove(0);
+            }
+            self.all.push((user_id, percent));
+        }
+    }
+}
 
 /// What the system shows of new messages while the user is not in the app's window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -89,6 +135,7 @@ pub(crate) struct Settings {
     /// Those for calls.
     pub(crate) devices: Config,
     pub(crate) talk: Talk,
+    pub(crate) volumes: Volumes,
 }
 
 /// One that does not fit into a line is as if nobody had chosen it at the next start.
@@ -131,6 +178,14 @@ impl Settings {
                 MICROPHONE => settings.devices.microphone = device(value),
                 SPEAKERS => settings.devices.speakers = device(value),
                 TALK => settings.talk = Talk::from_name(value),
+                VOLUMES_AT => settings.volumes = Volumes::at(value),
+                VOLUME => {
+                    if let Some((user_id, percent)) = value.split_once(' ')
+                        && let (Ok(user_id), Ok(percent)) = (user_id.parse(), percent.parse())
+                    {
+                        settings.volumes.set(user_id, percent);
+                    }
+                }
                 _ => {}
             }
         }
@@ -153,6 +208,14 @@ impl Settings {
             }
         }
         content += &format!("{TALK} = {}\n", self.talk.name());
+        // Last, as there may be many.
+        let Volumes { server, all } = &self.volumes;
+        if !all.is_empty() && !server.contains(char::is_control) && server.len() <= LONGEST_SERVER {
+            content += &format!("{VOLUMES_AT} = {server}\n");
+            for (user_id, percent) in all {
+                content += &format!("{VOLUME} = {user_id} {percent}\n");
+            }
+        }
         let new = folder.join(NEW);
         let mut file = File::create(&new)?;
         file.write_all(content.as_bytes())?;
@@ -189,6 +252,10 @@ mod tests {
                     speakers: Some("x".repeat(LONGEST_DEVICE)),
                 },
                 talk,
+                volumes: Volumes {
+                    server: "https://duydas.example:8443".to_owned(),
+                    all: vec![(u64::MAX, 0), (7, 200)],
+                },
             };
             settings.write(&folder).expect("written");
             assert_eq!(Settings::read(Some(&folder)), settings);
@@ -230,6 +297,48 @@ mod tests {
         ] {
             assert_eq!(Settings::parse(content).talk, talk, "{content}");
         }
+    }
+
+    #[test]
+    fn volumes_are_for_one_server_and_in_bounds() {
+        let content = "volumes-at = https://a\nvolume = 7 50\nvolume = 8 0\nvolume = 7 25\n\
+            volume = 9 201\nvolume = 10 100\nvolume = 11 -5\nvolume = x 5\nvolume = 12\n";
+        let volumes = Settings::parse(content).volumes;
+        assert!(volumes.is_at("https://a") && !volumes.is_at("https://b"));
+        assert_eq!(volumes.all, [(8, 0), (7, 25)]);
+        assert_eq!([7, 8, 9].map(|id| volumes.of(id)), [25, 0, 100]);
+        // Those of another server that is named later are its own.
+        let other = Settings::parse(&format!("{content}volumes-at = https://b")).volumes;
+        assert_eq!(other, Volumes::at("https://b"));
+
+        // The first ones go, and all that are kept fit into the file.
+        let mut volumes = Volumes::at(&"s".repeat(LONGEST_SERVER));
+        for id in 0..=MOST_VOLUMES as u64 {
+            volumes.set(u64::MAX - id, 150);
+        }
+        assert_eq!(volumes.all.len(), MOST_VOLUMES);
+        assert_eq!((volumes.of(u64::MAX), volumes.of(u64::MAX - 1)), (100, 150));
+        let device = Some("x".repeat(LONGEST_DEVICE));
+        let settings = Settings {
+            devices: Config {
+                microphone: device.clone(),
+                speakers: device,
+            },
+            volumes,
+            ..Settings::default()
+        };
+        let folder = std::env::temp_dir().join(format!("duydas-volumes-{}", std::process::id()));
+        fs::create_dir_all(&folder).expect("a folder");
+        settings.write(&folder).expect("written");
+        assert_eq!(Settings::read(Some(&folder)), settings);
+        // None are kept without anyone in them, so nothing says where the user was.
+        let none = Settings {
+            volumes: Volumes::at("https://a"),
+            ..Settings::default()
+        };
+        none.write(&folder).expect("written");
+        assert_eq!(Settings::read(Some(&folder)), Settings::default());
+        fs::remove_dir_all(&folder).expect("removed");
     }
 
     /// Whatever a driver calls its device, it cannot write other settings.
