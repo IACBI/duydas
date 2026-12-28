@@ -48,6 +48,9 @@ pub const PAYLOAD_TYPE: u8 = 111;
 /// the place of the one whose voice paused longest, if it paused for [`IDLE`] or more.
 pub const MAX_SOURCES: usize = 16;
 
+/// How loud one source can be made: twice as loud as it comes, or 6 dB.
+pub const MOST_SOURCE_VOLUME: f32 = 2.0;
+
 /// Opus's bitrate: within the 28 to 40 kb/s RFC 7587 §3.1.1 gives for fullband speech. libopus
 /// takes the redundancy for lost packets out of it.
 const BITRATE: u32 = 32_000;
@@ -204,6 +207,8 @@ pub struct Media {
     mix: [f32; FRAME],
     decoded: [f32; FRAME],
     volume: f32,
+    /// How loud these sources are played before they are mixed. The others are played as they come.
+    source_volumes: Vec<(u32, f32)>,
     /// The wall clock at an instant, for RTCP's NTP times.
     anchor: Instant,
     unix: Duration,
@@ -280,6 +285,7 @@ impl Media {
             mix: [0.0; FRAME],
             decoded: [0.0; FRAME],
             volume: 1.0,
+            source_volumes: Vec::new(),
             anchor: now,
             unix,
             next_report: now,
@@ -328,6 +334,20 @@ impl Media {
         } else {
             volume.clamp(0.0, 1.0)
         };
+    }
+
+    /// Sets how loud each of these sources is played, whether it is there already or comes later, from
+    /// 0 for silence over 1 for as it comes to [`MOST_SOURCE_VOLUME`]. All others are played as they
+    /// come. Anything beyond is taken for the nearer of the two ends, and NaN for silence.
+    pub fn set_source_volumes(&mut self, mut volumes: Vec<(u32, f32)>) {
+        for (_, volume) in &mut volumes {
+            *volume = if volume.is_nan() {
+                0.0
+            } else {
+                volume.clamp(0.0, MOST_SOURCE_VOLUME)
+            };
+        }
+        self.source_volumes = volumes;
     }
 
     /// Takes 10 ms the microphone captured, and gives the RTP packet to send, unprotected, once
@@ -574,11 +594,15 @@ impl Media {
             if decoded != Ok(FRAME) && source.decoder.conceal(pcm) != Ok(FRAME) {
                 continue;
             }
+            // They speak also if the user does not hear them.
             if is_loud(pcm) {
                 source.loud = Some(now);
             }
+            let mut volumes = self.source_volumes.iter();
+            let volume = volumes.find(|(ssrc, _)| *ssrc == source.ssrc);
+            let volume = volume.map_or(1.0, |(_, volume)| *volume);
             for (mixed, sample) in self.mix.iter_mut().zip(pcm.iter()) {
-                *mixed += sample;
+                *mixed += sample * volume;
             }
         }
         for sample in &mut self.mix {

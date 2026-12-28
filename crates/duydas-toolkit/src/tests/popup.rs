@@ -33,6 +33,44 @@ fn apply(picker: &mut Picker, message: &Msg) {
     }
 }
 
+#[test]
+fn a_pick_list_takes_the_keys_when_shown_and_not_again() {
+    fn view(picker: &Picker) -> Element<'_, Msg> {
+        let list = pick_list(&picker.options, picker.selected, Msg::Pick);
+        let list = list.focus(u64::from(picker.numbers));
+        let list = picker.hidden.then(|| Element::from(list).key("list"));
+        let first = button(super::label("a")).on_press(Msg::Toggle("hide"));
+        let last = button(super::label("b"))
+            .on_press(Msg::Toggle("hide"))
+            .focus(0);
+        let last = picker.replaced.then(|| Element::from(last).key("last"));
+        let first = [Element::from(first).key("first")].into_iter();
+        let all = first.chain(list).chain(last);
+        column(all).into()
+    }
+    let mut ui = picker_ui(&WORDS, None, view, 1.0);
+    plain(&mut ui, Key::Tab);
+    let first = ui.focused().expect("the button");
+    plain(&mut ui, Key::Enter);
+    ui.layout_tree();
+    let list = ui.focused().expect("the pick list");
+    assert_ne!(list, first);
+    assert_eq!(popup(&mut ui), None);
+    // The user may go elsewhere.
+    plain(&mut ui, Key::Tab);
+    ui.layout_tree();
+    assert_eq!(ui.focused(), Some(first));
+    ui.update(Msg::Toggle("numbers"));
+    ui.layout_tree();
+    assert_eq!(ui.focused(), Some(list), "it is asked anew");
+    // Another one asks later, and keeps the keys.
+    ui.update(Msg::Toggle("replace"));
+    for _ in 0..2 {
+        ui.layout_tree();
+        assert!(![Some(list), Some(first), None].contains(&ui.focused()));
+    }
+}
+
 const WORDS: [&str; 3] = ["one", "two", "three"];
 const NUMBERS: [u32; 3] = [1, 2, 3];
 const ITEMS: [&str; 20] = [

@@ -294,6 +294,7 @@ struct Shared {
 
 enum Command {
     Stats(SyncSender<Stats>),
+    Volumes(Vec<(u32, f32)>),
     Leave,
 }
 
@@ -499,6 +500,12 @@ impl Call {
         self.shared
             .volume
             .store(volume.to_bits(), Ordering::Relaxed);
+    }
+
+    /// Sets how loud each of these sources is played, from 0 for silence over 1 for as it comes to 2.
+    /// All others are played as they come. See [`Media::set_source_volumes`].
+    pub fn set_source_volumes(&self, volumes: Vec<(u32, f32)>) {
+        self.command(Command::Volumes(volumes));
     }
 
     /// How the call does, or `None` once it is over. It waits for the voice thread's next turn,
@@ -907,6 +914,7 @@ impl Engine {
                 Ok(Command::Stats(reply)) => {
                     let _ = reply.try_send(self.stats(now, devices));
                 }
+                Ok(Command::Volumes(volumes)) => self.media.set_source_volumes(volumes),
                 Ok(Command::Leave) | Err(TryRecvError::Disconnected) => {
                     if self.connected {
                         self.report.clear();

@@ -94,6 +94,8 @@ pub(crate) enum Command {
     JoinCall(u64, Config, Talk),
     /// The same for the call that the user is in, which goes on.
     Talk(Talk),
+    /// How loud these voices are played from now on, by their sources. All others are as they come.
+    Volumes(Vec<(u32, f32)>),
     LeaveCall,
     /// The others are not to hear the user, or are to again. It holds for later calls too.
     Mute(bool),
@@ -846,6 +848,9 @@ impl<T: Fn(Event)> Worker<'_, T> {
                 live.calls.join(channel_id, devices);
             }),
             Command::Talk(talk) => self.with(|live| live.calls.set_talk(talk)),
+            Command::Volumes(volumes) => {
+                self.with(|live| live.calls.set_source_volumes(volumes));
+            }
             Command::LeaveCall => self.with(|live| live.calls.leave()),
             Command::Mute(is_muted) => self.with(|live| live.calls.set_muted(is_muted)),
             Command::LookForDevices => self.with(Live::look_for_devices),

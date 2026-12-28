@@ -122,3 +122,4 @@ Each ADR records one decision: context, decision, consequences. Copy [`template.
 | [0116](0116-the-client-in-calls.md) | The client in calls | Accepted |
 | [0117](0117-calls-in-the-app.md) | Calls in the app | Accepted |
 | [0118](0118-push-to-talk.md) | Push-to-talk | Accepted |
+| [0119](0119-a-volume-for-each-person.md) | A volume for each person | Accepted |

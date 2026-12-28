@@ -1,6 +1,7 @@
 //! Calls: who is in one, and the user's own place in it (ADR 0117).
 
 use std::collections::HashMap;
+use std::fmt;
 use std::mem;
 
 use duydas_client::calls::held::Why as NoKey;
@@ -9,13 +10,14 @@ use duydas_client::voice::Config;
 use duydas_core::permissions::Permissions;
 use duydas_i18n::{Key, Localizer, args};
 use duydas_proto::v1::{CallMember, ErrorCode};
-use duydas_toolkit::widgets::{Button, ButtonStyle, button, column, row, text};
+use duydas_toolkit::widgets::{Button, ButtonStyle, button, column, pick_list, row, text};
 use duydas_toolkit::{Element, Length, Padding, Theme, Weight};
 use duydas_ui::tokens::{space, text as type_scale};
 
 use super::super::Message as AppMessage;
 use super::{Alert, Conversation, Message, Status, one_line};
 use crate::backend::Command;
+use crate::settings::Volumes;
 
 /// How much of a channel's name is shown with the call, in UTF-16 units.
 const LONGEST_NAME: usize = 40;
@@ -40,6 +42,43 @@ pub(super) struct Calls {
     /// unless the user has gone on to something else.
     visits: u64,
     takes_keys: bool,
+    /// How loud the user hears the others, and what the call was told of that last.
+    volumes: Volumes,
+    told_volumes: Vec<(u32, f32)>,
+    /// Whose volume can be chosen now.
+    shows_volume: Option<u64>,
+    /// Whose was closed last with a press. The keys stay at that name, also if a screen reader pressed.
+    closed_volume: Option<u64>,
+    /// Counts how often one was opened or closed. The keys go along each time.
+    volume_visits: u64,
+}
+
+/// How loud someone is heard, in percent, and that in the user's language.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Loudness(u16, String);
+
+impl Loudness {
+    /// What there is to choose from.
+    pub(crate) fn all(l: &Localizer) -> Vec<Self> {
+        let said = |percent| Self(percent, Self::say(l, percent));
+        Volumes::STEPS.map(said).into()
+    }
+
+    fn say(l: &Localizer, percent: u16) -> String {
+        match percent {
+            0 => l.tr(Key::CallVolumeNone),
+            _ => l.tr_args(
+                Key::CallVolumePercent,
+                &args!(percent = l.format_integer(percent.into())),
+            ),
+        }
+    }
+}
+
+impl fmt::Display for Loudness {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.1)
+    }
 }
 
 /// The call that the user is in, wants to be in, or was in until something ended it.
@@ -153,12 +192,14 @@ impl Conversation {
     /// Without a connection nobody knows who is in a call.
     pub(super) fn forget_calls(&mut self) {
         self.calls.members.clear();
+        self.settle_volume();
     }
 
     /// The user is not in this channel any more. The server does not say who is in its call now, nor
     /// that nobody is if they come back.
     pub(super) fn forget_call(&mut self, channel_id: u64) {
         self.calls.members.remove(&channel_id);
+        self.settle_volume();
     }
 
     /// The user has gone on to something else, which the keys stay with.
@@ -205,6 +246,59 @@ impl Conversation {
             }
         }
         Some(Command::Talk(talk))
+    }
+
+    /// How loud the user hears the others from now on. Nobody is in a call yet.
+    pub(crate) fn use_volumes(&mut self, volumes: Volumes) {
+        self.calls.volumes = volumes;
+    }
+
+    pub(crate) fn volumes(&self) -> &Volumes {
+        &self.calls.volumes
+    }
+
+    pub(super) fn show_volume(&mut self, user_id: u64) {
+        let before = self.calls.shows_volume.take();
+        let closes = before == Some(user_id);
+        self.calls.shows_volume = (!closes).then_some(user_id);
+        self.calls.closed_volume = closes.then_some(user_id);
+        self.calls.volume_visits += 1;
+    }
+
+    pub(super) fn set_volume(&mut self, user_id: u64, percent: u16) -> Option<Command> {
+        self.calls.volumes.set(user_id, percent);
+        self.tell_volumes()
+    }
+
+    /// The user is in the call of this channel or on the way into it.
+    pub(super) fn is_calling_in(&self, channel_id: u64) -> bool {
+        let own = self.calls.own.as_ref();
+        own.is_some_and(|own| own.channel_id == channel_id && !matches!(own.stage, Stage::Over(_)))
+    }
+
+    /// A list whose person went away does not open by itself when they come back.
+    fn settle_volume(&mut self) {
+        let own = self.calls.own.as_ref().filter(|own| own.stage == Stage::In);
+        let there = own.and_then(|own| self.calls.members.get(&own.channel_id));
+        let is_there = |id: &u64| there.is_some_and(|all| all.iter().any(|it| it.user_id == *id));
+        let shows = self.calls.shows_volume.filter(is_there);
+        let closed = self.calls.closed_volume.filter(is_there);
+        (self.calls.shows_volume, self.calls.closed_volume) = (shows, closed);
+    }
+
+    /// What the call has to know, if that has changed. No two voices on a server have the same source, so
+    /// it can know those of all channels.
+    fn tell_volumes(&mut self) -> Option<Command> {
+        let calls = &mut self.calls;
+        let mut volumes: Vec<_> = (calls.members.values().flatten())
+            .map(|member| (member.ssrc, calls.volumes.of(member.user_id)))
+            .filter(|(_, percent)| *percent != Volumes::AS_IT_COMES)
+            .map(|(ssrc, percent)| (ssrc, f32::from(percent) / 100.0))
+            .collect();
+        volumes.sort_by_key(|(ssrc, _)| *ssrc);
+        let is_news = volumes != calls.told_volumes;
+        calls.told_volumes.clone_from(&volumes);
+        is_news.then_some(Command::Volumes(volumes))
     }
 
     pub(super) fn join_call(&mut self, channel_id: u64) -> Option<Command> {
@@ -254,7 +348,10 @@ impl Conversation {
 
     pub(super) fn hear_call(&mut self, news: News) -> Option<Command> {
         match news {
-            News::State(state) => self.hear_own(state),
+            News::State(state) => {
+                self.hear_own(state);
+                self.settle_volume();
+            }
             News::Speaking(sources) => {
                 if let Some(own) = &mut self.calls.own {
                     own.speaking = sources;
@@ -348,7 +445,11 @@ impl Conversation {
         }
     }
 
-    pub(super) fn hear_members(&mut self, channel_id: u64, members: Vec<CallMember>) {
+    pub(super) fn hear_members(
+        &mut self,
+        channel_id: u64,
+        members: Vec<CallMember>,
+    ) -> Option<Command> {
         let me = self.calls.user_id;
         let listened = self.listens_only();
         let before = self.calls.members.remove(&channel_id).unwrap_or_default();
@@ -375,6 +476,8 @@ impl Conversation {
         if listened && is_here && is_still_in && !self.listens_only() {
             self.alerts.push(Alert::Call(Told::Speaks));
         }
+        self.settle_volume();
+        self.tell_volumes()
     }
 
     pub(super) fn say_call(&self, l: &Localizer, told: Told) -> String {
@@ -489,6 +592,7 @@ impl Conversation {
         l: &Localizer,
         theme: Theme,
         channel_id: u64,
+        loudness: &'a [Loudness],
     ) -> Option<Element<'a, AppMessage>> {
         let members = self.calls.members.get(&channel_id)?;
         let own = self.calls.own.as_ref();
@@ -496,17 +600,70 @@ impl Conversation {
         let members = members.iter().map(|member| {
             let is_silent = member.muted || !member.may_speak;
             let speaks = !is_silent && own.is_some_and(|own| own.speaking.contains(&member.ssrc));
-            let name = args!(name = member.name.as_str());
+            let name_of = args!(name = member.name.as_str());
             let said = if is_silent {
-                l.tr_args(Key::CallMuted, &name)
+                l.tr_args(Key::CallMuted, &name_of)
             } else if speaks {
-                l.tr_args(Key::CallSpeaking, &name)
+                l.tr_args(Key::CallSpeaking, &name_of)
             } else {
                 member.name.clone()
             };
+            let volume = self.calls.volumes.of(member.user_id);
+            let with_volume = |said: String| {
+                if volume == Volumes::AS_IT_COMES {
+                    return said;
+                }
+                let volume = Loudness::say(l, volume);
+                l.tr_args(
+                    Key::CallMemberVolume,
+                    &args!(member = said, volume = volume),
+                )
+            };
+            // A screen reader may read a name that has the keys each time it changes. Who speaks is
+            // heard anyway.
+            let heard = if speaks {
+                member.name.clone()
+            } else {
+                said.clone()
+            };
+            let (said, heard) = (with_volume(said), with_volume(heard));
             let color = if speaks { theme.text } else { theme.text_muted };
             let said = text(said).size(type_scale::CAPTION).color(color);
-            Element::from(said.width(Length::Fill)).key(member.user_id)
+            let said = said.width(Length::Fill);
+            // Nobody else is heard.
+            if own.is_none() {
+                return Element::from(said).key(member.user_id);
+            }
+            // The user does not hear themselves. Their name is in line with the others.
+            if member.user_id == self.calls.user_id {
+                let said = column([said.into()]).padding(space::XS);
+                return Element::from(said.width(Length::Fill)).key(member.user_id);
+            }
+            let user_id = member.user_id;
+            let name = button(said)
+                .style(ButtonStyle::Text)
+                .label(l.tr_args(Key::CallVolumeChange, &args!(member = heard)))
+                .on_press(AppMessage::Conversation(Message::ShowVolume(user_id)))
+                .padding(space::XS)
+                .width(Length::Fill);
+            let name = if self.calls.closed_volume == Some(user_id) {
+                name.focus(self.calls.volume_visits)
+            } else {
+                name
+            };
+            let list = (self.calls.shows_volume == Some(user_id)).then(|| {
+                let chosen = loudness.iter().find(|it| it.0 == volume).cloned();
+                let choose =
+                    move |it: Loudness| AppMessage::Conversation(Message::Volume(user_id, it.0));
+                let list = pick_list(loudness, chosen, choose)
+                    .label(l.tr_args(Key::CallVolumeOf, &name_of))
+                    .focus(self.calls.volume_visits)
+                    .width(Length::Fill);
+                Element::from(list).key("volume")
+            });
+            let all = [Element::from(name).key("name")].into_iter().chain(list);
+            let all = column(all).spacing(space::XS).width(Length::Fill);
+            Element::from(all).key(user_id)
         });
         let members = column(members).spacing(space::XS).padding(Padding {
             left: space::LG,

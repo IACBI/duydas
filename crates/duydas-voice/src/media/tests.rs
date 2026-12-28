@@ -695,6 +695,83 @@ fn sources_are_mixed() {
 }
 
 #[test]
+fn each_source_has_its_own_volume() {
+    let start = Instant::now();
+    let voices = [speech(2.0, 10), speech(2.0, 11)];
+    // The packets of both, and who they are.
+    let mut speakers: Vec<Media> = (0..2).map(|_| media(start)).collect();
+    let ids = [speakers[0].ssrc(), speakers[1].ssrc()];
+    let mut packets = Vec::new();
+    for step in 0..voices[0].len() / HOP {
+        let now = start + TICK * step as u32;
+        for (speaker, voice) in speakers.iter_mut().zip(&voices) {
+            let hop = voice.as_chunks::<HOP>().0[step];
+            let packet = speaker.capture(&hop, now).map(<[u8]>::to_vec);
+            packets.extend(packet.map(|packet| (now, packet)));
+        }
+    }
+    // Quietly enough that both together are not cut off.
+    let play = |volumes: Vec<(u32, f32)>| {
+        let mut to = media(start);
+        to.set_source_volumes(volumes);
+        let (mut played, mut spoke) = (Vec::new(), [false; 2]);
+        for step in 0..voices[0].len() / FRAME {
+            let now = start + 2 * TICK * step as u32;
+            for (_, packet) in packets
+                .iter()
+                .filter(|(at, _)| (now..now + 2 * TICK).contains(at))
+            {
+                to.receive_rtp(packet, now);
+            }
+            played.extend_from_slice(to.play(now));
+            for (spoke, id) in spoke.iter_mut().zip(ids) {
+                *spoke |= to.speaking(now).any(|ssrc| ssrc == id);
+            }
+        }
+        (played, spoke)
+    };
+    let only = |of: usize, volume| play(vec![(ids[of], volume), (ids[1 - of], 0.0)]).0;
+    let (first, second) = (only(0, 1.0), only(1, 1.0));
+    assert!(testing::rms(&first) > 0.001 && testing::rms(&second) > 0.001);
+    assert_ne!(first, second);
+    let is_near = |played: &[f32], expected: &dyn Fn(usize) -> f32| {
+        let mut all = played.iter().enumerate();
+        all.all(|(at, sample)| (sample - expected(at).clamp(-1.0, 1.0)).abs() < 1e-5)
+    };
+    let of = |a: f32, b: f32| play(vec![(ids[0], a), (ids[1], b)]).0;
+    assert!(is_near(&of(0.5, 2.0), &|at| first[at] * 0.5 + second[at] * 2.0));
+    // Whoever is not named is played as they come, and so is everyone at first.
+    let as_they_come = |at: usize| first[at] + second[at];
+    assert!(is_near(&play(vec![(ids[0] ^ 1, 0.0)]).0, &as_they_come));
+    assert!(is_near(&play(vec![(ids[0], 0.0)]).0, &|at| second[at]));
+    // They speak also for whoever does not hear them.
+    let (silence, spoke) = play(vec![(ids[0], 0.0), (ids[1], -3.0)]);
+    assert!(silence.iter().all(|&sample| sample == 0.0));
+    assert_eq!(spoke, [true; 2]);
+    // It counts from the next frame on, also back to as they come.
+    let mut to = media(start);
+    let mut loud = [0.0; 3];
+    for (at, volume) in [1.0, 0.0, 1.0].into_iter().enumerate() {
+        let volumes = [(ids[0], volume), (ids[1], volume)];
+        to.set_source_volumes(volumes.into_iter().filter(|it| it.1 != 1.0).collect());
+        for step in at * 30..(at + 1) * 30 {
+            let now = start + 2 * TICK * step as u32;
+            for (_, packet) in packets
+                .iter()
+                .filter(|(at, _)| (now..now + 2 * TICK).contains(at))
+            {
+                to.receive_rtp(packet, now);
+            }
+            loud[at] += testing::rms(to.play(now));
+        }
+    }
+    assert!(loud[0] > 0.0 && loud[1] == 0.0 && loud[2] > 0.0, "{loud:?}");
+    // What makes no sense is taken for the nearest that does.
+    assert_eq!(only(0, 9.0), only(0, MOST_SOURCE_VOLUME));
+    assert_eq!(only(0, f32::NAN), silence);
+}
+
+#[test]
 fn the_volume_applies_to_what_is_played() {
     let start = Instant::now();
     let packets = sent(&speech(2.0, 4), start);

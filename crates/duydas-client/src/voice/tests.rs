@@ -609,6 +609,36 @@ fn the_volume_set_is_the_one_played() {
 }
 
 #[test]
+fn the_volume_of_a_source_gets_to_what_is_played() {
+    let start = Instant::now();
+    let mut speaker = Media::new(start, Duration::ZERO).expect("media");
+    let mut chirps = Chirps::unbroken(0.5);
+    let (mut engine, Around { commands, .. }) = engine();
+    let mut loudest = |from: u32, engine: &mut Engine| {
+        let mut loudest = 0.0f32;
+        for step in from..from + 50 {
+            let now = start + Duration::from_millis(10) * step;
+            let mut hop = [0.0; HOP];
+            chirps.add_to(&mut hop);
+            if let Some(packet) = speaker.capture(&hop, now) {
+                engine.media.receive_rtp(packet, now);
+            }
+            if step % 2 == 0 {
+                let played = engine.media.play(now).iter();
+                loudest = played.fold(loudest, |most, sample| most.max(sample.abs()));
+            }
+        }
+        loudest
+    };
+    assert!(loudest(0, &mut engine) > 0.1);
+    let ssrc = engine.media.sources().next().expect("one").ssrc;
+    let silent = Command::Volumes(vec![(ssrc, 0.0)]);
+    commands.send(silent).expect("the engine is there");
+    engine.obey(start, &NoDevices);
+    assert!(loudest(50, &mut engine) == 0.0);
+}
+
+#[test]
 fn a_flood_does_not_hold_the_audio_up() {
     let (mut engine, around) = engine();
     let at = SocketAddr::from((Ipv4Addr::LOCALHOST, 9));
