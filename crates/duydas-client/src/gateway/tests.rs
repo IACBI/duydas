@@ -179,8 +179,10 @@ impl Client {
         let (its_session, its_interrupt) = (Arc::clone(&session), interrupt.clone());
         let its_outbox = outbox.clone();
         let (tell_state, states) = mpsc::channel();
-        let calls = Calls::new(move |state| {
-            let _ = tell_state.send(state);
+        let calls = Calls::new(move |news| {
+            if let calls::News::State(state) = news {
+                let _ = tell_state.send(state);
+            }
         });
         let calls = Arc::new(calls.expect("a thread"));
         let its_calls = Arc::clone(&calls);

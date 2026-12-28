@@ -168,6 +168,15 @@ All notable changes to this project are documented here. The format follows [Kee
 - The app has a page for turning on two-step sign-in, and asks for the code when an account needs one (ADR 0095).
 - The key for the authenticator app is shown as a QR code too (ADR 0096). The code is made in `duydas-ui`, and `duydas-toolkit` has a widget for it.
 - The app has a page for changing the password (ADR 0097). When the server ends a session, the form for signing in has the server and the name in it.
+- Replies (ADRs 0098 and 0099). A message can answer an earlier one of its channel. The app shows what is answered above the reply and leads there, and says when that message was deleted.
+- Reactions (ADRs 0100 and 0104). Whoever may write in a channel can put one of twelve emoji under a message and take it back. Everyone sees how many people did.
+- `duydas-image`: a PNG decoder of our own (ADR 0101), without dependencies or `unsafe`. Whoever uses it says how many pixels there may be at most.
+- Emoji in color, on Windows from fonts that have them as layers (ADR 0102), and on macOS and Linux from fonts that have them as pictures (ADR 0103). Families, flags and colors of skin are one picture on macOS too (ADR 0105).
+- Files in messages (ADRs 0106 to 0108). Up to ten go with a message. They are uploaded piece by piece and go on after a break or a start. They are chosen in the system's dialog, or dropped on the window (ADR 0109). The operator decides how large one may be and how much room there is for all, and roles decide who may send them.
+- PNG pictures are shown in the conversation (ADR 0110). Only those that are on the screen are got from the server.
+- Notices of new messages while the user is in another window (ADR 0111), on Windows and Linux, and as a number at the Dock icon on macOS. The user chooses whether they show names and text, only how many messages there are, or nothing. That choice and the language are kept from one start to the next.
+- A search in the messages of one channel or of all that the user is in, also in Turkish and Japanese (ADRs 0112 and 0113). After the update the server prepares the messages from before in the background.
+- Calls (ADRs 0114 to 0117). Each channel can have one, once the operator says at which address clients reach the server for voice. Everyone in the channel sees who is there. The user mutes themselves, chooses the microphone and the speakers, and the app goes back into the call after a break in the network. Two permissions say who may join and who may speak, and an upgrade gives both to everyone if they may write.
 
 ### Changed
 
@@ -181,6 +190,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Fixed
 
+- A message that is sent quickly does not vanish from the app until the server has passed it on.
 - `duydas-server`: it raises its own limit on open files. Under systemd it was full at about 1,000 clients before, and could then not connect to its database again either.
 - `duydas-toolkit`: a key's release reaches the widget that got its press even when the input method consumed a quick second tap of the key first, and that second tap's repeats stay the input method's.
 - Plain Enter sends only while the composer is focused and no IME composition is under way. Testing with real input methods is still pending.

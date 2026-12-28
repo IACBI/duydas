@@ -9,6 +9,7 @@ use super::super::manage::{Copied, Message as Do, Page};
 use super::*;
 use crate::backend::{Manage, Managed, Unmanaged};
 
+mod calls;
 mod files;
 mod moderation;
 mod notices;

@@ -43,6 +43,7 @@ pub struct Button<'a, M> {
     style: ButtonStyle,
     label: Option<Cow<'a, str>>,
     focus: Option<u64>,
+    catches_focus: bool,
     in_row: bool,
     names_row: bool,
     checked: Option<bool>,
@@ -59,6 +60,7 @@ pub fn button<'a, M>(content: impl Into<Element<'a, M>>) -> Button<'a, M> {
         style: ButtonStyle::Primary,
         label: None,
         focus: None,
+        catches_focus: false,
         in_row: false,
         names_row: false,
         checked: None,
@@ -141,6 +143,14 @@ impl<'a, M> Button<'a, M> {
         self
     }
 
+    /// If `catches`, it gets the keyboard focus whenever the widget that had it goes away, as with
+    /// [`TextEditor::catch_focus`](super::TextEditor::catch_focus). A disabled one gets none.
+    #[must_use]
+    pub fn catch_focus(mut self, catches: bool) -> Self {
+        self.catches_focus = catches;
+        self
+    }
+
     /// Has Tab go past it, unless the keys are on its row of a
     /// [browsable list](super::VirtualList::browsable): with a button in each row, the way through a
     /// long list would be a long one. It is clicked and focused as any other.
@@ -205,7 +215,7 @@ impl<M: Clone> Widget<M> for Button<'_, M> {
             names_row: self.names_row,
             in_current_row: false,
             inherits_focus: false,
-            catches_focus: false,
+            catches_focus: enabled && self.catches_focus,
             ime: false,
             secret: false,
             cursor: enabled.then_some(Cursor::Pointer),

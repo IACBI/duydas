@@ -81,6 +81,14 @@ fn it_is_changed_in_every_language_and_size() {
                 assert!(is_in_view(&mut ui, &l.tr(Key::PasswordChanged)));
                 assert_eq!(focused(&mut ui), l.tr(Key::PageClose));
                 assert!(!is_in_tree(&mut ui, &l.tr(Key::PasswordNew)));
+                // Whoever is asked whether they want to sign out comes back to it.
+                hear(
+                    &mut ui,
+                    Event::Pending(vec![pending(3, "a", State::Waiting)]),
+                );
+                push(&mut ui, &l.tr(Key::SignOut));
+                push(&mut ui, &l.tr(Key::Cancel));
+                assert_eq!(focused(&mut ui), l.tr(Key::PageClose));
                 // There may be another one, and nothing is left in the fields.
                 push(&mut ui, &l.tr(Key::PageClose));
                 push(&mut ui, &l.tr(Key::PasswordChangeHeading));

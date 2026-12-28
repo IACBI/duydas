@@ -32,7 +32,7 @@ Rules:
 - Format dates and times with `l10n.format_date` and `l10n.format_time`, never by hand.
 - Uppercase with `l10n.uppercase`. `str::to_uppercase` turns Turkish `i` into `I` instead of `İ`.
 - Don't inflect the product name inside Turkish sentences (`Duydaş'a`); phrase around it.
-- Limits on user input count grapheme clusters, not bytes or `char`s. `duydas-text` provides the segmentation; the current shell has no input limits yet.
+- Limits on user input count grapheme clusters, not bytes or `char`s. `duydas-text` provides the segmentation. A limit that the server sets is in what the server counts, such as the bytes of a message.
 
 ## Translating (no Rust needed)
 

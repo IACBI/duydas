@@ -44,4 +44,4 @@ Iced stayed in `duydas-ui` and `duydas-desktop` until steps 2–5 could do all t
 - The planned phase timeline no longer holds. Steps 2–6 are a GUI toolkit, the largest piece of work in the project, and take months.
 - Every replaced area needs its own tests and fuzzing. The FTL parser gets a fuzz target alongside the other parsers in Phase 3.
 - ADR 0018 showed that a CPU renderer which repaints the whole window fails the scrolling budget. Step 3 must therefore repaint only damaged regions and blit on scroll from the start.
-- Security review effort shifts from vetting dependencies to reviewing our own code. Codex reviews (and later an external review) cover each step.
+- Security review effort shifts from vetting dependencies to reviewing our own code. Independent reviews (and later an external one) cover each step.

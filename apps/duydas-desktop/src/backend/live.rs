@@ -16,12 +16,13 @@ use std::time::{Duration, Instant};
 use duydas_client::Interrupt;
 use duydas_client::attached::{Attached, upload};
 use duydas_client::cache::{Added, Cache, Timeline};
-use duydas_client::calls::Calls;
+use duydas_client::calls::{self, Calls};
 use duydas_client::download::{self, SaveError, download};
 use duydas_client::gateway::{End, Gateway, Reason, Update};
 use duydas_client::outbox::{self, New, Outbox, SendId, Unsent};
 use duydas_client::server::Error;
 use duydas_client::session::Session;
+use duydas_client::voice::Connected;
 use duydas_proto::requests::{Channels, HistoryMessage, Me, Messages};
 use duydas_proto::v1::{self, ErrorCode};
 use duydas_toolkit::Image;
@@ -156,6 +157,8 @@ pub(super) enum News {
     Picture(u64, Option<Result<Arc<Image>, NoPicture>>),
     /// These files were looked at.
     Attached(Event),
+    Call(calls::News),
+    Connected(Connected),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -208,6 +211,8 @@ struct GoingPicture {
     had_break: bool,
 }
 
+type TellCalls = Box<dyn FnMut(calls::News) + Send>;
+
 pub(super) struct Live {
     /// Which one it is. News of an earlier one still come after its end.
     pub(super) number: u64,
@@ -215,6 +220,9 @@ pub(super) struct Live {
     /// Ends what the session waits for.
     session_stop: Interrupt,
     gateway_stop: Interrupt,
+    pub(super) calls: Arc<Calls>,
+    /// The devices for calls are being looked for, and whether that is to be done once more.
+    looks: Option<bool>,
     uploads_stop: Interrupt,
     /// There is a [`News::Uploads`] that was not heard yet. One is enough.
     uploads_told: Arc<AtomicBool>,
@@ -257,10 +265,22 @@ impl Live {
     /// Begins with what is kept on this device. `base` is the app's folder, if it keeps anything.
     pub(super) fn start(
         number: u64,
+        session: Session,
+        base: Option<&Path>,
+        work: &Sender<Work>,
+        tell: &impl Fn(Event),
+    ) -> io::Result<Self> {
+        Self::start_with(number, session, base, work, tell, Calls::new)
+    }
+
+    /// The same with calls on these devices.
+    fn start_with(
+        number: u64,
         mut session: Session,
         base: Option<&Path>,
         work: &Sender<Work>,
         tell: &impl Fn(Event),
+        calls: impl FnOnce(TellCalls) -> io::Result<Calls>,
     ) -> io::Result<Self> {
         let session_stop = Interrupt::new();
         session.use_interrupt(&session_stop);
@@ -283,12 +303,17 @@ impl Live {
                     requests(&session, &stop, &wanted, &|news| said(&work, number, news));
                 })?;
         }
+        let calls = {
+            let work = work.clone();
+            Arc::new(calls(Box::new(move |news| {
+                said(&work, number, News::Call(news));
+            }))?)
+        };
         {
             let mut gateway = Gateway::new(cache.log_id(), cache.positions());
             let (session, work) = (Arc::clone(&session), work.clone());
             let (outbox, stop) = (outbox.clone(), gateway_stop.clone());
-            // Nobody can join one in the app yet.
-            let calls = Calls::new(|_| {})?;
+            let calls = Arc::clone(&calls);
             std::thread::Builder::new()
                 .name("gateway".to_owned())
                 .spawn(move || {
@@ -322,6 +347,8 @@ impl Live {
             session,
             session_stop,
             gateway_stop,
+            calls,
+            looks: None,
             uploads_stop,
             uploads_told,
             pictures: VecDeque::new(),
@@ -460,6 +487,18 @@ impl Live {
         if thread.spawn(look).is_err() {
             tell(attach(channel_id, &paths.0));
         }
+    }
+
+    /// On a thread of its own: some systems take their time.
+    pub(super) fn look_for_devices(&mut self) {
+        if let Some(again) = &mut self.looks {
+            *again = true;
+            return;
+        }
+        let (work, number) = (self.work.clone(), self.number);
+        let look = move || said(&work, number, News::Connected(Connected::now()));
+        let thread = std::thread::Builder::new().name("devices".to_owned());
+        self.looks = thread.spawn(look).is_ok().then_some(false);
     }
 
     /// Saves a file, once those before it are.
@@ -655,6 +694,13 @@ impl Live {
                 }
                 self.next_picture(tell);
             }
+            News::Call(news) => tell(Event::Call(news)),
+            News::Connected(connected) => {
+                if self.looks.take() == Some(true) {
+                    self.look_for_devices();
+                }
+                tell(Event::Connected(connected));
+            }
             News::Channels(answer) => {
                 self.answered(Ask::Channels, answer.is_ok());
                 if let Ok(mut answer) = answer {
@@ -816,6 +862,8 @@ impl Live {
         if let Some(going) = &self.picture {
             going.stop.stop();
         }
+        // At once, and not when the server has answered: the microphone is open.
+        self.calls.leave();
         self.gateway_stop.stop();
         self.session_stop.stop();
     }
@@ -865,7 +913,7 @@ impl Live {
                 max_content_bytes,
                 max_file_bytes,
                 user_id,
-                ..
+                max_in_call,
             } => {
                 self.user_id = Some(user_id);
                 if let Some(going) = &mut self.picture {
@@ -875,6 +923,8 @@ impl Live {
                 tell(Event::Online {
                     longest,
                     longest_file: max_file_bytes,
+                    user_id,
+                    most_in_call: max_in_call,
                 });
                 // Channels may have got another name meanwhile.
                 self.ask(Ask::Channels);
@@ -955,8 +1005,13 @@ impl Live {
                 }
             }
             Update::Unknown { .. } => self.tell_pending(None, tell),
-            // The app does not show calls yet.
-            Update::InCall { .. } => {}
+            Update::InCall {
+                channel_id,
+                members,
+            } => tell(Event::InCall {
+                channel_id,
+                members,
+            }),
             Update::Resync { channel_id, .. } => {
                 // It may be a new one, whose name nobody knows here.
                 self.gone.retain(|gone| *gone != channel_id);

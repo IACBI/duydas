@@ -63,9 +63,9 @@ Check 'the author with the message' (@(Messages)[-1].StartsWith('bora'))
 
 function Press($button) { (Pattern $button ([System.Windows.Automation.InvokePattern])).Invoke() }
 Await 'eleven buttons beside the messages: two channels, eight pages, and to sign out' {
-  (All $window $C::Button).Count -gt 12
+  (All $window $C::Button).Count -gt 13
 }
-$genel, $oyun, $search, $newChannel, $invites, $roles, $bans, $record, $change, $second, $signOut, $people = All $window $C::Button | Select-Object -First 12
+$genel, $oyun, $search, $newChannel, $invites, $roles, $bans, $record, $change, $second, $signOut = All $window $C::Button | Select-Object -First 11
 Check 'the channels by name' ($genel.Current.Name -ceq '#genel' -and $oyun.Current.Name -ceq '#oyun')
 (Pattern $oyun ([System.Windows.Automation.InvokePattern])).Invoke()
 Await 'the other channel' { Ends 'oyun 1' }
@@ -76,15 +76,26 @@ function Here {
     if (Same $buttons[$i] $signOut) { return @($buttons | Select-Object -Skip ($i + 1)) }
   }
 }
-# The people in the channel, to answer the message, react to it and delete it, and to send. The question has
-# two buttons where the one that deletes was.
-Await 'the buttons on the message' { @(Here).Count -eq 5 }
+# The call of the channel, the people in it, to answer the message, react to it and delete it, and to send.
+# The question has two buttons where the one that deletes was.
+Await 'the buttons on the message' { @(Here).Count -eq 6 }
 Check 'buttons that say to which message' `
-  (@(@(Here)[1..3] | Where-Object { $_.Current.Name.Contains('oyun 1') }).Count -eq 3)
-Press @(Here)[3]
-Await 'the question' { @(Here).Count -eq 6 }
-Press @(Here)[3]
-Await 'no message' { @(Messages).Count -eq 0 -and @(Here).Count -eq 2 }
+  (@(@(Here)[2..4] | Where-Object { $_.Current.Name.Contains('oyun 1') }).Count -eq 3)
+Press @(Here)[4]
+Await 'the question' { @(Here).Count -eq 7 }
+Press @(Here)[4]
+Await 'no message' { @(Messages).Count -eq 0 -and @(Here).Count -eq 3 }
+# Who is in the call of this channel, one of them muted. The server says that it is full: then there are
+# two buttons below the channels, to join again and to close that, and why it is over.
+function Said { All $window $C::Text | ForEach-Object { $_.Current.Name } }
+Await 'who is in the call' { @(Said) -contains 'bora' -and @(@(Said) -clike 'cem *').Count -eq 1 }
+$before = @(Said)
+Press @(Here)[0]
+Await 'why there is no call' {
+  @(Here).Count -eq 5 -and @(@(Said) | Where-Object { $before -notcontains $_ }).Count -eq 1
+}
+Press @(Here)[1]
+Await 'nothing of that any more' { @(Here).Count -eq 3 -and @(Said).Count -eq $before.Count }
 (Pattern $genel ([System.Windows.Automation.InvokePattern])).Invoke()
 Await 'the first channel again' { Ends 'genel 60' }
 
@@ -123,7 +134,7 @@ Write-Field 'yeni'
 Press @(Here)[1]
 Await 'the new channel' { (All $window $C::Button)[2].Current.Name -ceq '#yeni' }
 Await 'its messages' { (One $C::Edit).Current.Name.Contains('#yeni') }
-Press @(Here)[0]
+Press @(Here)[1]
 Await 'the people in it' { @(Messages).Count -eq 1 -and @(Messages)[0].StartsWith('ada') }
 Write-Field 'cem'
 Press @(Here)[1]
@@ -214,10 +225,13 @@ Await 'what is answered above the composer' {
 $send = @(Here)[-1]
 
 $edit = One $C::Edit
-# What notifications show, and the language.
+# The microphone, the speakers, what notifications show, and the language.
 $combos = All $window $C::ComboBox
-Check 'two lists to choose from' ($combos.Count -eq 2 -and $combos[0].Current.Name.Length -gt 0)
-$notices, $combo = $combos
+Check 'four lists to choose from' `
+  ($combos.Count -eq 4 -and @($combos | Where-Object { $_.Current.Name.Length -eq 0 }).Count -eq 0)
+$microphone, $speakers, $notices, $combo = $combos
+Check 'a microphone chosen' `
+  ((Pattern $microphone ([System.Windows.Automation.ValuePattern])).Current.Value.Length -gt 0)
 $list = One $C::List
 foreach ($e in @($edit, $send, $combo, $list)) {
   Check "a name for $($e.Current.ControlType.ProgrammaticName)" ($e.Current.Name.Length -gt 0)

@@ -57,6 +57,8 @@ fn server() -> chat::Chat {
     let chat = chat::Chat::new(&[(3, "genel", 60), (9, "oyun", 1)]);
     chat.permit(ADMINISTRATOR);
     chat.role(1, "everyone", 1 << 1, &[1, 2, 4, 5]);
+    chat.take_calls_of(2);
+    chat.call(9, &["bora", "cem"]);
     chat
 }
 
@@ -78,6 +80,8 @@ fn check(server: &chat::Chat) {
     };
     let invites: Vec<_> = server.invites().iter().map(into).collect();
     assert_eq!(invites, [[10, 3]]);
+    // The call that is full.
+    assert_eq!(server.joins(), [9]);
     // The role that was made, to invite, with the one who got it.
     assert_eq!(server.roles()[1..], [("kapı".to_owned(), 1 << 9, vec![4])]);
 }

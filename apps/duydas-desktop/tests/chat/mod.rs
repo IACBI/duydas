@@ -17,9 +17,9 @@ use duydas_proto::requests::{
     RemoveAuthenticator, Role, Roles, Search, Tokens, Upload,
 };
 use duydas_proto::v1::{
-    self, ChannelGone, ClientFrame, ClientFrameKind, ErrorCode, Event, EventKind, Hello,
-    MessageCreated, MessageDeleted, MessageSent, ReactionChanged, Ready, Resync, SendMessage,
-    ServerFrame, ServerFrameKind,
+    self, Address, CallEnded, CallJoined, CallMember, CallState, ChannelGone, ClientFrame,
+    ClientFrameKind, ErrorCode, Event, EventKind, Hello, MessageCreated, MessageDeleted,
+    MessageSent, ReactionChanged, Ready, Resync, SendMessage, ServerFrame, ServerFrameKind,
 };
 
 /// Who signs in.
@@ -82,6 +82,17 @@ struct Data {
     /// The longest file that it takes.
     longest_file: u64,
     files: Vec<Stored>,
+    /// So many can be in a call.
+    most_in_call: u32,
+    /// Who joins gets a place, at this port of this machine. Nobody answers there: that needs what a
+    /// real server has. Without one all calls are full.
+    voice_port: Option<u16>,
+    /// Who is in the call of each channel.
+    calls: Vec<CallState>,
+    /// For which channels the user asked to join.
+    joins: Vec<u64>,
+    /// What was asked for in calls, in words.
+    in_calls: Vec<String>,
 }
 
 /// A file, whether all of it is there or not.
@@ -148,6 +159,50 @@ impl Chat {
     #[allow(dead_code)]
     pub(crate) fn take_files_of(&self, longest: u64) {
         lock(&self.data).longest_file = longest;
+    }
+
+    /// It has calls, of so many. Whoever is connected already does not hear of it.
+    #[allow(dead_code)]
+    pub(crate) fn take_calls_of(&self, most: u32) {
+        lock(&self.data).most_in_call = most;
+    }
+
+    /// These are in the call of that channel now, the second one muted.
+    #[allow(dead_code)]
+    pub(crate) fn call(&self, channel_id: u64, names: &[&str]) {
+        let member = |(at, name): (usize, &&str)| CallMember {
+            user_id: 10 + at as u64,
+            name: (*name).to_owned(),
+            ssrc: 1 + u32::try_from(at).expect("few"),
+            muted: at == 1,
+            may_speak: true,
+        };
+        let state = CallState {
+            channel_id,
+            members: names.iter().enumerate().map(member).collect(),
+        };
+        let mut data = lock(&self.data);
+        data.calls.retain(|call| call.channel_id != channel_id);
+        data.calls.push(state.clone());
+        data.tell(ServerFrameKind::CallState(state));
+    }
+
+    /// See [`Data::voice_port`].
+    #[allow(dead_code)]
+    pub(crate) fn give_places_at(&self, port: u16) {
+        lock(&self.data).voice_port = Some(port);
+    }
+
+    /// What the user did in calls, from the first on.
+    #[allow(dead_code)]
+    pub(crate) fn in_calls(&self) -> Vec<String> {
+        lock(&self.data).in_calls.clone()
+    }
+
+    /// The channels whose calls the user wanted to join.
+    #[allow(dead_code)]
+    pub(crate) fn joins(&self) -> Vec<u64> {
+        lock(&self.data).joins.clone()
     }
 
     /// The files of a message of that channel.
@@ -531,6 +586,28 @@ fn event(channel_id: u64, message: HistoryMessage) -> ServerFrameKind {
             reply_to: message.reply_to,
             files: message.files,
         })),
+    })
+}
+
+/// The answer to whoever joins a call.
+fn place(join_id: u64, port: Option<u16>) -> ServerFrameKind {
+    let Some(port) = port else {
+        return ServerFrameKind::CallEnded(CallEnded {
+            join_id,
+            code: ErrorCode::TOO_MANY,
+            retry_after_ms: None,
+        });
+    };
+    ServerFrameKind::CallJoined(CallJoined {
+        join_id,
+        ssrc: 9,
+        ice_username: "abcd".to_owned(),
+        ice_password: "0123456789012345678901".to_owned(),
+        fingerprint: vec![1; 32],
+        addresses: vec![Address {
+            ip: vec![127, 0, 0, 1],
+            port: port.into(),
+        }],
     })
 }
 
@@ -1324,6 +1401,16 @@ fn talk(mut stream: TcpStream, head: &str, data: &Mutex<Data>) {
                             out.extend(answer);
                         }
                     }
+                    Some(ClientFrameKind::JoinCall(join)) => {
+                        data.joins.push(join.channel_id);
+                        let how = if join.muted { ", muted" } else { "" };
+                        (data.in_calls).push(format!("joins {}{how}", join.channel_id));
+                        out.extend(frame(place(join.join_id, data.voice_port)));
+                    }
+                    Some(ClientFrameKind::SetMuted(mute)) => {
+                        data.in_calls.push(format!("muted: {}", mute.muted));
+                    }
+                    Some(ClientFrameKind::LeaveCall(_)) => data.in_calls.push("leaves".to_owned()),
                     _ => {}
                 }
             }
@@ -1347,8 +1434,11 @@ fn welcome(data: &mut Data, hello: &Hello) -> Vec<u8> {
         max_content_bytes: 4000,
         log_id: vec![data.log; 16],
         max_file_bytes: data.longest_file,
-        max_in_call: 0,
+        max_in_call: data.most_in_call,
     }));
+    for call in &data.calls {
+        out.extend(frame(ServerFrameKind::CallState(call.clone())));
+    }
     for known in &hello.positions {
         if !data.rooms.iter().any(|room| room.id == known.channel_id) {
             let channel_id = known.channel_id;

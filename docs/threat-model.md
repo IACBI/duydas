@@ -1,6 +1,6 @@
 # Threat model (draft)
 
-Status: **draft for Phase 0.** Each phase that touches security updates this document before it ships.
+Status: **draft**, up to date with Phase 4 (voice beta). Each phase that touches security updates this document before it ships.
 
 ## Assets
 
@@ -14,7 +14,9 @@ Account credentials and sessions; message content; who-talks-to-whom metadata; v
 4. A compromised server or hosting provider (for E2EE content only).
 5. A compromised dependency or CI pipeline.
 
-## Protection matrix (target state)
+## Protection matrix
+
+The rows of Phase 5 are planned. The others are as they are today.
 
 | Data | In transit | At rest on server | Server can read? |
 |---|---|---|---|
@@ -31,7 +33,9 @@ Without TLS, what goes to the database can be read on the way, so that is only f
 
 On the device, the last messages of each channel and those that were not sent yet are kept in an encrypted file. Its key is with the refresh token in the system's store for secrets, and goes with it when the session ends, so copies in backups cannot be read any more. Without such a store, nothing is written to the disk (ADR 0077).
 
-## Planned controls
+## Controls
+
+These are in place, except where it says that they are planned.
 
 - Short-lived access tokens (15 min) and rotating refresh tokens with reuse detection; a live connection gets nothing new once the gateway is told that its session ended, and is gone within about 30 s (ADR 0070).
 - The client sends nothing without TLS, except to a server on the same machine, and only the server's own refusal ends a session: a proxy in between cannot sign the user out (ADR 0073).
@@ -51,12 +55,13 @@ On the device, the last messages of each channel and those that were not sent ye
 - Notices of new messages show names and text outside of the app unless the user chooses otherwise (ADR 0111). The system may keep them unencrypted, and on Linux other programs of the same user can read them.
 - A search finds only messages in channels that the user is in at that moment, and what people look for is not written down (ADR 0112). It goes to the server as every message does. The time that it takes can tell that a word is common on the server, but not where or from whom.
 - Whoever is in a channel sees who is in its call. The server gives each their own source number for voice and drops what comes as another one, so nobody can speak as somebody else (ADR 0114). Permissions to join and to speak are looked up again every five seconds (ADR 0115). Voice goes over UDP to an address that the server tells its clients, so others on the network can see who sends voice to it, and when. That port reads what anyone sends to it before it knows who they are, and a bug there that makes the server panic ends all of it until it is started again.
+- The app opens the microphone only when the user joins a call or changes the devices of one that they are in. A call that comes back by itself does not go over to another device that the user has not chosen, except that whoever uses the system's default gets what is the default by then (ADR 0117).
 - How much files take is limited for each and for all together. One user who may send files can use up the latter, and then nobody can send any until some are deleted.
 - An invite that a user made holds only as long as they may invite, and leads only into channels that they are still in (ADR 0087).
 - A restored backup brings back old passwords, members, roles, sessions, invites, messages that were deleted since, users who were banned since, and authenticators and recovery codes as they were (ADR 0083). The operator has to take back again what was taken back since.
 - No arbitrary URL fetching on the server until SSRF controls (egress allowlist, redirect limits, decode budgets) exist.
-- Updates are accepted only with signed metadata binding version, channel, platform, architecture, digest and size, with expiry and downgrade protection (see ADR 0010).
-- No telemetry. Crash reports are opt-in and shown to the user before sending.
+- Planned: updates are accepted only with signed metadata binding version, channel, platform, architecture, digest and size, with expiry and downgrade protection (see ADR 0010).
+- No telemetry, and no crash reports. If there are any later, they are opt-in and shown to the user before sending.
 
 ## Open questions
 

@@ -221,7 +221,7 @@ If the volume of the database was put back as it was instead, run `docker compos
 
 ## Voice
 
-Each channel can have a call. The server passes on what one person says to the others ([ADR 0114](adr/0114-passing-voice-on.md), [ADR 0115](adr/0115-calls.md)). The app cannot join calls yet.
+Each channel can have a call. The server passes on what one person says to the others ([ADR 0114](adr/0114-passing-voice-on.md), [ADR 0115](adr/0115-calls.md)). The app has a button beside the channel's name to join it ([ADR 0117](adr/0117-calls-in-the-app.md)).
 
 Voice goes over UDP, and not through the reverse proxy. So the server needs a UDP port that clients can reach directly, usually 3478, and has to know the address that they reach it at:
 

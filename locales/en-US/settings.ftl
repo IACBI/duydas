@@ -10,3 +10,16 @@ notices-text = With names and text
 # Only how many new messages there are, for whoever lets others see their screen.
 notices-count = Only how many
 notices-off = Off
+# Labels of the lists with the devices for calls.
+settings-microphone = Microphone
+settings-speakers = Speakers
+# In those lists: whichever device the system has as its default. The second one is used if it is known
+# which one that is now.
+# Variables:
+#   $name (String) - the device's name, e.g. "Headset (USB Audio)"
+device-default = System default
+device-default-named = System default ({ $name })
+# In place of the name of the device that the user chose, while it is not connected.
+device-away = Not connected. The default is used.
+# The same if the system does not say which devices are connected.
+device-chosen = The device you chose

@@ -397,6 +397,35 @@ struct Around {
     queue: SyncSender<Datagram>,
 }
 
+#[test]
+fn a_default_is_in_place_of_what_is_not_connected() {
+    let device = |id: &str| Device {
+        id: id.to_owned(),
+        name: String::new(),
+        default: false,
+    };
+    let of = |microphone: Option<&str>, speakers: Option<&str>| Config {
+        microphone: microphone.map(str::to_owned),
+        speakers: speakers.map(str::to_owned),
+    };
+    let connected = |microphones, speakers| Connected {
+        microphones,
+        speakers,
+    };
+    let (a, b) = (Some(vec![device("a")]), Some(vec![device("b")]));
+    let there = connected(a.clone(), b.clone());
+    let both = of(Some("a"), Some("b"));
+    assert_eq!(both.clone().among(&there), both);
+    assert_eq!(of(Some("b"), Some("b")).among(&there), of(None, Some("b")));
+    assert_eq!(of(Some("a"), Some("a")).among(&there), of(Some("a"), None));
+    assert_eq!(Config::default().among(&there), Config::default());
+    let none = connected(Some(vec![]), Some(vec![]));
+    assert_eq!(both.clone().among(&none), Config::default());
+    // Whether it is there shows when it is opened.
+    assert_eq!(both.clone().among(&connected(None, b)), both);
+    assert_eq!(both.clone().among(&connected(a, None)), both);
+}
+
 /// An engine without threads.
 fn engine() -> (Engine, Around) {
     let now = Instant::now();
@@ -434,6 +463,10 @@ fn engine() -> (Engine, Around) {
         tell: Box::new(move |event| {
             let _ = tell.send(event);
         }),
+        speaking: Vec::new(),
+        speak_now: Vec::new(),
+        works: (true, true),
+        look_at: now,
         shared: shared(),
     };
     let around = Around {
@@ -503,6 +536,43 @@ fn speakers_that_ran_dry_before_the_call_connected_cost_it_nothing() {
     engine.shared.underruns.store(3, Ordering::Relaxed);
     engine.play(now);
     assert_eq!(engine.margin, MARGIN_STEP, "after that it counts");
+}
+
+#[test]
+fn a_device_that_does_not_work_is_told_of_once() {
+    struct Failing(Option<audio::Error>);
+    impl Devices for Failing {
+        fn microphone(&self) -> DeviceStats {
+            DeviceStats {
+                failed: self.0.clone(),
+                ..DeviceStats::default()
+            }
+        }
+
+        fn speakers(&self) -> DeviceStats {
+            DeviceStats::default()
+        }
+    }
+    // Without the other end of its commands it would leave.
+    let (mut engine, around) = engine();
+    engine.connected = true;
+    let start = Instant::now();
+    let mut at = |seconds, error| {
+        let now = start + Duration::from_secs(seconds);
+        let wake = engine.turn(now, &Failing(error)).expect("a time to look");
+        assert!(wake <= now + LOOK_AGAIN, "nothing else may wake it");
+        around.events.try_iter().collect::<Vec<_>>()
+    };
+    let told = |microphone| {
+        vec![Event::Devices {
+            microphone,
+            speakers: true,
+        }]
+    };
+    assert_eq!(at(1, None), []);
+    assert_eq!(at(2, Some(audio::Error::Denied)), told(false));
+    assert_eq!(at(3, Some(audio::Error::Denied)), []);
+    assert_eq!(at(4, None), told(true));
 }
 
 #[test]
@@ -752,6 +822,13 @@ fn a_call_carries_sound_from_one_machine_to_another() {
         assert!(Instant::now() < deadline, "no reports");
         thread::sleep(Duration::from_millis(10));
     }
+    // Each one is told who speaks: the only one with a microphone that is on.
+    for call in [&a, &b] {
+        let told: Vec<Event> = call.events.try_iter().collect();
+        assert!(told.contains(&Event::Speaking(vec![ssrc])), "{told:?}");
+        let is_that = |event: &Event| matches!(event, Event::Speaking(who) if who.is_empty() || *who == [ssrc]);
+        assert!(told.iter().all(is_that), "{told:?}");
+    }
     // Muted, a sends no more voice.
     a.set_muted(true);
     thread::sleep(Duration::from_millis(100));
@@ -774,7 +851,13 @@ fn a_call_carries_sound_from_one_machine_to_another() {
         assert!(Instant::now() < deadline, "no goodbye");
         thread::sleep(Duration::from_millis(10));
     }
-    assert!(b.events.try_recv().is_err());
+    let told: Vec<Event> = b.events.try_iter().collect();
+    let is_speaking = |event: &Event| matches!(event, Event::Speaking(_));
+    assert!(told.iter().all(is_speaking), "{told:?}");
+    assert!(
+        told.last()
+            .is_none_or(|last| *last == Event::Speaking(Vec::new()))
+    );
     drop((b, probe, relay));
     assert_eq!(cable.plugs(), 0);
     cable.0.lock().expect("the cable").stop = true;

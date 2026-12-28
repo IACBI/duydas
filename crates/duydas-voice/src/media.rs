@@ -74,6 +74,12 @@ const MAX_PAYLOAD: usize = 1 + 1275;
 /// What the processing holds a sample before it is encoded: the noise suppressor's delay.
 const PROCESSING: Duration = Duration::from_millis((noise::DELAY * 1000 / RATE as usize) as u64);
 
+/// A frame at -50 dBFS or above is someone's voice: what is left of a room's noise once it is suppressed
+/// is below. This is its mean square.
+const LOUD: f32 = 1e-5;
+/// Someone still speaks for so long after such a frame, as there are pauses between words.
+const BETWEEN_WORDS: Duration = Duration::from_millis(300);
+
 /// Why the media could not be set up.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
@@ -169,6 +175,8 @@ struct Sender {
     sent_before: bool,
     /// The last frame's timestamp and when it was complete.
     framed: Option<(u32, Instant)>,
+    /// When there was voice last.
+    loud: Option<Instant>,
     encoded: [u8; MAX_PAYLOAD],
     packet: Vec<u8>,
 }
@@ -183,6 +191,8 @@ struct Source {
     heard: Instant,
     /// Whether a packet came since the last report: a report has a block only on those.
     fresh: bool,
+    /// When a frame of it with voice was played last.
+    loud: Option<Instant>,
 }
 
 /// A call's media at the client.
@@ -262,6 +272,7 @@ impl Media {
                 sent: false,
                 sent_before: false,
                 framed: None,
+                loud: None,
                 encoded: [0; MAX_PAYLOAD],
                 packet: Vec::with_capacity(12 + MAX_PAYLOAD),
             },
@@ -349,6 +360,7 @@ impl Media {
         if sender.muted {
             sender.marker = true;
             sender.resumed = true;
+            sender.loud = None;
             return None;
         }
         // Reports stop counting with time, not only when the next comes.
@@ -369,6 +381,9 @@ impl Media {
                 return None;
             }
         };
+        if is_loud(&sender.frame) {
+            sender.loud = Some(now);
+        }
         let header = Header {
             marker: sender.marker,
             payload_type: PAYLOAD_TYPE,
@@ -440,6 +455,7 @@ impl Media {
                     decoder,
                     heard: now,
                     fresh: false,
+                    loud: None,
                 };
                 match place {
                     Some(index) => {
@@ -558,6 +574,9 @@ impl Media {
             if decoded != Ok(FRAME) && source.decoder.conceal(pcm) != Ok(FRAME) {
                 continue;
             }
+            if is_loud(pcm) {
+                source.loud = Some(now);
+            }
             for (mixed, sample) in self.mix.iter_mut().zip(pcm.iter()) {
                 *mixed += sample;
             }
@@ -602,6 +621,19 @@ impl Media {
             round_trip: self.round_trip,
             fraction_lost: worst_loss(&self.losses, now),
         }
+    }
+
+    /// The sources of all who speak `now`, this end's own among them.
+    pub fn speaking(&self, now: Instant) -> impl Iterator<Item = u32> + '_ {
+        let own = (self.ssrc, self.sender.loud);
+        let others = self.sources.iter().map(|source| (source.ssrc, source.loud));
+        let speaks = move |loud: Option<Instant>| {
+            loud.is_some_and(|at| now.saturating_duration_since(at) < BETWEEN_WORDS)
+        };
+        std::iter::once(own)
+            .chain(others)
+            .filter(move |&(_, loud)| speaks(loud))
+            .map(|(ssrc, _)| ssrc)
     }
 
     /// How each source is doing.
@@ -668,6 +700,11 @@ impl Media {
     fn ntp(&self, now: Instant) -> NtpTime {
         NtpTime::from_unix(self.unix + now.saturating_duration_since(self.anchor))
     }
+}
+
+fn is_loud(frame: &[f32; FRAME]) -> bool {
+    let sum: f32 = frame.iter().map(|sample| sample * sample).sum();
+    sum >= LOUD * FRAME as f32
 }
 
 /// The most that a report in the last 10 s said was lost of the stream, in 1/256.
