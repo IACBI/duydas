@@ -239,8 +239,11 @@ impl Runner {
             if wire.has_ended() || websocket.closes() {
                 return;
             }
-            if wire.read(websocket.deadline()).is_err() {
-                return;
+            match wire.read(websocket.deadline()) {
+                // The answer to a ping may be in it, however late this thread looks.
+                Ok(true) => continue,
+                Ok(false) => {}
+                Err(_) => return,
             }
             let now = Instant::now();
             if websocket.deadline().is_some_and(|until| until <= now) {

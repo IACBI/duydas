@@ -1,3 +1,4 @@
+use std::io::Read as _;
 use std::net::{Ipv4Addr, TcpListener};
 use std::sync::mpsc::{RecvTimeoutError, channel};
 
@@ -311,9 +312,12 @@ fn voice_is_dropped_while_the_line_is_stuck() {
         voice: thread::current(),
     };
     runner.carry(&mut wire);
-    // All the rest is gone, except for one more datagram and the close.
+    // The first went out, and the rest is gone, except for one more datagram and the close.
+    let (mut peer, _) = listener.accept().expect("a connection");
+    peer.set_read_timeout(Some(SOON)).expect("a timeout");
+    peer.read_exact(&mut [0; 1000]).expect("a datagram");
     let unsent = wire.unsent();
-    assert!((UNSENT..UNSENT + 1100).contains(&unsent), "{unsent}");
+    assert!(unsent < UNSENT + 1100, "{unsent}");
 }
 
 /// The voice thread may be behind, or gone.
