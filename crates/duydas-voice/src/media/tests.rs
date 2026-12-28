@@ -748,6 +748,24 @@ fn each_source_has_its_own_volume() {
     let (silence, spoke) = play(vec![(ids[0], 0.0), (ids[1], -3.0)]);
     assert!(silence.iter().all(|&sample| sample == 0.0));
     assert_eq!(spoke, [true; 2]);
+    // It counts from the next frame on, also back to as they come.
+    let mut to = media(start);
+    let mut loud = [0.0; 3];
+    for (at, volume) in [1.0, 0.0, 1.0].into_iter().enumerate() {
+        let volumes = [(ids[0], volume), (ids[1], volume)];
+        to.set_source_volumes(volumes.into_iter().filter(|it| it.1 != 1.0).collect());
+        for step in at * 30..(at + 1) * 30 {
+            let now = start + 2 * TICK * step as u32;
+            for (_, packet) in packets
+                .iter()
+                .filter(|(at, _)| (now..now + 2 * TICK).contains(at))
+            {
+                to.receive_rtp(packet, now);
+            }
+            loud[at] += testing::rms(to.play(now));
+        }
+    }
+    assert!(loud[0] > 0.0 && loud[1] == 0.0 && loud[2] > 0.0, "{loud:?}");
     // What makes no sense is taken for the nearest that does.
     assert_eq!(only(0, 9.0), only(0, MOST_SOURCE_VOLUME));
     assert_eq!(only(0, f32::NAN), silence);

@@ -21,13 +21,15 @@ In a call some are too loud and others too quiet, as each has another microphone
 
 **Each voice is made louder or quieter before all are mixed.** The mix is cut off at full level afterwards, as before, and the echo canceller is told what is really played (ADR 0056).
 
-**The voice knows sources and not people.** A person has another source each time they join. The app knows who has which one, and tells the call the volumes by source whenever that changes. The server gives no two voices the same source, so the app tells those of all calls it knows of, and need not begin anew when the user goes from one to another.
+**The voice knows sources and not people.** A person has another source each time they join. The app knows who has which one, and tells the call the volumes by source when the server says anew who is there and when the user changes one. The server gives no two voices the same source, so the app tells those of all calls it knows of, and need not begin anew when the user goes from one to another.
 
 ### What is kept
 
 **The volumes are kept in the app's settings,** by the number that a person has on the server, which stays the same if their name changes. They are for one user on one server. If somebody else signs in, or the user does elsewhere, they do not count there, and are gone once a volume is set there.
 
 **They are gone when the user signs out,** as they say whom the user talked with. For a session that is not kept on this device they are not written at all, and end with it. If a session that is kept ends by itself, they stay for when the user comes back.
+
+**No other user of the computer can read the file with the settings.** Until now nothing in it was private.
 
 **No more than 200 are kept.** With more, the one that was changed longest ago is forgotten.
 

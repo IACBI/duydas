@@ -1252,6 +1252,39 @@ fn the_keys_are_enough_for_a_volume() {
 }
 
 #[test]
+fn a_volume_can_be_set_in_every_language_and_size() {
+    for locale in UiLocale::selectable() {
+        for (size, scale) in [(SIZES[0], 1.0), (SIZES[1], 1.0), ((1280, 960), 2.0)] {
+            let l = Localizer::new(locale);
+            let place = format!("{locale:?} {size:?}");
+            let (mut ui, commands) = at_calls_in(locale, size, scale);
+            push(&mut ui, &l.tr(Key::CallJoin));
+            is(&mut ui, At::In { channel_id: 3 });
+            hear(&mut ui, members(3, &[(1, false, true), (5, false, true)]));
+            let member = duydas_i18n::args!(member = "ğ5");
+            push(&mut ui, &l.tr_args(Key::CallVolumeChange, &member));
+            commands.try_iter().count();
+            for key in [KeyName::Enter, KeyName::Home, KeyName::Enter] {
+                press(&mut ui, key, false);
+            }
+            assert_eq!(told_volumes(&commands), [[(5, 0.0)]], "{place}");
+            let name = duydas_i18n::args!(name = "ğ5");
+            let list = in_tree(&mut ui, &l.tr_args(Key::CallVolumeOf, &name));
+            assert!(!list.offscreen, "{place}");
+            assert_eq!(list.value, Some(l.tr(Key::CallVolumeNone)), "{place}");
+            // What is shown goes along with the language.
+            let other = UiLocale::selectable().into_iter().find(|it| *it != locale);
+            let other = other.expect("another");
+            ui.update(Message::Language(other));
+            draw(&mut ui);
+            let l = Localizer::new(other);
+            let list = in_tree(&mut ui, &l.tr_args(Key::CallVolumeOf, &name));
+            assert_eq!(list.value, Some(l.tr(Key::CallVolumeNone)), "{place}");
+        }
+    }
+}
+
+#[test]
 fn volumes_are_kept_until_the_user_signs_out() {
     let (mut ui, commands) = in_call();
     let two = members(3, &[(1, false, true), (5, false, true)]);

@@ -227,12 +227,27 @@ impl Settings {
             }
         }
         let new = folder.join(NEW);
-        let mut file = File::create(&new)?;
+        let mut file = only_mine(&new)?;
         file.write_all(content.as_bytes())?;
         file.sync_all()?;
         drop(file);
         fs::rename(&new, folder.join(NAME))
     }
+}
+
+/// A new file that no other user of the machine can read. On Windows the folder of the user's own sees
+/// to that.
+fn only_mine(path: &Path) -> io::Result<File> {
+    // One that is there would keep who can read it.
+    match fs::remove_file(path) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+        _ => {}
+    }
+    let mut options = File::options();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(path)
 }
 
 #[cfg(test)]
@@ -307,6 +322,26 @@ mod tests {
         ] {
             assert_eq!(Settings::parse(content).talk, talk, "{content}");
         }
+    }
+
+    /// It says whom the user talks with.
+    #[cfg(unix)]
+    #[test]
+    fn nobody_else_can_read_the_file() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let folder = std::env::temp_dir().join(format!("duydas-mine-{}", std::process::id()));
+        fs::create_dir_all(&folder).expect("a folder");
+        for name in [NAME, NEW] {
+            // From an app before this, or one that ended while it wrote.
+            fs::write(folder.join(name), "").expect("written");
+            let all = fs::Permissions::from_mode(0o644);
+            fs::set_permissions(folder.join(name), all).expect("set");
+        }
+        Settings::default().write(&folder).expect("written");
+        let mode = fs::metadata(folder.join(NAME)).expect("there");
+        assert_eq!(mode.permissions().mode() & 0o777, 0o600);
+        fs::remove_dir_all(&folder).expect("removed");
     }
 
     #[test]
