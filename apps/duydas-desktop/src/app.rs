@@ -757,7 +757,6 @@ impl toolkit::App for App {
                 self.screen = match std::mem::replace(&mut self.screen, Screen::Opening) {
                     Screen::Leaving(mut conversation) => {
                         conversation.stay();
-                        conversation.settle_call_keys();
                         conversation.send_keys_back();
                         Screen::Conversation(conversation)
                     }

@@ -182,6 +182,34 @@ fn a_call_goes_on_wherever_the_user_looks() {
     assert!(ui.take_announcements().is_empty(), "they have left it");
 }
 
+/// Also if they did something with the call while they were asked, or with a message before.
+#[test]
+fn whoever_stays_goes_on_where_they_write() {
+    let (mut ui, commands) = at_calls();
+    hear(
+        &mut ui,
+        Event::Pending(vec![pending(9, "a", State::Waiting)]),
+    );
+    say_to(&mut ui, Say::Show(9));
+    push(&mut ui, &words(Key::CallJoin));
+    is(&mut ui, At::In { channel_id: 9 });
+    let broken = News::Devices {
+        microphone: false,
+        speakers: true,
+    };
+    hear(&mut ui, Event::Call(broken));
+    open_page(&mut ui, Page::People);
+    say_to(&mut ui, Say::Show(3));
+    // Nothing is shown now, and the list of channels is where they go on.
+    hear(&mut ui, Event::Channels(vec![channel_of(9, "oyun")]));
+    commands.try_iter().count();
+    push(&mut ui, &words(Key::SignOut));
+    push(&mut ui, &words(Key::CallReconnect));
+    assert_eq!(joined(&commands), Some((9, Config::default())));
+    push(&mut ui, &words(Key::Cancel));
+    assert_eq!(focused(&mut ui), "#oyun");
+}
+
 /// It broke just as the user went on to another one, which is what they see soon after.
 #[test]
 fn a_late_end_does_not_take_the_keys() {
