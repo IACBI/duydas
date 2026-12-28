@@ -19,7 +19,7 @@ use duydas_proto::v1::{
 use duydas_server::account::{self, Token};
 use duydas_server::authenticator::Given;
 use duydas_server::password::Stored;
-use duydas_server::serve::GATEWAY;
+use duydas_server::serve::{GATEWAY, Rules};
 use duydas_server::{role, store};
 use duydas_voice::dtls::Certificate;
 use duydas_voice::ice::{Agent, Candidate, Config, Credentials, Kind, Mode};
@@ -84,6 +84,7 @@ impl Client {
             ice_password: own.password().to_owned(),
             fingerprint: self.transport.fingerprint().to_vec(),
             muted,
+            since_ms: 0,
         };
         self.wire
             .send(ClientFrameKind::JoinCall(join))
@@ -232,7 +233,7 @@ fn people_talk_in_a_channel() {
         let channel = store::create_channel(database, ada, "genel").expect("a channel");
         store::create_channel(database, cem, "başka").expect("a channel");
         store::add_member(database, channel, bob).expect("in");
-        let server = Running::with_voice(config);
+        let server = Running::with_voice(config, None, Rules::default());
         let mut clients = users.map(|it| Client::new(&server, &sign_in(database, it)));
         let [a, b, c] = &mut clients;
 
@@ -296,7 +297,7 @@ fn a_place_lasts_as_long_as_the_user_may_be_there() {
         let [ada, bob] = [(); 2].map(|()| user(database));
         let channel = store::create_channel(database, ada, "genel").expect("a channel");
         store::add_member(database, channel, bob).expect("in");
-        let server = Running::with_voice(config);
+        let server = Running::with_voice(config, None, Rules::default());
         let mut a = Client::new(&server, &sign_in(database, ada));
         let mut b = Client::new(&server, &sign_in(database, bob));
         a.join(channel, false);

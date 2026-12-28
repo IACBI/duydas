@@ -13,7 +13,7 @@ The server can pass voice on between those in a room (ADR 0114), but it has no s
 
 **Each channel can have one call.** It is there as long as someone is in it, and there is nothing to make or to delete. There are no channels only for voice. A community that wants one makes a channel for it, which then also has a place for links and notes. Whoever is in a channel sees who is in its call.
 
-**A user has one place,** also with several devices. Joining on one ends the place on the other, which is told so.
+**A user has one place,** also with several devices. Joining on one ends the place on the other, which is told so. A client that comes back by itself does not do that (ADR 0116).
 
 **A place ends with the WebSocket connection that asked for it.** So whoever is in a call can always be told that something about it has changed, and nobody stays in one unseen for longer than the 40 seconds that connecting may take. The price is that a call pauses when that connection breaks, although its voice might still get through. The client joins anew by itself.
 

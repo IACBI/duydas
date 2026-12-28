@@ -702,12 +702,20 @@ impl Inbound {
             return Err(Error::Malformed);
         }
         self.keys.check_lifetime(Kind::Rtp)?;
-        let index = rtp_index(&self.rtp, ssrc, sequence)?;
+        let mut index = rtp_index(&self.rtp, ssrc, sequence)?;
         let start = out.len();
-        let opened = self
-            .keys
-            .rtp
-            .open(Kind::Rtp, packet, header, ssrc, index, out);
+        let keys = &self.keys.rtp;
+        let mut opened = keys.open(Kind::Rtp, packet, header, ssrc, index, out);
+        // The source may have begun just before its sequence number went round, and those packets
+        // were lost. Without this, none of its packets would ever be taken.
+        if opened == Err(Error::Authentication)
+            && sequence < 0x8000
+            && !self.rtp.contains_key(&ssrc)
+        {
+            out.truncate(start);
+            index += 1 << 16;
+            opened = keys.open(Kind::Rtp, packet, header, ssrc, index, out);
+        }
         if let Err(error) = opened {
             out.truncate(start);
             return Err(error);

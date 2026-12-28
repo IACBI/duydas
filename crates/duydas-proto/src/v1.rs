@@ -371,6 +371,11 @@ pub struct JoinCall {
     /// The SHA-256 hash of the certificate that the client shows in DTLS, 32 bytes.
     pub fingerprint: Vec<u8>,
     pub muted: bool,
+    /// How many milliseconds ago the user said that they want this, or for a client that comes back by
+    /// itself, how long ago it asked for the place that it had. If they have joined with another session
+    /// since, the answer is CallEnded with ERROR_CODE_CALL_ELSEWHERE, also if they have left there
+    /// already. A place that they have there stays.
+    pub since_ms: u32,
 }
 
 impl Message for JoinCall {
@@ -394,6 +399,9 @@ impl Message for JoinCall {
         if self.muted {
             len += wire::number_len(6, u64::from(self.muted));
         }
+        if self.since_ms != 0 {
+            len += wire::number_len(7, u64::from(self.since_ms));
+        }
         len
     }
 
@@ -416,6 +424,9 @@ impl Message for JoinCall {
         if self.muted {
             wire::put_number(out, 6, u64::from(self.muted));
         }
+        if self.since_ms != 0 {
+            wire::put_number(out, 7, u64::from(self.since_ms));
+        }
     }
 
     fn merge_field(&mut self, number: u32, value: Value<'_>) -> Result<(), DecodeError> {
@@ -426,6 +437,7 @@ impl Message for JoinCall {
             (4, Value::Bytes(value)) => self.ice_password = wire::text(value)?,
             (5, Value::Bytes(value)) => self.fingerprint = value.to_vec(),
             (6, Value::Varint(value)) => self.muted = value != 0,
+            (7, Value::Varint(value)) => self.since_ms = value as u32,
             _ => {}
         }
         Ok(())
@@ -441,6 +453,7 @@ impl fmt::Debug for JoinCall {
             .field("ice_password", &wire::Redacted(self.ice_password.len()))
             .field("fingerprint", &self.fingerprint)
             .field("muted", &self.muted)
+            .field("since_ms", &self.since_ms)
             .finish()
     }
 }

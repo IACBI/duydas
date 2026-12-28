@@ -4,14 +4,16 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, TryRecvError};
 use std::thread::{self, JoinHandle};
 
 use super::*;
+use crate::calls::{self, Why};
 use crate::outbox::New;
 use crate::session::Memory;
 use crate::stand_in::{Asked, Reply, StandIn, Talk, answer, nobody, refuse, written};
+use crate::voice;
 use duydas_proto::requests::Tokens;
 use duydas_proto::v1::ServerFrameKind as Frame;
 use duydas_proto::v1::{
-    self, ChannelGone, Event, MessageDeleted, MessageSent, ReactionChanged, Ready, Resync,
-    SendMessage,
+    self, CallEnded, CallJoined, CallMember, CallState, ChannelGone, Event, JoinCall, LeaveCall,
+    MessageDeleted, MessageSent, ReactionChanged, Ready, Resync, SendMessage,
 };
 
 const QUARTER: u32 = 15 * 60 * 1000;
@@ -68,6 +70,16 @@ fn ready() -> Frame {
     })
 }
 
+fn ready_for_calls() -> Frame {
+    match ready() {
+        Frame::Ready(ready) => Frame::Ready(Ready {
+            max_in_call: 25,
+            ..ready
+        }),
+        other => other,
+    }
+}
+
 fn message(content: &str) -> MessageCreated {
     MessageCreated {
         author_id: 9,
@@ -101,6 +113,7 @@ const ONLINE: Update = Update::Online {
     user_id: 7,
     max_content_bytes: 4000,
     max_file_bytes: 1 << 20,
+    max_in_call: 0,
 };
 
 fn told(channel_id: u64, sequence: u64) -> Update {
@@ -145,6 +158,9 @@ fn reacted(
 struct Client {
     session: Arc<Mutex<Session>>,
     outbox: Outbox,
+    calls: Arc<Calls>,
+    /// What the calls tell.
+    states: Receiver<calls::State>,
     interrupt: Interrupt,
     updates: Receiver<Update>,
     thread: JoinHandle<(Gateway, End)>,
@@ -162,16 +178,30 @@ impl Client {
         let (tell, updates) = mpsc::channel();
         let (its_session, its_interrupt) = (Arc::clone(&session), interrupt.clone());
         let its_outbox = outbox.clone();
+        let (tell_state, states) = mpsc::channel();
+        let calls = Calls::new(move |state| {
+            let _ = tell_state.send(state);
+        });
+        let calls = Arc::new(calls.expect("a thread"));
+        let its_calls = Arc::clone(&calls);
         let thread = thread::spawn(move || {
             let mut tell = |update| {
                 let _ = tell.send(update);
             };
-            let end = gateway.run(&its_session, &its_outbox, &its_interrupt, &mut tell);
+            let end = gateway.run(
+                &its_session,
+                &its_outbox,
+                &its_calls,
+                &its_interrupt,
+                &mut tell,
+            );
             (gateway, end)
         });
         Self {
             session,
             outbox,
+            calls,
+            states,
             interrupt,
             updates,
             thread,
@@ -196,6 +226,127 @@ impl Client {
         assert_eq!(end, End::Stopped);
         gateway.positions().collect()
     }
+}
+
+/// What the client asks for a place with, which is the next thing it says.
+fn asked_in(talk: &mut Talk<'_>) -> JoinCall {
+    match talk.next() {
+        Some(ClientFrameKind::JoinCall(join)) => join,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A connection of its own knows nothing of what was asked for on the one before.
+#[test]
+fn calls_are_asked_for_on_each_connection() {
+    let stand_in = gateway(|before, _| {
+        talk(move |talk| {
+            talk.hello();
+            talk.say(ready_for_calls());
+            let join = asked_in(talk);
+            assert_eq!((join.channel_id, join.muted), (3, true));
+            let ended = |join_id, code| {
+                Frame::CallEnded(CallEnded {
+                    join_id,
+                    code,
+                    retry_after_ms: None,
+                })
+            };
+            if before == 0 {
+                return;
+            }
+            assert_eq!(join.join_id, 2);
+            talk.say(Frame::CallState(CallState {
+                channel_id: 3,
+                members: vec![CallMember::default()],
+            }));
+            talk.say(ended(1, ErrorCode::CALL_ELSEWHERE));
+            // A fingerprint that is none, so no device is opened for it.
+            talk.say(Frame::CallJoined(CallJoined {
+                join_id: 2,
+                fingerprint: vec![1],
+                ..CallJoined::default()
+            }));
+            let leave = LeaveCall { join_id: 2 };
+            assert_eq!(talk.next(), Some(ClientFrameKind::LeaveCall(leave)));
+            let join = asked_in(talk);
+            talk.say(ended(join.join_id, ErrorCode::NOT_ALLOWED));
+            // What is to be said at once goes at once.
+            let join_id = asked_in(talk).join_id;
+            let leave = LeaveCall { join_id };
+            assert_eq!(talk.next(), Some(ClientFrameKind::LeaveCall(leave)));
+            assert_eq!(asked_in(talk).join_id, join_id + 1);
+            let too_many = vec![CallMember::default(); 26];
+            talk.say(Frame::CallState(CallState {
+                channel_id: 3,
+                members: too_many,
+            }));
+            listen(talk);
+        })
+    });
+    let client = Client::start(&stand_in, &[], quick());
+    let join = || client.calls.join(3, voice::Config::default());
+    let state = || client.states.recv_timeout(PATIENCE).expect("a state");
+    client.calls.set_muted(true);
+    join();
+    assert_eq!(state(), calls::State::Joining { channel_id: 3 });
+    let online = Update::Online {
+        user_id: 7,
+        max_content_bytes: 4000,
+        max_file_bytes: 1 << 20,
+        max_in_call: 25,
+    };
+    assert_eq!(client.next(), online);
+    client.lost();
+    assert_eq!(client.next(), online);
+    let in_call = Update::InCall {
+        channel_id: 3,
+        members: vec![CallMember::default()],
+    };
+    assert_eq!(client.next(), in_call);
+    let why = Some(Why::System);
+    assert_eq!(state(), calls::State::Out { why });
+    join();
+    assert_eq!(state(), calls::State::Joining { channel_id: 3 });
+    let why = Some(Why::Refused(ErrorCode::NOT_ALLOWED));
+    assert_eq!(state(), calls::State::Out { why });
+    join();
+    join();
+    assert_eq!(state(), calls::State::Joining { channel_id: 3 });
+    assert_eq!(client.lost().0, Reason::NotDuydas);
+    // Nobody waits in vain for a gateway that does not run any more.
+    client.interrupt.stop();
+    let why = Some(Why::Offline);
+    assert_eq!(state(), calls::State::Out { why });
+    client.stop();
+}
+
+/// Nothing else happens that would have the client look for the second one.
+#[test]
+fn all_that_waits_for_the_server_goes_at_once() {
+    let (say, said) = std::sync::mpsc::channel();
+    let stand_in = gateway(move |_, _| {
+        let say = say.clone();
+        talk(move |talk| {
+            talk.hello();
+            talk.say(ready_for_calls());
+            for _ in 0..3 {
+                let _ = say.send(talk.next());
+            }
+            listen(talk);
+        })
+    });
+    let client = Client::start(&stand_in, &[], Pace::default());
+    assert!(matches!(client.next(), Update::Online { .. }));
+    let leave = |join_id| ClientFrameKind::LeaveCall(LeaveCall { join_id });
+    // It is said to be online before the calls hear of it.
+    while !client.calls.say_together((1..=3).map(leave).collect()) {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    for join_id in 1..=3 {
+        assert_eq!(said.recv_timeout(PATIENCE), Ok(Some(leave(join_id))));
+    }
+    client.stop();
 }
 
 /// Until the client leaves.

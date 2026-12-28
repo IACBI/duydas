@@ -11,7 +11,8 @@
 //!   (ADR 0107).
 //! - [`cache`] has the last messages after a start too, also without the network (ADR 0077).
 //! - [`keychain`] keeps the session in the system's store for secrets (ADR 0074).
-//! - [`voice`] runs a call: the devices, the sockets and the thread between them (ADR 0056).
+//! - [`calls`] gets the user into a call and back into it (ADR 0116), and [`voice`] runs it: the
+//!   devices, the sockets and the thread between them (ADR 0056).
 //!
 //! The SDK does not know the user interface, so it is testable without a window.
 
@@ -19,6 +20,7 @@ pub mod address;
 pub mod attached;
 mod authenticator;
 pub mod cache;
+pub mod calls;
 pub mod download;
 pub mod gateway;
 pub mod keychain;

@@ -2012,6 +2012,7 @@ fn only_pictures_that_are_still_wanted_come() {
         user_id: 1,
         max_content_bytes: 100,
         max_file_bytes: 16 << 20,
+        max_in_call: 0,
     };
     hands.act(|live, tell| live.update(online, &tell));
     assert!(

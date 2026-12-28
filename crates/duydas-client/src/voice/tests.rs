@@ -72,19 +72,37 @@ impl Cable {
         }
     }
 
-    fn call(&self, muted: bool) -> Call {
+    fn call(&self, muted: bool, identity: &Identity, place: &Place) -> Result<Talk, Error> {
         let cable = self.clone();
-        Call::start_with(&local(muted), move |mut from, mut to| {
+        let (tell, events) = channel();
+        let tell = move |event| {
+            let _ = tell.send(event);
+        };
+        let call = Call::start_with(muted, identity, place, tell, move |mut from, mut to| {
             Ok(cable.plug(
                 Some(Box::new(move |samples| from.give(samples))),
                 Some(Box::new(move |out| to.fill(out, Instant::now()))),
             ))
-        })
-        .expect("a call")
+        })?;
+        Ok(Talk { call, events })
     }
 
     fn plugs(&self) -> usize {
         self.0.lock().expect("the cable").players.len()
+    }
+}
+
+/// A call with what it told.
+struct Talk {
+    call: Call,
+    events: Receiver<Event>,
+}
+
+impl std::ops::Deref for Talk {
+    type Target = Call;
+
+    fn deref(&self) -> &Call {
+        &self.call
     }
 }
 
@@ -123,11 +141,23 @@ impl Devices for NoDevices {
     }
 }
 
-fn local(muted: bool) -> Config {
-    Config {
-        server: vec![Ipv4Addr::LOCALHOST.into()],
-        muted,
-        ..Config::default()
+fn identity() -> Identity {
+    Identity::new().expect("an identity")
+}
+
+/// A server at these addresses, which nobody runs.
+fn place(addresses: &[SocketAddr]) -> Place {
+    let candidate = |address: &SocketAddr| Candidate {
+        kind: ice::Kind::Host,
+        address: *address,
+        priority: 1,
+        foundation: "1".into(),
+    };
+    Place {
+        credentials: Credentials::generate().expect("credentials"),
+        candidates: addresses.iter().map(candidate).collect(),
+        fingerprint: [0; FINGERPRINT],
+        ssrc: 1,
     }
 }
 
@@ -384,7 +414,7 @@ fn engine() -> (Engine, Around) {
     let (feed, microphone) = ring(MICROPHONE_RING);
     let (speakers, drain) = ring(SPEAKERS_RING);
     let (commands, commanded) = channel();
-    let (tell, events) = sync_channel(2);
+    let (tell, events) = channel();
     let (queue, datagrams) = sync_channel(QUEUE);
     let engine = Engine {
         transport: Transport::new(agent, certificate),
@@ -401,7 +431,9 @@ fn engine() -> (Engine, Around) {
         report: Vec::new(),
         commands: commanded,
         datagrams,
-        events: tell,
+        tell: Box::new(move |event| {
+            let _ = tell.send(event);
+        }),
         shared: shared(),
     };
     let around = Around {
@@ -545,23 +577,13 @@ fn datagrams_past_the_queue_are_dropped_and_counted() {
 
 #[test]
 fn the_voice_thread_wakes_for_the_transports_timers() {
-    let (mut engine, around) = engine();
+    let (mut engine, _around) = engine();
     let now = Instant::now();
     assert_eq!(engine.turn(now, &NoDevices), None);
-    let server = Description {
-        credentials: Credentials::generate().expect("credentials"),
-        candidates: vec![Candidate {
-            kind: ice::Kind::Host,
-            address: SocketAddr::from((Ipv4Addr::LOCALHOST, 9)),
-            priority: 1,
-            foundation: "1".into(),
-        }],
-        fingerprint: [0; FINGERPRINT],
-    };
-    around
-        .commands
-        .send(Command::Connect(Box::new(server)))
-        .expect("sent");
+    let server = place(&[(Ipv4Addr::LOCALHOST, 9).into()]);
+    let (credentials, candidates) = (&server.credentials, &server.candidates);
+    let taken = (engine.transport).set_remote(credentials, candidates, &server.fingerprint, now);
+    taken.expect("a server");
     let wake = engine.turn(now, &NoDevices);
     assert!(wake.is_some_and(|at| at > now), "{wake:?}");
     assert_eq!(wake, engine.transport.poll_timeout());
@@ -594,32 +616,25 @@ fn nothing_said_before_the_call_connects_is_made_into_packets() {
 
 #[test]
 fn how_a_call_ended_is_told_once_its_devices_are_released() {
-    let description = |candidates| Description {
-        credentials: Credentials::generate().expect("credentials"),
-        candidates,
-        fingerprint: [0; FINGERPRINT],
-    };
-    let unusable = Candidate {
-        kind: ice::Kind::Host,
-        address: SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)),
-        priority: 1,
-        foundation: "1".into(),
-    };
-    let refused = transport::Error::Ice(ice::Error::Candidate);
     let (cable, card) = Cable::start();
-    for (candidates, end) in [
-        (vec![unusable], Event::Refused(refused)),
-        (Vec::new(), Event::Failed(Failure::NoPath)),
-    ] {
-        let call = cable.call(false);
-        assert_eq!(cable.plugs(), 1);
-        call.connect(description(candidates));
-        assert_eq!(call.events().recv_timeout(Duration::from_secs(60)), Ok(end));
-        assert_eq!(cable.plugs(), 0);
-        assert!(call.events().recv().is_err(), "the channel closes");
-        assert_eq!(call.stats(), None);
-        call.set_muted(true);
-    }
+    // Nobody answers there.
+    let nobody = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("a socket");
+    let nobody = place(&[nobody.local_addr().expect("its address")]);
+    let call = cable.call(false, &identity(), &nobody).expect("a call");
+    assert_eq!(cable.plugs(), 1);
+    let end = call.events.recv_timeout(Duration::from_secs(60));
+    assert_eq!(end, Ok(Event::Failed(Failure::NoPath)));
+    assert_eq!(cable.plugs(), 0);
+    assert!(call.events.recv().is_err(), "the channel closes");
+    assert_eq!(call.stats(), None);
+    call.set_muted(true);
+
+    // Port 0 is none.
+    let unusable = place(&[(Ipv4Addr::LOCALHOST, 0).into()]);
+    let refused = cable.call(false, &identity(), &unusable);
+    let why = transport::Error::Ice(ice::Error::Candidate);
+    assert!(matches!(refused, Err(Error::Refused(error)) if error == why));
+    assert_eq!(cable.plugs(), 0);
     cable.0.lock().expect("the cable").stop = true;
     card.join().expect("the cable");
 }
@@ -628,17 +643,28 @@ fn how_a_call_ended_is_told_once_its_devices_are_released() {
 fn the_address_is_the_one_that_reaches_the_server() {
     let loopback = IpAddr::from(Ipv4Addr::LOCALHOST);
     let mapped = Ipv4Addr::LOCALHOST.to_ipv6_mapped().into();
-    assert_eq!(routes(&[mapped]), [loopback]);
-    assert_eq!(routes(&[loopback, mapped]), [loopback]);
-    let nowhere = Call::start_with(&Config::default(), |_, _| Ok(NoDevices));
+    assert_eq!(routes([mapped]), [loopback]);
+    assert_eq!(routes([loopback, mapped]), [loopback]);
+    let nowhere = Call::start_with(
+        false,
+        &identity(),
+        &place(&[]),
+        |_| {},
+        |_, _| Ok(NoDevices),
+    );
     assert!(matches!(nowhere, Err(Error::NoRoute)));
 }
 
 #[test]
 fn a_device_that_does_not_open_is_told() {
-    let refused = Call::start_with(&local(false), |_, _| {
-        Err::<NoDevices, _>(Error::Microphone(audio::Error::Denied))
-    });
+    let server = place(&[(Ipv4Addr::LOCALHOST, 9).into()]);
+    let refused = Call::start_with(
+        false,
+        &identity(),
+        &server,
+        |_| {},
+        |_, _| Err::<NoDevices, _>(Error::Microphone(audio::Error::Denied)),
+    );
     assert!(matches!(
         refused,
         Err(Error::Microphone(audio::Error::Denied))
@@ -662,24 +688,22 @@ fn a_call_carries_sound_from_one_machine_to_another() {
         })),
     );
     let mut tries = 0;
-    let (a, b, relay) = loop {
+    let (a, b, relay, ssrc) = loop {
         tries += 1;
         cable.0.lock().expect("the cable").late = Duration::ZERO;
-        let (a, b) = (cable.call(false), cable.call(true));
-        // So that a chirp that comes around again dies down.
-        b.set_volume(0.4);
         let network = Network {
             delay: Duration::from_millis(20),
             loss: 0.0,
             speakers: 1,
         };
-        let (relay, servers) = Relay::start(&[a.local(), b.local()], network);
-        let [for_a, for_b] = <[Description; 2]>::try_from(servers).expect("two");
-        a.connect(for_a.clone());
-        a.connect(for_a);
-        b.connect(for_b);
+        let (one, other) = (identity(), identity());
+        let (relay, places) = Relay::start(&[&one, &other], network);
+        let a = cable.call(false, &one, &places[0]).expect("a call");
+        let b = cable.call(true, &other, &places[1]).expect("a call");
+        // So that a chirp that comes around again dies down.
+        b.set_volume(0.4);
         for call in [&a, &b] {
-            assert_eq!(call.events().recv_timeout(SOON), Ok(Event::Connected));
+            assert_eq!(call.events.recv_timeout(SOON), Ok(Event::Connected));
         }
         thread::sleep(Duration::from_secs(1));
         heard.lock().expect("heard").clear();
@@ -707,7 +731,7 @@ fn a_call_carries_sound_from_one_machine_to_another() {
             && came.len() >= 4
             && (70..250).contains(&came[came.len() / 2]);
         if in_time {
-            break (a, b, relay);
+            break (a, b, relay, places[0].ssrc);
         }
         // A call makes room for each stall, and keeps it. One made while the machine stood
         // still says nothing about a call, so another is made; any other has to be in time.
@@ -719,7 +743,9 @@ fn a_call_carries_sound_from_one_machine_to_another() {
     assert!(at_a.sent.packets > 10 && at_b.sent.packets == 0);
     assert!(at_a.busy > Duration::ZERO);
     assert_eq!((at_a.dropped, at_b.dropped), (0, 0));
+    // It comes as the source that the server gave.
     assert_eq!(at_b.sources.len(), 1);
+    assert_eq!(at_b.sources[0].ssrc, ssrc);
     // B's reports reach a, and answer a's.
     let deadline = Instant::now() + SOON;
     while a.stats().expect("stats").sent.round_trip.is_none() {
@@ -734,10 +760,11 @@ fn a_call_carries_sound_from_one_machine_to_another() {
     assert_eq!(a.stats().expect("stats").sent.packets, muted);
     // Junk changes nothing.
     let junk = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("a socket");
+    let address = at_b.path.expect("connected").local;
     // Its first byte says what each claims to be: STUN, DTLS, RTP and others.
     for i in 0..1024u32 {
         let data = vec![i as u8; 1 + i as usize * 7 % 1400];
-        let _ = junk.send_to(&data, b.local().candidates[0].address);
+        let _ = junk.send_to(&data, address);
     }
     // Leaving releases the devices and says goodbye.
     drop(a);
@@ -747,7 +774,7 @@ fn a_call_carries_sound_from_one_machine_to_another() {
         assert!(Instant::now() < deadline, "no goodbye");
         thread::sleep(Duration::from_millis(10));
     }
-    assert!(b.events().try_recv().is_err());
+    assert!(b.events.try_recv().is_err());
     drop((b, probe, relay));
     assert_eq!(cable.plugs(), 0);
     cable.0.lock().expect("the cable").stop = true;

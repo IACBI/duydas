@@ -7,21 +7,24 @@ use common::codes::code;
 
 use std::collections::BTreeMap;
 use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use common::wire::Running;
-use common::{in_database, open, waiting};
+use common::{PATIENCE, in_database, open, waiting};
 use duydas_client::Interrupt;
 use duydas_client::attached::{Attached, upload};
 use duydas_client::cache::{Added, Cache};
+use duydas_client::calls::{Calls, State, Why};
 use duydas_client::download::download;
 use duydas_client::gateway::{End, Gateway, Reason, Update};
 use duydas_client::outbox::{New, Outbox};
 use duydas_client::secret::Secret;
 use duydas_client::server::{Error, Server};
 use duydas_client::session::{Session, Vault, VaultError};
+use duydas_client::voice::{self, Hears, Plays};
 use duydas_core::Emoji;
 use duydas_core::permissions::Permissions;
 use duydas_net::tls::{ClientConfig, ServerConfig};
@@ -140,7 +143,8 @@ impl Site {
         let own = issue(&Request::default(), None).expect("a certificate");
         let tls = ServerConfig::new(own.certificate.as_bytes(), own.key.as_bytes());
         let trust = ClientConfig::new(own.certificate.as_bytes()).expect("an authority");
-        let running = Running::with(config, Some(Arc::new(tls.expect("they fit"))), RULES);
+        let tls = Some(Arc::new(tls.expect("they fit")));
+        let running = Running::with_voice(config, tls, RULES);
         Self {
             between: Between::new(running.address),
             running,
@@ -209,6 +213,11 @@ impl Site {
             .expect("a vault")
             .expect("a session")
     }
+}
+
+/// The user joins none.
+fn no_calls() -> Calls {
+    Calls::new(|_| {}).expect("a thread")
 }
 
 fn interrupt() -> Interrupt {
@@ -553,6 +562,7 @@ fn someone_who_listens_misses_nothing() {
             let end = gateway.run(
                 &its_session,
                 &Outbox::default(),
+                &no_calls(),
                 &its_interrupt,
                 &mut |update| {
                     let _ = tell.send(update);
@@ -654,9 +664,11 @@ fn whatever_is_written_arrives_once() {
         let (its_session, its_interrupt) = (Arc::clone(&session), interrupt.clone());
         let its_outbox = outbox.clone();
         let client = thread::spawn(move || {
-            Gateway::new(None, []).run(&its_session, &its_outbox, &its_interrupt, &mut |update| {
+            let mut tell = |update| {
                 let _ = tell.send(update);
-            })
+            };
+            let calls = no_calls();
+            Gateway::new(None, []).run(&its_session, &its_outbox, &calls, &its_interrupt, &mut tell)
         });
         for number in 0..16 {
             for channel in channels {
@@ -709,6 +721,174 @@ fn whatever_is_written_arrives_once() {
     });
 }
 
+/// A user of the app in a call, on a sound card that is only played.
+struct Caller {
+    calls: Arc<Calls>,
+    states: mpsc::Receiver<State>,
+    updates: mpsc::Receiver<Update>,
+    /// The loudest that the speakers played, as bits.
+    loudest: Arc<AtomicU32>,
+    interrupt: Interrupt,
+    thread: thread::JoinHandle<End>,
+}
+
+/// Calls both every 10 ms until it is dropped. What is said is one short sweep after the other, which
+/// is not taken for noise.
+struct Card(Arc<AtomicBool>, Option<thread::JoinHandle<()>>);
+
+impl Card {
+    fn new(mut hears: Hears, mut plays: Plays, loudest: Arc<AtomicU32>) -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let its_stop = Arc::clone(&stop);
+        let thread = thread::spawn(move || {
+            let (mut next, mut at) = (Instant::now(), 0u32);
+            while !its_stop.load(Ordering::Relaxed) {
+                let mut piece = [0.0f32; 480];
+                plays(&mut piece);
+                let peak = piece.iter().fold(0.0f32, |most, it| most.max(it.abs()));
+                if peak > f32::from_bits(loudest.load(Ordering::Relaxed)) {
+                    loudest.store(peak.to_bits(), Ordering::Relaxed);
+                }
+                for sample in &mut piece {
+                    let time = (at % 14_400) as f32 / 48_000.0;
+                    let sweep = std::f32::consts::TAU * (400.0 + 5_000.0 * time) * time;
+                    *sample = if time < 0.15 { 0.3 * sweep.sin() } else { 0.0 };
+                    at += 1;
+                }
+                hears(&piece);
+                next += Duration::from_millis(10);
+                thread::sleep(next.saturating_duration_since(Instant::now()));
+            }
+        });
+        Self(stop, Some(thread))
+    }
+}
+
+impl Drop for Card {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+        if let Some(thread) = self.1.take() {
+            thread.join().expect("the card");
+        }
+    }
+}
+
+impl Caller {
+    fn new(session: Session) -> Self {
+        let loudest = Arc::new(AtomicU32::new(0));
+        let (tell, states) = mpsc::channel();
+        let its_loudest = Arc::clone(&loudest);
+        let calls = Calls::on_devices(
+            move |_, hears, plays| Ok(Box::new(Card::new(hears, plays, Arc::clone(&its_loudest)))),
+            move |state| {
+                let _ = tell.send(state);
+            },
+        );
+        let calls = Arc::new(calls.expect("a thread"));
+        let (tell, updates) = mpsc::channel();
+        let interrupt = interrupt();
+        let (its_calls, its_interrupt) = (Arc::clone(&calls), interrupt.clone());
+        let thread = thread::spawn(move || {
+            let (session, outbox) = (Arc::new(Mutex::new(session)), Outbox::default());
+            let mut tell = |update| {
+                let _ = tell.send(update);
+            };
+            Gateway::new(None, []).run(&session, &outbox, &its_calls, &its_interrupt, &mut tell)
+        });
+        Self {
+            calls,
+            states,
+            updates,
+            loudest,
+            interrupt,
+            thread,
+        }
+    }
+
+    fn state(&self) -> State {
+        self.states.recv_timeout(PATIENCE).expect("a state")
+    }
+
+    /// Goes on until these are in the call, with whether they are muted.
+    fn sees(&self, expected: &[(&str, bool)]) {
+        loop {
+            let update = self.updates.recv_timeout(PATIENCE);
+            if let Update::InCall { members, .. } = update.expect("an update") {
+                let members = members.iter().map(|it| (&*it.name, it.muted));
+                if members.eq(expected.iter().copied()) {
+                    return;
+                }
+            }
+        }
+    }
+
+    /// Hears someone from now on.
+    fn hears(&self) {
+        self.loudest.store(0, Ordering::Relaxed);
+        let start = Instant::now();
+        while f32::from_bits(self.loudest.load(Ordering::Relaxed)) < 0.05 {
+            assert!(start.elapsed() < PATIENCE, "it hears nobody");
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn stop(self) {
+        self.interrupt.stop();
+        assert_eq!(self.thread.join().expect("no panic"), End::Stopped);
+    }
+}
+
+#[test]
+fn people_talk_to_each_other() {
+    in_database!("duydas_client_calls", |config| {
+        let site = Site::new(config);
+        let sessions = ["ada", "bora"].map(|name| {
+            let session = site.sign_up_with(&Shared::default(), name, None);
+            session.expect("a user")
+        });
+        let database = &mut open(config);
+        let [ada_id, bora_id] = ["ada", "bora"].map(|name| {
+            let user = account::password_of(database, name).expect("read");
+            user.expect("a user").0
+        });
+        let id = store::create_channel(database, ada_id, "genel").expect("a channel");
+        store::add_member(database, id, bora_id).expect("in it");
+        let channel_id = u64::try_from(id).expect("a number");
+        let [ada, bora] = sessions.map(Caller::new);
+        for caller in [&ada, &bora] {
+            caller.calls.join(channel_id, voice::Config::default());
+            assert_eq!(caller.state(), State::Joining { channel_id });
+            assert_eq!(caller.state(), State::In { channel_id });
+        }
+        ada.hears();
+        bora.hears();
+        bora.calls.set_muted(true);
+        ada.sees(&[("ada", false), ("bora", true)]);
+        bora.calls.set_muted(false);
+        ada.sees(&[("ada", false), ("bora", false)]);
+
+        // Both come back by themselves.
+        site.between.cut();
+        for caller in [&ada, &bora] {
+            assert_eq!(caller.state(), State::Joining { channel_id });
+            assert_eq!(caller.state(), State::In { channel_id });
+        }
+        ada.hears();
+        bora.hears();
+
+        assert!(store::remove_member(database, id, bora_id).expect("out of it"));
+        site.running.tell(News::changed(bora_id));
+        let why = Some(Why::Refused(ErrorCode::NOT_ALLOWED));
+        assert_eq!(bora.state(), State::Out { why });
+        ada.sees(&[("ada", false)]);
+        ada.calls.leave();
+        assert_eq!(ada.state(), State::Out { why: None });
+        ada.sees(&[]);
+        ada.stop();
+        bora.stop();
+    });
+}
+
 /// The connection is cut again and again while files are uploaded. The message arrives once with all
 /// of them, and whoever saves them gets what was sent.
 #[test]
@@ -752,7 +932,7 @@ fn files_go_with_a_message() {
             thread::scope(|scope| {
                 let gateway = scope.spawn(|| {
                     let mut gateway = Gateway::new(None, []);
-                    gateway.run(&session, outbox, &interrupt, &mut |_| {})
+                    gateway.run(&session, outbox, &no_calls(), &interrupt, &mut |_| {})
                 });
                 let uploads = scope.spawn(|| {
                     let mut cuts = 0;
@@ -882,7 +1062,7 @@ fn run(
 ) {
     let interrupt = interrupt();
     let mut gateway = Gateway::new(cache.log_id(), cache.positions());
-    let end = gateway.run(session, outbox, &interrupt, &mut |update| {
+    let end = gateway.run(session, outbox, &no_calls(), &interrupt, &mut |update| {
         cache.apply(&update);
         cache.keep_unsent(outbox);
         if !goes_on(cache, &update) {

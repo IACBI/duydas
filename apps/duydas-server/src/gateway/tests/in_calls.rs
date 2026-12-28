@@ -1,6 +1,6 @@
 //! Calls, with a voice thread that is only played too.
 
-use super::super::calls::EACH_JOIN;
+use super::super::calls::{COMES_BACK, EACH_JOIN};
 use super::*;
 use crate::sfu::JoinError;
 use duydas_proto::v1::{JoinCall, LeaveCall, SetMuted};
@@ -71,17 +71,18 @@ impl World {
 
     pub(super) fn join(&mut self, connection: u32, channel: i64) -> u64 {
         let join_id = self.random.below(usize::MAX) as u64;
-        self.join_as(connection, channel, join_id);
+        self.join_as(connection, channel, join_id, 0);
         join_id
     }
 
-    fn join_as(&mut self, connection: u32, channel: i64, join_id: u64) {
+    fn join_as(&mut self, connection: u32, channel: i64, join_id: u64, since_ms: u32) {
         let client = self.clients.get_mut(&connection).expect("a client");
         client.call = Some((join_id, channel, false));
         client.muted = join_id.is_multiple_of(2);
         let join = JoinCall {
             join_id,
             muted: client.muted,
+            since_ms,
             ..a_join(channel)
         };
         self.say(connection, ClientFrameKind::JoinCall(join));
@@ -110,7 +111,9 @@ impl World {
                     let channel = self.random.below(4) as i64;
                     // Or most would be refused, as they come too fast.
                     self.now += Duration::from_secs(1);
-                    self.join(connection, channel);
+                    let join_id = self.random.below(usize::MAX) as u64;
+                    let since_ms = [0, 0, 5_000, 100_000][self.random.below(4)];
+                    self.join_as(connection, channel, join_id, since_ms);
                 }
             }
             5 => {
@@ -232,6 +235,7 @@ fn a_join(channel: i64) -> JoinCall {
         ice_password: "0123456789012345678901".to_owned(),
         fingerprint: vec![1; 32],
         muted: false,
+        since_ms: 0,
     }
 }
 
@@ -240,7 +244,7 @@ const ALL: [(i64, i64); 4] = [(1, 1), (1, 2), (1, 3), (1, 4)];
 #[test]
 fn others_see_who_is_in_a_call() {
     let (mut world, them) = World::with(&[(1, 1), (1, 2), (2, 3)], &[0, 1, 2]);
-    world.join_as(them[0], 1, 4);
+    world.join_as(them[0], 1, 4, 0);
     // Nobody is there before their voice is, and nobody hears that they muted themselves.
     assert_eq!(world.calls_of(them[1]), []);
     world.mute(them[0], false);
@@ -252,7 +256,7 @@ fn others_see_who_is_in_a_call() {
     assert_eq!(world.calls_of(them[1]), [(1, vec![(1, true)])]);
     assert_eq!(world.calls_of(them[2]), []);
     world.mute(them[0], false);
-    world.join_as(them[1], 1, 5);
+    world.join_as(them[1], 1, 5, 0);
     world.settle();
     let both = [(1, vec![(1, false), (2, false)])];
     assert_eq!(world.calls_of(them[1]), both);
@@ -477,6 +481,81 @@ fn a_user_is_in_one_call() {
     world.check();
 }
 
+/// Someone's laptop loses its network, and they go on with their phone. The laptop comes back by itself,
+/// and is not to take the call away, nor to open its microphone.
+#[test]
+fn coming_back_takes_no_call_from_another_device() {
+    let comes_back = |world: &mut World, connection, since: u32| {
+        world.join_as(connection, 1, 1, since * 1000);
+        world.settle();
+        world.ended()
+    };
+    let pass = |world: &mut World, seconds| world.now += Duration::from_secs(seconds);
+    // Sessions 0 and 4 are of the same user, 1 is another's.
+    let (mut world, them) = World::with(&[(1, 1), (1, 2)], &[0, 4, 1]);
+    let (laptop, phone) = (them[0], them[1]);
+    let elsewhere = Some(ErrorCode::CALL_ELSEWHERE);
+    world.join(phone, 1);
+    world.settle();
+    pass(&mut world, 10);
+    // It was on the phone before, but that is over since the user wanted it here.
+    assert_eq!(
+        comes_back(&mut world, laptop, 5),
+        elsewhere,
+        "the phone is told"
+    );
+    pass(&mut world, 100);
+    assert_eq!(comes_back(&mut world, laptop, 100), None);
+
+    pass(&mut world, 10);
+    world.join(phone, 1);
+    world.settle();
+    assert_eq!(world.ended(), elsewhere);
+    let place = world.gateway.calls.users[&1];
+    pass(&mut world, 60);
+    assert_eq!(comes_back(&mut world, laptop, 70), elsewhere);
+    assert_eq!(world.gateway.calls.users[&1], place);
+    // Nor is it to begin again when they leave there.
+    world.leave_call(phone);
+    world.settle();
+    assert_eq!(comes_back(&mut world, laptop, 70), elsewhere);
+    assert!(!world.gateway.calls.users.contains_key(&1));
+    // The user themselves can go wherever they want.
+    assert_eq!(comes_back(&mut world, laptop, 0), None);
+    // The place that they come back from is their own, however long it took to ask for it.
+    pass(&mut world, 10);
+    assert_eq!(comes_back(&mut world, laptop, 12), None);
+    world.check();
+}
+
+/// Someone tries it on their phone, and may not or cannot. Their laptop goes on.
+#[test]
+fn a_try_that_came_to_nothing_takes_nobody_away() {
+    let (mut world, them) = World::with(&[(1, 1), (1, 2)], &[0, 4, 1]);
+    let (laptop, phone) = (them[0], them[1]);
+    world.join(phone, 3);
+    world.settle();
+    assert_eq!(world.ended(), Some(ErrorCode::NOT_ALLOWED));
+    world.now += Duration::from_secs(5);
+    world.join_as(laptop, 1, 1, 60_000);
+    world.settle();
+    assert_eq!(world.ended(), None);
+    // While it is on its way there, nobody knows.
+    world.join(phone, 1);
+    world.join_as(laptop, 1, 1, 60_000);
+    assert_eq!(world.ended(), Some(ErrorCode::CALL_ELSEWHERE));
+    // It is kept only for as long as it matters.
+    world.settle();
+    world.leave_call(phone);
+    world.settle();
+    assert_eq!(world.gateway.calls.from.len(), 1);
+    world.now += COMES_BACK;
+    world.join(them[2], 1);
+    world.settle();
+    assert!(!world.gateway.calls.from.contains_key(&1));
+    world.check();
+}
+
 #[test]
 fn only_so_many_calls_and_mutes() {
     let (mut world, them) = World::with(&ALL, &[0]);
@@ -564,7 +643,7 @@ fn a_slow_client_hears_of_calls_later() {
     world.settle();
     world.leave_call(them[0]);
     world.settle();
-    world.join_as(them[0], 1, 3);
+    world.join_as(them[0], 1, 3, 0);
     world.settle();
     assert_eq!(world.calls_of(them[1]), []);
     world.gateway.drained(them[1]);
