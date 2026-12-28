@@ -41,6 +41,9 @@ They are in the environment, or `NAME=value` lines in a file that you name with 
 | `DUYDAS_SIGN_UP` | `yes` if anyone who reaches the server may make an account, also without an [invite](#invites) | `no` |
 | `DUYDAS_LARGEST_FILE_MB` | The largest file that can be sent, in MB of 1,048,576 bytes, up to 10000. With `0` nobody can send files | `25` |
 | `DUYDAS_ALL_FILES_MB` | How much all [files](#files) together may have, in the same MB | `10240` |
+| `DUYDAS_VOICE_ADDRESS` | The address and the UDP port at which clients reach the server's [voice](#voice), such as `203.0.113.7:3478`. With a comma, one of IPv4 and one of IPv6 | No voice |
+| `DUYDAS_VOICE_LISTEN` | Where the server listens for it: one for each address above, in the same order | That address if the machine has it, and otherwise that port on all of its addresses |
+| `DUYDAS_VOICE_MOST` | How many can be in calls altogether, up to 1000 | `100` |
 | `DUYDAS_DATABASE_HOST` | A name or an address, or the folder of a Unix socket, such as `/run/postgresql` | `localhost` |
 | `DUYDAS_DATABASE_PORT` | | `5432` |
 | `DUYDAS_DATABASE_NAME` | | `duydas` |
@@ -173,6 +176,8 @@ cat "$RENEWED_LINEAGE/fullchain.pem" > fullchain.pem
 cat "$RENEWED_LINEAGE/privkey.pem" > privkey.pem
 ```
 
+For [voice](#voice), put `DUYDAS_VOICE_ADDRESS=` with the machine's address and the port 3478 into a file `.env` beside `compose.yaml`. If something else on the machine has that UDP port, such as a TURN server, the containers do not start, also without voice. Then put another port into `DUYDAS_VOICE_PORT=` there, and use the same one in the address.
+
 Other settings go into `compose.override.yaml` beside `compose.yaml`, which Compose reads as well, and Git leaves alone. For a reverse proxy on the same machine in place of the certificate it is:
 
 ```yaml
@@ -183,8 +188,10 @@ services:
       DUYDAS_TLS_KEY: !reset null
       DUYDAS_BEHIND_PROXY: "yes"
     secrets: !override [database-password]
-    ports: !override ["127.0.0.1:8080:8080"]
+    ports: !override ["127.0.0.1:8080:8080", "3478:3478/udp"]
 ```
+
+The second port is for voice, which does not go through the proxy. Without voice, or if something else on the machine has that port, leave it out.
 
 To upgrade, stop the server, make a backup, get the new source, and start it again:
 
@@ -211,6 +218,22 @@ docker compose up --detach
 If the volume of the database was put back as it was instead, run `docker compose run --rm server restored` before the last line.
 
 `docker compose down --volumes` deletes the database.
+
+## Voice
+
+Each channel can have a call. The server passes on what one person says to the others ([ADR 0114](adr/0114-passing-voice-on.md), [ADR 0115](adr/0115-calls.md)). The app cannot join calls yet.
+
+Voice goes over UDP, and not through the reverse proxy. So the server needs a UDP port that clients can reach directly, usually 3478, and has to know the address that they reach it at:
+
+```sh
+DUYDAS_VOICE_ADDRESS=203.0.113.7:3478
+```
+
+It has to be an address, not a name. On a machine behind a router it is the router's address, and the router has to forward the port to the machine. If the server has IPv6 too, add that: `203.0.113.7:3478,[2001:db8::7]:3478`. Let the port through the firewall, for example with `ufw allow 3478/udp`. The server says in its log at which address its voice is, but it cannot know whether clients get there.
+
+- **At most 25 people** are in one call, and `DUYDAS_VOICE_MOST` in all of them together.
+- **For each listener and each person who speaks,** the server sends about 50 kb/s. A call of 25 in which 3 speak at once takes about 3.6 Mb/s out of the server.
+- **The voice is encrypted** between each client and the server. The server itself could listen.
 
 ## Users and channels
 
@@ -239,7 +262,7 @@ It prints a code that begins with `duydas_i_`. Give it to those you invite, toge
 
 ## Roles
 
-Someone reads the channels that they are in. What they may do there is said by roles. Everyone has the role `everyone`, which at first lets them write and send files. To have only some people write, take that from everyone and give it to a role of its own:
+Someone reads the channels that they are in. What they may do there is said by roles. Everyone has the role `everyone`, which at first lets them write, send files, join calls and speak there. To have only some people write, take that from everyone and give it to a role of its own:
 
 ```sh
 sudo -u duydas /usr/local/bin/duydas-server --settings /etc/duydas/server.conf role set everyone none
@@ -247,7 +270,7 @@ sudo -u duydas /usr/local/bin/duydas-server --settings /etc/duydas/server.conf r
 sudo -u duydas /usr/local/bin/duydas-server --settings /etc/duydas/server.conf role give Writers ada
 ```
 
-This holds for all channels, from the next message on. One that was on its way may still arrive. `role set` replaces all permissions of a role, so `role set everyone send-messages attach-files` puts it back. `role list` shows how many users have each role, and its permissions.
+This holds for all channels, from the next message on. One that was on its way may still arrive. `role set` replaces all permissions of a role, so `role set everyone send-messages attach-files connect speak` puts it back. `role list` shows how many users have each role, and its permissions.
 
 These are the permissions so far:
 
@@ -255,6 +278,8 @@ These are the permissions so far:
 |---|---|
 | `send-messages` | Write in the channels that one is in |
 | `attach-files` | Send files with one's messages. This also needs `send-messages` |
+| `connect` | Join the [calls](#voice) of the channels that one is in, and hear the others |
+| `speak` | Be heard there |
 | `manage-messages` | Delete the messages of those who may do less than oneself, in the channels that one is in. Everyone can delete their own |
 | `manage-channels` | Make channels, take users into those that one is in, and take those who may do less than oneself out of them |
 | `kick-members` | Take those who may do less than oneself out of all channels at once, with their roles and invites |

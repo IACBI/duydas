@@ -14,6 +14,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use duydas_core::permissions::Permissions;
 use duydas_postgres::{Config, Connection, Host, Password};
 use duydas_server::account;
 use duydas_server::password::Stored;
@@ -21,6 +22,14 @@ use duydas_server::store::{self, Draft, Sent, StoreError};
 
 /// More than a busy computer needs, so that a test fails and does not hang.
 pub(crate) const PATIENCE: Duration = Duration::from_secs(60);
+
+/// What everyone may do until someone decides otherwise.
+pub(crate) const AT_FIRST: Permissions = Permissions::from_bits_retain(
+    Permissions::SEND_MESSAGES.bits()
+        | Permissions::ATTACH_FILES.bits()
+        | Permissions::CONNECT.bits()
+        | Permissions::SPEAK.bits(),
+);
 
 pub(crate) fn config() -> Option<Config> {
     let place = std::env::var("DUYDAS_TEST_POSTGRES");

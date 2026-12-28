@@ -54,6 +54,7 @@ fn little_has_to_be_set() {
     assert!(!settings.rules.sign_up && !settings.rules.behind_proxy);
     let room = settings.rules.room;
     assert_eq!((room.longest, room.all), (25 << 20, 10 << 30));
+    assert_eq!(settings.voice, None);
     assert_eq!(settings.connections, 20);
     let database = settings.database;
     assert_eq!(database.host, Host::Tcp("localhost".to_owned(), 5432));
@@ -71,6 +72,9 @@ fn all_can_be_set() {
         (BEHIND_PROXY, "yes"),
         (LARGEST_FILE, "7"),
         (ALL_FILES, "100000000"),
+        (VOICE_ADDRESS, "203.0.113.7:3478,[2001:db8::7]:3479"),
+        (VOICE_LISTEN, "10.0.0.2:4000, [::]:4001"),
+        (VOICE_MOST, "1000"),
         (DATABASE_HOST, "db.example"),
         (DATABASE_PORT, "5433"),
         (DATABASE_NAME, "sohbet"),
@@ -88,6 +92,16 @@ fn all_can_be_set() {
     assert!(settings.rules.sign_up && settings.rules.behind_proxy);
     let room = settings.rules.room;
     assert_eq!((room.longest, room.all), (7 << 20, 100_000_000 << 20));
+    let addresses = |both: [&str; 2]| both.map(|it| it.parse().expect("one")).to_vec();
+    let voice = VoiceSettings {
+        addresses: Addresses {
+            public: addresses(["203.0.113.7:3478", "[2001:db8::7]:3479"]),
+            local: Some(addresses(["10.0.0.2:4000", "[::]:4001"])),
+        },
+        most_in_call: 25,
+        most: 1000,
+    };
+    assert_eq!(settings.voice, Some(voice));
     assert_eq!(settings.connections, 18);
     let database = settings.database;
     assert_eq!(database.host, Host::Tcp("db.example".to_owned(), 5433));
@@ -148,6 +162,57 @@ fn what_makes_no_sense_is_refused() {
         (DATABASE_CONNECTIONS, "many"),
     ] {
         assert!(refused(&[(name, value)]).contains(name), "{name}={value}");
+    }
+}
+
+#[test]
+fn voice_needs_an_address_that_clients_can_reach() {
+    let voice = taken(&[(VOICE_ADDRESS, "[2001:db8::7]:1,203.0.113.7:2")]);
+    let voice = voice.voice.expect("voice");
+    assert_eq!((voice.most_in_call, voice.most), (25, 100));
+    assert_eq!(voice.addresses.local, None);
+    for (address, why) in [
+        ("203.0.113.7", "such as 203.0.113.7:3478"),
+        ("chat.example.org:3478", "A name is none"),
+        ("203.0.113.7:0", "cannot send to"),
+        ("0.0.0.0:3478", "cannot send to"),
+        ("[::]:3478", "cannot send to"),
+        ("224.0.0.1:3478", "cannot send to"),
+        ("255.255.255.255:3478", "cannot send to"),
+        ("169.254.1.2:3478", "cannot send to"),
+        ("[fe80::7]:3478", "cannot send to"),
+        ("[::ffff:203.0.113.7]:3478", "write it as IPv4"),
+        ("203.0.113.7:3478,203.0.113.8:3478", "one of IPv6"),
+        ("203.0.113.7:1,[2001:db8::7]:1,203.0.113.8:1", "one of IPv6"),
+    ] {
+        let error = refused(&[(VOICE_ADDRESS, address)]);
+        assert!(
+            error.contains(VOICE_ADDRESS) && error.contains(why),
+            "{error}"
+        );
+    }
+    for local in [
+        "[::]:3478",
+        "0.0.0.0:1,0.0.0.0:2",
+        "3478",
+        "0.0.0.0:0",
+        "224.0.0.1:3478",
+    ] {
+        let error = refused(&[(VOICE_ADDRESS, "203.0.113.7:3478"), (VOICE_LISTEN, local)]);
+        assert!(error.contains(VOICE_LISTEN), "{error}");
+    }
+    let mapped = (VOICE_LISTEN, "[::ffff:10.0.0.2]:3478");
+    let error = refused(&[(VOICE_ADDRESS, "[2001:db8::7]:3478"), mapped]);
+    assert!(error.contains(VOICE_LISTEN), "{error}");
+    let few = taken(&[(VOICE_ADDRESS, "203.0.113.7:3478"), (VOICE_MOST, "5")]);
+    assert_eq!(few.voice.expect("voice").most_in_call, 5);
+    for (name, value) in [(VOICE_LISTEN, "0.0.0.0:3478"), (VOICE_MOST, "5")] {
+        let error = refused(&[(name, value)]);
+        assert!(error.contains("needs DUYDAS_VOICE_ADDRESS"), "{error}");
+    }
+    for most in ["0", "1001", "all"] {
+        let error = refused(&[(VOICE_ADDRESS, "203.0.113.7:3478"), (VOICE_MOST, most)]);
+        assert!(error.contains(VOICE_MOST), "{error}");
     }
 }
 

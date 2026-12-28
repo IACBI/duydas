@@ -20,6 +20,6 @@ COPY --from=build /src/target/release/duydas-server /usr/local/bin/
 # It is nobody that the system knows, and nothing here belongs to it.
 USER 10001:10001
 ENV DUYDAS_LISTEN=0.0.0.0:8080
-EXPOSE 8080
+EXPOSE 8080 3478/udp
 ENTRYPOINT ["duydas-server"]
 CMD ["serve"]

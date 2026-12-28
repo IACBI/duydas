@@ -119,7 +119,7 @@ fn roles_are_given_over_https() {
             (bob_id.cast_unsigned(), "bob")
         );
         let me = Me::decode(&ask(browser, "GET", "/v1/me", &bob).body).expect("me");
-        let may = invite | Permissions::SEND_MESSAGES | Permissions::ATTACH_FILES;
+        let may = invite | common::AT_FIRST;
         assert_eq!(me.permissions, may.bits());
 
         let bearer = format!("Bearer {ada}");
@@ -129,7 +129,7 @@ fn roles_are_given_over_https() {
             browser.hear().expect("an answer")
         };
         assert_eq!(put(Permissions::MANAGE_CHANNELS).status, 204);
-        refused(&put(Permissions::SPEAK), 400, ErrorCode::INVALID);
+        refused(&put(Permissions::VIEW_CHANNEL), 400, ErrorCode::INVALID);
         refused(
             &put(Permissions::ADMINISTRATOR),
             403,
@@ -141,11 +141,7 @@ fn roles_are_given_over_https() {
         assert_eq!(
             list.iter().map(of).collect::<Vec<_>>(),
             [
-                (
-                    true,
-                    2,
-                    (Permissions::SEND_MESSAGES | Permissions::ATTACH_FILES).bits()
-                ),
+                (true, 2, common::AT_FIRST.bits()),
                 (false, 1, Permissions::ADMINISTRATOR.bits()),
                 (false, 1, Permissions::MANAGE_CHANNELS.bits()),
             ]
@@ -1201,10 +1197,7 @@ fn channels_and_invites_are_made_over_https() {
             (me.user_id, &*me.name),
             (user_of(config, "ada").cast_unsigned(), "ada")
         );
-        assert_eq!(
-            me.permissions,
-            (manager | Permissions::SEND_MESSAGES | Permissions::ATTACH_FILES).bits()
-        );
+        assert_eq!(me.permissions, (manager | common::AT_FIRST).bits());
 
         let wire = &mut connect(&server, &bob);
         let her_wire = &mut connect(&server, &ada);

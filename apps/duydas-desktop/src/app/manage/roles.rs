@@ -23,9 +23,11 @@ use crate::backend::{Command, Manage, Managed, Unmanaged};
 const NEW: Page = Page::RoleForm(None);
 
 /// What a role can be made to allow, as the user reads it. The server has no use for the others yet.
-const GRANTS: [(Permissions, Key); 8] = [
+const GRANTS: [(Permissions, Key); 10] = [
     (Permissions::SEND_MESSAGES, Key::PermissionSendMessages),
     (Permissions::ATTACH_FILES, Key::PermissionAttachFiles),
+    (Permissions::CONNECT, Key::PermissionConnect),
+    (Permissions::SPEAK, Key::PermissionSpeak),
     (Permissions::MANAGE_MESSAGES, Key::PermissionManageMessages),
     (Permissions::CREATE_INVITES, Key::PermissionCreateInvites),
     (Permissions::MANAGE_CHANNELS, Key::PermissionManageChannels),

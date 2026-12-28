@@ -13,12 +13,13 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use duydas_core::permissions::Permissions;
 use duydas_core::{ChannelNameError, ContentError, Emoji, check_channel_name, check_content};
-use duydas_postgres::{Connection, Error, Isolation, Migration, Row, Rows, Transaction};
+use duydas_postgres::{Connection, Error, Isolation, Migration, Param, Row, Rows, Transaction};
 use duydas_proto::requests::Reaction;
 use duydas_proto::v1::{Event, EventKind, File, MessageCreated, MessageDeleted, ReactionChanged};
 
 use crate::ban;
 use crate::file;
+use crate::gateway::Voice;
 use crate::record::{self, What};
 use crate::role;
 use crate::search;
@@ -80,6 +81,10 @@ pub const MIGRATIONS: &[Migration] = &[
     Migration {
         name: "words of messages",
         sql: include_str!("store/014_words.sql"),
+    },
+    Migration {
+        name: "calls",
+        sql: include_str!("store/015_calls.sql"),
     },
 ];
 
@@ -416,6 +421,41 @@ pub fn channels(connection: &mut Connection, user: i64) -> Result<Vec<(i64, i64)
         .map(|row| Ok((row.get(0)?, row.get(1)?)))
         .collect();
     Ok(channels?)
+}
+
+/// What users may do in the calls of channels. Each is asked for with a number, the user and the
+/// channel. Those who may not join are left out.
+pub(crate) fn who_may_join(
+    connection: &mut Connection,
+    places: &[(u64, i64, i64)],
+) -> Result<HashMap<u64, Voice>, Error> {
+    let sql = concat!(
+        "SELECT p.number, u.name, (",
+        role::permissions_of!("p.user_id"),
+        ") FROM unnest($1::bigint[], $2::bigint[], $3::bigint[]) AS p (number, user_id, channel_id)
+         JOIN channel_members AS m ON m.user_id = p.user_id AND m.channel_id = p.channel_id
+         JOIN users AS u ON u.id = p.user_id"
+    );
+    let numbers: Vec<i64> = places.iter().map(|it| it.0.cast_signed()).collect();
+    let users: Vec<i64> = places.iter().map(|it| it.1).collect();
+    let channels: Vec<i64> = places.iter().map(|it| it.2).collect();
+    let values = [
+        Param::from(&numbers[..]),
+        Param::from(&users[..]),
+        Param::from(&channels[..]),
+    ];
+    let mut may = HashMap::new();
+    for row in connection.query(sql, &values)?.iter() {
+        let permissions = role::of_bits(row.get(2)?);
+        if permissions.contains(Permissions::CONNECT) {
+            let voice = Voice {
+                name: row.get(1)?,
+                may_speak: permissions.contains(Permissions::SPEAK),
+            };
+            may.insert(row.get::<i64>(0)?.cast_unsigned(), voice);
+        }
+    }
+    Ok(may)
 }
 
 /// The channels that `user` is in, by their number, with the name of each.

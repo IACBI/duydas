@@ -3,7 +3,7 @@
 mod common;
 
 use std::io::{BufRead as _, BufReader, Write as _};
-use std::net::{SocketAddr, TcpListener};
+use std::net::{SocketAddr, TcpListener, UdpSocket};
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::mpsc::{Receiver, channel};
 use std::thread;
@@ -578,7 +578,10 @@ fn an_operator_decides_who_writes() {
     let channel = done(config, &["channel", "add", "Duyurular", "ada"], "");
     done(config, &["channel", "join", channel.trim(), "bob"], "");
     let role = |rest: &[&str]| done(config, &[&["role"], rest].concat(), "");
-    assert_eq!(role(&["list"]), "2\tsend-messages attach-files\teveryone\n");
+    assert_eq!(
+        role(&["list"]),
+        "2\tsend-messages connect speak attach-files\teveryone\n"
+    );
     assert_eq!(role(&["set", "everyone", "none"]), "done\n");
     assert_eq!(role(&["add", "Çay ekibi", "send-messages"]), "done\n");
     assert_eq!(role(&["give", "Çay ekibi", "ada"]), "done\n");
@@ -619,7 +622,7 @@ fn an_operator_decides_who_writes() {
 
     let no = |rest: &[&str]| refused(config, &[&["role"], rest].concat(), "");
     assert!(no(&["add", "Çay ekibi", "none"]).contains("already"));
-    assert!(no(&["add", "a", "speak"]).contains("cannot have speak"));
+    assert!(no(&["add", "a", "view-channel"]).contains("cannot have view-channel"));
     assert!(no(&["set", "everyone", "administrator"]).contains("not everyone can be"));
     assert!(no(&["give", "everyone", "ada"]).contains("everyone has this role"));
     assert!(no(&["members", "everyone"]).contains("everyone has this role"));
@@ -876,6 +879,34 @@ fn what_is_wrong_is_said_at_once() {
     assert_eq!(open.status.code(), Some(1));
     let said = String::from_utf8_lossy(&open.stderr);
     assert!(said.contains("reached from elsewhere") && !said.contains("geheim"));
+}
+
+#[test]
+fn voice_is_where_the_settings_say() {
+    let Some(config) = empty_database!("duydas_p_voice") else {
+        return;
+    };
+    let taken = UdpSocket::bind("127.0.0.1:0").expect("a port");
+    let address = taken.local_addr().expect("an address").to_string();
+    let with = |words: &[&str]| {
+        let mut command = program(&config);
+        command
+            .args(words)
+            .env("DUYDAS_VOICE_ADDRESS", &address)
+            .env("DUYDAS_VOICE_LISTEN", &address);
+        command
+    };
+    let output = with(&["serve"]).output().expect("started");
+    let said = String::from_utf8_lossy(&output.stderr);
+    let why = format!("cannot listen on {address} over UDP for voice");
+    assert!(!output.status.success() && said.contains(&why), "{said}");
+    assert!(refused(&config, &["user", "list"], "").contains("not up to date"));
+
+    drop(taken);
+    let server = Serving::new(&mut with(&[]));
+    server.says(&format!("voice at {address}, over UDP"));
+    let again = UdpSocket::bind(&address).expect_err("the server has it");
+    assert_eq!(again.kind(), std::io::ErrorKind::AddrInUse);
 }
 
 /// Each client is an open file, and systems begin with room for few, such as 1024.

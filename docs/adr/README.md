@@ -118,3 +118,4 @@ Each ADR records one decision: context, decision, consequences. Copy [`template.
 | [0112](0112-searching-messages.md) | Searching messages, also in Turkish and Japanese | Accepted |
 | [0113](0113-searching-in-the-app.md) | Searching in the app | Accepted |
 | [0114](0114-passing-voice-on.md) | Passing voice on | Accepted |
+| [0115](0115-calls.md) | Calls: who is in one, and how they get there | Accepted |

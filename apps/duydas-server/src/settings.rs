@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fmt;
 use std::fs;
-use std::net::{Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -15,6 +15,7 @@ use duydas_sys::crypto::wipe;
 
 use crate::file::Room;
 use crate::serve::Rules;
+use crate::voice::Addresses;
 
 const PREFIX: &str = "DUYDAS_";
 
@@ -25,6 +26,9 @@ const BEHIND_PROXY: &str = "DUYDAS_BEHIND_PROXY";
 const SIGN_UP: &str = "DUYDAS_SIGN_UP";
 const LARGEST_FILE: &str = "DUYDAS_LARGEST_FILE_MB";
 const ALL_FILES: &str = "DUYDAS_ALL_FILES_MB";
+const VOICE_ADDRESS: &str = "DUYDAS_VOICE_ADDRESS";
+const VOICE_LISTEN: &str = "DUYDAS_VOICE_LISTEN";
+const VOICE_MOST: &str = "DUYDAS_VOICE_MOST";
 const DATABASE_HOST: &str = "DUYDAS_DATABASE_HOST";
 const DATABASE_PORT: &str = "DUYDAS_DATABASE_PORT";
 const DATABASE_NAME: &str = "DUYDAS_DATABASE_NAME";
@@ -35,7 +39,7 @@ const DATABASE_TLS: &str = "DUYDAS_DATABASE_TLS";
 const DATABASE_AUTHORITY: &str = "DUYDAS_DATABASE_AUTHORITY";
 const DATABASE_CONNECTIONS: &str = "DUYDAS_DATABASE_CONNECTIONS";
 
-const NAMES: [&str; 16] = [
+const NAMES: [&str; 19] = [
     LISTEN,
     TLS_CERTIFICATE,
     TLS_KEY,
@@ -43,6 +47,9 @@ const NAMES: [&str; 16] = [
     SIGN_UP,
     LARGEST_FILE,
     ALL_FILES,
+    VOICE_ADDRESS,
+    VOICE_LISTEN,
+    VOICE_MOST,
     DATABASE_HOST,
     DATABASE_PORT,
     DATABASE_NAME,
@@ -62,6 +69,12 @@ const MOST_CONNECTIONS: usize = 1000;
 const MB: u64 = 1 << 20;
 const LARGEST_MOST: u64 = 10_000;
 const ALL_MOST: u64 = 100_000_000;
+
+/// How many can be in one call. The budgets are for this many (ADR 0018).
+const MOST_IN_CALL: u32 = 25;
+/// How many can be in calls altogether, unless the operator says otherwise.
+const IN_CALLS: u32 = 100;
+const MOST_IN_CALLS: u32 = 1000;
 
 /// What is wrong with the settings, for the operator. It never says what a password is.
 #[derive(Debug, PartialEq, Eq)]
@@ -86,11 +99,20 @@ pub(crate) struct IdentityFiles {
     pub(crate) key: PathBuf,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct VoiceSettings {
+    pub(crate) addresses: Addresses,
+    pub(crate) most_in_call: u32,
+    pub(crate) most: u32,
+}
+
 #[derive(Debug)]
 pub(crate) struct Settings {
     pub(crate) listen: Vec<SocketAddr>,
     pub(crate) tls: Option<IdentityFiles>,
     pub(crate) rules: Rules,
+    /// None if the server has no voice.
+    pub(crate) voice: Option<VoiceSettings>,
     pub(crate) database: Config,
     /// How many connections the pool has.
     pub(crate) connections: usize,
@@ -157,7 +179,7 @@ impl Settings {
     fn new(values: &mut Values) -> Result<Self, SettingsError> {
         let listen = values.take(LISTEN).map_or_else(
             || Ok(vec![SocketAddr::from((Ipv4Addr::LOCALHOST, 8080))]),
-            |list| list.split(',').map(address).collect(),
+            |list| addresses(LISTEN, &list),
         )?;
         let tls = match (values.take(TLS_CERTIFICATE), values.take(TLS_KEY)) {
             (None, None) => None,
@@ -199,6 +221,7 @@ impl Settings {
             listen,
             tls,
             rules,
+            voice: voice(values)?,
             database: database(values)?,
             connections,
             unknown: Vec::new(),
@@ -206,12 +229,85 @@ impl Settings {
     }
 }
 
-fn address(text: &str) -> Result<SocketAddr, SettingsError> {
+fn addresses(name: &str, list: &str) -> Result<Vec<SocketAddr>, SettingsError> {
+    list.split(',').map(|text| address(name, text)).collect()
+}
+
+fn voice(values: &mut Values) -> Result<Option<VoiceSettings>, SettingsError> {
+    let public = values.take(VOICE_ADDRESS);
+    let local = values.take(VOICE_LISTEN);
+    let most = values.number(VOICE_MOST, 1, MOST_IN_CALLS)?;
+    let Some(public) = public else {
+        let other = local.map(|_| VOICE_LISTEN);
+        return match other.or(most.map(|_| VOICE_MOST)) {
+            Some(name) => wrong(format!("{name} needs {VOICE_ADDRESS}")),
+            None => Ok(None),
+        };
+    };
+    let public = addresses(VOICE_ADDRESS, &public)?;
+    if let [one, other, ..] = &public[..]
+        && (public.len() > 2 || one.is_ipv4() == other.is_ipv4())
+    {
+        return wrong(format!(
+            "{VOICE_ADDRESS} can have one address of IPv4 and one of IPv6"
+        ));
+    }
+    for address in &public {
+        let ip = address.ip();
+        let is_for_one = match ip {
+            IpAddr::V4(ip) => !ip.is_broadcast() && !ip.is_link_local(),
+            // Which network it is in is only known on this machine.
+            IpAddr::V6(ip) => !ip.is_unicast_link_local(),
+        };
+        if ip.is_unspecified() || ip.is_multicast() || !is_for_one || address.port() == 0 {
+            return wrong(format!(
+                "{VOICE_ADDRESS} has {address}, which clients cannot send to. It has to be the \
+                 address at which they reach this server"
+            ));
+        }
+        if ip.to_canonical() != ip {
+            return wrong(format!("{VOICE_ADDRESS} has {address}: write it as IPv4"));
+        }
+    }
+    let local = local.map(|list| addresses(VOICE_LISTEN, &list));
+    let local = local.transpose()?;
+    let fits = |(one, other): (&SocketAddr, &SocketAddr)| one.is_ipv4() == other.is_ipv4();
+    if let Some(local) = &local
+        && (local.len() != public.len() || !public.iter().zip(local).all(fits))
+    {
+        return wrong(format!(
+            "{VOICE_LISTEN} needs one address for each in {VOICE_ADDRESS}, in the same order and of \
+             the same family"
+        ));
+    }
+    for address in local.iter().flatten() {
+        let ip = address.ip();
+        if ip.is_multicast() || ip.to_canonical() != ip || address.port() == 0 {
+            return wrong(format!(
+                "{VOICE_LISTEN} has {address}, where the server cannot be reached. It has to be an \
+                 address of this machine, or 0.0.0.0 or [::] for all of them, with a port"
+            ));
+        }
+    }
+    let most = most.unwrap_or(IN_CALLS);
+    Ok(Some(VoiceSettings {
+        addresses: Addresses { public, local },
+        most_in_call: MOST_IN_CALL.min(most),
+        most,
+    }))
+}
+
+fn address(name: &str, text: &str) -> Result<SocketAddr, SettingsError> {
     let text = text.trim();
+    let like = match name {
+        VOICE_ADDRESS => "203.0.113.7:3478 or [2001:db8::7]:3478",
+        VOICE_LISTEN => "10.0.0.2:3478 or [::]:3478",
+        _ => "127.0.0.1:8080 or [::1]:8080",
+    };
     text.parse().or_else(|_| {
         wrong(format!(
-            "{LISTEN} has \"{text}\", which is not an address with a port, such as 127.0.0.1:8080 \
-             or [::1]:8080"
+            "{name} has \"{text}\", which is not an address with a port, such as {like}. A \
+             name is none"
         ))
     })
 }

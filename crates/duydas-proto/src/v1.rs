@@ -27,6 +27,9 @@ impl Message for ClientFrame {
             Some(ClientFrameKind::Hello(value)) => wire::message_len(1, value),
             Some(ClientFrameKind::SendMessage(value)) => wire::message_len(2, value),
             Some(ClientFrameKind::Renew(value)) => wire::message_len(3, value),
+            Some(ClientFrameKind::JoinCall(value)) => wire::message_len(4, value),
+            Some(ClientFrameKind::LeaveCall(value)) => wire::message_len(5, value),
+            Some(ClientFrameKind::SetMuted(value)) => wire::message_len(6, value),
             None => 0,
         };
         len
@@ -37,6 +40,9 @@ impl Message for ClientFrame {
             Some(ClientFrameKind::Hello(value)) => wire::put_message(out, 1, value),
             Some(ClientFrameKind::SendMessage(value)) => wire::put_message(out, 2, value),
             Some(ClientFrameKind::Renew(value)) => wire::put_message(out, 3, value),
+            Some(ClientFrameKind::JoinCall(value)) => wire::put_message(out, 4, value),
+            Some(ClientFrameKind::LeaveCall(value)) => wire::put_message(out, 5, value),
+            Some(ClientFrameKind::SetMuted(value)) => wire::put_message(out, 6, value),
             None => {}
         }
     }
@@ -55,6 +61,18 @@ impl Message for ClientFrame {
                 Some(ClientFrameKind::Renew(message)) => message.merge(value)?,
                 _ => self.kind = Some(ClientFrameKind::Renew(Renew::decode(value)?)),
             },
+            (4, Value::Bytes(value)) => match &mut self.kind {
+                Some(ClientFrameKind::JoinCall(message)) => message.merge(value)?,
+                _ => self.kind = Some(ClientFrameKind::JoinCall(JoinCall::decode(value)?)),
+            },
+            (5, Value::Bytes(value)) => match &mut self.kind {
+                Some(ClientFrameKind::LeaveCall(message)) => message.merge(value)?,
+                _ => self.kind = Some(ClientFrameKind::LeaveCall(LeaveCall::decode(value)?)),
+            },
+            (6, Value::Bytes(value)) => match &mut self.kind {
+                Some(ClientFrameKind::SetMuted(message)) => message.merge(value)?,
+                _ => self.kind = Some(ClientFrameKind::SetMuted(SetMuted::decode(value)?)),
+            },
             _ => {}
         }
         Ok(())
@@ -67,6 +85,9 @@ pub enum ClientFrameKind {
     Hello(Hello),
     SendMessage(SendMessage),
     Renew(Renew),
+    JoinCall(JoinCall),
+    LeaveCall(LeaveCall),
+    SetMuted(SetMuted),
 }
 
 /// The first frame of a client. Who the user is, the server knows from the request that opened
@@ -332,6 +353,161 @@ impl fmt::Debug for Renew {
     }
 }
 
+/// Asks for a place in the call of a channel. Each channel can have one call, which is there as long
+/// as someone is in it. The answer is CallJoined or CallEnded.
+///
+/// This gives up the place that was asked for on this connection before, also if the answer is
+/// CallEnded. A user has one place at a time, so one on another device ends too, unless this is
+/// refused at once. A place also ends with the connection that asked for it.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct JoinCall {
+    pub channel_id: u64,
+    /// Made by the client, another one for each time it joins. What the server says about this place
+    /// has it too.
+    pub join_id: u64,
+    /// The client's end of the ICE session (RFC 8445): the username fragment and the password.
+    pub ice_username: String,
+    pub ice_password: String,
+    /// The SHA-256 hash of the certificate that the client shows in DTLS, 32 bytes.
+    pub fingerprint: Vec<u8>,
+    pub muted: bool,
+}
+
+impl Message for JoinCall {
+    fn encoded_len(&self) -> usize {
+        let mut len = 0;
+        if self.channel_id != 0 {
+            len += wire::number_len(1, self.channel_id);
+        }
+        if self.join_id != 0 {
+            len += wire::number_len(2, self.join_id);
+        }
+        if !self.ice_username.is_empty() {
+            len += wire::bytes_len(3, self.ice_username.len());
+        }
+        if !self.ice_password.is_empty() {
+            len += wire::bytes_len(4, self.ice_password.len());
+        }
+        if !self.fingerprint.is_empty() {
+            len += wire::bytes_len(5, self.fingerprint.len());
+        }
+        if self.muted {
+            len += wire::number_len(6, u64::from(self.muted));
+        }
+        len
+    }
+
+    fn encode_to(&self, out: &mut Vec<u8>) {
+        if self.channel_id != 0 {
+            wire::put_number(out, 1, self.channel_id);
+        }
+        if self.join_id != 0 {
+            wire::put_number(out, 2, self.join_id);
+        }
+        if !self.ice_username.is_empty() {
+            wire::put_bytes(out, 3, self.ice_username.as_bytes());
+        }
+        if !self.ice_password.is_empty() {
+            wire::put_bytes(out, 4, self.ice_password.as_bytes());
+        }
+        if !self.fingerprint.is_empty() {
+            wire::put_bytes(out, 5, &self.fingerprint);
+        }
+        if self.muted {
+            wire::put_number(out, 6, u64::from(self.muted));
+        }
+    }
+
+    fn merge_field(&mut self, number: u32, value: Value<'_>) -> Result<(), DecodeError> {
+        match (number, value) {
+            (1, Value::Varint(value)) => self.channel_id = value,
+            (2, Value::Varint(value)) => self.join_id = value,
+            (3, Value::Bytes(value)) => self.ice_username = wire::text(value)?,
+            (4, Value::Bytes(value)) => self.ice_password = wire::text(value)?,
+            (5, Value::Bytes(value)) => self.fingerprint = value.to_vec(),
+            (6, Value::Varint(value)) => self.muted = value != 0,
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+impl fmt::Debug for JoinCall {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("JoinCall")
+            .field("channel_id", &self.channel_id)
+            .field("join_id", &self.join_id)
+            .field("ice_username", &self.ice_username)
+            .field("ice_password", &wire::Redacted(self.ice_password.len()))
+            .field("fingerprint", &self.fingerprint)
+            .field("muted", &self.muted)
+            .finish()
+    }
+}
+
+/// Gives the place in a call up. There is no answer. What is still on its way about this place says
+/// nothing any more. The others hear of it by a CallState.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LeaveCall {
+    pub join_id: u64,
+}
+
+impl Message for LeaveCall {
+    fn encoded_len(&self) -> usize {
+        let mut len = 0;
+        if self.join_id != 0 {
+            len += wire::number_len(1, self.join_id);
+        }
+        len
+    }
+
+    fn encode_to(&self, out: &mut Vec<u8>) {
+        if self.join_id != 0 {
+            wire::put_number(out, 1, self.join_id);
+        }
+    }
+
+    fn merge_field(&mut self, number: u32, value: Value<'_>) -> Result<(), DecodeError> {
+        match (number, value) {
+            (1, Value::Varint(value)) => self.join_id = value,
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+/// Tells the others whether this user has muted themselves. The client itself sends no voice then.
+/// It sends this at most 20 times at once, and then twice a second, or the server closes the
+/// WebSocket. Without a place in a call it does nothing.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SetMuted {
+    pub muted: bool,
+}
+
+impl Message for SetMuted {
+    fn encoded_len(&self) -> usize {
+        let mut len = 0;
+        if self.muted {
+            len += wire::number_len(1, u64::from(self.muted));
+        }
+        len
+    }
+
+    fn encode_to(&self, out: &mut Vec<u8>) {
+        if self.muted {
+            wire::put_number(out, 1, u64::from(self.muted));
+        }
+    }
+
+    fn merge_field(&mut self, number: u32, value: Value<'_>) -> Result<(), DecodeError> {
+        match (number, value) {
+            (1, Value::Varint(value)) => self.muted = value != 0,
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
 /// What the server sends.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ServerFrame {
@@ -348,6 +524,9 @@ impl Message for ServerFrame {
             Some(ServerFrameKind::Resync(value)) => wire::message_len(4, value),
             Some(ServerFrameKind::ChannelGone(value)) => wire::message_len(5, value),
             Some(ServerFrameKind::Error(value)) => wire::message_len(6, value),
+            Some(ServerFrameKind::CallJoined(value)) => wire::message_len(7, value),
+            Some(ServerFrameKind::CallEnded(value)) => wire::message_len(8, value),
+            Some(ServerFrameKind::CallState(value)) => wire::message_len(9, value),
             None => 0,
         };
         len
@@ -361,6 +540,9 @@ impl Message for ServerFrame {
             Some(ServerFrameKind::Resync(value)) => wire::put_message(out, 4, value),
             Some(ServerFrameKind::ChannelGone(value)) => wire::put_message(out, 5, value),
             Some(ServerFrameKind::Error(value)) => wire::put_message(out, 6, value),
+            Some(ServerFrameKind::CallJoined(value)) => wire::put_message(out, 7, value),
+            Some(ServerFrameKind::CallEnded(value)) => wire::put_message(out, 8, value),
+            Some(ServerFrameKind::CallState(value)) => wire::put_message(out, 9, value),
             None => {}
         }
     }
@@ -391,6 +573,18 @@ impl Message for ServerFrame {
                 Some(ServerFrameKind::Error(message)) => message.merge(value)?,
                 _ => self.kind = Some(ServerFrameKind::Error(Error::decode(value)?)),
             },
+            (7, Value::Bytes(value)) => match &mut self.kind {
+                Some(ServerFrameKind::CallJoined(message)) => message.merge(value)?,
+                _ => self.kind = Some(ServerFrameKind::CallJoined(CallJoined::decode(value)?)),
+            },
+            (8, Value::Bytes(value)) => match &mut self.kind {
+                Some(ServerFrameKind::CallEnded(message)) => message.merge(value)?,
+                _ => self.kind = Some(ServerFrameKind::CallEnded(CallEnded::decode(value)?)),
+            },
+            (9, Value::Bytes(value)) => match &mut self.kind {
+                Some(ServerFrameKind::CallState(message)) => message.merge(value)?,
+                _ => self.kind = Some(ServerFrameKind::CallState(CallState::decode(value)?)),
+            },
             _ => {}
         }
         Ok(())
@@ -406,6 +600,9 @@ pub enum ServerFrameKind {
     Resync(Resync),
     ChannelGone(ChannelGone),
     Error(Error),
+    CallJoined(CallJoined),
+    CallEnded(CallEnded),
+    CallState(CallState),
 }
 
 /// The answer to Hello. Events follow.
@@ -423,6 +620,8 @@ pub struct Ready {
     pub log_id: Vec<u8>,
     /// The longest file that the server takes, or 0 if it takes none.
     pub max_file_bytes: u64,
+    /// How many can be in one call, or 0 if the server has no voice.
+    pub max_in_call: u32,
 }
 
 impl Message for Ready {
@@ -446,6 +645,9 @@ impl Message for Ready {
         if self.max_file_bytes != 0 {
             len += wire::number_len(6, self.max_file_bytes);
         }
+        if self.max_in_call != 0 {
+            len += wire::number_len(7, u64::from(self.max_in_call));
+        }
         len
     }
 
@@ -468,6 +670,9 @@ impl Message for Ready {
         if self.max_file_bytes != 0 {
             wire::put_number(out, 6, self.max_file_bytes);
         }
+        if self.max_in_call != 0 {
+            wire::put_number(out, 7, u64::from(self.max_in_call));
+        }
     }
 
     fn merge_field(&mut self, number: u32, value: Value<'_>) -> Result<(), DecodeError> {
@@ -478,6 +683,7 @@ impl Message for Ready {
             (4, Value::Varint(value)) => self.max_content_bytes = value as u32,
             (5, Value::Bytes(value)) => self.log_id = value.to_vec(),
             (6, Value::Varint(value)) => self.max_file_bytes = value,
+            (7, Value::Varint(value)) => self.max_in_call = value as u32,
             _ => {}
         }
         Ok(())
@@ -945,6 +1151,288 @@ impl Message for ChannelGone {
     }
 }
 
+/// The user has a place in the call. The client connects to one of the addresses now, over UDP. The
+/// others see it in the call once that is done. If the server hears nothing for 40 seconds, or the
+/// two do not come to an end within some minutes, the place ends.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct CallJoined {
+    pub join_id: u64,
+    /// The client sends its voice and its reports as this RTP source. What it sends as another one is
+    /// dropped.
+    pub ssrc: u32,
+    /// The server's end of the ICE session. It is a lite agent (RFC 8445, section 2.5).
+    pub ice_username: String,
+    pub ice_password: String,
+    /// The SHA-256 hash of the certificate that the server shows in DTLS, 32 bytes.
+    pub fingerprint: Vec<u8>,
+    pub addresses: Vec<Address>,
+}
+
+impl Message for CallJoined {
+    fn encoded_len(&self) -> usize {
+        let mut len = 0;
+        if self.join_id != 0 {
+            len += wire::number_len(1, self.join_id);
+        }
+        if self.ssrc != 0 {
+            len += wire::number_len(2, u64::from(self.ssrc));
+        }
+        if !self.ice_username.is_empty() {
+            len += wire::bytes_len(3, self.ice_username.len());
+        }
+        if !self.ice_password.is_empty() {
+            len += wire::bytes_len(4, self.ice_password.len());
+        }
+        if !self.fingerprint.is_empty() {
+            len += wire::bytes_len(5, self.fingerprint.len());
+        }
+        for value in &self.addresses {
+            len += wire::message_len(6, value);
+        }
+        len
+    }
+
+    fn encode_to(&self, out: &mut Vec<u8>) {
+        if self.join_id != 0 {
+            wire::put_number(out, 1, self.join_id);
+        }
+        if self.ssrc != 0 {
+            wire::put_number(out, 2, u64::from(self.ssrc));
+        }
+        if !self.ice_username.is_empty() {
+            wire::put_bytes(out, 3, self.ice_username.as_bytes());
+        }
+        if !self.ice_password.is_empty() {
+            wire::put_bytes(out, 4, self.ice_password.as_bytes());
+        }
+        if !self.fingerprint.is_empty() {
+            wire::put_bytes(out, 5, &self.fingerprint);
+        }
+        for value in &self.addresses {
+            wire::put_message(out, 6, value);
+        }
+    }
+
+    fn merge_field(&mut self, number: u32, value: Value<'_>) -> Result<(), DecodeError> {
+        match (number, value) {
+            (1, Value::Varint(value)) => self.join_id = value,
+            (2, Value::Varint(value)) => self.ssrc = value as u32,
+            (3, Value::Bytes(value)) => self.ice_username = wire::text(value)?,
+            (4, Value::Bytes(value)) => self.ice_password = wire::text(value)?,
+            (5, Value::Bytes(value)) => self.fingerprint = value.to_vec(),
+            (6, Value::Bytes(value)) => self.addresses.push(Address::decode(value)?),
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+impl fmt::Debug for CallJoined {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CallJoined")
+            .field("join_id", &self.join_id)
+            .field("ssrc", &self.ssrc)
+            .field("ice_username", &self.ice_username)
+            .field("ice_password", &wire::Redacted(self.ice_password.len()))
+            .field("fingerprint", &self.fingerprint)
+            .field("addresses", &self.addresses)
+            .finish()
+    }
+}
+
+/// Where the server can be reached.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Address {
+    /// 4 bytes for IPv4 or 16 for IPv6, in network order.
+    pub ip: Vec<u8>,
+    pub port: u32,
+}
+
+impl Message for Address {
+    fn encoded_len(&self) -> usize {
+        let mut len = 0;
+        if !self.ip.is_empty() {
+            len += wire::bytes_len(1, self.ip.len());
+        }
+        if self.port != 0 {
+            len += wire::number_len(2, u64::from(self.port));
+        }
+        len
+    }
+
+    fn encode_to(&self, out: &mut Vec<u8>) {
+        if !self.ip.is_empty() {
+            wire::put_bytes(out, 1, &self.ip);
+        }
+        if self.port != 0 {
+            wire::put_number(out, 2, u64::from(self.port));
+        }
+    }
+
+    fn merge_field(&mut self, number: u32, value: Value<'_>) -> Result<(), DecodeError> {
+        match (number, value) {
+            (1, Value::Bytes(value)) => self.ip = value.to_vec(),
+            (2, Value::Varint(value)) => self.port = value as u32,
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+/// The user has no place in the call, or not any more.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CallEnded {
+    pub join_id: u64,
+    /// Why: NOT_ALLOWED, TOO_MANY, RATE_LIMITED, INVALID or INTERNAL, or one of the CALL_ codes.
+    pub code: ErrorCode,
+    /// How long to wait before trying again, if that may help.
+    pub retry_after_ms: Option<u32>,
+}
+
+impl Message for CallEnded {
+    fn encoded_len(&self) -> usize {
+        let mut len = 0;
+        if self.join_id != 0 {
+            len += wire::number_len(1, self.join_id);
+        }
+        if self.code != ErrorCode::UNSPECIFIED {
+            len += wire::number_len(2, i64::from(self.code.0) as u64);
+        }
+        if let Some(value) = &self.retry_after_ms {
+            len += wire::number_len(3, u64::from(*value));
+        }
+        len
+    }
+
+    fn encode_to(&self, out: &mut Vec<u8>) {
+        if self.join_id != 0 {
+            wire::put_number(out, 1, self.join_id);
+        }
+        if self.code != ErrorCode::UNSPECIFIED {
+            wire::put_number(out, 2, i64::from(self.code.0) as u64);
+        }
+        if let Some(value) = &self.retry_after_ms {
+            wire::put_number(out, 3, u64::from(*value));
+        }
+    }
+
+    fn merge_field(&mut self, number: u32, value: Value<'_>) -> Result<(), DecodeError> {
+        match (number, value) {
+            (1, Value::Varint(value)) => self.join_id = value,
+            (2, Value::Varint(value)) => self.code = ErrorCode(value as i32),
+            (3, Value::Varint(value)) => self.retry_after_ms = Some(value as u32),
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+/// Who is in the call of a channel that the user may read. It comes after Ready for each channel in
+/// which there is a call, and then with each change. It says how it is, and not what changed. With
+/// nobody in it the call is over. After connecting anew the client begins without any.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CallState {
+    pub channel_id: u64,
+    /// In the order in which they asked for their places.
+    pub members: Vec<CallMember>,
+}
+
+impl Message for CallState {
+    fn encoded_len(&self) -> usize {
+        let mut len = 0;
+        if self.channel_id != 0 {
+            len += wire::number_len(1, self.channel_id);
+        }
+        for value in &self.members {
+            len += wire::message_len(2, value);
+        }
+        len
+    }
+
+    fn encode_to(&self, out: &mut Vec<u8>) {
+        if self.channel_id != 0 {
+            wire::put_number(out, 1, self.channel_id);
+        }
+        for value in &self.members {
+            wire::put_message(out, 2, value);
+        }
+    }
+
+    fn merge_field(&mut self, number: u32, value: Value<'_>) -> Result<(), DecodeError> {
+        match (number, value) {
+            (1, Value::Varint(value)) => self.channel_id = value,
+            (2, Value::Bytes(value)) => self.members.push(CallMember::decode(value)?),
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CallMember {
+    pub user_id: u64,
+    /// The user's name. If it changes, there is another CallState within seconds.
+    pub name: String,
+    /// The RTP source that their voice comes as.
+    pub ssrc: u32,
+    /// They muted themselves.
+    pub muted: bool,
+    /// They may speak. Otherwise the server does not pass their voice on.
+    pub may_speak: bool,
+}
+
+impl Message for CallMember {
+    fn encoded_len(&self) -> usize {
+        let mut len = 0;
+        if self.user_id != 0 {
+            len += wire::number_len(1, self.user_id);
+        }
+        if !self.name.is_empty() {
+            len += wire::bytes_len(2, self.name.len());
+        }
+        if self.ssrc != 0 {
+            len += wire::number_len(3, u64::from(self.ssrc));
+        }
+        if self.muted {
+            len += wire::number_len(4, u64::from(self.muted));
+        }
+        if self.may_speak {
+            len += wire::number_len(5, u64::from(self.may_speak));
+        }
+        len
+    }
+
+    fn encode_to(&self, out: &mut Vec<u8>) {
+        if self.user_id != 0 {
+            wire::put_number(out, 1, self.user_id);
+        }
+        if !self.name.is_empty() {
+            wire::put_bytes(out, 2, self.name.as_bytes());
+        }
+        if self.ssrc != 0 {
+            wire::put_number(out, 3, u64::from(self.ssrc));
+        }
+        if self.muted {
+            wire::put_number(out, 4, u64::from(self.muted));
+        }
+        if self.may_speak {
+            wire::put_number(out, 5, u64::from(self.may_speak));
+        }
+    }
+
+    fn merge_field(&mut self, number: u32, value: Value<'_>) -> Result<(), DecodeError> {
+        match (number, value) {
+            (1, Value::Varint(value)) => self.user_id = value,
+            (2, Value::Bytes(value)) => self.name = wire::text(value)?,
+            (3, Value::Varint(value)) => self.ssrc = value as u32,
+            (4, Value::Varint(value)) => self.muted = value != 0,
+            (5, Value::Varint(value)) => self.may_speak = value != 0,
+            _ => {}
+        }
+        Ok(())
+    }
+}
+
 /// The server did not do what the client asked for, or does not know whether it did.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Error {
@@ -1027,7 +1515,7 @@ impl ErrorCode {
     /// Nobody has the name. Only in answers over HTTPS, to those who may take people into a channel
     /// or give roles.
     pub const NO_SUCH_USER: Self = Self(11);
-    /// There are as many as there may be. Only in answers over HTTPS.
+    /// There are as many as there may be. Only in CallEnded and in answers over HTTPS.
     pub const TOO_MANY: Self = Self(12);
     /// The user is banned from the server. Only in answers over HTTPS, to whoever has the password.
     pub const BANNED: Self = Self(13);
@@ -1044,6 +1532,12 @@ impl ErrorCode {
     pub const FILE_GONE: Self = Self(18);
     /// The server has no room for the file. Only in answers over HTTPS.
     pub const NO_ROOM: Self = Self(19);
+    /// The server has no voice. Only in CallEnded, like the next two.
+    pub const CALL_NO_VOICE: Self = Self(20);
+    /// The voice did not get through, or the way is lost. The client can join anew.
+    pub const CALL_LOST: Self = Self(21);
+    /// The user has joined a call elsewhere.
+    pub const CALL_ELSEWHERE: Self = Self(22);
 }
 
 impl fmt::Debug for ErrorCode {
@@ -1069,6 +1563,9 @@ impl fmt::Debug for ErrorCode {
             Self::HAS_AUTHENTICATOR => f.write_str("HAS_AUTHENTICATOR"),
             Self::FILE_GONE => f.write_str("FILE_GONE"),
             Self::NO_ROOM => f.write_str("NO_ROOM"),
+            Self::CALL_NO_VOICE => f.write_str("CALL_NO_VOICE"),
+            Self::CALL_LOST => f.write_str("CALL_LOST"),
+            Self::CALL_ELSEWHERE => f.write_str("CALL_ELSEWHERE"),
             Self(number) => write!(f, "ErrorCode({number})"),
         }
     }

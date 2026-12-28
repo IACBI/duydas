@@ -22,6 +22,8 @@ role-users =
 # dots between them.
 permission-send-messages = Write messages
 permission-attach-files = Send files
+permission-connect = Join calls
+permission-speak = Speak in calls
 permission-manage-messages = Delete what others wrote
 permission-manage-channels = Make channels, add people to them, and take people out
 permission-create-invites = Invite people to the server

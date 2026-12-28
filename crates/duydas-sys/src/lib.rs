@@ -23,5 +23,6 @@ pub mod opus;
 pub mod poll;
 pub mod stop;
 pub mod terminal;
+pub mod udp;
 pub mod wait;
 pub mod window;

@@ -40,6 +40,26 @@ pub(crate) fn perform<C: Copy>(job: Job<C>, database: &mut Connection) -> Done<C
             let result = send(database, &write);
             write.done(result)
         }
+        Job::Join {
+            connection,
+            number,
+            user,
+            channel,
+        } => Done::MayJoin {
+            connection,
+            number,
+            result: store::who_may_join(database, &[(number, user, channel)])
+                .map(|mut may| may.remove(&number))
+                .map_err(unknown),
+        },
+        Job::Called { places } => Done::Called {
+            result: store::who_may_join(database, &places)
+                .map(|mut may| {
+                    let numbers = places.iter().map(|(number, ..)| *number);
+                    numbers.map(|it| (it, may.remove(&it))).collect()
+                })
+                .map_err(unknown),
+        },
     }
 }
 

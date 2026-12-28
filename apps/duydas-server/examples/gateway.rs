@@ -24,7 +24,7 @@ use duydas_postgres::{Config, Connection, Host, Options, Password, Pool, migrate
 use duydas_proto::v1::{ClientFrameKind, SendMessage, ServerFrameKind};
 use duydas_server::authenticator::Given;
 use duydas_server::password::{Passwords, Stored};
-use duydas_server::serve::{Rules, server};
+use duydas_server::serve::{Database, Rules, server};
 use duydas_server::{account, store};
 use duydas_sys::crypto::issue::{Request, issue};
 use peer::{Failure, Peer, TEXT, tell};
@@ -46,11 +46,11 @@ fn measure(config: &Config, channel: i64, tokens: &[String], secure: bool) -> Re
     let log = store::log_id(&mut Connection::open(config)?)?;
     let server = server(
         vec![listener],
-        pool,
-        log,
+        Database { pool, log },
         Passwords::new(1, 1)?,
         secure.then(|| Arc::new(tls)),
         Rules::default(),
+        None,
         |notice| println!("  {notice:?}"),
     )?;
     let handle = server.handle();

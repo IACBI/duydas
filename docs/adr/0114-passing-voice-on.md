@@ -36,10 +36,10 @@ A packet that opens goes to all others in the room, with nothing in it changed. 
 
 ### Until when a place is there
 
-- **A client that never comes** is given up after 40 seconds, and one that says nothing any more after 30. One that is there but does not finish the handshake, or never sends a packet after it, has 123 (ADRs 0052 to 0054).
+- **A client that never comes** is given up after 40 seconds, and one that says nothing any more after 30. One that is there but does not finish the handshake has 40 too, and one that never sends a packet after it 123 (ADRs 0052 to 0054).
 - **A client whose address changes,** as when a router gives it another port, is given up after 30 seconds too, and may not hear of it from here. The caller tells it, and it joins anew.
 - **A client that was taken out** is not told by signalling alone. For 13 seconds the server answers its checks with a refusal, so that it stops within 6 seconds, or 12 if the first answer is lost. Nothing of it is passed on from the first moment.
-- **There are at most so many** in a room and on the server. On the server, those just gone count until they are forgotten.
+- **There are at most so many** in a room and on the server. Those just gone do not count, or a server on which everyone comes back at once would refuse some of them. No more of them are kept than may be on the server. If there are more, the first to go is forgotten early, and finds out by itself.
 
 The caller has two things to see to. It takes a client out of its old place before it gives it a new one, as the address belongs to the old one until then. And it limits how often someone may join, because each time costs a handshake, a place for 13 seconds, and one of the 1,024 sources of everyone in the room.
 
@@ -70,7 +70,7 @@ Handing a packet to the system took 4.6 µs more on the loopback interface. With
 - **Someone in a room can report losses that they do not have.** The others then add redundancy that nobody needs, at the same bitrate.
 - **A forged check at the right moment** still takes an address: after its owner has chosen it, and before their handshake is done. That is about two round trips, and whoever forges it has to have a place and to know the owner's address and port. The owner's place is then ended at once, and they join anew.
 - **A listener's first packets of a speaker** can be lost just as the speaker's sequence numbers start over. That listener then does not hear them until they join anew. It happens to about one in 65,536 for each packet lost at the start, and is to be dealt with in the client.
-- **It is not in use yet.** Sockets, signalling, permissions and the settings for the operator come next. A client's `Media` still chooses its own source number and has to learn to take the server's.
+- **Nobody can use it in the app yet.** Sockets, signalling, permissions and the operator's settings are in ADR 0115. A client's `Media` still chooses its own source number and has to learn to take the server's.
 
 ## Testing
 
