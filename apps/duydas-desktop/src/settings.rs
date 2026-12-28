@@ -1,5 +1,6 @@
 //! What the user chose for the app on this device. It is a small file of lines, which is there before
-//! anybody signs in. Nothing in it is private but the volumes, which go when the user signs out.
+//! anybody signs in. Nothing in it is private but the volumes, which are only there for a session that
+//! is kept too, and go when the user signs out.
 
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
@@ -21,8 +22,8 @@ const NOTICES: &str = "notices";
 const MICROPHONE: &str = "microphone";
 const SPEAKERS: &str = "speakers";
 const TALK: &str = "talk";
-/// The server that the volumes are for, and then one for each person.
-const VOLUMES_AT: &str = "volumes-at";
+/// The server and the user that the volumes are for, and then one for each person.
+const VOLUMES_FOR: &str = "volumes-for";
 const VOLUME: &str = "volume";
 
 /// The systems have shorter names for their devices.
@@ -30,29 +31,33 @@ const LONGEST_DEVICE: usize = 1024;
 
 /// More than that and the first ones are forgotten.
 const MOST_VOLUMES: usize = 200;
-const LONGEST_SERVER: usize = 2048;
+const LONGEST_OWNER: usize = 2048;
 
-/// How loud the user hears others on the server that they are signed in to.
+/// How loud a user hears others on their server.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct Volumes {
-    server: String,
+    /// The server, a space, and the user's name.
+    owner: String,
     /// Their numbers there and the volumes in percent. Whoever is not here is heard as they come.
     all: Vec<(u64, u16)>,
 }
 
 impl Volumes {
     pub(crate) const AS_IT_COMES: u16 = 100;
-    pub(crate) const MOST: u16 = 200;
+    /// What there is to choose from, in percent.
+    pub(crate) const STEPS: [u16; 7] = [0, 25, 50, 75, Self::AS_IT_COMES, 150, 200];
 
-    pub(crate) fn at(server: &str) -> Self {
-        Self {
-            server: server.to_owned(),
-            all: Vec::new(),
+    /// Those of this user, if these are theirs, and otherwise none yet.
+    pub(crate) fn for_user(&self, server: &str, name: &str) -> Self {
+        let owner = format!("{server} {name}");
+        if self.owner == owner {
+            self.clone()
+        } else {
+            Self {
+                owner,
+                all: Vec::new(),
+            }
         }
-    }
-
-    pub(crate) fn is_at(&self, server: &str) -> bool {
-        self.server == server
     }
 
     pub(crate) fn of(&self, user_id: u64) -> u16 {
@@ -62,7 +67,7 @@ impl Volumes {
 
     pub(crate) fn set(&mut self, user_id: u64, percent: u16) {
         self.all.retain(|(id, _)| *id != user_id);
-        if percent != Self::AS_IT_COMES && percent <= Self::MOST {
+        if percent != Self::AS_IT_COMES && Self::STEPS.contains(&percent) {
             if self.all.len() == MOST_VOLUMES {
                 self.all.remove(0);
             }
@@ -178,7 +183,12 @@ impl Settings {
                 MICROPHONE => settings.devices.microphone = device(value),
                 SPEAKERS => settings.devices.speakers = device(value),
                 TALK => settings.talk = Talk::from_name(value),
-                VOLUMES_AT => settings.volumes = Volumes::at(value),
+                VOLUMES_FOR => {
+                    settings.volumes = Volumes {
+                        owner: value.to_owned(),
+                        all: Vec::new(),
+                    }
+                }
                 VOLUME => {
                     if let Some((user_id, percent)) = value.split_once(' ')
                         && let (Ok(user_id), Ok(percent)) = (user_id.parse(), percent.parse())
@@ -209,9 +219,9 @@ impl Settings {
         }
         content += &format!("{TALK} = {}\n", self.talk.name());
         // Last, as there may be many.
-        let Volumes { server, all } = &self.volumes;
-        if !all.is_empty() && !server.contains(char::is_control) && server.len() <= LONGEST_SERVER {
-            content += &format!("{VOLUMES_AT} = {server}\n");
+        let Volumes { owner, all } = &self.volumes;
+        if !all.is_empty() && !owner.contains(char::is_control) && owner.len() <= LONGEST_OWNER {
+            content += &format!("{VOLUMES_FOR} = {owner}\n");
             for (user_id, percent) in all {
                 content += &format!("{VOLUME} = {user_id} {percent}\n");
             }
@@ -253,7 +263,7 @@ mod tests {
                 },
                 talk,
                 volumes: Volumes {
-                    server: "https://duydas.example:8443".to_owned(),
+                    owner: "https://duydas.example:8443 ada lovelace".to_owned(),
                     all: vec![(u64::MAX, 0), (7, 200)],
                 },
             };
@@ -300,19 +310,23 @@ mod tests {
     }
 
     #[test]
-    fn volumes_are_for_one_server_and_in_bounds() {
-        let content = "volumes-at = https://a\nvolume = 7 50\nvolume = 8 0\nvolume = 7 25\n\
-            volume = 9 201\nvolume = 10 100\nvolume = 11 -5\nvolume = x 5\nvolume = 12\n";
+    fn volumes_are_for_one_user_and_in_bounds() {
+        let content = "volumes-for = https://a ada\nvolume = 7 50\nvolume = 8 0\nvolume = 7 25\n\
+            volume = 9 201\nvolume = 9 33\nvolume = 10 100\nvolume = 11 -5\nvolume = x 5\nvolume = 12\n";
         let volumes = Settings::parse(content).volumes;
-        assert!(volumes.is_at("https://a") && !volumes.is_at("https://b"));
+        assert_eq!(volumes.for_user("https://a", "ada"), volumes);
+        for (server, name) in [("https://b", "ada"), ("https://a", "bora")] {
+            assert!(volumes.for_user(server, name).all.is_empty());
+        }
         assert_eq!(volumes.all, [(8, 0), (7, 25)]);
         assert_eq!([7, 8, 9].map(|id| volumes.of(id)), [25, 0, 100]);
-        // Those of another server that is named later are its own.
-        let other = Settings::parse(&format!("{content}volumes-at = https://b")).volumes;
-        assert_eq!(other, Volumes::at("https://b"));
+        // Those of another one that is named later are their own.
+        let other = Settings::parse(&format!("{content}volumes-for = https://b ada")).volumes;
+        let nobody = Volumes::default();
+        assert_eq!(other, nobody.for_user("https://b", "ada"));
 
         // The first ones go, and all that are kept fit into the file.
-        let mut volumes = Volumes::at(&"s".repeat(LONGEST_SERVER));
+        let mut volumes = nobody.for_user(&"s".repeat(LONGEST_OWNER - 2), "a");
         for id in 0..=MOST_VOLUMES as u64 {
             volumes.set(u64::MAX - id, 150);
         }
@@ -333,7 +347,7 @@ mod tests {
         assert_eq!(Settings::read(Some(&folder)), settings);
         // None are kept without anyone in them, so nothing says where the user was.
         let none = Settings {
-            volumes: Volumes::at("https://a"),
+            volumes: nobody.for_user("https://a", "ada"),
             ..Settings::default()
         };
         none.write(&folder).expect("written");

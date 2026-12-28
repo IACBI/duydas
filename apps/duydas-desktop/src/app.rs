@@ -321,17 +321,9 @@ impl App {
 
     /// Keeps what the user chose for the next start.
     fn keep(&self) {
-        let Some(commands) = &self.commands else {
-            return;
-        };
-        let mut kept = self.kept.clone();
-        // Nothing is to say later whom they were with.
-        if let Screen::Conversation(it) | Screen::Leaving(it) = &self.screen
-            && !it.account.is_kept
-        {
-            kept.volumes = Volumes::default();
+        if let Some(commands) = &self.commands {
+            commands(Command::Keep(self.kept.clone()));
         }
-        commands(Command::Keep(kept));
     }
 
     /// Brings the notice up to date.
@@ -451,13 +443,8 @@ impl App {
                 let mut conversation = Conversation::new(account);
                 // They are in no call yet.
                 conversation.use_devices(self.kept.devices.clone());
-                // Another server's people may have the same numbers.
-                let server = &conversation.account.server;
-                let volumes = if self.kept.volumes.is_at(server) {
-                    self.kept.volumes.clone()
-                } else {
-                    Volumes::at(server)
-                };
+                let Account { name, server, .. } = &conversation.account;
+                let volumes = self.kept.volumes.for_user(server, name);
                 conversation.use_volumes(volumes);
                 self.screen = Screen::Conversation(Box::new(conversation));
                 self.use_talk();
@@ -541,7 +528,9 @@ impl App {
         let was_shown = (conversation.shown, conversation.page(&self.l10n));
         let is_volume = matches!(message, conversation::Message::Volume(..));
         let command = conversation.update(message);
-        let volumes = is_volume.then(|| conversation.volumes().clone());
+        // If the session is not kept, nothing is to say later whom they were with.
+        let is_kept = is_volume && conversation.account.is_kept;
+        let volumes = is_kept.then(|| conversation.volumes().clone());
         let page = conversation.page(&self.l10n);
         if (conversation.shown, &page) != (was_shown.0, &was_shown.1)
             && let Some(title) = page.or_else(|| conversation.title())

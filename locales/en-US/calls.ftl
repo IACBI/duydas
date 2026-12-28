@@ -55,7 +55,7 @@ call-member-volume = { $member } · { $volume }
 call-volume-of = Volume of { $name }
 # What a screen reader says of their name in a call, as a press on it opens that list.
 # Variables:
-#   $member (String) - one of the above
+#   $member (String) - one of the above, but never call-speaking
 call-volume-change = { $member }, change volume
 # The user does not hear them at all. Nobody else knows.
 call-volume-none = silent for you

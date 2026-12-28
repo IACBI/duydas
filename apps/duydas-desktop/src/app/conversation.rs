@@ -1391,7 +1391,9 @@ impl Conversation {
             .size(type_scale::BODY)
             .padding(space::MD)
             .max_height(COMPOSER_MAX_HEIGHT)
-            .focus(self.visits);
+            .focus(self.visits)
+            // The names of those in the call come and go with what is below them.
+            .catch_focus(self.is_calling());
         let send = button(text(l.tr(Key::ComposerSend)))
             .on_press(AppMessage::Conversation(Message::Send))
             .padding(space::MD);

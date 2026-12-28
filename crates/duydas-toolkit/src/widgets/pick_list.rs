@@ -33,6 +33,7 @@ pub struct PickList<'a, T, M> {
     width: Length,
     padding: Padding,
     style: TextStyle,
+    focus: Option<u64>,
 }
 
 /// A pick list of `options`, showing `selected`, that publishes the message `on_select` makes
@@ -54,6 +55,7 @@ where
         width: Length::Shrink,
         padding: Padding::symmetric(8.0, 12.0),
         style: TextStyle::default(),
+        focus: None,
     }
 }
 
@@ -66,11 +68,13 @@ impl<T, M> fmt::Debug for PickList<'_, T, M> {
     }
 }
 
-/// How the pick list's menu was last opened.
+/// What is kept of a pick list.
 #[derive(Debug, Default)]
 struct Opened {
-    /// By a press, whose release over an option picks it.
+    /// The menu was last opened by a press, whose release over an option picks it.
     by_pointer: bool,
+    /// The last request for focus that was met.
+    focused: Option<u64>,
 }
 
 const RADIUS: f32 = 6.0;
@@ -114,6 +118,14 @@ where
     #[must_use]
     pub fn size(mut self, size: f32) -> Self {
         self.style.size = size;
+        self
+    }
+
+    /// Takes keyboard focus when the pick list is first shown, and once for each new `revision`, as
+    /// [`TextEditor::focus`](super::TextEditor::focus). Its menu stays closed.
+    #[must_use]
+    pub fn focus(mut self, revision: u64) -> Self {
+        self.focus = Some(revision);
         self
     }
 
@@ -165,6 +177,13 @@ where
         let mut text = Node::new(label.size()).paragraph(label);
         let y = ((size.height - text.size().height) / 2.0).max(0.0).floor();
         text.move_to(self.padding.left, y);
+        if let Some(revision) = self.focus {
+            let state = cx.state::<Opened>();
+            if state.focused != self.focus {
+                state.focused = self.focus;
+                cx.request_focus_once(revision);
+            }
+        }
         Node::with_children(size, vec![text]).interest(Interest {
             hover: true,
             focusable: true,

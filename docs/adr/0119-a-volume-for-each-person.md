@@ -11,6 +11,10 @@ In a call some are too loud and others too quiet, as each has another microphone
 
 **A press on someone's name in the user's own call opens a list with how loud the user hears them:** silent, 25, 50, 75, 100, 150 and 200 %. 100 % is the voice as it comes. Anything else is shown beside their name, so nobody wonders later why they do not hear someone. The user's own name has no list, and nor has anyone in a call that the user is not in.
 
+**The keyboard goes to the list when it opens,** so that a screen reader says what it is and nobody has to look for it. A second press on the name closes it. If the person goes away meanwhile, the keyboard goes to where messages are written, and the list does not open by itself when they come back.
+
+**A screen reader does not hear at the name that someone speaks.** It may read a name that has the keyboard each time it changes, which would be with every sentence. The user hears who speaks.
+
 **Only the user hears the difference.** Nothing about it is sent, neither to the server nor to that person. Someone who is silent for the user is still shown as speaking.
 
 ### In the voice
@@ -21,9 +25,9 @@ In a call some are too loud and others too quiet, as each has another microphone
 
 ### What is kept
 
-**The volumes are kept in the app's settings,** by the number that a person has on the server, which stays the same if their name changes. There is one server at a time in the app, and the volumes are for that one. If the user sets one on another server, those of the first are gone.
+**The volumes are kept in the app's settings,** by the number that a person has on the server, which stays the same if their name changes. They are for one user on one server. If somebody else signs in, or the user does elsewhere, they do not count there, and are gone once a volume is set there.
 
-**They are gone when the user signs out,** as they say whom the user talked with. They are not written at all for a session that is not kept on this device. If the session ends by itself, they stay for when the user comes back.
+**They are gone when the user signs out,** as they say whom the user talked with. For a session that is not kept on this device they are not written at all, and end with it. If a session that is kept ends by itself, they stay for when the user comes back.
 
 **No more than 200 are kept.** With more, the one that was changed longest ago is forgotten.
 
@@ -39,12 +43,13 @@ In a call some are too loud and others too quiet, as each has another microphone
 - **At 150 and 200 %** a voice that is loud already is distorted, as the mix is cut off at full level.
 - **When someone joins,** the server tells of them and passes on their voice on two ways. If the voice came first, it would be heard as it comes for a moment.
 - **Other devices of the user** do not know the volumes.
+- **On a page in place of the messages** there is nothing that takes the keyboard when the person whose list has it goes away. The next Tab begins at the top of the window.
 - **An app from before this** drops them when it saves the other settings.
 
 ## Testing
 
 - **The mix:** each source by itself, those that are not named, silence, and values that make no sense.
 - **The call:** volumes from before it, during it and for one that comes back.
-- **The interface:** who has a list, what is told to the call when people come, go and come back with another source, what is kept, and signing out.
-- **The settings:** another server, too many, and that all of them fit into the file.
+- **The interface:** who has a list, what is told to the call when people come, go and come back with another source, choosing with the keys, where the keyboard goes, what is kept, and signing out.
+- **The settings:** another server or user, too many, and that all of them fit into the file.
 - **Not tested by ear** with several people.
