@@ -540,6 +540,22 @@ fn only_so_many_calls_and_mutes() {
 }
 
 #[test]
+fn two_connections_of_a_user_share_the_limit() {
+    // Sessions 0 and 4 are of the same user, and another one has a limit of their own.
+    let (mut world, them) = World::with(&ALL, &[0, 4, 1]);
+    for at in [0, 1, 0, 1, 0] {
+        world.join(them[at], 1);
+        world.settle();
+        assert_ne!(world.ended(), Some(ErrorCode::RATE_LIMITED));
+    }
+    world.join(them[1], 1);
+    assert_eq!(world.ended(), Some(ErrorCode::RATE_LIMITED));
+    world.join(them[2], 1);
+    world.settle();
+    assert_eq!(world.ended(), None);
+}
+
+#[test]
 fn a_slow_client_hears_of_calls_later() {
     let (mut world, them) = World::with(&ALL, &[0, 1]);
     world.gateway.lagging(them[1]);

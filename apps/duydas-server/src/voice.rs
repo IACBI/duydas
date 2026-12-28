@@ -133,7 +133,8 @@ fn bind(address: SocketAddr) -> io::Result<UdpSocket> {
     Ok(socket)
 }
 
-/// The voice thread. It ends when this is dropped, and lets everyone go.
+/// The voice thread. It ends when this is dropped. Whoever is still in a call then hears of it from
+/// the gateway.
 pub(crate) struct Voice {
     commands: Option<Sender<Command>>,
     poller: Arc<Poller>,
@@ -251,11 +252,6 @@ impl<F: FnMut(News)> Runner<F> {
             }
             self.pass_events_on();
             self.look(now);
-        }
-        // So that the clients do not have to find out for themselves.
-        let now = Instant::now();
-        for id in self.places.into_values() {
-            self.sfu.leave(now, id, &mut sender(&self.sockets));
         }
     }
 

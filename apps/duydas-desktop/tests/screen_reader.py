@@ -74,6 +74,7 @@ listener = Atspi.EventListener.new(listen)
 # and to look at the object then can crash Python.
 for kind in ("object:children-changed", "object:text-changed", "object:state-changed:focused",
              "object:state-changed:expanded", "object:state-changed:collapsed",
+             "object:state-changed:checked",
              "object:property-change:accessible-name", "object:text-caret-moved"):
     listener.register(kind)
 
@@ -112,17 +113,22 @@ def descendants(node, role):
     return found
 
 
-def one(role):
-    """The first one of this role. While a page takes another one's place, there may be none yet, or
-    none any more when one looks again."""
+def once(what, look, ok):
+    """What a look finds, once it is right. It is this and nothing else that is to be used: while the
+    page changes, another look can find something else at the same place, or nothing."""
     found = []
 
-    def look():
-        found[:] = descendants(frame, role)
-        return found
+    def is_right():
+        found[:] = look()
+        return ok(found)
 
-    wait_for(f"one {role.value_nick}", look)
-    return found[0]
+    wait_for(what, is_right)
+    return found
+
+
+def one(role):
+    """The first one of this role."""
+    return once(f"one {role.value_nick}", lambda: descendants(frame, role), len)[0]
 
 
 def text_of(node):
@@ -134,15 +140,27 @@ def wait_for(what, ok):
     end = time.monotonic() + 10
     while not holds(ok):
         check(f"{what}, and the app still there", app.get_process_id() == PID)
-        check(what, time.monotonic() < end)
+        if time.monotonic() >= end:
+            # Whether libatspi has it wrong or the app.
+            seen = all_buttons()
+            frame.clear_cache()
+            sys.exit(f"screen reader: {what}\nbuttons as libatspi kept them: {seen}\n"
+                     f"as the app says: {all_buttons()}; and so it is: {holds(ok)}")
         settle(0.05)
 
 
+def all_buttons():
+    try:
+        return [button.get_name() for button in descendants(frame, Atspi.Role.BUTTON)]
+    except GLib.Error as error:
+        return error
+
+
 def holds(ok):
-    """Not yet, if something went away while it was looked at."""
+    """Not yet, if something went away while it was looked at, or is not there."""
     try:
         return ok()
-    except GLib.Error:
+    except (GLib.Error, IndexError, ValueError):
         return False
 
 
@@ -197,8 +215,14 @@ genel, oyun, search, new_channel, invites, roles, bans, record, change, second, 
 
 def here():
     """The buttons on the page, without those beside it: they end with the one that signs out."""
-    names = [button.get_name() for button in buttons_now()]
-    return buttons_now()[names.index(sign_out.get_name()) + 1:]
+    buttons = buttons_now()
+    names = [button.get_name() for button in buttons]
+    return buttons[names.index(sign_out.get_name()) + 1:]
+
+
+def press_named(what, at, part):
+    """Presses the button at this place once it is called so."""
+    press(once(what, lambda: [here()[at]], lambda found: part in found[0].get_name())[0])
 
 
 def rows():
@@ -211,12 +235,11 @@ check("the other channel chosen", Atspi.Action.do_action(oyun, 0))
 wait_for("the other channel", lambda: last_message().endswith("oyun 1"))
 # The people in the channel, to answer the message, react to it and delete it, and to send. The question has
 # two buttons where the one that deletes was.
-wait_for("the buttons on the message", lambda: len(here()) == 5)
+buttons = once("the buttons on the message", here, lambda found: len(found) == 5)
 check("buttons that say to which message",
-      all("oyun 1" in button.get_name() for button in here()[1:4]))
-press(here()[3])
-wait_for("the question", lambda: len(here()) == 6)
-press(here()[3])
+      all("oyun 1" in button.get_name() for button in buttons[1:4]))
+press(buttons[3])
+press(once("the question", here, lambda found: len(found) == 6)[3])
 wait_for("no message", lambda: not rows() and len(here()) == 2)
 check("the first channel chosen", Atspi.Action.do_action(genel, 0))
 wait_for("the first channel again", lambda: last_message().endswith("genel 60"))
@@ -230,8 +253,16 @@ def write(value):
     wait_for(f"{value} read", lambda: text_of(field) == value)
 
 
+def has(node, state):
+    """Whether the app says so now. What libatspi keeps can stay wrong: if a state changes just while
+    libatspi waits for the states, it takes the news first and then the older answer (2.56.2). That
+    the app tells of changes is checked with what was heard."""
+    node.clear_cache()
+    return node.get_state_set().contains(state)
+
+
 def is_on(box):
-    return box.get_state_set().contains(Atspi.StateType.CHECKED)
+    return has(box, Atspi.StateType.CHECKED)
 
 
 press(search)
@@ -242,8 +273,7 @@ write("genel 7")
 press(here()[1])
 wait_for("what was found, with who wrote it and where",
          lambda: [bool(re.fullmatch("bora.*#genel.*genel 7", row, re.S)) for row in rows()] == [True])
-check("a button that says what it shows", "genel 7" in here()[2].get_name())
-press(here()[2])
+press_named("a button that says what it shows", 2, "genel 7")
 wait_for("the message among those around it",
          lambda: len(rows()) > 2
          and all(len([row for row in rows() if row.endswith(end)]) == 1
@@ -266,8 +296,8 @@ press(here()[1])
 wait_for("someone more in it", lambda: [row.split()[0] for row in rows()] == ["ada", "cem"])
 check("a button that says whom it takes out", "cem" in buttons_now()[-1].get_name())
 check("invites wanted", Atspi.Action.do_action(invites, 0))
-wait_for("the page of invites", lambda: len(descendants(frame, Atspi.Role.CHECK_BOX)) == 3)
-boxes = descendants(frame, Atspi.Role.CHECK_BOX)
+boxes = once("the page of invites", lambda: descendants(frame, Atspi.Role.CHECK_BOX),
+             lambda found: len(found) == 3)
 check("the channel that was shown chosen", [is_on(box) for box in boxes] == [False, False, True])
 check("another channel wanted", Atspi.Action.do_action(boxes[0], 0))
 wait_for("another channel chosen", lambda: is_on(boxes[0]))
@@ -281,15 +311,16 @@ check("roles wanted", Atspi.Action.do_action(roles, 0))
 wait_for("the page of roles", lambda: not descendants(frame, Atspi.Role.CHECK_BOX)
          and len(here()) == 3)
 press(here()[1])
-wait_for("the page for a new role", lambda: len(descendants(frame, Atspi.Role.CHECK_BOX)) == 10)
+box = once("the page for a new role", lambda: descendants(frame, Atspi.Role.CHECK_BOX),
+           lambda found: len(found) == 10)[5]
 write("kapı")
-box = descendants(frame, Atspi.Role.CHECK_BOX)[5]
 check("a permission wanted", Atspi.Action.do_action(box, 0))
 wait_for("what it allows chosen", lambda: is_on(box))
+wait_for("heard as chosen",
+         lambda: heard_from(Atspi.Role.CHECK_BOX, "object:state-changed:checked"))
 press(here()[2])
 wait_for("the new role in the list", lambda: len(here()) == 6)
-check("a button that says whose people it shows", "kapı" in here()[3].get_name())
-press(here()[3])
+press_named("a button that says whose people it shows", 3, "kapı")
 wait_for("the page of those who have it", lambda: len(descendants(frame, Atspi.Role.ENTRY)) == 1
          and len(here()) == 3)
 write("cem")
@@ -336,29 +367,24 @@ def emoji():
 
 # An emoji under the last message, which is there until it is pressed again. All that are offered are on
 # or off, and so is the one that is there.
-check("a button that reacts to it", "genel 60" in here()[-3].get_name())
-press(here()[-3])
-wait_for("the emoji to choose from", lambda: len(emoji()) == 12)
-check("none of them on", not any(is_on(one) for one in emoji()))
-thumb = emoji()[0].get_name()
-press(emoji()[0])
-wait_for("the emoji under the message", lambda: [is_on(one) for one in emoji()] == [True])
-check("how many put it there", emoji()[0].get_name() == f"{thumb} 1")
-press(emoji()[0])
+press_named("a button that reacts to it", -3, "genel 60")
+offered = once("the emoji to choose from", emoji, lambda found: len(found) == 12)
+check("none of them on", not any(is_on(one) for one in offered))
+thumb = offered[0].get_name()
+press(offered[0])
+there = once("the emoji under the message", emoji, lambda found: [is_on(one) for one in found] == [True])
+check("how many put it there", there[0].get_name() == f"{thumb} 1")
+press(there[0])
 wait_for("no emoji any more", lambda: not emoji())
 # What is written next answers the last message. The button that takes that back is above the composer.
-check("a button that answers it", "genel 60" in here()[-4].get_name())
-press(here()[-4])
-wait_for("what is answered above the composer",
-         lambda: all("genel 60" in here()[at].get_name() for at in (-2, -5)))
-send = here()[-1]
+press_named("a button that answers it", -4, "genel 60")
+send = once("what is answered above the composer", here, lambda found: [
+    "genel 60" in button.get_name() for button in found[-5:]] == [True] * 4 + [False])[-1]
 
 entry = one(Atspi.Role.ENTRY)
 # What notifications show, and the language.
-one(Atspi.Role.COMBO_BOX)
-combos = descendants(frame, Atspi.Role.COMBO_BOX)
-check("two lists to choose from", len(combos) == 2)
-notices, combo = combos
+notices, combo = once("two lists to choose from", lambda: descendants(frame, Atspi.Role.COMBO_BOX),
+                      lambda found: len(found) == 2)
 history = one(Atspi.Role.LIST)
 for node in (entry, send, notices, combo, history):
     check(f"a name for the {node.get_role_name()}", len(node.get_name()) > 0)
@@ -374,7 +400,7 @@ check("the button under its middle", hit is not None and hit.get_name() == send.
 check("the composer takes focus", Atspi.Component.grab_focus(entry))
 settle()
 active = frame.get_state_set().contains(Atspi.StateType.ACTIVE)
-focused = entry.get_state_set().contains(Atspi.StateType.FOCUSED)
+focused = has(entry, Atspi.StateType.FOCUSED)
 check("focus on the composer while the window is active", focused == active)
 if active:
     check("heard as focused", heard_from(Atspi.Role.ENTRY, "object:state-changed:focused"))
@@ -405,16 +431,15 @@ wait_for("the composer emptied", lambda: text_of(entry) == "")
 # One look has to find all of it: the row is replaced once the server has the message.
 wait_for("the message in the history, with its author and what it answers",
          lambda: re.fullmatch(f"ada.*bora.*genel 60.*{re.escape(message)}", last_message(), re.S))
-wait_for("its own buttons", lambda: "Merhaba" in here()[-5].get_name())
-press(here()[-2])
+buttons = once("its own buttons", here, lambda found: "Merhaba" in found[-5].get_name())
+press(buttons[-2])
 if active:
     wait_for("the message that it answers", lambda: any(
         "genel 60" in button.get_name()
-        and button.get_state_set().contains(Atspi.StateType.FOCUSED) for button in here()))
+        and has(button, Atspi.StateType.FOCUSED) for button in here()))
 check("heard as added", heard_from(Atspi.Role.LIST, "object:children-changed:add"))
-press(here()[-4])
-wait_for("the emoji for it", lambda: len(emoji()) == 12)
-press(emoji()[0])
+press(buttons[-4])
+press(once("the emoji for it", emoji, lambda found: len(found) == 12)[0])
 wait_for("the emoji under it", lambda: len(emoji()) == 1)
 
 language = combo.get_attributes().get("valuetext", "")
@@ -424,11 +449,11 @@ shown = notices.get_attributes().get("valuetext", "")
 check("what notifications show", len(shown) > 0)
 check("the menu opened", Atspi.Action.do_action(combo, 0))
 settle()
-check("the menu open", combo.get_state_set().contains(Atspi.StateType.EXPANDED))
+check("the menu open", has(combo, Atspi.StateType.EXPANDED))
 check("heard as expanded", heard_from(Atspi.Role.COMBO_BOX, "object:state-changed:expanded"))
 options = descendants(combo, Atspi.Role.MENU_ITEM)
 check("the languages", len(options) >= 3)
-selected = [o for o in options if o.get_state_set().contains(Atspi.StateType.SELECTED)]
+selected = [o for o in options if has(o, Atspi.StateType.SELECTED)]
 check("the language selected", len(selected) == 1 and selected[0].get_name() == language)
 # Not the pseudo-locale of debug builds, whose name is in brackets.
 other = next(o for o in options if o.get_name() != language and not o.get_name().startswith("["))
@@ -436,7 +461,7 @@ picked = other.get_name()
 menu = one(Atspi.Role.MENU)
 check("the language chosen", Atspi.Selection.select_child(menu, other.get_index_in_parent()))
 settle()
-check("the menu closed", combo.get_state_set().contains(Atspi.StateType.COLLAPSED))
+check("the menu closed", has(combo, Atspi.StateType.COLLAPSED))
 check("the language changed", combo.get_attributes().get("valuetext") == picked)
 check("heard as collapsed", heard_from(Atspi.Role.COMBO_BOX, "object:state-changed:collapsed"))
 check("the button in the new language", send.get_name() != label)
@@ -445,7 +470,7 @@ check("the other list in the new language", notices.get_attributes().get("valuet
 check("the menu opened again", Atspi.Action.do_action(combo, 0))
 settle()
 options = descendants(combo, Atspi.Role.MENU_ITEM)
-selected = [o.get_name() for o in options if o.get_state_set().contains(Atspi.StateType.SELECTED)]
+selected = [o.get_name() for o in options if has(o, Atspi.StateType.SELECTED)]
 check(f"only the new language selected, not {selected}", selected == [picked])
 check("the menu closed again", Atspi.Action.do_action(combo, 0))
 settle()

@@ -243,12 +243,9 @@ fn a_call_over_real_sockets() {
     });
     assert_eq!(world.clients[can].voice.len(), 0);
 
-    // When the thread ends, it says so, and lets the others go too.
+    // When the thread ends, it says so.
     world.voice = None;
     assert!(matches!(world.told.iter().last(), Some(News::Over)));
-    world.wait("stopped", |world| {
-        world.clients[bora].transport.state() == State::Disconnected
-    });
 }
 
 /// Nothing else would wake it.
