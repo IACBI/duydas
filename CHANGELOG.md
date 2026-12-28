@@ -179,6 +179,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - Calls (ADRs 0114 to 0117). Each channel can have one, once the operator says at which address clients reach the server for voice. Everyone in the channel sees who is there. The user mutes themselves, chooses the microphone and the speakers, and the app goes back into the call after a break in the network. Two permissions say who may join and who may speak, and an upgrade gives both to everyone if they may write.
 - Push-to-talk (ADR 0118). The user can choose a key that they hold to be heard, also while another program has the keyboard: F1 to F24, the right Ctrl key or Scroll Lock on Windows, the same without F20 to F23 on X11, and F1 to F20 on macOS. On Wayland the desktop asks for the key, if it has the portal for that. The app looks at that one key only, and only during a call.
 - A volume for each person in a call (ADR 0119). A press on their name opens a list from silent to 200 %. Only the user hears the difference, and it is kept on their device with their session, until they sign out. In the toolkit, a pick list can take the keyboard when it is shown.
+- Calls where UDP is blocked (ADR 0120). If voice finds no way over UDP within a second, it goes through a WebSocket to the server's web address, `/v1/voice`, still encrypted between the client and the server's voice. There is nothing to set for it, neither in the app nor on the server.
 
 ### Changed
 

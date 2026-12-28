@@ -1,6 +1,6 @@
 # 0120. Voice where UDP is blocked
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-28
 
 ## Context
@@ -17,7 +17,9 @@ Voice goes over UDP, to a port of its own (ADR 0115). Some networks, such as tho
 
 **ICE decides, as between any two ways.** The WebSocket is one more pair of candidates with the lowest priority. Their addresses are from `100::/64`, which no network carries (RFC 6666), and stand only for the two ends of it.
 
-**UDP comes first.** The client opens the WebSocket only if a second has passed without a way over UDP. If UDP works after all until ICE has chosen, UDP is taken and the WebSocket is closed. Most calls never open one. A call stays with the way that it has. If that breaks, the client joins anew and begins from the start.
+**UDP comes first.** The client opens the WebSocket only if a second has passed without a way over UDP, or at once if no address of the machine reaches the server. If UDP works after all before ICE has chosen, UDP is taken and the WebSocket is closed. Most calls never open one.
+
+**A call stays with the way that it has.** If the WebSocket breaks, the client opens another one, and the same call goes on through it. If nothing comes back within ICE's 30 seconds, the client joins anew and begins from the start (ADR 0116).
 
 ### Who may open it
 
@@ -27,20 +29,28 @@ Voice goes over UDP, to a port of its own (ADR 0115). Some networks, such as tho
 
 ### Not too late, and not too much
 
-**Voice that would come late is dropped.** TCP keeps everything in order, so a lost packet holds up what comes after it. If more than 16 KiB wait for a client, about two seconds of one voice, what comes next for it is not sent. Voice is better lost than late, and the jitter buffer hides gaps.
+**Voice that would come late is dropped.** TCP keeps everything in order, so a lost packet holds up what comes after it. So each end sends nothing more while more than 8 KiB wait to go out, about two seconds of one voice, and has the system keep only about as much below that. Voice is better lost than late, and the jitter buffer hides gaps. What waited while there was no WebSocket is thrown away once there is one again.
 
-**A client can send about as much as over UDP.** Beyond that the server drops what comes before it gets to the voice thread, whose queue has no limit of its own.
+**A client can send 100 datagrams a second,** and 200 at once, which is twice what voice takes. The server drops what comes beyond that. The queues between its threads have a limit too.
 
 ## Alternatives
 
 - **TURN.** A second server to install, with a port and passwords of its own. On port 443 it would need an address of its own as well, since the web server has that port. Its messages would be larger, and there is a whole protocol to write.
 - **ICE over TCP.** Less to write than TURN, but it needs another open port, and the networks that this is about block all but a few ports.
 - **The gateway's own WebSocket.** It is there already, but a page of old messages would hold the voice up, and the other way round.
-- **Only the WebSocket, and no UDP.** Simpler, and worse for everybody whose network does not lose nothing.
+- **Only the WebSocket, and no UDP.** Simpler, and worse for everybody else, as every network loses a packet now and then.
 - **HTTP/3 or WebTransport.** Both go over UDP.
 
 ## Limits
 
 - **On a line that loses packets,** voice through the WebSocket has more gaps than over UDP, as each loss holds up what is behind it.
 - **A network that only lets the web out through a proxy** that has to be set in the system does not work, as the app does not know such proxies yet.
+- **A reverse proxy has buffers of its own,** which the server does not know of. On a slow line, voice can come later than the two seconds above for that.
 - **The server still needs its UDP port** for all others.
+
+## Tests
+
+- **ICE** with a tunnel beside UDP, with UDP blocked, and with nothing but the tunnel.
+- **The client's end** against a stand-in: a WebSocket that breaks, one that takes nothing, a ticket that is refused, and leaving at each of these times.
+- **From end to end** with PostgreSQL: two clients that get no answer over UDP hear each other through TLS and the real server, and come back after all connections were cut.
+- **Not tried:** a network that really blocks UDP, and a proxy in between.
