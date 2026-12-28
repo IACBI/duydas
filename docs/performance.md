@@ -248,6 +248,10 @@ In processor time, with five speaking, a call takes:
 
 So the budget is missed when everybody speaks at once. A conversation lies between the two rows, and has not been measured. Details: [ADR 0056](adr/0056-call-engine.md).
 
+## Baseline: passing voice on (2026-12-28)
+
+`cargo run --release -p duydas-server --example voice` lets clients in rooms of several sizes talk for ten seconds through the server's part of a call, without sockets, on the same machine. A room of 25 with 3 who speak without a pause took **0.7% of one core**, and one in which all 25 do took 6%. Sending each packet takes the system 4.6 µs on top, about twice as long as preparing it. There is no budget for this yet. Details: [ADR 0114](adr/0114-passing-voice-on.md).
+
 ## Baseline: waiting on sockets (2026-12-19)
 
 `cargo run --release -p duydas-sys --example poll` times an echo of 64 bytes over one connection, and a wake from another thread, while other connections idle: 10,000, or as many as its argument says. Same machine as above, the medians of 20,000 echoes and 1,000 wakes in five runs each:

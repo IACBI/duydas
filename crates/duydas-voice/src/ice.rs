@@ -559,33 +559,37 @@ impl Agent {
 
     /// When [`handle_timeout`](Self::handle_timeout) is next due, if ever.
     pub fn poll_timeout(&self) -> Option<Instant> {
-        let mut times: Vec<Instant> = Vec::new();
-        for transaction in &self.transactions {
-            times.extend(transaction.next);
-            times.push(transaction.deadline);
-        }
-        match (self.state, self.mode) {
+        // The SFU asks this for every packet that it passes on, so nothing is allocated here.
+        let transactions = self.transactions.iter();
+        let transactions = transactions
+            .flat_map(|transaction| [transaction.next, Some(transaction.deadline)])
+            .flatten()
+            .min();
+        let state = match (self.state, self.mode) {
             (State::Checking, Mode::Full) if self.remote_key.is_some() => {
-                if self.nominating.is_some_and(|(_, unsent)| unsent) || self.has_check() {
-                    times.push(self.next_check);
-                }
-                if self.nominating.is_none() {
-                    times.extend(self.first_valid.map(|first| first + NOMINATION_WAIT));
-                }
+                let has_check =
+                    self.nominating.is_some_and(|(_, unsent)| unsent) || self.has_check();
+                let first = self.first_valid.filter(|_| self.nominating.is_none());
+                [
+                    has_check.then_some(self.next_check),
+                    first.map(|first| first + NOMINATION_WAIT),
+                    None,
+                ]
             }
-            (State::Checking, Mode::Lite) => times.push(self.lite_deadline),
+            (State::Checking, Mode::Lite) => [Some(self.lite_deadline), None, None],
             (State::Connected, _) => {
-                if let Some(selected) = &self.selected {
-                    times.push(selected.heard + CONSENT_EXPIRY);
-                    times.push(selected.sent + KEEPALIVE);
-                    if self.mode == Mode::Full {
-                        times.push(selected.consent);
-                    }
-                }
+                let selected = self.selected.as_ref();
+                [
+                    selected.map(|selected| selected.heard + CONSENT_EXPIRY),
+                    selected.map(|selected| selected.sent + KEEPALIVE),
+                    selected
+                        .filter(|_| self.mode == Mode::Full)
+                        .map(|selected| selected.consent),
+                ]
             }
-            _ => {}
-        }
-        times.into_iter().min()
+            _ => [None; 3],
+        };
+        state.into_iter().flatten().chain(transactions).min()
     }
 
     /// The next packet to send.
@@ -1211,7 +1215,7 @@ fn consent_interval() -> Option<Duration> {
 /// An IPv4-mapped IPv6 address, as a dual-stack socket gives an IPv4 peer's, as IPv4. Native
 /// IPv6 ones are kept whole: a link-local one needs its scope id to say which interface reaches
 /// it.
-pub(crate) fn canonical(address: SocketAddr) -> SocketAddr {
+pub fn canonical(address: SocketAddr) -> SocketAddr {
     match address {
         SocketAddr::V6(v6) => match v6.ip().to_ipv4_mapped() {
             Some(ip) => SocketAddr::new(IpAddr::V4(ip), v6.port()),
