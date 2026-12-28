@@ -57,7 +57,7 @@ In a call the microphone is on until the user mutes themselves (ADR 0117). Many 
 - **On Wayland** it needs a desktop with that portal, such as KDE Plasma or GNOME 48. Newer portals also want to know which app asks, for which `duydas.desktop` has to be installed. There is no package yet that does that.
 - **On GNOME** the desktop does not say that the key came up if another modifier is held by then than when it went down, such as Shift. The others hear the user until the minute is over, or until the key is pressed and let go once more. If the user turned down the dialog on KDE, it does not come back, and the key has to be set in the system's settings.
 - **On Windows** the key does not count while a program with more rights has the keyboard, such as one that runs as administrator. The system answers then that it is up.
-- **With Shift or another modifier** held, the key does not count when it goes down on GNOME, and probably on macOS too.
+- **With Shift or another modifier** held, the key does not count when it goes down on GNOME and macOS.
 - **On macOS** the key belongs to the app during the call, and other programs do not get it. Laptops there need Fn for F keys unless the user changed that. It was tested on CI's Macs, but never by hand.
 - **Buttons of the mouse** cannot be chosen, except by what their maker's program can do.
 - **Whoever joins anew** while they hold the key, such as with another microphone, has to press it again on Wayland and macOS.

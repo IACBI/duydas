@@ -19,7 +19,6 @@ const HID: u32 = 0;
 #[link(name = "CoreGraphics", kind = "framework")]
 unsafe extern "C" {
     fn CGEventCreateKeyboardEvent(source: RawId, code: u16, down: bool) -> RawId;
-    fn CGEventGetFlags(event: RawId) -> u64;
     fn CGEventSetFlags(event: RawId, flags: u64);
     fn CGEventPost(tap: u32, event: RawId);
 }
@@ -35,11 +34,10 @@ fn press(down: bool, flags: u64) {
     let event = unsafe { CGEventCreateKeyboardEvent(ptr::null_mut(), F18, down) };
     // SAFETY: the function returns an event for the caller.
     let event = unsafe { Id::owned(event) }.expect("an event");
-    // SAFETY: a live event, which the call only reads.
-    let own = unsafe { CGEventGetFlags(event.as_ptr()) };
-    // F keys carry the flag of Fn, and hot keys may be looked up with it.
+    // F keys carry the flag of Fn, and hot keys may be looked up with it. Without the event's own flags:
+    // they are those of the event before, so that Shift would be held from then on.
     // SAFETY: a live event.
-    unsafe { CGEventSetFlags(event.as_ptr(), own | FN | flags) };
+    unsafe { CGEventSetFlags(event.as_ptr(), FN | flags) };
     // SAFETY: a live event, which the call only reads.
     unsafe { CGEventPost(HID, event.as_ptr()) };
 }
