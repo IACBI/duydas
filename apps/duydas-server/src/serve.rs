@@ -537,9 +537,13 @@ impl Site {
             }
             Act::Tunnel(id, datagram) => reach.with(id, |visitor, link| {
                 // Late voice is of no use, and holds up what comes after it.
-                let waits = visitor.out.len() - visitor.taken + link.unsent();
+                let waits = |link: &Link<'_>| visitor.out.len() - visitor.taken + link.unsent();
+                if waits(link) > VOICE_UNSENT {
+                    // It may only be much for one turn.
+                    link.flush();
+                }
                 let mut out = Vec::with_capacity(datagram.data().len() + 10);
-                if waits <= VOICE_UNSENT
+                if waits(link) <= VOICE_UNSENT
                     && let Talk::WebSocket(websocket) = &mut visitor.talk
                     && websocket.send_binary(&mut out, datagram.data()).is_ok()
                 {

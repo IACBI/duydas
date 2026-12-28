@@ -471,7 +471,8 @@ fn someone_without_udp_talks_too() {
         text.send_text("hello");
         assert_eq!(closed(&mut text), Some(Code::UNSUPPORTED_DATA));
         let last = open(&ticket).expect("open");
-        // The server says so to whoever is in one when it stops.
-        server.stop(vec![last]);
+        // The server says so to whoever is in one when it stops. It waits for the others to be gone.
+        drop((text, b.tunnel));
+        server.stop(vec![last, a.wire, b.wire]);
     });
 }

@@ -26,7 +26,7 @@ use duydas_voice::transport::Failure;
 
 use crate::address::Address;
 use crate::secret::Secret;
-use crate::server::Server;
+use crate::server::{Server, is_token};
 use crate::voice::{self, Call, Config, Hears, Identity, Place, Plays, Tunnel};
 use crate::wire::Nudge;
 
@@ -1093,7 +1093,7 @@ fn place(joined: CallJoined, server: Option<(Address, Arc<ClientConfig>)>) -> Op
         })
         .collect();
     // An older server gives no ticket, as it has no tunnels.
-    let ticket = Some(Secret::new(joined.ticket)).filter(|ticket| !ticket.text().is_empty());
+    let ticket = Some(Secret::new(joined.ticket)).filter(|ticket| is_token(ticket.text()));
     let tunnel = server.zip(ticket).map(|((address, trust), ticket)| Tunnel {
         address,
         trust,

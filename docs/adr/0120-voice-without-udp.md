@@ -52,7 +52,7 @@ Voice goes over UDP, to a port of its own (ADR 0115). Some networks, such as tho
 
 ## Tests
 
-- **ICE** with a tunnel beside UDP, with UDP blocked, and with nothing but the tunnel.
+- **ICE** with a tunnel beside UDP, and with UDP blocked. A whole call also with nothing but the tunnel.
 - **The client's end** against a stand-in: a WebSocket that breaks, one that takes nothing, a ticket that is refused, and leaving while it connects, waits or is open.
 - **From end to end** with PostgreSQL: two clients that get no answer over UDP hear each other through TLS and the real server, and come back after all connections were cut.
 - **Not tried:** a network that really blocks UDP, a proxy in between, and a client that takes nothing from the server's end.

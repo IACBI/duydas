@@ -65,15 +65,13 @@ mod tests {
     use super::set_send_buffer;
 
     /// How much goes to someone who does not listen.
-    fn taken(bytes: Option<u32>) -> usize {
+    fn taken(bytes: u32) -> usize {
         let listener = TcpListener::bind("127.0.0.1:0").expect("a port");
         let address = listener.local_addr().expect("its address");
         let mut from = TcpStream::connect(address).expect("connected");
         let (_to, _) = listener.accept().expect("accepted");
         from.set_nonblocking(true).expect("set");
-        if let Some(bytes) = bytes {
-            set_send_buffer(&from, bytes).expect("set");
-        }
+        set_send_buffer(&from, bytes).expect("set");
         let mut taken = 0;
         loop {
             match from.write(&[7; 1000]) {
@@ -85,8 +83,9 @@ mod tests {
     }
 
     #[test]
-    fn the_system_takes_less_than_it_would_like() {
-        let (few, usual) = (taken(Some(16 * 1024)), taken(None));
-        assert!(few < usual, "{few} and {usual}");
+    fn the_system_takes_about_as_much_as_it_is_told() {
+        // The peer's system takes some as well, each time about the same.
+        let (few, many) = (taken(4 * 1024), taken(1024 * 1024));
+        assert!(few < many, "{few} and {many}");
     }
 }

@@ -362,6 +362,15 @@ impl Link<'_> {
         self.io.waiting()
     }
 
+    /// Gives the system now what waits for the peer, and not only once the turn is over. For whoever
+    /// wants to know from [`Self::unsent`] whether the peer is behind.
+    pub fn flush(&mut self) {
+        if self.io.phase == Phase::Open {
+            // An error comes again when the rest is written.
+            let _ = self.io.flush();
+        }
+    }
+
     /// Has the system take only about so many bytes that the peer has not received yet. For what is of
     /// no use when it comes late: [`Self::unsent`] tells sooner then that the peer is behind.
     ///

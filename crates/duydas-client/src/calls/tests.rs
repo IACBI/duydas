@@ -310,7 +310,7 @@ fn a_place(join_id: u64) -> CallJoined {
                 port: 3479,
             },
         ],
-        ticket: "a ticket".to_owned(),
+        ticket: "a-ticket".to_owned(),
     }
 }
 
@@ -885,12 +885,14 @@ fn places_that_make_no_sense_are_not_taken() {
     let tunnel = of(good()).expect("a place").tunnel.expect("a tunnel");
     assert_eq!(
         (tunnel.address, tunnel.ticket.text()),
-        (server.0.clone(), "a ticket")
+        (server.0.clone(), "a-ticket")
     );
-    // An older server has none.
-    let ticket = String::new();
-    let old = of(CallJoined { ticket, ..good() });
-    assert!(old.expect("a place").tunnel.is_none());
+    // An older server has none. One that cannot be sent is no reason to stay out of the call.
+    for ticket in ["", "two\r\nlines", "bir bilet", &"a".repeat(513)] {
+        let ticket = ticket.to_owned();
+        let other = of(CallJoined { ticket, ..good() });
+        assert!(other.expect("a place").tunnel.is_none());
+    }
     for wrong in [
         CallJoined {
             ice_username: "abc".to_owned(),

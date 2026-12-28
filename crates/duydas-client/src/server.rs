@@ -811,12 +811,14 @@ fn read<M: Message>(answer: &Answer) -> Result<M, Error> {
     M::decode(&answer.body).map_err(|_| not())
 }
 
+/// Whether a server can mean this as a token, and it can be sent as one.
+pub(crate) fn is_token(text: &str) -> bool {
+    (1..=LONGEST_TOKEN).contains(&text.len()) && text.bytes().all(|b| b.is_ascii_graphic())
+}
+
 fn tokens(answer: &Answer) -> Result<Tokens, Error> {
     let mut tokens: Tokens = read(answer)?;
-    let holds = |token: &str| {
-        (1..=LONGEST_TOKEN).contains(&token.len()) && token.bytes().all(|b| b.is_ascii_graphic())
-    };
-    if holds(&tokens.access_token) && holds(&tokens.refresh_token) {
+    if is_token(&tokens.access_token) && is_token(&tokens.refresh_token) {
         return Ok(tokens);
     }
     wipe_text(&mut tokens.access_token);
