@@ -2,7 +2,7 @@
 
 use std::sync::mpsc;
 
-use duydas_voice::ice::{Agent, Config, Mode};
+use duydas_voice::ice::{self, Agent, Config, Mode};
 use duydas_voice::media::PAYLOAD_TYPE;
 use duydas_voice::rtp::{Form, Header};
 use duydas_voice::transport::{Received, State, Transport};
@@ -20,10 +20,34 @@ struct Client {
     transport: Transport,
     voice: Vec<Vec<u8>>,
     reports: Vec<Vec<u8>>,
+    /// Its place has a tunnel, and there is no other way.
+    tunnel: Option<u64>,
 }
 
 impl Client {
+    /// What came through the tunnel, and what is to go through it.
+    fn work_through(&mut self, came: &[Vec<u8>]) -> Vec<Vec<u8>> {
+        let (now, from) = (Instant::now(), TUNNEL_SERVER);
+        for data in came {
+            match self.transport.receive(now, self.address, from, data) {
+                Some(Received::Rtp(packet)) => self.voice.push(packet.to_vec()),
+                Some(Received::Rtcp(packet)) => self.reports.push(packet.to_vec()),
+                None => {}
+            }
+        }
+        self.transport.handle_timeout(now);
+        let mut out = Vec::new();
+        while let Some(it) = self.transport.poll_transmit() {
+            assert_eq!(it.remote, TUNNEL_SERVER);
+            out.push(it.data);
+        }
+        out
+    }
+
     fn work(&mut self) {
+        if self.tunnel.is_some() {
+            return;
+        }
         let mut buffer = [0; 2048];
         while let Ok((length, from)) = self.socket.recv_from(&mut buffer) {
             let data = &buffer[..length];
@@ -41,6 +65,13 @@ impl Client {
     }
 
     fn say(&mut self, sequence: u16) -> Vec<u8> {
+        let (packet, out, path) = self.speak(sequence);
+        self.socket.send_to(&out, path.remote).expect("sent");
+        packet
+    }
+
+    /// The same without sending it: what it is, protected too, and where to.
+    fn speak(&mut self, sequence: u16) -> (Vec<u8>, Vec<u8>, ice::Path) {
         let header = Header {
             marker: false,
             payload_type: PAYLOAD_TYPE,
@@ -53,8 +84,7 @@ impl Client {
         let mut out = Vec::new();
         let sent = self.transport.send_rtp(Instant::now(), &packet, &mut out);
         let path = sent.expect("connected");
-        self.socket.send_to(&out, path.remote).expect("sent");
-        packet
+        (packet, out, path)
     }
 }
 
@@ -115,6 +145,7 @@ impl World {
                 client.work();
             }
             self.news.extend(self.told.try_iter());
+            self.tunnel();
             if is_so(self) {
                 return;
             }
@@ -129,10 +160,45 @@ impl World {
         self.wait("later", |_| Instant::now() > end);
     }
 
+    /// Carries what goes through tunnels, as the event loop does.
+    fn tunnel(&mut self) {
+        let mut out = Vec::new();
+        for client in &mut self.clients {
+            let Some(number) = client.tunnel else {
+                continue;
+            };
+            let came = self.news.iter().filter_map(|it| match it {
+                News::Tunnel(to, datagram) if *to == number => Some(datagram.data().to_vec()),
+                _ => None,
+            });
+            let came: Vec<_> = came.collect();
+            let datagrams = client.work_through(&came).into_iter();
+            out.extend(datagrams.map(|data| Command::Tunnelled(number, data)));
+        }
+        self.news.retain(|it| !matches!(it, News::Tunnel(..)));
+        for command in out {
+            self.command(command);
+        }
+    }
+
     fn ask(&mut self, number: u64, room: u64, from: &str) -> Result<Client, JoinError> {
+        self.ask_with(number, room, from, false)
+    }
+
+    fn ask_with(
+        &mut self,
+        number: u64,
+        room: u64,
+        from: &str,
+        tunnel: bool,
+    ) -> Result<Client, JoinError> {
         let socket = UdpSocket::bind((from, 0)).expect("a port");
         socket.set_nonblocking(true).expect("set");
-        let address = socket.local_addr().expect("an address");
+        let address = if tunnel {
+            tunnel_client(0)
+        } else {
+            socket.local_addr().expect("an address")
+        };
         let own = Credentials::generate().expect("credentials");
         let now = Instant::now();
         let agent = Agent::new(Mode::Full, own.clone(), &[address], Config::default(), now);
@@ -173,12 +239,17 @@ impl World {
             transport,
             voice: Vec::new(),
             reports: Vec::new(),
+            tunnel: tunnel.then_some(number),
         })
     }
 
     /// The client's place in `clients`, once it is connected.
     fn join(&mut self, number: u64, room: u64, from: &str) -> usize {
         let client = self.ask(number, room, from).expect("a place");
+        self.come_in(number, client)
+    }
+
+    fn come_in(&mut self, number: u64, client: Client) -> usize {
         self.clients.push(client);
         let at = self.clients.len() - 1;
         self.wait("connected", |world| {
@@ -361,4 +432,50 @@ fn an_address_in_use_is_named() {
     let (which, error) = Sockets::open(&addresses).expect_err("it is taken");
     assert_eq!(which, address);
     assert_eq!(error.kind(), io::ErrorKind::AddrInUse);
+}
+
+#[test]
+fn a_call_with_someone_in_a_tunnel() {
+    let mut world = World::local(3);
+    let ada = world.join(1, 7, "127.0.0.1");
+    let [bora, can] = [2, 3].map(|number| {
+        let client = world.ask_with(number, 7, "127.0.0.1", true);
+        world.come_in(number, client.expect("a place"))
+    });
+    let said = world.clients[ada].say(1);
+    world.wait("heard", |world| {
+        [bora, can]
+            .iter()
+            .all(|&at| world.clients[at].voice == [said.clone()])
+    });
+    let (said, out, path) = world.clients[bora].speak(1);
+    assert_eq!(path.remote, TUNNEL_SERVER);
+    // Through the tunnel of someone else it is nobody's.
+    world.command(Command::Tunnelled(3, out.clone()));
+    world.wait_for(Duration::from_millis(300));
+    assert_eq!(world.clients[ada].voice.len(), 0);
+    world.command(Command::Tunnelled(2, out));
+    world.wait("heard", |world| world.clients[ada].voice == [said.clone()]);
+    world.wait("heard", |world| {
+        world.clients[can].voice.last() == Some(&said)
+    });
+    world.command(Command::Leave(2));
+    world.wait("stopped", |world| {
+        world.clients[bora].transport.state() == State::Disconnected
+    });
+}
+
+#[test]
+fn only_so_much_waits_for_the_event_loop() {
+    let waiting = Arc::default();
+    let datagram = || Datagram::new(b"voice", &waiting);
+    let mut all: Vec<_> = (0..MOST_WAITING)
+        .map(|_| datagram().expect("room"))
+        .collect();
+    assert!(datagram().is_none());
+    all.pop();
+    all.push(datagram().expect("room again"));
+    assert!(datagram().is_none());
+    drop(all);
+    assert_eq!(waiting.load(Ordering::Relaxed), 0);
 }

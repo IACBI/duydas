@@ -23,6 +23,7 @@ mod objc;
 pub mod opus;
 pub mod poll;
 pub mod stop;
+pub mod tcp;
 pub mod terminal;
 pub mod udp;
 pub mod wait;

@@ -8,9 +8,10 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use common::wire::{Running, Wire};
+use common::wire::{Running, Status, Wire};
 use common::{AT_FIRST, PATIENCE, in_database, name_of, open, user};
 use duydas_core::permissions::Permissions;
+use duydas_net::websocket::Code;
 use duydas_postgres::Connection;
 use duydas_proto::v1::{
     CallEnded, CallJoined, CallMember, CallState, ClientFrameKind, ErrorCode, Hello, JoinCall,
@@ -19,10 +20,12 @@ use duydas_proto::v1::{
 use duydas_server::account::{self, Token};
 use duydas_server::authenticator::Given;
 use duydas_server::password::Stored;
-use duydas_server::serve::{GATEWAY, Rules};
+use duydas_server::serve::{GATEWAY, Rules, VOICE};
 use duydas_server::{role, store};
 use duydas_voice::dtls::Certificate;
-use duydas_voice::ice::{Agent, Candidate, Config, Credentials, Kind, Mode};
+use duydas_voice::ice::{
+    self, Agent, Candidate, Config, Credentials, Kind, Mode, TUNNEL_SERVER, tunnel_client,
+};
 use duydas_voice::media::PAYLOAD_TYPE;
 use duydas_voice::rtp::{self, Form, Header};
 use duydas_voice::transport::{Received, State, Transport};
@@ -42,6 +45,10 @@ struct Client {
     joined: Option<CallJoined>,
     heard: Vec<Vec<u8>>,
     last_join: u64,
+    /// No UDP gets through, so its voice goes through this.
+    is_blocked: bool,
+    tunnel: Option<Wire>,
+    server: SocketAddr,
 }
 
 impl Client {
@@ -69,6 +76,9 @@ impl Client {
             joined: None,
             heard: Vec::new(),
             last_join: 0,
+            is_blocked: false,
+            tunnel: None,
+            server: server.address,
         }
     }
 
@@ -134,7 +144,7 @@ impl Client {
             let ip: [u8; 4] = address.ip[..].try_into().expect("IPv4");
             SocketAddr::new(IpAddr::from(ip), address.port as u16)
         });
-        let candidates: Vec<_> = addresses
+        let mut candidates: Vec<_> = addresses
             .map(|address| Candidate {
                 kind: Kind::Host,
                 address,
@@ -142,6 +152,16 @@ impl Client {
                 foundation: "1".to_owned(),
             })
             .collect();
+        candidates.push(Candidate {
+            kind: Kind::Relayed,
+            address: TUNNEL_SERVER,
+            priority: ice::priority(Kind::Relayed, 0),
+            foundation: "2".to_owned(),
+        });
+        if self.is_blocked {
+            let ticket = Some(&*joined.ticket);
+            self.tunnel = Some(Wire::open(self.server, None, VOICE, ticket).expect("open"));
+        }
         let server = Credentials::new(&joined.ice_username, &joined.ice_password);
         let fingerprint = joined.fingerprint[..].try_into().expect("32 bytes");
         let given = self.transport.set_remote(
@@ -167,11 +187,30 @@ impl Client {
                     self.heard.push(packet.to_vec());
                 }
             }
+            let tunnel = self.tunnel.as_mut();
+            let came = tunnel.map_or_else(Vec::new, |it| it.datagrams().expect("open"));
+            for data in came {
+                let (now, to) = (Instant::now(), tunnel_client(0));
+                let received = self.transport.receive(now, to, TUNNEL_SERVER, &data);
+                if let Some(Received::Rtp(packet)) = received {
+                    self.heard.push(packet.to_vec());
+                }
+            }
             self.transport.handle_timeout(Instant::now());
             while let Some(it) = self.transport.poll_transmit() {
-                let _ = self.socket.send_to(&it.data, it.remote);
+                self.send(it.remote, &it.data);
             }
             thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    fn send(&mut self, to: SocketAddr, data: &[u8]) {
+        if to != TUNNEL_SERVER {
+            if !self.is_blocked {
+                let _ = self.socket.send_to(data, to);
+            }
+        } else if let Some(tunnel) = &mut self.tunnel {
+            tunnel.send_datagram(data).expect("sent");
         }
     }
 
@@ -191,7 +230,7 @@ impl Client {
         rtp::write(&header, &[], &[], Form::OneByte, &[7; 80], &mut packet).expect("a packet");
         let sent = self.transport.send_rtp(Instant::now(), &packet, &mut out);
         let path = sent.expect("connected");
-        self.socket.send_to(&out, path.remote).expect("sent");
+        self.send(path.remote, &out);
         packet
     }
 }
@@ -204,7 +243,7 @@ fn voice() -> (UdpSocket, SocketAddr, Transport) {
     let agent = Agent::new(
         Mode::Full,
         own,
-        &[address],
+        &[address, tunnel_client(0)],
         Config::default(),
         Instant::now(),
     );
@@ -361,5 +400,60 @@ fn a_server_without_voice_says_so() {
         let mut a = Client::new(&server, &sign_in(database, ada));
         a.ask(channel, false);
         assert_eq!(a.ended().code, ErrorCode::CALL_NO_VOICE);
+    });
+}
+
+#[test]
+fn someone_without_udp_talks_too() {
+    in_database!("duydas_c_tunnel", |config| {
+        let database = &mut open(config);
+        let [ada, bob] = [(); 2].map(|()| user(database));
+        let channel = store::create_channel(database, ada, "genel").expect("a channel");
+        store::add_member(database, channel, bob).expect("in");
+        let server = Running::with_voice(config, None, Rules::default());
+        let mut a = Client::new(&server, &sign_in(database, ada));
+        let token = sign_in(database, bob);
+        let mut b = Client::new(&server, &token);
+        a.join(channel, false);
+        b.is_blocked = true;
+        b.join(channel, false);
+        let said = a.say(1);
+        b.wait("heard", |it| it.heard == [said.clone()]);
+        let said = b.say(1);
+        a.wait("heard", |it| it.heard == [said.clone()]);
+
+        // The connection breaks, and another one goes on with the same call.
+        let ticket = b.joined.as_ref().expect("in a call").ticket.clone();
+        let open = |ticket: &str| Wire::open(server.address, None, VOICE, Some(ticket));
+        b.tunnel = Some(open(&ticket).expect("open"));
+        let said = b.say(2);
+        a.wait("heard", |it| it.heard.last() == Some(&said));
+        let said = a.say(2);
+        b.wait("heard", |it| it.heard.last() == Some(&said));
+
+        // The user's own token is no ticket, and a ticket opens nothing else.
+        let refused = Some(Status(401));
+        assert_eq!(open(&token.text()).err(), refused);
+        assert_eq!(Wire::open(server.address, None, VOICE, None).err(), refused);
+        let wrong = Wire::open(server.address, None, GATEWAY, Some(&ticket));
+        assert_eq!(wrong.err(), refused);
+
+        // It ends with the place.
+        let leave = LeaveCall {
+            join_id: b.last_join,
+        };
+        b.wire
+            .send(ClientFrameKind::LeaveCall(leave))
+            .expect("sent");
+        let start = Instant::now();
+        let tunnel = b.tunnel.as_mut().expect("a tunnel");
+        let code = loop {
+            assert!(start.elapsed() < PATIENCE);
+            if let Err(code) = tunnel.datagrams() {
+                break code;
+            }
+        };
+        assert_eq!(code, Some(Code::NORMAL));
+        assert_eq!(open(&ticket).err(), refused);
     });
 }

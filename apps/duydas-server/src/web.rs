@@ -1516,11 +1516,14 @@ fn is_of_type(fields: &Fields<'_>, wanted: &str) -> bool {
 
 /// The access token of a request (RFC 6750 §2.1).
 pub(crate) fn bearer(fields: &Fields<'_>) -> Option<Token> {
+    Token::parse(Kind::Access, credentials(fields)?)
+}
+
+/// What the request brings as its bearer token.
+pub(crate) fn credentials<'a>(fields: &Fields<'a>) -> Option<&'a str> {
     let (scheme, token) = fields.get("authorization")?.split_once(' ')?;
-    if !scheme.eq_ignore_ascii_case("bearer") {
-        return None;
-    }
-    Token::parse(Kind::Access, token.trim_start_matches(' '))
+    let is_bearer = scheme.eq_ignore_ascii_case("bearer");
+    is_bearer.then(|| token.trim_start_matches(' '))
 }
 
 fn read<M: Message>(body: &[u8]) -> Result<M, Answer> {

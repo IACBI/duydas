@@ -53,6 +53,10 @@ struct Net {
     loss: f64,
     rng: Rng,
     v6_down: bool,
+    /// Nothing gets through but what a tunnel carries.
+    udp_down: bool,
+    /// When the tunnel is there.
+    tunnel_from: Duration,
     to_sfu_down: bool,
     to_client_down: bool,
     flight: Vec<Packet>,
@@ -93,6 +97,8 @@ impl Net {
             loss: 0.0,
             rng: Rng(1),
             v6_down: false,
+            udp_down: false,
+            tunnel_from: Duration::ZERO,
             to_sfu_down: false,
             to_client_down: false,
             flight: Vec::new(),
@@ -144,7 +150,12 @@ impl Net {
             Side::Client => self.to_sfu_down,
             Side::Sfu => self.to_client_down,
         };
-        if lost || down || (self.v6_down && transmit.remote.is_ipv6()) {
+        let blocked = if is_tunnel(transmit.remote) {
+            self.elapsed() < self.tunnel_from
+        } else {
+            self.udp_down || (self.v6_down && transmit.remote.is_ipv6())
+        };
+        if lost || down || blocked {
             return;
         }
         let delay = match self.v6_delay {
@@ -432,10 +443,15 @@ fn unusable_hosts_and_candidates_are_refused() {
         new(Mode::Lite, &["192.0.2.1:5000", "192.0.2.2:5000"]),
         Some(Error::Candidate)
     );
-    assert_eq!(
-        new(Mode::Lite, &["192.0.2.1:5000", "[2001:db8::1]:5000"]),
-        None
-    );
+    let both = ["192.0.2.1:5000", "[2001:db8::1]:5000"];
+    assert_eq!(new(Mode::Lite, &both), None);
+    // The end of a tunnel comes beside them, and there is only one.
+    let tunnels = [TUNNEL_SERVER, tunnel_client(7)].map(|it| it.to_string());
+    let [server, client] = tunnels.each_ref().map(|it| &**it);
+    assert_eq!(new(Mode::Lite, &[both[0], both[1], server]), None);
+    for mode in [Mode::Lite, Mode::Full] {
+        assert_eq!(new(mode, &[server, client]), Some(Error::Candidate));
+    }
 
     let mut net = Net::new(&[CLIENT_V4], &[SFU_V4], false);
     let sfu = net.sfu.credentials().clone();
@@ -1835,4 +1851,87 @@ fn link_local_addresses_keep_their_interface() {
     let check = client.poll_transmit().expect("a check");
     assert_eq!(check.remote, peer);
     assert!([on(3), on(4)].contains(&check.local));
+}
+
+#[test]
+fn a_tunnel_has_addresses_that_no_network_has() {
+    assert!(is_tunnel(TUNNEL_SERVER));
+    assert_eq!(tunnel_number(TUNNEL_SERVER), None);
+    for number in [0, 1, 77, u64::MAX - 1] {
+        let end = tunnel_client(number);
+        assert!(is_tunnel(end) && end != TUNNEL_SERVER);
+        assert_eq!(tunnel_number(end), Some(number));
+    }
+    // The next network after 100::/64, and others.
+    for other in [
+        "[100:0:0:1::1]:9",
+        "[::1]:9",
+        "[2001:db8::1]:9",
+        "0.0.0.1:9",
+    ] {
+        assert!(!is_tunnel(at(other)), "{other}");
+        assert_eq!(tunnel_number(at(other)), None);
+    }
+}
+
+/// A client and the SFU that have a tunnel too, as they name its ends.
+fn with_tunnel() -> (Net, Path) {
+    let (client, server) = (tunnel_client(0), TUNNEL_SERVER);
+    let net = Net::new(
+        &[&client.to_string(), CLIENT_V4, CLIENT_V6],
+        &[&server.to_string(), SFU_V4, SFU_V6],
+        true,
+    );
+    let tunnel = Path {
+        local: client,
+        remote: server,
+    };
+    (net, tunnel)
+}
+
+#[test]
+fn a_tunnel_comes_after_all_other_ways() {
+    let (mut net, tunnel) = with_tunnel();
+    let hosts = net.client.candidates();
+    let kinds: Vec<Kind> = hosts.iter().map(|it| it.kind).collect();
+    assert_eq!(kinds, [Kind::Host, Kind::Host, Kind::Relayed]);
+    assert_eq!(hosts[2].address, tunnel.local);
+    assert!(hosts[2].priority < hosts[1].priority);
+    net.signal();
+    // Its ends pair with each other only.
+    let ends = net.client.pairs.iter().map(|pair| {
+        let local = net.client.hosts[pair.local].address;
+        (local, net.client.remotes[pair.remote].address)
+    });
+    let ends: Vec<_> = ends
+        .filter(|it| is_tunnel(it.0) || is_tunnel(it.1))
+        .collect();
+    assert_eq!(ends, [(tunnel.local, tunnel.remote)]);
+
+    // It answers long before, and is not taken.
+    net.delay = Duration::from_millis(100);
+    net.v6_delay = Some(Duration::from_millis(1));
+    net.v6_down = true;
+    net.run(Duration::from_secs(5));
+    assert_eq!(net.client.selected(), Some(path(CLIENT_V4, SFU_V4)));
+}
+
+#[test]
+fn a_tunnel_is_taken_where_udp_is_blocked() {
+    let (mut net, tunnel) = with_tunnel();
+    net.udp_down = true;
+    // The client opens it only once nothing else worked for a while.
+    net.tunnel_from = Duration::from_millis(1200);
+    net.signal();
+    net.run(Duration::from_secs(60));
+    assert_eq!(net.client.selected(), Some(tunnel));
+    let back = Path {
+        local: tunnel.remote,
+        remote: tunnel.local,
+    };
+    assert_eq!(net.sfu.selected(), Some(back));
+    let connected = net.first(Side::Client, Event::Selected(tunnel));
+    let connected = connected.expect("selected");
+    assert!(connected < Duration::from_millis(2500), "{connected:?}");
+    assert_eq!(net.client.state(), State::Connected);
 }

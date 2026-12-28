@@ -28,8 +28,9 @@ use duydas_proto::{Message, PROTOCOL_VERSION, close};
 use crate::account::{Access, Kind, SessionId, Token};
 use crate::limit::Limit;
 use crate::store::{LogId, Sent};
-use crate::voice::Command;
+use crate::voice::{Command, Datagram};
 use calls::Calls;
+pub(crate) use calls::Ticket as VoiceTicket;
 pub(crate) use calls::Voice;
 
 mod calls;
@@ -301,6 +302,8 @@ pub(crate) enum Act<C> {
     Run(Job<C>),
     /// Something for the voice thread.
     Voice(Command),
+    /// Something from it, for the connection that a client's voice goes through.
+    Tunnel(C, Datagram),
     /// Calls [`Gateway::tell_calls`] as soon as all connections are at hand.
     TellCalls,
 }
@@ -509,6 +512,7 @@ impl<C: Copy + Eq + Hash> Gateway<C> {
     }
 
     pub(crate) fn closed(&mut self, connection: C) {
+        self.tunnel_closed(connection);
         self.entering.remove(&connection);
         if let Some(number) = self.peers.get(&connection).and_then(|peer| peer.call) {
             self.end_place(number, None);
@@ -601,6 +605,9 @@ impl<C: Copy + Eq + Hash> Gateway<C> {
 
     /// A message came from a client.
     pub(crate) fn frame(&mut self, connection: C, message: &[u8], now: Instant) {
+        if self.tunnelled(connection, message, now) {
+            return;
+        }
         let Some(peer) = self.peers.get(&connection) else {
             return;
         };

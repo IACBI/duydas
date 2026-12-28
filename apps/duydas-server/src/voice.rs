@@ -9,6 +9,7 @@ use std::fmt;
 use std::io;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -16,7 +17,7 @@ use std::time::{Duration, Instant};
 use duydas_sys::poll::{Events, Interest, Poller};
 use duydas_sys::udp;
 use duydas_voice::dtls::{Certificate, FINGERPRINT};
-use duydas_voice::ice::Credentials;
+use duydas_voice::ice::{Credentials, TUNNEL_SERVER, tunnel_client, tunnel_number};
 
 use crate::sfu::{Event, JoinError, Options, PeerId, Place, Sfu};
 
@@ -29,6 +30,8 @@ const DATAGRAM: usize = 65_535;
 const BATCH: usize = 64;
 /// How often the gateway is to look whether those in the calls may still be there.
 const LOOK_EVERY: Duration = Duration::from_secs(5);
+/// Datagrams for tunnels that may wait for the event loop. More are dropped, as a network would.
+const MOST_WAITING: usize = 1024;
 /// How long to wait if the system does not let this thread wait on its sockets.
 const PAUSE: Duration = Duration::from_millis(20);
 
@@ -44,6 +47,8 @@ pub(crate) enum Command {
     },
     MaySpeak(u64, bool),
     Leave(u64),
+    /// A datagram that came through the place's tunnel (ADR 0120).
+    Tunnelled(u64, Vec<u8>),
 }
 
 /// What became of a place.
@@ -54,10 +59,49 @@ pub(crate) enum News {
     Connected(u64),
     /// It has none, or not any more. The place is gone.
     Gone(u64),
+    /// A datagram that is to go through the place's tunnel, if it has one.
+    Tunnel(u64, Datagram),
     /// It is time to look who may still be there. This comes as long as anyone is.
     Look,
     /// The thread has ended.
     Over,
+}
+
+/// A datagram that waits for the event loop.
+pub(crate) struct Datagram {
+    data: Vec<u8>,
+    /// How many do, with this one.
+    waiting: Arc<AtomicUsize>,
+}
+
+impl Datagram {
+    /// None if too many wait already.
+    pub(crate) fn new(data: &[u8], waiting: &Arc<AtomicUsize>) -> Option<Self> {
+        if waiting.fetch_add(1, Ordering::Relaxed) >= MOST_WAITING {
+            waiting.fetch_sub(1, Ordering::Relaxed);
+            return None;
+        }
+        Some(Self {
+            data: data.to_vec(),
+            waiting: Arc::clone(waiting),
+        })
+    }
+
+    pub(crate) fn data(&self) -> &[u8] {
+        &self.data
+    }
+}
+
+impl fmt::Debug for Datagram {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Datagram({} bytes)", self.data.len())
+    }
+}
+
+impl Drop for Datagram {
+    fn drop(&mut self) {
+        self.waiting.fetch_sub(1, Ordering::Relaxed);
+    }
 }
 
 /// Where clients reach the server's voice.
@@ -157,7 +201,9 @@ impl Voice {
         } = calls;
         let certificate = Certificate::generate().map_err(io::Error::other)?;
         let options = Options {
-            hosts: sockets.0.iter().map(|socket| socket.public).collect(),
+            hosts: (sockets.0.iter().map(|socket| socket.public))
+                .chain([TUNNEL_SERVER])
+                .collect(),
             most_in_room: most_in_call as usize,
             most: most as usize,
         };
@@ -174,6 +220,7 @@ impl Voice {
             places: HashMap::new(),
             numbers: HashMap::new(),
             look_at: None,
+            waiting: Arc::default(),
             tell: Tell(tell),
         };
         let thread = thread::Builder::new()
@@ -222,6 +269,8 @@ struct Runner<F: FnMut(News)> {
     places: HashMap<u64, PeerId>,
     numbers: HashMap<PeerId, u64>,
     look_at: Option<Instant>,
+    /// Datagrams for tunnels that the event loop did not take yet.
+    waiting: Arc<AtomicUsize>,
     tell: Tell<F>,
 }
 
@@ -247,7 +296,7 @@ impl<F: FnMut(News)> Runner<F> {
             self.receive(&mut buffer);
             let now = Instant::now();
             if self.sfu.poll_timeout().is_some_and(|at| at <= now) {
-                let send = &mut sender(&self.sockets);
+                let send = &mut sender(&self.sockets, &self.waiting, &mut self.tell.0);
                 self.sfu.handle_timeout(now, send);
             }
             self.pass_events_on();
@@ -288,8 +337,14 @@ impl<F: FnMut(News)> Runner<F> {
                 Command::Leave(number) => {
                     if let Some(id) = self.places.remove(&number) {
                         self.numbers.remove(&id);
-                        self.sfu.leave(now, id, &mut sender(&self.sockets));
+                        let send = &mut sender(&self.sockets, &self.waiting, &mut self.tell.0);
+                        self.sfu.leave(now, id, send);
                     }
+                }
+                Command::Tunnelled(number, data) => {
+                    let from = tunnel_client(number);
+                    let send = &mut sender(&self.sockets, &self.waiting, &mut self.tell.0);
+                    self.sfu.receive(now, TUNNEL_SERVER, from, &data, send);
                 }
             }
         }
@@ -306,7 +361,7 @@ impl<F: FnMut(News)> Runner<F> {
                     Err(_) => break,
                 };
                 let (now, data) = (Instant::now(), &buffer[..length]);
-                let send = &mut sender(&self.sockets);
+                let send = &mut sender(&self.sockets, &self.waiting, &mut self.tell.0);
                 self.sfu.receive(now, *public, from, data, send);
             }
         }
@@ -342,11 +397,21 @@ impl<F: FnMut(News)> Runner<F> {
     }
 }
 
-/// Sends from the socket that has this public address. What the system does not take now is lost, as
-/// anything may be on a network.
-fn sender(sockets: &[Socket]) -> impl FnMut(SocketAddr, SocketAddr, &[u8]) {
-    |host, to, data| {
-        if let Some(it) = sockets.iter().find(|it| it.public == host) {
+/// Sends from the socket that has this public address, or through a tunnel. What the system does not
+/// take now is lost, as anything may be on a network.
+fn sender(
+    sockets: &[Socket],
+    waiting: &Arc<AtomicUsize>,
+    tell: &mut impl FnMut(News),
+) -> impl FnMut(SocketAddr, SocketAddr, &[u8]) {
+    move |host, to, data| {
+        if host == TUNNEL_SERVER {
+            if let Some(number) = tunnel_number(to)
+                && let Some(datagram) = Datagram::new(data, waiting)
+            {
+                tell(News::Tunnel(number, datagram));
+            }
+        } else if let Some(it) = sockets.iter().find(|it| it.public == host) {
             let _ = it.socket.send_to(data, to);
         }
     }

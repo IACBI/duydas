@@ -12,7 +12,7 @@
 
 use std::collections::VecDeque;
 use std::fmt;
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::time::{Duration, Instant};
 
 use duydas_sys::crypto::{self, HmacSha1};
@@ -177,6 +177,38 @@ fn ice_chars(text: &str, least: usize, most: usize) -> bool {
     (least..=most).contains(&text.len()) && text.bytes().all(|byte| ICE_CHARS.contains(&byte))
 }
 
+/// The server's end of a tunnel: a connection that carries the datagrams where UDP is blocked (ADR
+/// 0120). Like [`tunnel_client`] it stands for no address of a network, as `100::/64` is never
+/// carried by one (RFC 6666).
+pub const TUNNEL_SERVER: SocketAddr = tunnel(0);
+
+/// The client's end of the tunnel with this number, which each tunnel of a server has to have for
+/// itself.
+pub const fn tunnel_client(number: u64) -> SocketAddr {
+    tunnel(number.wrapping_add(1))
+}
+
+/// The number of the tunnel that this address is the client's end of.
+pub fn tunnel_number(address: SocketAddr) -> Option<u64> {
+    match address.ip() {
+        IpAddr::V6(ip) if is_tunnel(address) => (ip.to_bits() as u64).checked_sub(1),
+        _ => None,
+    }
+}
+
+const fn tunnel(end: u64) -> SocketAddr {
+    let ip = Ipv6Addr::from_bits((0x0100 << 112) | end as u128);
+    SocketAddr::new(IpAddr::V6(ip), 9)
+}
+
+/// Whether an address is the end of a tunnel, and not one of a network.
+pub fn is_tunnel(address: SocketAddr) -> bool {
+    match address.ip() {
+        IpAddr::V6(ip) => ip.to_bits() >> 64 == 0x0100 << 48,
+        IpAddr::V4(_) => false,
+    }
+}
+
 /// How a candidate was found (RFC 8445 §5.1.1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -186,7 +218,7 @@ pub enum Kind {
     ServerReflexive,
     /// An address the peer saw a check come from.
     PeerReflexive,
-    /// An address on a TURN server.
+    /// An address on a TURN server, or the end of a tunnel ([`TUNNEL_SERVER`]).
     Relayed,
 }
 
@@ -395,7 +427,7 @@ impl Agent {
     /// Choosing the hosts is the caller's: RFC 8445 §5.1.1.1 leaves out loopback, site-local and
     /// IPv4-compatible IPv6 addresses, and IPv4-mapped ones. A lite agent takes at most one of
     /// each address family (§5.2). Priorities go IPv6 first, with IPv4 mixed in (RFC 8421 §4),
-    /// and otherwise in the order given.
+    /// and otherwise in the order given. The end of a tunnel comes last, and beside the others.
     pub fn new(
         mode: Mode,
         credentials: Credentials,
@@ -412,8 +444,10 @@ impl Agent {
         {
             return Err(Error::Candidate);
         }
+        let (tunnels, hosts): (Vec<_>, Vec<_>) =
+            hosts.into_iter().partition(|address| is_tunnel(*address));
         let v6 = hosts.iter().filter(|address| address.is_ipv6()).count();
-        if mode == Mode::Lite && (v6 > 1 || hosts.len() - v6 > 1) {
+        if tunnels.len() > 1 || mode == Mode::Lite && (v6 > 1 || hosts.len() - v6 > 1) {
             return Err(Error::Candidate);
         }
         let mut tiebreaker = [0u8; 8];
@@ -422,16 +456,22 @@ impl Agent {
         let mut ips: Vec<IpAddr> = Vec::new();
         let hosts = intermingle(&hosts)
             .into_iter()
+            .chain(tunnels)
             .enumerate()
             .map(|(rank, address)| {
                 if !ips.contains(&address.ip()) {
                     ips.push(address.ip());
                 }
                 let foundation = ips.iter().position(|ip| *ip == address.ip()).unwrap_or(0) + 1;
+                let kind = if is_tunnel(address) {
+                    Kind::Relayed
+                } else {
+                    Kind::Host
+                };
                 Candidate {
-                    kind: Kind::Host,
+                    kind,
                     address,
-                    priority: priority(Kind::Host, u16::MAX - rank as u16),
+                    priority: priority(kind, u16::MAX - rank as u16),
                     foundation: foundation.to_string(),
                 }
             })
@@ -633,6 +673,7 @@ impl Agent {
             for (remote, candidate) in self.remotes.iter().enumerate() {
                 if host.address.is_ipv4() != candidate.address.is_ipv4()
                     || link_local(host.address) != link_local(candidate.address)
+                    || is_tunnel(host.address) != is_tunnel(candidate.address)
                 {
                     continue;
                 }

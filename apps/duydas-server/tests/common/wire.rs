@@ -226,6 +226,46 @@ impl Wire {
         self.socket.write_all(&out)
     }
 
+    /// Sends a datagram of a call's voice.
+    pub(crate) fn send_datagram(&mut self, data: &[u8]) -> std::io::Result<()> {
+        let (mut message, mut out) = (Vec::new(), Vec::new());
+        self.websocket
+            .send_binary(&mut message, data)
+            .expect("open");
+        self.stream.send(&message, &mut out).expect("open");
+        self.socket.write_all(&out)
+    }
+
+    /// The datagrams that are there within a moment, or how the WebSocket was closed.
+    pub(crate) fn datagrams(&mut self) -> Result<Vec<Vec<u8>>, Option<Code>> {
+        let mut all = Vec::new();
+        let mut buffer = [0; 16 * 1024];
+        let moment = Some(Duration::from_millis(1));
+        self.socket.set_read_timeout(moment).expect("a timeout");
+        loop {
+            let (mut message, mut out) = (Vec::new(), Vec::new());
+            let input = self.stream.input();
+            let received = self.websocket.receive(input, Instant::now(), &mut message);
+            let (used, event) = received.expect("the protocol");
+            self.stream.consume(used);
+            let _ = self.stream.send(&message, &mut out);
+            let _ = self.socket.write_all(&out);
+            match event {
+                Some(websocket::Event::Binary(bytes)) => all.push(bytes),
+                Some(websocket::Event::Close { code, .. }) => return Err(code),
+                Some(websocket::Event::Text(text)) => panic!("text: {text}"),
+                None => match self.socket.read(&mut buffer) {
+                    Ok(0) => return Err(None),
+                    Ok(read) => self.stream.receive(&buffer[..read], &mut out),
+                    Err(error) => match error.kind() {
+                        ErrorKind::WouldBlock | ErrorKind::TimedOut => return Ok(all),
+                        _ => return Err(None),
+                    },
+                },
+            }
+        }
+    }
+
     /// The next frame, or how the WebSocket was closed. `None` if the connection broke.
     pub(crate) fn next(&mut self) -> Result<ServerFrameKind, Option<Code>> {
         let start = Instant::now();
