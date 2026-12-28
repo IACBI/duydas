@@ -1,8 +1,10 @@
 //! Calls: who is in one, and the user's own place in it (ADR 0117).
 
 use std::collections::HashMap;
+use std::mem;
 
-use duydas_client::calls::{News, State, Why};
+use duydas_client::calls::held::Why as NoKey;
+use duydas_client::calls::{News, State, Talk, Why};
 use duydas_client::voice::Config;
 use duydas_core::permissions::Permissions;
 use duydas_i18n::{Key, Localizer, args};
@@ -31,6 +33,9 @@ pub(super) struct Calls {
     is_muted: bool,
     /// Those that the user chose.
     devices: Config,
+    /// When the others hear the user, and the name of the key for it in their language, if this knows it.
+    talk: Talk,
+    key: Option<String>,
     /// Counts the calls that the user went into. The keys go to one of the call's buttons each time,
     /// unless the user has gone on to something else.
     visits: u64,
@@ -47,6 +52,10 @@ struct Own {
     speaking: Vec<u32>,
     microphone_works: bool,
     speakers_work: bool,
+    /// What is in the way of the key to talk.
+    no_key: Option<NoKey>,
+    /// The key is held.
+    talks: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,6 +81,8 @@ pub(super) enum Told {
         speakers: bool,
     },
     Muted(bool),
+    /// When the others hear them.
+    Talk,
     Came(String),
     Went(String),
 }
@@ -94,6 +105,14 @@ fn why(why: Why) -> Key {
     }
 }
 
+fn why_no_key(why: NoKey) -> Key {
+    match why {
+        NoKey::NoKey => Key::CallKeyNone,
+        NoKey::Taken => Key::CallKeyTaken,
+        _ => Key::CallKeyUnsupported,
+    }
+}
+
 impl Own {
     /// With the channel's name as `channel` has it.
     fn say(&self, l: &Localizer, channel: &str) -> String {
@@ -113,6 +132,11 @@ impl Own {
         }
         if self.stage == Stage::In && !self.speakers_work {
             broken.push(l.tr(Key::CallSpeakersBroken));
+        }
+        if self.stage == Stage::In
+            && let Some(why) = self.no_key
+        {
+            broken.push(l.tr(why_no_key(why)));
         }
         broken
     }
@@ -159,6 +183,30 @@ impl Conversation {
         }
     }
 
+    /// The others hear the user like this from now on. `name` is what the user calls the key for it.
+    pub(crate) fn use_talk(&mut self, talk: Talk, name: Option<String>) -> Option<Command> {
+        let key = |talk: &Talk| match talk {
+            Talk::Open => None,
+            Talk::Held { key, .. } => Some(*key),
+        };
+        let is_other = self.calls.talk != talk;
+        let is_other_key = key(&self.calls.talk) != key(&talk);
+        // What the system calls it is not known here, and stays.
+        if is_other_key || name.is_some() {
+            self.calls.key = name;
+        }
+        self.calls.talk = talk.clone();
+        // Also after a call that is over: they may be on the way into another, and that news be late.
+        let own = self.calls.own.as_mut().filter(|_| is_other)?;
+        if is_other_key {
+            (own.no_key, own.talks) = (None, false);
+            if own.stage == Stage::In && !self.calls.is_muted {
+                self.alerts.push(Alert::Call(Told::Talk));
+            }
+        }
+        Some(Command::Talk(talk))
+    }
+
     pub(super) fn join_call(&mut self, channel_id: u64) -> Option<Command> {
         let channel = self.channel_name(channel_id)?.to_owned();
         self.calls.own = Some(Own {
@@ -168,10 +216,12 @@ impl Conversation {
             speaking: Vec::new(),
             microphone_works: true,
             speakers_work: true,
+            no_key: None,
+            talks: false,
         });
         self.alerts.push(Alert::Call(Told::Own));
-        let devices = self.calls.devices.clone();
-        Some(Command::JoinCall(channel_id, devices))
+        let (devices, talk) = (self.calls.devices.clone(), self.calls.talk.clone());
+        Some(Command::JoinCall(channel_id, devices, talk))
     }
 
     /// The user presses the button at the channel, which goes away.
@@ -230,6 +280,36 @@ impl Conversation {
                     self.alerts.push(Alert::Call(told));
                 }
                 return is_news.then_some(Command::LookForDevices);
+            }
+            News::Key(name) => {
+                // Otherwise it is that of the settings.
+                let is_other = name.is_some_and(|name| {
+                    let name = Some(name).filter(|name| !name.is_empty());
+                    let before = mem::replace(&mut self.calls.key, name);
+                    before != self.calls.key
+                });
+                let own = self.calls.own.as_mut()?;
+                own.no_key = None;
+                // A desktop may ask the user only once they are there.
+                let needs_key = self.calls.talk != Talk::Open && !self.calls.is_muted;
+                if is_other && needs_key && own.stage == Stage::In {
+                    self.alerts.push(Alert::Call(Told::Talk));
+                }
+            }
+            News::NoKey(why) => {
+                // It may come late, and the user need no key any more.
+                let needs_key = self.calls.talk != Talk::Open;
+                let own = self.calls.own.as_mut().filter(|_| needs_key)?;
+                own.no_key = Some(why);
+                // Otherwise it is said once they are there, and not muted.
+                if own.stage == Stage::In && !self.calls.is_muted {
+                    self.alerts.push(Alert::Call(Told::Talk));
+                }
+            }
+            News::Talks(talks) => {
+                if let Some(own) = &mut self.calls.own {
+                    own.talks = talks;
+                }
             }
         }
         None
@@ -305,6 +385,7 @@ impl Conversation {
                     let mut said = vec![own.say(l, &own.channel)];
                     let is_over = matches!(own.stage, Stage::Over(_));
                     said.extend((self.calls.is_muted && !is_over).then(|| l.tr(Key::CallMutedNow)));
+                    said.extend(self.how_to_talk(l));
                     said.extend(own.broken(l));
                     said.extend(self.listens_only().then(|| l.tr(Key::CallListenOnly)));
                     said.join(" ")
@@ -328,7 +409,7 @@ impl Conversation {
                 said.extend(broken.unwrap_or_default());
                 said.join(" ")
             }
-            Told::Muted(_) => self.say_microphone(l),
+            Told::Muted(_) | Told::Talk => self.say_microphone(l),
             Told::Came(name) => l.tr_args(Key::CallCame, &args!(name = name.as_str())),
             Told::Went(name) => l.tr_args(Key::CallWent, &args!(name = name.as_str())),
         }
@@ -340,14 +421,40 @@ impl Conversation {
             return l.tr(Key::CallMutedNow);
         }
         let own = self.calls.own.as_ref();
-        let is_broken = own.is_some_and(|own| own.stage == Stage::In && !own.microphone_works);
+        let own = own.filter(|own| own.stage == Stage::In);
+        let is_broken = own.is_some_and(|own| !own.microphone_works);
+        let no_key = own.and_then(|own| own.no_key);
+        let how = match (&self.calls.talk, no_key) {
+            (Talk::Open, _) => l.tr(Key::CallHeardNow),
+            (Talk::Held { .. }, None) => self.say_key(l),
+            (Talk::Held { .. }, Some(why)) => l.tr(why_no_key(why)),
+        };
         let but = [
             (self.listens_only(), Key::CallListenOnly),
             (is_broken, Key::CallMicrophoneBroken),
         ];
         let but = but.into_iter().filter(|(is_so, _)| *is_so);
-        let said = [Key::CallHeardNow].into_iter().chain(but.map(|it| it.1));
-        said.map(|key| l.tr(key)).collect::<Vec<_>>().join(" ")
+        let said = [how].into_iter().chain(but.map(|it| l.tr(it.1)));
+        said.collect::<Vec<_>>().join(" ")
+    }
+
+    fn say_key(&self, l: &Localizer) -> String {
+        match &self.calls.key {
+            Some(key) => l.tr_args(Key::CallHoldKey, &args!(key = key.as_str())),
+            None => l.tr(Key::CallHoldSystemKey),
+        }
+    }
+
+    /// Which key to hold, if that is what keeps the others from hearing the user.
+    fn how_to_talk(&self, l: &Localizer) -> Option<String> {
+        let own = self.calls.own.as_ref()?;
+        let is_so = own.stage == Stage::In
+            && own.no_key.is_none()
+            && own.microphone_works
+            && !self.calls.is_muted
+            && !self.listens_only()
+            && self.calls.talk != Talk::Open;
+        is_so.then(|| self.say_key(l))
     }
 
     /// Whether the user is in a call where the server does not let the others hear them.
@@ -418,12 +525,22 @@ impl Conversation {
         let mut parts = vec![Element::from(said).key("where")];
         let broken = own.broken(l).into_iter();
         parts.extend(broken.map(|broken| text(broken).color(theme.danger).into()));
+        if let Some(how) = self.how_to_talk(l) {
+            let (said, color) = if own.talks {
+                (l.tr(Key::CallTalking), theme.text)
+            } else {
+                (how, theme.text_muted)
+            };
+            let said = text(said).color(color).size(type_scale::CAPTION);
+            parts.push(Element::from(said).key("talk"));
+        }
         if self.listens_only() {
             let only = text(l.tr(Key::CallListenOnly)).color(theme.text_muted);
             parts.push(only.size(type_scale::CAPTION).into());
         }
         let again = |key| act(l.tr(key), Message::JoinCall(own.channel_id));
-        if own.stage == Stage::In && !(own.microphone_works && own.speakers_work) {
+        let works = own.microphone_works && own.speakers_work && own.no_key.is_none();
+        if own.stage == Stage::In && !works {
             parts.push(Element::from(again(Key::CallReconnect)).key("reconnect"));
         }
         // The call may end just as the user presses a button in the last line. So none that opens the

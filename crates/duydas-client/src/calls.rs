@@ -18,6 +18,8 @@ use std::time::{Duration, Instant, SystemTime};
 use duydas_proto::v1::{
     CallEnded, CallJoined, ClientFrameKind, ErrorCode, JoinCall, LeaveCall, SetMuted,
 };
+pub use duydas_sys::held;
+use duydas_sys::held::{Key, Watch};
 use duydas_voice::ice::{Candidate, Credentials, Kind};
 use duydas_voice::transport::Failure;
 
@@ -40,10 +42,12 @@ const LONGEST_WAIT: Duration = Duration::from_secs(15);
 const MOST_FAILURES: u32 = 12;
 /// A call that lasted so long before it broke is one that works.
 const GOOD_AFTER: Duration = Duration::from_secs(30);
+/// The voice goes on for so long after the key to talk came up: many let go with the last syllable.
+const TALK_ON: Duration = Duration::from_millis(200);
 /// How often it is looked at how late it is.
 const TICK: Duration = Duration::from_secs(5);
 /// The least time between two mutes that the server is told of. It closes the connection over more than
-/// two a second (ADR 0115), and push-to-talk can be faster. The last one always gets there.
+/// two a second (ADR 0115), and a user can be faster. The last one always gets there.
 const BETWEEN_MUTES: Duration = Duration::from_millis(600);
 /// A server has one address of each family.
 const MOST_ADDRESSES: usize = 8;
@@ -68,6 +72,22 @@ pub enum State {
     },
 }
 
+/// When the others hear the user, unless they are muted.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Talk {
+    /// Always.
+    #[default]
+    Open,
+    /// Only while they hold a key, whichever program has the keyboard (ADR 0118).
+    Held {
+        /// Which. Where the system asks the user for it, this is what they are offered. `None` if
+        /// there is none, and then nobody hears them.
+        key: Option<Key>,
+        /// What it is for, in the user's language, if the system asks them.
+        purpose: String,
+    },
+}
+
 /// What the user's place in a call has new.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum News {
@@ -84,6 +104,14 @@ pub enum News {
         /// The speakers do.
         speakers: bool,
     },
+    /// The key to talk is watched from now on. `Some` with what the system calls it, where it asks
+    /// the user for it, which may be empty.
+    Key(Option<String>),
+    /// The key to talk cannot be watched, or not any more. Nobody hears the user until they join anew
+    /// or choose something else.
+    NoKey(held::Why),
+    /// Whether the user holds the key to talk. They can be muted nevertheless.
+    Talks(bool),
 }
 
 /// Why the user is in no call any more.
@@ -145,6 +173,9 @@ enum Word {
     Join(u64, Config),
     Leave,
     Mute(bool),
+    Talk(Talk),
+    /// Of the key that is watched with this number.
+    Key(u64, held::Event),
     Volume(f32),
     /// The connection with this number is there, and the server has calls for so many.
     Online(u64, u32),
@@ -177,7 +208,8 @@ impl Calls {
         Self::with(Devices, tell)
     }
 
-    /// The same on other devices than the system's, such as in a test. See [`Call::start_on`].
+    /// The same on other devices than the system's, such as in a test, where nobody holds a key to
+    /// talk. See [`Call::start_on`].
     ///
     /// # Errors
     ///
@@ -225,6 +257,12 @@ impl Calls {
     /// Stops sending voice, or starts again. The others are told.
     pub fn set_muted(&self, muted: bool) {
         self.say(Word::Mute(muted));
+    }
+
+    /// Sets when the others hear the user. It holds for later calls too, and a call that they are in
+    /// goes on with it at once.
+    pub fn set_talk(&self, talk: Talk) {
+        self.say(Word::Talk(talk));
     }
 
     /// See [`Call::set_volume`]. It holds for later calls too.
@@ -319,6 +357,7 @@ impl Voice for Call {
 }
 
 type Tell = Box<dyn FnMut(voice::Event) + Send>;
+type TellKey = Box<dyn FnMut(held::Event) + Send>;
 
 trait Voices {
     type Voice: Voice + Send;
@@ -326,6 +365,11 @@ trait Voices {
     /// What to start with when the user goes into a call, and to stay with for as long as it lasts.
     fn choose(&self, config: Config) -> Config {
         config
+    }
+
+    /// Watches a key until what this gives is dropped.
+    fn watch(&self, key: Option<Key>, purpose: &str, tell: TellKey) -> Box<dyn Any + Send> {
+        Box::new(Watch::start(key, purpose, tell))
     }
 
     fn start(
@@ -367,6 +411,11 @@ where
     F: Fn(&Config, Hears, Plays) -> Result<Box<dyn Any>, voice::Error> + Send + Sync + 'static,
 {
     type Voice = Call;
+
+    /// Nobody holds a key on these.
+    fn watch(&self, _: Option<Key>, _: &str, _: TellKey) -> Box<dyn Any + Send> {
+        Box::new(())
+    }
 
     fn start(
         &mut self,
@@ -450,6 +499,17 @@ struct Seat<V: Voices> {
     /// The connection, and for how many the server has calls.
     online: Option<(u64, u32)>,
     muted: bool,
+    talk: Talk,
+    /// The key to talk, while the user is in a call or on the way into one.
+    key: Option<Box<dyn Any + Send>>,
+    /// Of the last key that was watched. No number is used again.
+    key_number: u64,
+    /// It is down.
+    is_held: bool,
+    /// It came up, and the voice goes on until then.
+    talks_until: Option<Instant>,
+    /// What was told of that last.
+    talks: bool,
     volume: f32,
     wish: Option<Wish>,
     /// Of the last time that the server was asked. No number is used again.
@@ -482,6 +542,12 @@ impl<V: Voices> Seat<V> {
             words,
             online: None,
             muted: false,
+            talk: Talk::Open,
+            key: None,
+            key_number: 0,
+            is_held: false,
+            talks_until: None,
+            talks: false,
             volume: 1.0,
             wish: None,
             join_id: 0,
@@ -513,6 +579,7 @@ impl<V: Voices> Seat<V> {
             self.look(Moment::now());
         }
         drop(self.voice.take());
+        self.key = None;
         self.give_back();
     }
 
@@ -529,7 +596,8 @@ impl<V: Voices> Seat<V> {
             Step::Waiting(_) | Step::Connecting(_) | Step::In(_) => tick,
         };
         let left = GIVE_UP.saturating_sub(now.since(&wish.good_at));
-        Some(next.min(now.clock + left).min(mute.unwrap_or(next)))
+        let dues = [Some(next), Some(now.clock + left), mute, self.talks_until];
+        dues.into_iter().flatten().min()
     }
 
     fn hear(&mut self, word: Word, now: Moment) {
@@ -545,6 +613,8 @@ impl<V: Voices> Seat<V> {
                 // itself. The user may be elsewhere then, and their headset with them, and no other
                 // microphone is to be opened, nor the call played to a room.
                 let config = self.voices.choose(config);
+                // Also anew if it is watched already: it may be the key that did not work.
+                self.watch_key();
                 self.wish = Some(Wish {
                     channel_id,
                     config,
@@ -560,9 +630,22 @@ impl<V: Voices> Seat<V> {
             Word::Leave => self.leave(None),
             Word::Mute(muted) => {
                 self.muted = muted;
-                if let Some((_, voice)) = &self.voice {
-                    voice.set_muted(muted);
+                // What was left of the last word is not sent later either.
+                self.talks_until = self.talks_until.filter(|_| !muted);
+                self.open_or_close();
+            }
+            Word::Talk(talk) => {
+                let is_same_key = match (&self.talk, &talk) {
+                    (Talk::Held { key: before, .. }, Talk::Held { key, .. }) => before == key,
+                    (before, talk) => before == talk,
+                };
+                self.talk = talk;
+                if self.wish.is_some() && !is_same_key {
+                    self.watch_key();
                 }
+            }
+            Word::Key(number, event) if self.key.is_some() && number == self.key_number => {
+                self.hear_key(event, now);
             }
             Word::Volume(volume) => {
                 self.volume = volume;
@@ -605,7 +688,64 @@ impl<V: Voices> Seat<V> {
             Word::Voice(number, event) if self.is_voice(number) => {
                 self.happened(event, now);
             }
-            Word::Ended(_) | Word::Voice(..) | Word::Stop => {}
+            Word::Ended(_) | Word::Voice(..) | Word::Key(..) | Word::Stop => {}
+        }
+    }
+
+    /// Whether nobody is to hear the user now. When it is not known, nobody is.
+    fn is_silent(&self) -> bool {
+        let is_closed = self.talk != Talk::Open && !self.is_held && self.talks_until.is_none();
+        self.muted || is_closed
+    }
+
+    fn open_or_close(&mut self) {
+        let talks = self.is_held || self.talks_until.is_some();
+        if mem::replace(&mut self.talks, talks) != talks {
+            (self.tell)(News::Talks(talks));
+        }
+        if let Some((_, voice)) = &self.voice {
+            voice.set_muted(self.is_silent());
+        }
+    }
+
+    /// Watches the key that the user chose now, if they did, and none before.
+    fn watch_key(&mut self) {
+        self.forget_key();
+        let Talk::Held { key, purpose } = &self.talk else {
+            return;
+        };
+        self.key_number += 1;
+        let (number, words) = (self.key_number, self.words.clone());
+        let tell = Box::new(move |event| {
+            let _ = words.send(Word::Key(number, event));
+        });
+        (self.tell)(News::Key(None));
+        self.key = Some(self.voices.watch(*key, purpose, tell));
+    }
+
+    /// Whoever holds it does not talk any more.
+    fn forget_key(&mut self) {
+        // First, as on some systems a key cannot be watched twice.
+        self.key = None;
+        (self.is_held, self.talks_until) = (false, None);
+        self.open_or_close();
+    }
+
+    fn hear_key(&mut self, event: held::Event, now: Moment) {
+        match event {
+            held::Event::Held(is_held) => {
+                let was_held = mem::replace(&mut self.is_held, is_held);
+                if was_held && !is_held {
+                    self.talks_until = Some(now.clock + TALK_ON);
+                }
+                self.open_or_close();
+            }
+            held::Event::Named(name) => (self.tell)(News::Key(Some(name))),
+            held::Event::Lost(why) => {
+                self.forget_key();
+                (self.tell)(News::NoKey(why));
+            }
+            _ => {}
         }
     }
 
@@ -633,6 +773,13 @@ impl<V: Voices> Seat<V> {
     /// Does what is due.
     fn look(&mut self, now: Moment) {
         self.expire(now);
+        if self
+            .talks_until
+            .take_if(|until| *until <= now.clock)
+            .is_some()
+        {
+            self.open_or_close();
+        }
         if self.has_to_say_muted() && self.mute_not_before.is_none_or(|at| at <= now.clock) {
             let muted = self.muted;
             self.say(ClientFrameKind::SetMuted(SetMuted { muted }));
@@ -703,7 +850,7 @@ impl<V: Voices> Seat<V> {
         }
         // Before the new voice, as not every system opens a device twice.
         self.end_voice();
-        let number = self.join_id;
+        let (number, is_silent) = (self.join_id, self.is_silent());
         let Some(wish) = &mut self.wish else {
             return;
         };
@@ -714,10 +861,10 @@ impl<V: Voices> Seat<V> {
         let tell = Box::new(move |event| {
             let _ = words.send(Word::Voice(number, event));
         });
-        let (config, muted) = (&wish.config, self.muted);
+        let config = &wish.config;
         let started = place(joined)
             .ok_or(Why::System)
-            .map(|place| self.voices.start(config, muted, identity, &place, tell));
+            .map(|place| self.voices.start(config, is_silent, identity, &place, tell));
         wish.step = Step::Connecting(*at);
         let error = match started {
             Ok(Ok(voice)) => {
@@ -846,6 +993,7 @@ impl<V: Voices> Seat<V> {
     /// The user is in no call after this.
     fn leave(&mut self, why: Option<Why>) {
         self.end_voice();
+        self.forget_key();
         self.give_back();
         if self.wish.take().is_some() {
             self.tell(State::Out { why });

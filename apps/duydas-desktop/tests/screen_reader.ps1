@@ -225,13 +225,16 @@ Await 'what is answered above the composer' {
 $send = @(Here)[-1]
 
 $edit = One $C::Edit
-# The microphone, the speakers, what notifications show, and the language.
+# The microphone, the speakers, when the others hear the user, what notifications show, and the
+# language.
 $combos = All $window $C::ComboBox
-Check 'four lists to choose from' `
-  ($combos.Count -eq 4 -and @($combos | Where-Object { $_.Current.Name.Length -eq 0 }).Count -eq 0)
-$microphone, $speakers, $notices, $combo = $combos
+Check 'five lists to choose from' `
+  ($combos.Count -eq 5 -and @($combos | Where-Object { $_.Current.Name.Length -eq 0 }).Count -eq 0)
+$microphone, $speakers, $talk, $notices, $combo = $combos
 Check 'a microphone chosen' `
   ((Pattern $microphone ([System.Windows.Automation.ValuePattern])).Current.Value.Length -gt 0)
+Check 'how to talk' `
+  ((Pattern $talk ([System.Windows.Automation.ValuePattern])).Current.Value.Length -gt 0)
 $list = One $C::List
 foreach ($e in @($edit, $send, $combo, $list)) {
   Check "a name for $($e.Current.ControlType.ProgrammaticName)" ($e.Current.Name.Length -gt 0)

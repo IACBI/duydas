@@ -16,6 +16,8 @@ mod settings;
 
 use std::process::ExitCode;
 
+use duydas_client::calls::held;
+
 fn main() -> ExitCode {
     let probe = perf::Probe::from_env();
     let keeping = match backend::Keeping::from_env() {
@@ -36,7 +38,7 @@ fn main() -> ExitCode {
     let l10n = settings
         .language
         .map_or_else(duydas_i18n::Localizer::system, duydas_i18n::Localizer::new);
-    let app = app::App::new(l10n, settings, Box::new(connect), probe);
+    let app = app::App::new(l10n, settings, held::choice(), Box::new(connect), probe);
     match duydas_toolkit::run(app.settings(), app) {
         Ok(_) => ExitCode::SUCCESS,
         Err(error) => {

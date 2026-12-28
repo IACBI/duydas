@@ -14,6 +14,10 @@ struct Played {
     muted: bool,
     volume: f32,
     fails: Option<fn() -> voice::Error>,
+    /// The keys that are watched, and all that ever were.
+    watched: usize,
+    keys: Vec<(Option<Key>, String)>,
+    presses: Vec<TellKey>,
     is_headset_away: bool,
 }
 
@@ -44,8 +48,26 @@ impl Drop for Playing {
     }
 }
 
+/// A key that only a test presses.
+struct Watching(Player);
+
+impl Drop for Watching {
+    fn drop(&mut self) {
+        self.0.played().watched -= 1;
+    }
+}
+
 impl Voices for Player {
     type Voice = Playing;
+
+    fn watch(&self, key: Option<Key>, purpose: &str, tell: TellKey) -> Box<dyn Any + Send> {
+        let mut played = self.played();
+        assert_eq!(played.watched, 0, "one at a time");
+        played.watched += 1;
+        played.keys.push((key, purpose.to_owned()));
+        played.presses.push(tell);
+        Box::new(Watching(self.clone()))
+    }
 
     fn choose(&self, config: Config) -> Config {
         if self.played().is_headset_away {
@@ -223,6 +245,29 @@ impl World {
         self.hear();
     }
 
+    /// The key that was watched last says this.
+    fn key(&mut self, event: held::Event) {
+        let last = self.player.played().keys.len() - 1;
+        self.key_of(last, event);
+    }
+
+    /// The same of an earlier one.
+    fn key_of(&mut self, index: usize, event: held::Event) {
+        (self.player.played().presses[index])(event);
+        self.hear();
+    }
+
+    /// Whether the voice that runs is sent.
+    fn is_heard(&self) -> bool {
+        let played = self.player.played();
+        assert_eq!(played.running.len(), 1);
+        !played.muted
+    }
+
+    fn other(&self) -> Vec<News> {
+        std::mem::take(&mut *self.other.lock().expect("no panic"))
+    }
+
     fn hear(&mut self) {
         while let Ok(word) = self.heard.try_recv() {
             self.say(word);
@@ -358,7 +403,7 @@ fn who_speaks_and_what_is_broken_is_over_with_the_voice() {
         microphone: false,
         speakers: true,
     };
-    let other = |world: &World| std::mem::take(&mut *world.other.lock().expect("no panic"));
+    let other = |world: &World| world.other();
     world.voice(voice::Event::Speaking(vec![99]));
     world.voice(is_broken.clone());
     assert_eq!(other(&world), [News::Speaking(vec![99]), broken]);
@@ -379,6 +424,180 @@ fn who_speaks_and_what_is_broken_is_over_with_the_voice() {
     other(&world);
     world.say(Word::Leave);
     assert_eq!(other(&world), []);
+}
+
+const DOWN: held::Event = held::Event::Held(true);
+const UP: held::Event = held::Event::Held(false);
+
+fn holding(key: Key) -> Talk {
+    Talk::Held {
+        key: Some(key),
+        purpose: "talk".to_owned(),
+    }
+}
+
+/// In a call where the user is heard only while they hold a key.
+fn with_key() -> World {
+    let mut world = World::new();
+    world.say(Word::Talk(holding(Key::F(8))));
+    world.connect(25);
+    world.join();
+    world.get_in();
+    assert_eq!(world.other(), [News::Key(None)]);
+    world
+}
+
+#[test]
+fn a_user_is_heard_while_they_hold_the_key() {
+    let mut world = with_key();
+    let keys = [(Some(Key::F(8)), "talk".to_owned())];
+    assert_eq!(world.player.played().keys, keys);
+    assert!(!world.is_heard());
+    for _ in 0..2 {
+        world.key(DOWN);
+        assert_eq!(world.other(), [News::Talks(true)]);
+        assert!(world.is_heard());
+        world.wait(2 * SECOND);
+        world.key(DOWN);
+        world.key(UP);
+        // The last syllable is on its way.
+        assert_eq!(world.other(), []);
+        assert!(world.is_heard());
+        let end = world.seat.deadline(world.now).expect("something");
+        assert_eq!(end, world.now.clock + TALK_ON);
+        world.wait(TALK_ON - Duration::from_millis(1));
+        assert!(world.is_heard());
+        world.wait(Duration::from_millis(1));
+        assert!(!world.is_heard());
+        assert_eq!(world.other(), [News::Talks(false)]);
+    }
+    // Pressed again within that time, it does not end.
+    world.key(DOWN);
+    world.key(UP);
+    world.wait(TALK_ON / 2);
+    world.key(DOWN);
+    world.wait(TALK_ON);
+    assert!(world.is_heard());
+    // The server and the others are told nothing of all that.
+    assert_eq!(world.sent(), []);
+}
+
+#[test]
+fn whoever_is_muted_stays_that_with_the_key() {
+    let mut world = with_key();
+    world.say(Word::Mute(true));
+    world.key(DOWN);
+    assert!(!world.is_heard());
+    world.say(Word::Mute(false));
+    assert!(world.is_heard());
+    // It counts at once, also just after the key.
+    world.key(UP);
+    assert!(world.is_heard());
+    world.say(Word::Mute(true));
+    assert!(!world.is_heard());
+    world.say(Word::Mute(false));
+    assert!(!world.is_heard(), "they let it go before");
+}
+
+/// Nobody is heard who does not know it.
+#[test]
+fn a_key_that_is_lost_closes_the_microphone() {
+    let mut world = with_key();
+    world.key(DOWN);
+    world.other();
+    world.key(held::Event::Lost(held::Why::Taken));
+    let expected = [News::Talks(false), News::NoKey(held::Why::Taken)];
+    assert_eq!(world.other(), expected);
+    assert!(!world.is_heard());
+    assert_eq!(world.player.played().watched, 0);
+    world.key(DOWN);
+    assert!(!world.is_heard(), "that was on its way");
+    // Also just after it was let go.
+    let mut other = with_key();
+    other.key(DOWN);
+    other.key(UP);
+    other.key(held::Event::Lost(held::Why::Unsupported));
+    assert!(!other.is_heard());
+    // Whoever joins anew has it tried again.
+    world.join();
+    assert_eq!(world.player.played().watched, 1);
+    world.get_in();
+    world.other();
+    world.key_of(0, DOWN);
+    assert!(!world.is_heard(), "that is the one before");
+    world.key(held::Event::Named("Ctrl+K".to_owned()));
+    assert_eq!(world.other(), [News::Key(Some("Ctrl+K".to_owned()))]);
+    world.key(DOWN);
+    assert!(world.is_heard());
+}
+
+#[test]
+fn a_key_is_watched_only_for_a_call() {
+    let watched = |world: &World| world.player.played().watched;
+    let mut world = World::new();
+    world.say(Word::Talk(holding(Key::F(8))));
+    world.connect(25);
+    assert_eq!(watched(&world), 0);
+    world.join();
+    assert_eq!(watched(&world), 1, "it is soon needed");
+    // It is held already when the voice begins.
+    world.key(DOWN);
+    world.get_in();
+    assert!(world.is_heard());
+    // A call that comes back goes on with it, and a desktop does not ask the user again.
+    world.voice(voice::Event::Disconnected);
+    world.get_in();
+    assert!(world.is_heard());
+    assert_eq!(world.player.played().keys.len(), 1);
+    world.other();
+    world.say(Word::Leave);
+    assert_eq!(watched(&world), 0);
+    assert_eq!(world.other(), [News::Talks(false)]);
+    world.key(DOWN);
+    assert_eq!(world.other(), []);
+    // Also if it ends by itself.
+    world.sent();
+    world.join();
+    let join_id = world.asked().join_id;
+    world.end(join_id, ErrorCode::TOO_MANY, None);
+    assert_eq!(watched(&world), 0);
+}
+
+#[test]
+fn the_way_to_talk_can_change_during_a_call() {
+    let mut world = World::in_call();
+    assert!(world.is_heard());
+    assert_eq!(world.player.played().keys, []);
+    world.say(Word::Talk(holding(Key::F(8))));
+    assert!(!world.is_heard());
+    world.key(DOWN);
+    assert!(world.is_heard());
+    // Another key is up until it is seen down.
+    world.other();
+    world.say(Word::Talk(holding(Key::RightControl)));
+    assert_eq!(world.other(), [News::Talks(false), News::Key(None)]);
+    assert!(!world.is_heard());
+    world.key(DOWN);
+    // The same one in another language is no other.
+    world.say(Word::Talk(Talk::Held {
+        key: Some(Key::RightControl),
+        purpose: "konuş".to_owned(),
+    }));
+    assert!(world.is_heard());
+    assert_eq!(world.player.played().keys.len(), 2);
+    world.key(UP);
+    world.say(Word::Talk(Talk::Open));
+    assert!(world.is_heard());
+    assert_eq!(world.player.played().watched, 0);
+    world.wait(TALK_ON);
+    assert!(world.is_heard());
+    // It holds for later calls too.
+    world.say(Word::Leave);
+    world.say(Word::Talk(holding(Key::F(9))));
+    world.sent();
+    world.join();
+    world.get_in();
+    assert!(!world.is_heard());
 }
 
 /// The list of the system is only read. Where there is none, as on some machines that run the tests, the
@@ -663,7 +882,7 @@ fn places_that_make_no_sense_are_not_taken() {
     assert_eq!(place(many).expect("a place").candidates.len(), 8);
 }
 
-/// Push-to-talk can be faster than the server wants to hear of it.
+/// A user can be faster than the server wants to hear of it.
 #[test]
 fn the_server_hears_of_mutes_now_and_then() {
     let mut world = World::in_call();

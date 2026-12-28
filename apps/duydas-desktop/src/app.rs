@@ -4,6 +4,8 @@ use std::fmt;
 use std::path::PathBuf;
 use std::time::Instant;
 
+use duydas_client::calls::Talk;
+use duydas_client::calls::held::{self, Key as Held};
 use duydas_client::voice::{Config, Connected, Device};
 use duydas_i18n::{Key, Localizer, UiLocale, args};
 use duydas_proto::requests::HistoryMessage;
@@ -19,7 +21,7 @@ use duydas_ui::tokens::{space, text as type_scale};
 
 use crate::backend::{Account, Command, Event, Private, Problem};
 use crate::perf::Probe;
-use crate::settings::{Notices as Shown, Settings as Kept};
+use crate::settings::{Notices as Shown, Settings as Kept, Talk as Talks};
 use conversation::Conversation;
 use notices::{Change, Item, Notices};
 use sign_in::Form;
@@ -44,6 +46,9 @@ pub(crate) struct App {
     connected: Connected,
     microphones: Vec<Choice>,
     speakers: Vec<Choice>,
+    /// Who decides on the key to talk here, and the list of what the user can choose.
+    keys: held::Choice,
+    talks: Vec<Talking>,
     notices: Notices,
     /// Starts the thread that has the session.
     connect: Option<Connect>,
@@ -80,6 +85,8 @@ pub(crate) enum Message {
     /// The user chose this microphone for calls, or `None` for that of the system.
     Microphone(Option<String>),
     Speakers(Option<String>),
+    /// The user chose when the others hear them in calls.
+    Talk(Talks),
     Focused(bool),
     NoticeChosen,
     Conversation(conversation::Message),
@@ -109,6 +116,50 @@ impl fmt::Display for Way {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(&self.1)
     }
+}
+
+/// When the others hear the user, in their language.
+#[derive(Debug, Clone, PartialEq)]
+struct Talking(Talks, String);
+
+impl fmt::Display for Talking {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.1)
+    }
+}
+
+/// What the user calls this key.
+fn key_name(l: &Localizer, key: Held) -> String {
+    match key {
+        Held::F(number) => format!("F{number}"),
+        Held::RightControl => l.tr(Key::KeyRightControl),
+        _ => l.tr(Key::KeyScrollLock),
+    }
+}
+
+/// What there is to choose from. A key that is not on this system stays there and says so.
+fn talks(l: &Localizer, keys: &held::Choice, chosen: Talks) -> Vec<Talking> {
+    let hold = |key| {
+        let name = key_name(l, key);
+        let said = l.tr_args(Key::TalkHold, &args!(key = name));
+        Talking(Talks::Held(Some(key)), said)
+    };
+    let mut all = vec![Talking(Talks::Always, l.tr(Key::TalkAlways))];
+    match keys {
+        held::Choice::Keys(keys) => all.extend(keys.iter().copied().map(hold)),
+        held::Choice::System => {
+            // The key of another system is what the user is offered here.
+            let key = match chosen {
+                Talks::Held(key) => key,
+                Talks::Always => None,
+            };
+            all.push(Talking(Talks::Held(key), l.tr(Key::TalkHoldSystem)));
+        }
+    }
+    if !all.iter().any(|it| it.0 == chosen) {
+        all.push(Talking(chosen, l.tr(Key::TalkNoKey)));
+    }
+    all
 }
 
 /// A device for calls, by what the system calls it.
@@ -168,8 +219,15 @@ fn ways(l: &Localizer) -> Vec<Way> {
 }
 
 impl App {
-    /// `l10n` is for the language that is kept, or else for that of the system.
-    pub(crate) fn new(l10n: Localizer, kept: Kept, connect: Connect, probe: Option<Probe>) -> Self {
+    /// `l10n` is for the language that is kept, or else for that of the system. `keys` are those to
+    /// talk with.
+    pub(crate) fn new(
+        l10n: Localizer,
+        kept: Kept,
+        keys: held::Choice,
+        connect: Connect,
+        probe: Option<Probe>,
+    ) -> Self {
         let mut app = Self {
             kept,
             ways: ways(&l10n),
@@ -184,8 +242,11 @@ impl App {
             connected: Connected::default(),
             microphones: Vec::new(),
             speakers: Vec::new(),
+            keys,
+            talks: Vec::new(),
         };
         app.list_devices();
+        app.list_talks();
         app
     }
 
@@ -198,6 +259,28 @@ impl App {
             chosen.microphone.as_ref(),
         );
         self.speakers = choices(l, connected.speakers.as_ref(), chosen.speakers.as_ref());
+    }
+
+    fn list_talks(&mut self) {
+        self.talks = talks(&self.l10n, &self.keys, self.kept.talk);
+    }
+
+    /// Has calls go as the user chose, and gives what the call that they are in needs for that.
+    fn use_talk(&mut self) -> Option<Command> {
+        let l = &self.l10n;
+        let (talk, name) = match self.kept.talk {
+            Talks::Always => (Talk::Open, None),
+            Talks::Held(key) => {
+                let purpose = l.tr(Key::TalkPurpose);
+                let is_ours = matches!(self.keys, held::Choice::Keys(_));
+                let name = key.filter(|_| is_ours).map(|key| key_name(l, key));
+                (Talk::Held { key, purpose }, name)
+            }
+        };
+        match &mut self.screen {
+            Screen::Conversation(it) | Screen::Leaving(it) => it.use_talk(talk, name),
+            _ => None,
+        }
     }
 
     /// The user chose others for calls. A call that they are in goes on with those.
@@ -358,6 +441,7 @@ impl App {
                 // They are in no call yet.
                 conversation.use_devices(self.kept.devices.clone());
                 self.screen = Screen::Conversation(Box::new(conversation));
+                self.use_talk();
             }
             Event::SignedOut(problem) => {
                 let form = match &mut self.screen {
@@ -534,7 +618,7 @@ impl App {
     }
 
     /// The devices for calls, each list with its name above it.
-    fn devices(&self) -> [Element<'_, Message>; 4] {
+    fn devices(&self) -> [Element<'_, Message>; 6] {
         type Choose = fn(Option<String>) -> Message;
         let list = |choices, chosen: &Option<String>, key, choose: Choose| {
             let choices: &Vec<Choice> = choices;
@@ -556,11 +640,17 @@ impl App {
             Key::SettingsSpeakers,
             Message::Speakers,
         );
+        let talk = self.talks.iter().find(|it| it.0 == self.kept.talk).cloned();
+        let talks = pick_list(&self.talks, talk, |talk| Message::Talk(talk.0))
+            .label(self.l10n.tr(Key::SettingsTalk))
+            .width(Length::Fill);
         [
             self.caption(Key::SettingsMicrophone).into(),
             microphones.into(),
             self.caption(Key::SettingsSpeakers).into(),
             speakers.into(),
+            self.caption(Key::SettingsTalk).into(),
+            talks.into(),
         ]
     }
 
@@ -711,8 +801,12 @@ impl toolkit::App for App {
                 self.l10n = Localizer::new(locale);
                 self.ways = ways(&self.l10n);
                 self.list_devices();
+                self.list_talks();
                 self.kept.language = Some(locale);
                 self.keep();
+                if let Some(command) = self.use_talk() {
+                    self.ask(command, cx);
+                }
                 cx.set_language(locale.tag());
                 cx.set_title(self.l10n.tr(Key::AppName));
                 self.say_anew(cx);
@@ -748,6 +842,20 @@ impl toolkit::App for App {
                     speakers,
                 };
                 self.choose_devices(devices, cx);
+            }
+            Message::Talk(talk) => {
+                self.kept.talk = talk;
+                self.keep();
+                self.list_talks();
+                let command = self.use_talk();
+                if let Screen::Conversation(conversation) = &mut self.screen {
+                    for alert in conversation.take_alerts(&self.l10n) {
+                        cx.announce(alert);
+                    }
+                }
+                if let Some(command) = command {
+                    self.ask(command, cx);
+                }
             }
             Message::NoticeChosen => self.follow_notice(cx),
             Message::Conversation(message) => self.converse(message, cx),

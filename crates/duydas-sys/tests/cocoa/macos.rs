@@ -17,6 +17,7 @@ use crate::objc::*;
 
 mod access;
 mod files;
+mod held;
 mod keyboard;
 
 const TESTS: &[(&str, fn())] = &[
@@ -37,6 +38,7 @@ const TESTS: &[(&str, fn())] = &[
         keyboard::dead_keys,
     ),
     ("secrets_are_typed_in_private", keyboard::secure_input),
+    ("a_key_is_seen_from_anywhere", held::watched),
     ("the_candidate_window_follows_the_cursor", candidate_window),
     ("the_pointer_moves_clicks_and_scrolls", pointing),
     ("the_color_scheme_is_followed", color_scheme),

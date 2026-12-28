@@ -745,6 +745,7 @@ xlib! {
     XFreeCursor: fn(*mut Display, Cursor) -> c_int;
     XkbSetDetectableAutoRepeat: fn(*mut Display, Bool, *mut Bool) -> Bool;
     XkbKeycodeToKeysym: fn(*mut Display, KeyCode, c_int, c_int) -> KeySym;
+    XQueryKeymap: fn(*mut Display, *mut c_char) -> c_int;
     XGetModifierMapping: fn(*mut Display) -> *mut XModifierKeymap;
     XFreeModifiermap: fn(*mut XModifierKeymap) -> c_int;
     XRefreshKeyboardMapping: fn(*mut XMappingEvent) -> c_int;

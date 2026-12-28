@@ -398,13 +398,15 @@ send = once("what is answered above the composer", here, lambda found: [
     "genel 60" in button.get_name() for button in found[-5:]] == [True] * 4 + [False])[-1]
 
 entry = one(Atspi.Role.ENTRY)
-# The microphone, the speakers, what notifications show, and the language.
-microphone, speakers, notices, combo = once(
-    "four lists to choose from", lambda: descendants(frame, Atspi.Role.COMBO_BOX),
-    lambda found: len(found) == 4)
+# The microphone, the speakers, when the others hear the user, what notifications show, and the
+# language.
+microphone, speakers, talk, notices, combo = once(
+    "five lists to choose from", lambda: descendants(frame, Atspi.Role.COMBO_BOX),
+    lambda found: len(found) == 5)
 check("a microphone chosen", len(microphone.get_attributes().get("valuetext", "")) > 0)
+check("how to talk", len(talk.get_attributes().get("valuetext", "")) > 0)
 history = one(Atspi.Role.LIST)
-for node in (entry, send, microphone, speakers, notices, combo, history):
+for node in (entry, send, microphone, speakers, talk, notices, combo, history):
     check(f"a name for the {node.get_role_name()}", len(node.get_name()) > 0)
     check(f"the {node.get_role_name()} in the frame", node.get_parent() is not None)
 
