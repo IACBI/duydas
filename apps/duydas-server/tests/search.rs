@@ -2,7 +2,7 @@
 
 mod common;
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use common::wire::{Browser, Reply, Running};
 use common::{in_database, open, user};
@@ -349,6 +349,7 @@ fn people_search_over_https() {
             });
             all.collect::<Vec<_>>()
         };
+        let begun = Instant::now();
         let first = page(&ask(browser, &ada_token, &news(0, None)));
         assert_eq!(numbers(&first), (6..=30).rev().collect::<Vec<_>>());
         assert_eq!(
@@ -374,11 +375,19 @@ fn people_search_over_https() {
             };
             refused(&ask(browser, &ada_token, &search), 400, ErrorCode::INVALID);
         }
-        // Ten at once, and what made no sense did not count.
-        for _ in 0..8 {
-            page(&ask(browser, &ada_token, &news(0, None)));
-        }
-        let much = ask(browser, &ada_token, &news(0, None));
+        // Ten at once, and what made no sense did not count. On a busy computer there is time for
+        // another one every two seconds.
+        let mut searches = 2;
+        let much = loop {
+            let reply = ask(browser, &ada_token, &news(0, None));
+            if reply.status != 200 {
+                break reply;
+            }
+            searches += 1;
+            let most = 10 + begun.elapsed().as_secs() / 2;
+            assert!(searches <= most, "{searches} searches, and not {most}");
+        };
+        assert!(searches >= 10, "only {searches}");
         refused(&much, 429, ErrorCode::RATE_LIMITED);
         assert_eq!(ask(browser, &bob_token, &news(0, None)).status, 200);
         // After everything, and before it.
