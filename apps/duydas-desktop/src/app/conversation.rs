@@ -1030,8 +1030,9 @@ impl Conversation {
                 name = name.focus(revision);
             }
             // Those in the call come and go, and with them what has the keys. Enter does no harm here, but
-            // on a page it would close that.
-            let is_messages = self.pages.page == Page::Messages;
+            // on a page it would close that. Whoever is taken out of a channel may be typing there, which
+            // is not to go on in this one.
+            let is_messages = self.pages.page == Page::Messages && self.shown.is_some();
             let name = name.catch_focus(is_messages && self.is_calling_in(channel.id));
             let name = Element::from(name).key("name");
             let members = self.members_of(l, theme, channel.id, loudness);

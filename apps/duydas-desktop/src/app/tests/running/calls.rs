@@ -1251,6 +1251,28 @@ fn the_keys_are_enough_for_a_volume() {
     assert!(!is_in_tree(&mut ui, &list));
 }
 
+/// They may be typing, and a space would press the button of the call's channel.
+#[test]
+fn someone_who_is_taken_out_does_not_get_to_the_calls_channel() {
+    for is_on_page in [false, true] {
+        let (mut ui, commands) = in_call();
+        say_to(&mut ui, Say::Show(9));
+        if is_on_page {
+            permit(&mut ui, Permissions::MANAGE_CHANNELS);
+            open_page(&mut ui, Page::People);
+        }
+        type_text(&mut ui, "a");
+        hear(&mut ui, Event::Channels(vec![channel_of(3, "genel")]));
+        commands.try_iter().count();
+        for key in [KeyName::Space, KeyName::Enter] {
+            press(&mut ui, key, false);
+        }
+        assert!(commands.try_recv().is_err());
+        assert_eq!(conversation(&ui).shown, None);
+        assert_eq!(focused(&mut ui), "");
+    }
+}
+
 #[test]
 fn a_volume_can_be_set_in_every_language_and_size() {
     for locale in UiLocale::selectable() {
