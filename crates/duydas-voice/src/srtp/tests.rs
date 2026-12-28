@@ -484,6 +484,47 @@ fn the_rollover_counter_follows_the_sequence_number_round() {
     }
 }
 
+/// The first packets were lost, and the sequence numbers went round in them.
+#[test]
+fn a_source_is_heard_that_was_missed_before_its_numbers_went_round() {
+    for (seed, profile) in Profile::ALL.into_iter().enumerate() {
+        let (mut sender, mut receiver) = pair(profile, seed as u64);
+        let mut say = |sequence| {
+            let packet = rtp(sequence, 77, &[7; 30]);
+            (protect(&mut sender, &packet), packet)
+        };
+        let lost = say(65_535);
+        let first = say(3);
+        let mut out = b"before".to_vec();
+        receiver.unprotect_rtp(&first.0, &mut out).expect("taken");
+        assert_eq!(out, [&b"before"[..], &first.1].concat());
+        // It is the right index: a copy is noticed, what is late is taken, and it goes on.
+        assert_eq!(unprotect(&mut receiver, &first.0), Err(Error::Replayed));
+        assert_eq!(unprotect(&mut receiver, &lost.0), Ok(lost.1));
+        let next = say(4);
+        assert_eq!(unprotect(&mut receiver, &next.0), Ok(next.1));
+
+        // Whatever is not from the sender still leaves nothing behind.
+        let (mut other, _) = pair(profile, 99);
+        let forged = protect(&mut other, &rtp(3, 78, &[7; 30]));
+        let mut out = b"before".to_vec();
+        let refused = receiver.unprotect_rtp(&forged, &mut out);
+        assert_eq!(
+            (refused, &out[..]),
+            (Err(Error::Authentication), &b"before"[..])
+        );
+        assert_eq!(receiver.rtp.len(), 1);
+
+        // So long after its numbers went round, it is not one that just began.
+        let (_, mut receiver) = pair(profile, seed as u64);
+        for sequence in [0x6000, 0x7fff] {
+            say(sequence);
+        }
+        let late = say(0x8000).0;
+        assert_eq!(unprotect(&mut receiver, &late), Err(Error::Authentication));
+    }
+}
+
 #[test]
 fn a_key_protects_no_more_than_it_may() {
     let window = Window::new(RTP_INDICES - 1);

@@ -16,7 +16,7 @@ use duydas_proto::v1::{
 };
 use duydas_voice::ice::Credentials;
 
-use super::{Act, Failure, Gateway, Job, RETRY, Reader, SENDERS, frame, millis};
+use super::{Act, Failure, Gateway, Job, RETRY, Reader, SENDERS, SessionId, frame, millis};
 use crate::limit::Limit;
 use crate::sfu::{self, JoinError};
 use crate::voice::{Command, News};
@@ -28,6 +28,8 @@ pub(super) const EACH_JOIN: Duration = Duration::from_secs(3);
 /// How often a user may mute themselves or not, as all who read the channel hear of it.
 const MUTES: u32 = 20;
 const EACH_MUTE: Duration = Duration::from_millis(500);
+/// For how long after it broke a client may come back into a call by itself. Ours does for two minutes.
+pub(super) const COMES_BACK: Duration = Duration::from_secs(300);
 
 /// What a user may do in a call.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -56,6 +58,9 @@ struct Place<C> {
     connection: C,
     join_id: u64,
     user: i64,
+    session: SessionId,
+    /// When it was asked for.
+    at: Instant,
     channel: i64,
     muted: bool,
     /// Known once the database has answered.
@@ -71,7 +76,9 @@ pub(super) struct Calls<C> {
     /// By their number. No number is used again, so what comes too late is about nobody.
     places: BTreeMap<u64, Place<C>>,
     /// A user has one place.
-    users: HashMap<i64, u64>,
+    pub(super) users: HashMap<i64, u64>,
+    /// The session with which a user was in a call last, and when they joined there.
+    pub(super) from: HashMap<i64, (SessionId, Instant)>,
     /// Those whom the others see.
     channels: HashMap<i64, BTreeSet<u64>>,
     /// Channels in which something has changed that nobody was told yet.
@@ -93,6 +100,7 @@ impl<C> Calls<C> {
             last: 0,
             places: BTreeMap::new(),
             users: HashMap::new(),
+            from: HashMap::new(),
             channels: HashMap::new(),
             changed: BTreeSet::new(),
             ended: Vec::new(),
@@ -106,6 +114,15 @@ impl<C> Calls<C> {
     /// Whether anyone is in the call of this channel.
     pub(super) fn is_on(&self, channel: i64) -> bool {
         self.channels.contains_key(&channel)
+    }
+
+    /// Whether the user has joined with another session within this time. It counts too if they have
+    /// left there: they are not where this one is.
+    fn is_elsewhere(&self, user: i64, session: SessionId, within: Duration, now: Instant) -> bool {
+        let place = (self.users.get(&user)).and_then(|number| self.places.get(number));
+        let joined = place.map(|place| (place.session, place.at));
+        let mut joined = joined.into_iter().chain(self.from.get(&user).copied());
+        joined.any(|(other, at)| other != session && now.saturating_duration_since(at) < within)
     }
 
     fn state(&self, channel: i64) -> ServerFrameKind {
@@ -136,7 +153,7 @@ impl<C: Copy + Eq + Hash> Gateway<C> {
         let Some(peer) = self.peers.get(&connection) else {
             return;
         };
-        let user = peer.user;
+        let (user, session) = (peer.user, peer.session);
         // Also if this is refused, so that the client knows where it is: where it asked for last,
         // or nowhere.
         if let Some(number) = peer.call {
@@ -147,11 +164,14 @@ impl<C: Copy + Eq + Hash> Gateway<C> {
             code,
             retry_after_ms: wait,
         };
+        let within = Duration::from_millis(join.since_ms.into());
         let mut refused = None;
         if self.calls.most == 0 {
             refused = Some(refuse(ErrorCode::CALL_NO_VOICE, None));
         } else if let Some(wait) = self.calls.joining.take(user, now) {
             refused = Some(refuse(ErrorCode::RATE_LIMITED, Some(millis(wait))));
+        } else if self.calls.is_elsewhere(user, session, within, now) {
+            refused = Some(refuse(ErrorCode::CALL_ELSEWHERE, None));
         }
         let client = Credentials::new(&join.ice_username, &join.ice_password);
         let fingerprint = <[u8; 32]>::try_from(&join.fingerprint[..]);
@@ -175,11 +195,14 @@ impl<C: Copy + Eq + Hash> Gateway<C> {
         }
         self.calls.last += 1;
         let number = self.calls.last;
+        (self.calls.from).retain(|_, (_, at)| now.saturating_duration_since(*at) < COMES_BACK);
         self.calls.users.insert(user, number);
         let place = Place {
             connection,
             join_id: join.join_id,
             user,
+            session,
+            at: now,
             // No channel has the number 0, so nobody may.
             channel: i64::try_from(join.channel_id).unwrap_or(0),
             muted: join.muted,
@@ -276,6 +299,10 @@ impl<C: Copy + Eq + Hash> Gateway<C> {
                     && let Stage::Connecting(ssrc) = place.stage
                 {
                     place.stage = Stage::In(ssrc);
+                    // Not before: a try that came to nothing takes them nowhere.
+                    self.calls
+                        .from
+                        .insert(place.user, (place.session, place.at));
                     let channel = place.channel;
                     self.calls
                         .channels

@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 use duydas_client::Interrupt;
 use duydas_client::attached::{Attached, upload};
 use duydas_client::cache::{Added, Cache, Timeline};
+use duydas_client::calls::Calls;
 use duydas_client::download::{self, SaveError, download};
 use duydas_client::gateway::{End, Gateway, Reason, Update};
 use duydas_client::outbox::{self, New, Outbox, SendId, Unsent};
@@ -286,10 +287,12 @@ impl Live {
             let mut gateway = Gateway::new(cache.log_id(), cache.positions());
             let (session, work) = (Arc::clone(&session), work.clone());
             let (outbox, stop) = (outbox.clone(), gateway_stop.clone());
+            // Nobody can join one in the app yet.
+            let calls = Calls::new(|_| {})?;
             std::thread::Builder::new()
                 .name("gateway".to_owned())
                 .spawn(move || {
-                    let end = gateway.run(&session, &outbox, &stop, &mut |update| {
+                    let end = gateway.run(&session, &outbox, &calls, &stop, &mut |update| {
                         said(&work, number, News::Update(update));
                     });
                     said(&work, number, News::Ended(end));
@@ -862,6 +865,7 @@ impl Live {
                 max_content_bytes,
                 max_file_bytes,
                 user_id,
+                ..
             } => {
                 self.user_id = Some(user_id);
                 if let Some(going) = &mut self.picture {
@@ -951,6 +955,8 @@ impl Live {
                 }
             }
             Update::Unknown { .. } => self.tell_pending(None, tell),
+            // The app does not show calls yet.
+            Update::InCall { .. } => {}
             Update::Resync { channel_id, .. } => {
                 // It may be a new one, whose name nobody knows here.
                 self.gone.retain(|gone| *gone != channel_id);

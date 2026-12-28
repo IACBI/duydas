@@ -69,8 +69,7 @@ Handing a packet to the system took 4.6 µs more on the loopback interface. With
 - **The server can hear.** Voice is encrypted to the server and from it, as `docs/threat-model.md` says. Encryption between the clients is Phase 5.
 - **Someone in a room can report losses that they do not have.** The others then add redundancy that nobody needs, at the same bitrate.
 - **A forged check at the right moment** still takes an address: after its owner has chosen it, and before their handshake is done. That is about two round trips, and whoever forges it has to have a place and to know the owner's address and port. The owner's place is then ended at once, and they join anew.
-- **A listener's first packets of a speaker** can be lost just as the speaker's sequence numbers start over. That listener then does not hear them until they join anew. It happens to about one in 65,536 for each packet lost at the start, and is to be dealt with in the client.
-- **Nobody can use it in the app yet.** Sockets, signalling, permissions and the operator's settings are in ADR 0115. A client's `Media` still chooses its own source number and has to learn to take the server's.
+- **Nobody can use it in the app yet.** Sockets, signalling, permissions and the operator's settings are in ADR 0115.
 
 ## Testing
 

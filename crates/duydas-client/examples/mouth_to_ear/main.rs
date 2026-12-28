@@ -12,13 +12,13 @@
 
 #![allow(clippy::print_stdout, reason = "a benchmark reports on stdout")]
 
-use std::net::Ipv4Addr;
 use std::process::ExitCode;
+use std::sync::mpsc::channel;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use duydas_client::voice::{Call, Config, DeviceStats, Event, Stats};
+use duydas_client::voice::{Call, Config, DeviceStats, Event, Identity, Stats};
 use duydas_sys::audio::{self, Direction};
 
 use chirp::{Chirps, Heard};
@@ -282,16 +282,29 @@ fn lock(recording: &Mutex<Recording>) -> MutexGuard<'_, Recording> {
 /// Makes one call, and gives how many chirps there were to be heard again, and how long those
 /// that were took, in ms and sorted.
 fn run(options: &Options) -> Result<(usize, Vec<f64>), String> {
-    let call = |muted| {
-        Call::start(&Config {
-            server: vec![Ipv4Addr::LOCALHOST.into()],
+    let identity = || Identity::new().map_err(|error| error.to_string());
+    let who = [identity()?, identity()?];
+    let network = Network {
+        delay: Duration::from_millis(options.delay.into()),
+        loss: options.loss / 100.0,
+        speakers: options.speakers,
+    };
+    let (_relay, places) = Relay::start(&[&who[0], &who[1]], network);
+    let call = |muted, at: usize| {
+        let config = Config {
             microphone: options.input.clone(),
             speakers: options.output.clone(),
-            muted,
-        })
-        .map_err(|error| error.to_string())
+        };
+        let (tell, events) = channel();
+        let tell = move |event| {
+            let _ = tell.send(event);
+        };
+        Call::start(&config, muted, &who[at], &places[at], tell)
+            .map(|call| (call, events))
+            .map_err(|error| error.to_string())
     };
-    let (mouth, ear) = (call(false)?, call(!options.cost)?);
+    let (mouth, mouth_events) = call(false, 0)?;
+    let (ear, ear_events) = call(!options.cost, 1)?;
     // The speakers say the same, so their voices add up.
     ear.set_volume(options.volume / options.speakers as f32);
     if options.cost {
@@ -299,17 +312,8 @@ fn run(options: &Options) -> Result<(usize, Vec<f64>), String> {
         mouth.set_volume(0.0);
         ear.set_volume(0.0);
     }
-    let network = Network {
-        delay: Duration::from_millis(options.delay.into()),
-        loss: options.loss / 100.0,
-        speakers: options.speakers,
-    };
-    let (_relay, servers) = Relay::start(&[mouth.local(), ear.local()], network);
-    for (call, server) in [&mouth, &ear].into_iter().zip(servers) {
-        call.connect(server);
-    }
-    for call in [&mouth, &ear] {
-        match call.events().recv_timeout(Duration::from_secs(20)) {
+    for events in [&mouth_events, &ear_events] {
+        match events.recv_timeout(Duration::from_secs(20)) {
             Ok(Event::Connected) => {}
             other => return Err(format!("the call did not connect: {other:?}")),
         }

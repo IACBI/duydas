@@ -84,8 +84,9 @@ fn the_bytes_are_those_of_protobuf() {
             ice_password: "pw".into(),
             fingerprint: vec![1, 2, 3],
             muted: true,
+            since_ms: 300,
         })),
-        "2216080710ac021a0461626364220270772a030102033001",
+        "2219080710ac021a0461626364220270772a03010203300138ac02",
     );
     let leave = LeaveCall { join_id: 300 };
     check(&client(ClientFrameKind::LeaveCall(leave)), "2a0308ac02");

@@ -15,6 +15,7 @@
 //! pieces. Each time the speakers run dry in a connected call, it goes 5 ms further ahead, up
 //! to 100 ms.
 
+use std::any::Any;
 use std::fmt;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
@@ -26,7 +27,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use duydas_sys::{audio, crypto};
 use duydas_voice::dtls::{Certificate, FINGERPRINT};
-use duydas_voice::ice::{self, Agent, Candidate, Credentials, Mode};
+use duydas_voice::ice::{self, Agent, Candidate, Credentials, Mode, Path};
 use duydas_voice::media::{self, FRAME, HOP, Media, SourceStats};
 use duydas_voice::transport::{self, Failure, Received, Transport};
 
@@ -57,29 +58,64 @@ const BATCH: usize = 64;
 /// No UDP payload is longer, so none is cut short, which Windows reports as an error.
 const DATAGRAM: usize = 65_535;
 
+/// Takes what the microphone heard.
+pub type Hears = Box<dyn FnMut(&[f32]) + Send>;
+/// Fills in what the speakers play next.
+pub type Plays = Box<dyn FnMut(&mut [f32]) + Send>;
+
 /// What a call is started with.
 #[derive(Clone, Debug, Default)]
 pub struct Config {
-    /// The SFU's addresses. They choose the addresses of this machine that the call uses: the
-    /// ones its traffic to them leaves from.
-    pub server: Vec<IpAddr>,
     /// The microphone, by [`audio::Device::id`]; `None` for the default for calls.
     pub microphone: Option<String>,
     /// The speakers, the same way.
     pub speakers: Option<String>,
-    /// Whether to start muted.
-    pub muted: bool,
 }
 
-/// What one end of a call tells the other through signalling.
+/// Who this end is in one call. Each call has a new one, so that nobody can tell that two are of the
+/// same user.
+#[derive(Debug)]
+pub struct Identity {
+    credentials: Credentials,
+    certificate: Arc<Certificate>,
+}
+
+impl Identity {
+    /// A new one.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Ice`] and [`Error::Certificate`].
+    pub fn new() -> Result<Self, Error> {
+        Ok(Self {
+            credentials: Credentials::generate().map_err(Error::Ice)?,
+            certificate: Arc::new(Certificate::generate().map_err(Error::Certificate)?),
+        })
+    }
+
+    /// The ICE credentials, for the SFU.
+    pub fn credentials(&self) -> &Credentials {
+        &self.credentials
+    }
+
+    /// The fingerprint of the certificate for DTLS, for the SFU.
+    pub fn fingerprint(&self) -> [u8; FINGERPRINT] {
+        self.certificate.fingerprint()
+    }
+}
+
+/// What the SFU says of its end, and of this one's place there.
 #[derive(Clone, Debug)]
-pub struct Description {
-    /// The ICE credentials.
+pub struct Place {
+    /// Its ICE credentials.
     pub credentials: Credentials,
-    /// The ICE candidates.
+    /// Its ICE candidates. They choose the addresses of this machine that the call uses: the ones
+    /// its traffic to them leaves from.
     pub candidates: Vec<Candidate>,
-    /// The fingerprint of the certificate for DTLS.
+    /// The fingerprint of its certificate for DTLS.
     pub fingerprint: [u8; FINGERPRINT],
+    /// The source that this end's voice has to come as.
+    pub ssrc: u32,
 }
 
 /// Why a call could not be started.
@@ -98,6 +134,8 @@ pub enum Error {
     Speakers(audio::Error),
     /// The media could not be set up.
     Media(media::Error),
+    /// What the SFU said of its end cannot be used.
+    Refused(transport::Error),
     /// ICE could not be set up.
     Ice(ice::Error),
     /// No certificate could be made.
@@ -113,6 +151,7 @@ impl fmt::Display for Error {
             Self::Microphone(error) => write!(f, "the microphone: {error}"),
             Self::Speakers(error) => write!(f, "the speakers: {error}"),
             Self::Media(error) => write!(f, "the media: {error}"),
+            Self::Refused(error) => write!(f, "the server's end: {error}"),
             Self::Ice(error) => write!(f, "ICE: {error}"),
             Self::Certificate(error) => write!(f, "the certificate: {error}"),
         }
@@ -126,6 +165,7 @@ impl std::error::Error for Error {
             Self::Socket(error) | Self::Thread(error) => Some(error),
             Self::Microphone(error) | Self::Speakers(error) => Some(error),
             Self::Media(error) => Some(error),
+            Self::Refused(error) => Some(error),
             Self::Ice(error) => Some(error),
             Self::Certificate(error) => Some(error),
         }
@@ -137,9 +177,6 @@ impl std::error::Error for Error {
 pub enum Event {
     /// Voice goes both ways.
     Connected,
-    /// What [`Call::connect`] was given of the SFU cannot be used. The call is over, and its
-    /// devices are released.
-    Refused(transport::Error),
     /// The call could not be connected. It is over, and its devices are released.
     Failed(Failure),
     /// The SFU no longer answers, or let this client go. The call is over, and its devices are
@@ -160,6 +197,8 @@ pub struct DeviceStats {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Stats {
+    /// The way to the SFU, once the call is connected.
+    pub path: Option<Path>,
     /// This end's own stream.
     pub sent: media::Stats,
     /// The others' streams.
@@ -199,7 +238,6 @@ struct Shared {
 }
 
 enum Command {
-    Connect(Box<Description>),
     Stats(SyncSender<Stats>),
     Leave,
 }
@@ -210,18 +248,28 @@ enum Command {
 #[derive(Debug)]
 pub struct Call {
     commands: Sender<Command>,
-    events: Receiver<Event>,
-    local: Description,
     shared: Arc<Shared>,
     thread: Option<JoinHandle<()>>,
 }
 
 impl Call {
-    /// Opens the devices and the sockets. Nothing is sent until [`connect`](Self::connect);
-    /// [`local`](Self::local) is for the SFU meanwhile.
-    pub fn start(config: &Config) -> Result<Self, Error> {
+    /// Opens the devices and the sockets, and connects to the SFU, which was told the identity and
+    /// gave the place. While `muted`, no voice is sent, as with [`set_muted`](Self::set_muted). This
+    /// waits for the devices, which can take a moment. `tell` is called on the
+    /// voice thread and has to return at once. It may be called before this returns.
+    ///
+    /// # Errors
+    ///
+    /// See [`Error`]. No device is open then.
+    pub fn start(
+        config: &Config,
+        muted: bool,
+        identity: &Identity,
+        place: &Place,
+        tell: impl FnMut(Event) + Send + 'static,
+    ) -> Result<Self, Error> {
         let (microphone, speakers) = (config.microphone.clone(), config.speakers.clone());
-        Self::start_with(config, move |mut from, mut to| {
+        Self::start_with(muted, identity, place, tell, move |mut from, mut to| {
             let config = |device| audio::Config {
                 device,
                 channels: 1,
@@ -237,15 +285,42 @@ impl Call {
         })
     }
 
+    /// The same on other devices than the system's. `open` opens them on the voice thread, given what
+    /// they call back: for the microphone and for the speakers, both with one channel at 48 kHz.
+    /// Dropping what it returns has to release them, so that neither is called any more.
+    ///
+    /// # Errors
+    ///
+    /// See [`Error`].
+    pub fn start_on(
+        config: &Config,
+        muted: bool,
+        identity: &Identity,
+        place: &Place,
+        tell: impl FnMut(Event) + Send + 'static,
+        open: impl FnOnce(&Config, Hears, Plays) -> Result<Box<dyn Any>, Error> + Send + 'static,
+    ) -> Result<Self, Error> {
+        let its_config = config.clone();
+        Self::start_with(muted, identity, place, tell, move |mut from, mut to| {
+            let hears = Box::new(move |samples: &[f32]| from.give(samples));
+            let plays = Box::new(move |out: &mut [f32]| to.fill(out, Instant::now()));
+            open(&its_config, hears, plays).map(Other)
+        })
+    }
+
     /// The same on devices that `open` opens, on the voice thread, given what they call back.
     fn start_with<D: Devices>(
-        config: &Config,
+        muted: bool,
+        identity: &Identity,
+        place: &Place,
+        tell: impl FnMut(Event) + Send + 'static,
         open: impl FnOnce(FromMicrophone, ToSpeakers) -> Result<D, Error> + Send + 'static,
     ) -> Result<Self, Error> {
         let now = Instant::now();
         let mut sockets = Vec::new();
         let mut refused = None;
-        for address in routes(&config.server) {
+        let servers = place.candidates.iter().map(|it| it.address.ip());
+        for address in routes(servers) {
             match open_socket(address) {
                 Ok((local, socket)) => sockets.push((local, Arc::new(socket))),
                 Err(error) => refused = Some(error),
@@ -256,29 +331,23 @@ impl Call {
             return Err(refused.map_or(Error::NoRoute, Error::Socket));
         }
         let hosts: Vec<SocketAddr> = sockets.iter().map(|&(local, _)| local).collect();
-        let credentials = Credentials::generate().map_err(Error::Ice)?;
         let agent = Agent::new(
             Mode::Full,
-            credentials.clone(),
+            identity.credentials.clone(),
             &hosts,
             ice::Config::default(),
             now,
         )
         .map_err(Error::Ice)?;
-        let certificate = Arc::new(Certificate::generate().map_err(Error::Certificate)?);
-        let transport = Transport::new(agent, certificate);
-        let local = Description {
-            credentials,
-            candidates: transport.agent().candidates().to_vec(),
-            fingerprint: transport.fingerprint(),
-        };
+        let mut transport = Transport::new(agent, Arc::clone(&identity.certificate));
         let unix = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default();
-        let media = Media::new(now, unix).map_err(Error::Media)?;
+        let mut media = Media::new(now, unix).map_err(Error::Media)?;
+        media.set_ssrc(place.ssrc);
 
         let shared = Arc::new(Shared {
-            muted: AtomicBool::new(config.muted),
+            muted: AtomicBool::new(muted),
             volume: AtomicU32::new(1.0f32.to_bits()),
             piece: AtomicUsize::new(0),
             underruns: AtomicU32::new(0),
@@ -287,13 +356,11 @@ impl Call {
             stop: AtomicBool::new(false),
         });
         let (commands, commanded) = channel();
-        // Connected, and how it ended: room for both, so that telling never waits.
-        let (tell, events) = sync_channel(2);
         let (opened, is_open) = sync_channel(1);
         let thread = thread::Builder::new()
             .name("voice".into())
             .spawn({
-                let shared = Arc::clone(&shared);
+                let (shared, place) = (Arc::clone(&shared), place.clone());
                 move || {
                     let (feed, microphone) = ring(MICROPHONE_RING);
                     let (speakers, drain) = ring(SPEAKERS_RING);
@@ -313,6 +380,15 @@ impl Call {
                             return;
                         }
                     };
+                    // Only now, so that the time that the devices took does not count.
+                    let (it, now) = (&place, Instant::now());
+                    let taken =
+                        transport.set_remote(&it.credentials, &it.candidates, &it.fingerprint, now);
+                    if let Err(error) = taken {
+                        drop((devices, listeners));
+                        let _ = opened.send(Err(Error::Refused(error)));
+                        return;
+                    }
                     let _ = opened.send(Ok(()));
                     let engine = Engine {
                         transport,
@@ -329,7 +405,7 @@ impl Call {
                         report: Vec::new(),
                         commands: commanded,
                         datagrams,
-                        events: tell,
+                        tell: Box::new(tell),
                         shared,
                     };
                     engine.run(devices, listeners);
@@ -340,8 +416,6 @@ impl Call {
         match is_open.recv() {
             Ok(Ok(())) => Ok(Self {
                 commands,
-                events,
-                local,
                 shared,
                 thread: Some(thread),
             }),
@@ -354,21 +428,6 @@ impl Call {
                 Err(Error::Speakers(audio::Error::Panicked))
             }
         }
-    }
-
-    /// What the SFU is to be told of this end.
-    pub fn local(&self) -> &Description {
-        &self.local
-    }
-
-    /// Connects to the SFU, given what signalling told of it. Only the first is taken.
-    pub fn connect(&self, remote: Description) {
-        self.command(Command::Connect(Box::new(remote)));
-    }
-
-    /// What happened to the call, as it happens. The channel closes once the call is over.
-    pub fn events(&self) -> &Receiver<Event> {
-        &self.events
     }
 
     /// Stops sending voice, or starts again. The microphone stays open, for the echo canceller.
@@ -411,7 +470,7 @@ impl Drop for Call {
 /// This machine's addresses that its traffic to `servers` leaves from, each once. Connecting a
 /// UDP socket asks the system's routing table and sends nothing (RFC 8828 §6.2). The machine's
 /// other addresses are not found, and so never told to the SFU.
-fn routes(servers: &[IpAddr]) -> Vec<IpAddr> {
+fn routes(servers: impl IntoIterator<Item = IpAddr>) -> Vec<IpAddr> {
     let mut found = Vec::new();
     for server in servers {
         // ICE takes an IPv4 address written as an IPv6 one for what it is.
@@ -449,6 +508,19 @@ fn open_socket(address: IpAddr) -> io::Result<(SocketAddr, UdpSocket)> {
 trait Devices {
     fn microphone(&self) -> DeviceStats;
     fn speakers(&self) -> DeviceStats;
+}
+
+/// Devices that this module knows nothing of.
+struct Other(#[expect(dead_code, reason = "it is dropped to release them")] Box<dyn Any>);
+
+impl Devices for Other {
+    fn microphone(&self) -> DeviceStats {
+        DeviceStats::default()
+    }
+
+    fn speakers(&self) -> DeviceStats {
+        DeviceStats::default()
+    }
 }
 
 struct Streams {
@@ -675,7 +747,7 @@ struct Engine {
     report: Vec<u8>,
     commands: Receiver<Command>,
     datagrams: Receiver<Datagram>,
-    events: SyncSender<Event>,
+    tell: Box<dyn FnMut(Event) + Send>,
     shared: Arc<Shared>,
 }
 
@@ -697,7 +769,7 @@ impl Engine {
         drop(devices);
         drop(listeners);
         if let End::Told(event) = end {
-            let _ = self.events.try_send(event);
+            (self.tell)(event);
         }
     }
 
@@ -736,20 +808,6 @@ impl Engine {
     fn obey(&mut self, now: Instant, devices: &impl Devices) {
         loop {
             match self.commands.try_recv() {
-                Ok(Command::Connect(remote)) => {
-                    let taken = self.transport.set_remote(
-                        &remote.credentials,
-                        &remote.candidates,
-                        &remote.fingerprint,
-                        now,
-                    );
-                    match taken {
-                        Ok(()) | Err(transport::Error::Ice(ice::Error::AlreadySet)) => {}
-                        Err(error) => {
-                            self.end.get_or_insert(End::Told(Event::Refused(error)));
-                        }
-                    }
-                }
                 Ok(Command::Stats(reply)) => {
                     let _ = reply.try_send(self.stats(now, devices));
                 }
@@ -858,7 +916,7 @@ impl Engine {
         // speakers ran dry over that, it was silence that broke off, and will not happen again.
         self.underruns = self.shared.underruns.load(Ordering::Relaxed);
         self.margin = 0;
-        let _ = self.events.try_send(Event::Connected);
+        (self.tell)(Event::Connected);
     }
 
     fn stats(&self, now: Instant, devices: &impl Devices) -> Stats {
@@ -866,6 +924,7 @@ impl Engine {
             Duration::from_nanos(count.saturating_mul(1_000_000_000) / u64::from(media::RATE))
         };
         Stats {
+            path: self.transport.path(),
             sent: self.media.stats(now),
             sources: self.media.sources().collect(),
             microphone: devices.microphone(),

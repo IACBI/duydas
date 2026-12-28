@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use duydas_client::voice::Description;
+use duydas_client::voice::{Identity, Place};
 use duydas_voice::dtls::Certificate;
 use duydas_voice::ice::{Agent, Config, Credentials, Mode};
 use duydas_voice::transport::{Received, Transport};
@@ -35,6 +35,8 @@ struct Leg {
     socket: UdpSocket,
     local: SocketAddr,
     transport: Transport,
+    /// What the client sends as.
+    ssrc: u32,
     /// What is on its way to the client, and when it arrives.
     flight: VecDeque<(Instant, Packet)>,
 }
@@ -69,9 +71,13 @@ impl Packet {
 impl Relay {
     /// Starts a relay on the loopback interface for `clients`, and gives what each is to
     /// connect to.
-    pub(crate) fn start(clients: &[&Description], network: Network) -> (Self, Vec<Description>) {
-        let mut legs: Vec<Leg> = clients.iter().map(|client| Leg::new(client)).collect();
-        let descriptions = legs.iter().map(Leg::description).collect();
+    pub(crate) fn start(clients: &[&Identity], network: Network) -> (Self, Vec<Place>) {
+        let mut legs: Vec<Leg> = clients
+            .iter()
+            .zip(1..)
+            .map(|(client, ssrc)| Leg::new(client, ssrc << 8))
+            .collect();
+        let places = legs.iter().map(Leg::place).collect();
         let stop = Arc::new(AtomicBool::new(false));
         let thread = thread::spawn({
             let stop = Arc::clone(&stop);
@@ -100,7 +106,7 @@ impl Relay {
             stop,
             thread: Some(thread),
         };
-        (relay, descriptions)
+        (relay, places)
     }
 }
 
@@ -114,7 +120,7 @@ impl Drop for Relay {
 }
 
 impl Leg {
-    fn new(client: &Description) -> Self {
+    fn new(client: &Identity, ssrc: u32) -> Self {
         let now = Instant::now();
         let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("a socket");
         socket.set_nonblocking(true).expect("non-blocking");
@@ -125,21 +131,23 @@ impl Leg {
         let certificate = Arc::new(Certificate::generate().expect("a certificate"));
         let mut transport = Transport::new(agent, certificate);
         transport
-            .set_remote(&client.credentials, &[], &client.fingerprint, now)
+            .set_remote(client.credentials(), &[], &client.fingerprint(), now)
             .expect("the client");
         Self {
             socket,
             local,
             transport,
+            ssrc,
             flight: VecDeque::new(),
         }
     }
 
-    fn description(&self) -> Description {
-        Description {
+    fn place(&self) -> Place {
+        Place {
             credentials: self.transport.agent().credentials().clone(),
             candidates: self.transport.agent().candidates().to_vec(),
             fingerprint: self.transport.fingerprint(),
+            ssrc: self.ssrc,
         }
     }
 

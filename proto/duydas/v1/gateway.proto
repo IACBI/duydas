@@ -95,6 +95,11 @@ message JoinCall {
   // The SHA-256 hash of the certificate that the client shows in DTLS, 32 bytes.
   bytes fingerprint = 5;
   bool muted = 6;
+  // How many milliseconds ago the user said that they want this, or for a client that comes back by
+  // itself, how long ago it asked for the place that it had. If they have joined with another session
+  // since, the answer is CallEnded with ERROR_CODE_CALL_ELSEWHERE, also if they have left there
+  // already. A place that they have there stays.
+  uint32 since_ms = 7;
 }
 
 // Gives the place in a call up. There is no answer. What is still on its way about this place says

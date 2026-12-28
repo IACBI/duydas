@@ -46,8 +46,8 @@ The sockets are bound to those addresses, where RFC 8828 §6.1 suggests the wild
 
 ### The API
 
-- `Call::start(&Config)` opens the devices and sockets. `local()` is what to tell the SFU: the ICE credentials, the candidates and the certificate's fingerprint. `connect(Description)` takes the same of the SFU's. Until then nothing is sent.
-- `events()` is a channel that tells of `Connected`, and then of the end: `Refused` for a description ICE cannot use, `Failed`, or `Disconnected`. The devices are released before the end is told.
+- `Identity::new()` has what to tell the SFU: the ICE credentials and the certificate's fingerprint. `Call::start` takes it with the SFU's answer, a `Place`, and opens the devices and sockets. So no microphone is open before the server has agreed (ADR 0116).
+- A function given to `start` is told of `Connected`, and then of the end: `Failed` or `Disconnected`. The devices are released before the end is told.
 - `set_muted`, `set_volume` and `stats`.
 - Dropping the `Call` says goodbye to the others, closes the transport and releases the devices before it returns. It is not to be dropped in an audio callback: on macOS the devices' streams share a thread, and would wait for each other.
 

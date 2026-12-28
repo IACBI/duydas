@@ -50,7 +50,11 @@ impl Running {
     }
 
     /// The same, with voice at a free port of this machine.
-    pub(crate) fn with_voice(config: &Config) -> Self {
+    pub(crate) fn with_voice(
+        config: &Config,
+        tls: Option<Arc<ServerConfig>>,
+        rules: Rules,
+    ) -> Self {
         let log = store::log_id(&mut super::open(config)).expect("a name");
         let free = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("a port");
         let address = free.local_addr().expect("an address");
@@ -64,7 +68,7 @@ impl Running {
             most_in_call: 25,
             most: 100,
         };
-        Self::with_calls(config, log, None, Rules::default(), Some(calls))
+        Self::with_calls(config, log, tls, rules, Some(calls))
     }
 
     fn with_calls(

@@ -287,6 +287,11 @@ impl Media {
         self.ssrc
     }
 
+    /// Makes it this one, such as one that a server gave. Only before anything is sent.
+    pub fn set_ssrc(&mut self, ssrc: u32) {
+        self.ssrc = ssrc;
+    }
+
     /// The canonical name the reports carry.
     pub fn cname(&self) -> &str {
         &self.cname

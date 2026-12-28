@@ -10,12 +10,13 @@ use std::time::{Duration, Instant};
 
 use duydas_net::websocket::{Code, Connection, Event as Came, Limits};
 use duydas_proto::v1::{
-    ChannelPosition, ClientFrame, ClientFrameKind, ErrorCode, EventKind, Hello, MessageCreated,
-    Renew, ServerFrame, ServerFrameKind,
+    CallMember, ChannelPosition, ClientFrame, ClientFrameKind, ErrorCode, EventKind, Hello,
+    MessageCreated, Renew, ServerFrame, ServerFrameKind,
 };
 use duydas_proto::{Message, PROTOCOL_VERSION, close};
 use duydas_sys::crypto::{fill_random, wipe};
 
+use crate::calls::Calls;
 use crate::outbox::{Next, Outbox, SendId};
 use crate::secret::{Secret, wipe_text};
 use crate::server::{Error, LONGEST_WAIT, Server};
@@ -61,6 +62,8 @@ pub enum Update {
         max_content_bytes: u32,
         /// The longest file that it takes, or 0 if it takes none.
         max_file_bytes: u64,
+        /// How many people can be in a call, or 0 if there are none.
+        max_in_call: u32,
     },
     /// Someone wrote, maybe this user.
     Message {
@@ -136,6 +139,15 @@ pub enum Update {
     Gone {
         /// Which.
         channel_id: u64,
+    },
+    /// This is who is in the call of a channel now, with nobody if it is over. After
+    /// [`Online`](Self::Online) there are no calls until this says so. Without a connection nobody
+    /// knows.
+    InCall {
+        /// Which.
+        channel_id: u64,
+        /// In the order in which they asked for their places. This user is one of them.
+        members: Vec<CallMember>,
     },
     /// There is no connection. The next is tried after this time.
     Offline {
@@ -244,7 +256,11 @@ enum Stage {
     /// The server has until then for its first frame.
     New(Instant),
     /// It let this user in, and takes messages of this length.
-    Ready { user_id: u64, longest: u32 },
+    Ready {
+        user_id: u64,
+        longest: u32,
+        most_in_call: u32,
+    },
 }
 
 /// Why one connection ended.
@@ -325,9 +341,9 @@ impl Gateway {
             .map(|(channel, sequence)| (*channel, *sequence))
     }
 
-    /// Connects, sends what is in the outbox, and tells what comes until the session is over or its
-    /// [`Interrupt`] is used. If the connection breaks, it makes a new one, and waits longer each
-    /// time that this fails.
+    /// Connects, sends what is in the outbox and what `calls` wants, and tells what comes until the
+    /// session is over or its [`Interrupt`] is used. If the connection breaks, it makes a new one,
+    /// and waits longer each time that this fails.
     ///
     /// It needs a thread of its own. Others can use the session meanwhile, for as long as they
     /// want: nothing here waits for it but a new connection. Every few minutes it is locked by
@@ -335,10 +351,27 @@ impl Gateway {
     ///
     /// `interrupt` ends this and nothing else, so that the session can still sign out afterwards.
     /// If a token is being asked for then, that goes on, and the session is locked until its end.
+    ///
+    /// Whoever is in a call is out of it when this returns, or soon after.
     pub fn run(
         &mut self,
         session: &Arc<Mutex<Session>>,
         outbox: &Outbox,
+        calls: &Calls,
+        interrupt: &Interrupt,
+        tell: &mut dyn FnMut(Update),
+    ) -> End {
+        let end = self.connections(session, outbox, calls, interrupt, tell);
+        calls.over();
+        end
+    }
+
+    /// One connection after the other.
+    fn connections(
+        &mut self,
+        session: &Arc<Mutex<Session>>,
+        outbox: &Outbox,
+        calls: &Calls,
         interrupt: &Interrupt,
         tell: &mut dyn FnMut(Update),
     ) -> End {
@@ -349,7 +382,7 @@ impl Gateway {
             coming: None,
         };
         loop {
-            let (reason, wanted) = match self.connection(&mut tokens, outbox, tell) {
+            let (reason, wanted) = match self.connection(&mut tokens, outbox, calls, tell) {
                 Over::End(end) => return end,
                 Over::Lost(..) if interrupt.is_stopped() => return End::Stopped,
                 Over::Lost(reason, wanted) => (reason, wanted),
@@ -378,6 +411,7 @@ impl Gateway {
         &mut self,
         tokens: &mut Tokens<'_>,
         outbox: &Outbox,
+        calls: &Calls,
         tell: &mut dyn FnMut(Update),
     ) -> Over {
         let (mut wire, token, token_until) = match open(tokens) {
@@ -392,9 +426,10 @@ impl Gateway {
             token,
             out: Vec::new(),
         };
-        let over = self.follow(&mut line, tokens, outbox, token_until, tell);
+        let over = self.follow(&mut line, tokens, (outbox, calls), token_until, tell);
         let Err(over) = over;
         outbox.disconnected();
+        calls.disconnected();
         if start.elapsed() >= self.pace.good_after {
             self.failures = 0;
         }
@@ -417,7 +452,7 @@ impl Gateway {
         &mut self,
         line: &mut Line<'_>,
         tokens: &mut Tokens<'_>,
-        outbox: &Outbox,
+        (outbox, calls): (&Outbox, &Calls),
         token_until: Instant,
         tell: &mut dyn FnMut(Update),
     ) -> Result<std::convert::Infallible, Over> {
@@ -444,12 +479,22 @@ impl Gateway {
         loop {
             // Looking again at what is there already would count as a sign of life.
             while came && let Some(frame) = line.next()? {
-                self.frame(frame, &mut stage, outbox, tell)?;
+                let was_new = matches!(stage, Stage::New(_));
+                self.frame(frame, &mut stage, (outbox, calls), tell)?;
+                if was_new && let Stage::Ready { most_in_call, .. } = stage {
+                    calls.connected(line.wire.nudge(), most_in_call);
+                }
             }
             came = false;
             let now = Instant::now();
             if let Some(access) = tokens.given() {
                 renew_at = Some(line.renew(access, now + self.pace.next_token)?);
+            }
+            if matches!(stage, Stage::Ready { .. })
+                && let Some(kind) = calls.next()
+            {
+                line.say(kind);
+                continue;
             }
             let (next, next_token) = match stage {
                 Stage::New(until) if until <= now => return Err(Reason::NotDuydas.into()),
@@ -483,7 +528,7 @@ impl Gateway {
         &mut self,
         frame: ServerFrame,
         stage: &mut Stage,
-        outbox: &Outbox,
+        (outbox, calls): (&Outbox, &Calls),
         tell: &mut dyn FnMut(Update),
     ) -> Result<(), Over> {
         let broken = || Err(Reason::NotDuydas.into());
@@ -508,11 +553,13 @@ impl Gateway {
                 *stage = Stage::Ready {
                     user_id: ready.user_id,
                     longest: ready.max_content_bytes,
+                    most_in_call: ready.max_in_call,
                 };
                 tell(Update::Online {
                     user_id: ready.user_id,
                     max_content_bytes: ready.max_content_bytes,
                     max_file_bytes: ready.max_file_bytes,
+                    max_in_call: ready.max_in_call,
                 });
             }
             // Without a message that it is about, it is about the connection, which ends with it.
@@ -593,12 +640,21 @@ impl Gateway {
                     },
                 });
             }
-            // The client does not join calls yet (ADR 0115).
-            Some(
-                ServerFrameKind::CallJoined(_)
-                | ServerFrameKind::CallEnded(_)
-                | ServerFrameKind::CallState(_),
-            ) => {}
+            Some(ServerFrameKind::CallJoined(joined)) => calls.joined(joined),
+            Some(ServerFrameKind::CallEnded(ended)) => calls.ended(ended),
+            Some(ServerFrameKind::CallState(state)) => {
+                let most = match stage {
+                    Stage::Ready { most_in_call, .. } => *most_in_call,
+                    Stage::New(_) => 0,
+                };
+                if state.members.len() > most as usize {
+                    return broken();
+                }
+                tell(Update::InCall {
+                    channel_id: state.channel_id,
+                    members: state.members,
+                });
+            }
             Some(ServerFrameKind::Resync(resync)) => {
                 let (channel_id, sequence) = (resync.channel_id, resync.sequence);
                 if self.positions.len() >= MOST_CHANNELS
