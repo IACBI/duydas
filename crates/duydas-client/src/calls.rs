@@ -177,6 +177,7 @@ enum Word {
     /// Of the key that is watched with this number.
     Key(u64, held::Event),
     Volume(f32),
+    Volumes(Vec<(u32, f32)>),
     /// The connection with this number is there, and the server has calls for so many.
     Online(u64, u32),
     Offline,
@@ -270,6 +271,12 @@ impl Calls {
         self.say(Word::Volume(volume));
     }
 
+    /// See [`Call::set_source_volumes`]. It holds until this is called again, also for later calls. Each
+    /// member of a call has another source whenever they join, so it is to be told anew then.
+    pub fn set_source_volumes(&self, volumes: Vec<(u32, f32)>) {
+        self.say(Word::Volumes(volumes));
+    }
+
     fn say(&self, word: Word) {
         let _ = self.words.send(word);
     }
@@ -344,6 +351,7 @@ fn lock(line: &Mutex<Line>) -> MutexGuard<'_, Line> {
 trait Voice {
     fn set_muted(&self, muted: bool);
     fn set_volume(&self, volume: f32);
+    fn set_source_volumes(&self, volumes: Vec<(u32, f32)>);
 }
 
 impl Voice for Call {
@@ -353,6 +361,10 @@ impl Voice for Call {
 
     fn set_volume(&self, volume: f32) {
         Self::set_volume(self, volume);
+    }
+
+    fn set_source_volumes(&self, volumes: Vec<(u32, f32)>) {
+        Self::set_source_volumes(self, volumes);
     }
 }
 
@@ -511,6 +523,7 @@ struct Seat<V: Voices> {
     /// What was told of that last.
     talks: bool,
     volume: f32,
+    source_volumes: Vec<(u32, f32)>,
     wish: Option<Wish>,
     /// Of the last time that the server was asked. No number is used again.
     join_id: u64,
@@ -549,6 +562,7 @@ impl<V: Voices> Seat<V> {
             talks_until: None,
             talks: false,
             volume: 1.0,
+            source_volumes: Vec::new(),
             wish: None,
             join_id: 0,
             is_asked: false,
@@ -651,6 +665,12 @@ impl<V: Voices> Seat<V> {
                 self.volume = volume;
                 if let Some((_, voice)) = &self.voice {
                     voice.set_volume(volume);
+                }
+            }
+            Word::Volumes(volumes) => {
+                self.source_volumes = volumes;
+                if let Some((_, voice)) = &self.voice {
+                    voice.set_source_volumes(self.source_volumes.clone());
                 }
             }
             Word::Online(number, most_in_call) => {
@@ -869,6 +889,7 @@ impl<V: Voices> Seat<V> {
         let error = match started {
             Ok(Ok(voice)) => {
                 voice.set_volume(self.volume);
+                voice.set_source_volumes(self.source_volumes.clone());
                 self.voice = Some((number, voice));
                 return;
             }

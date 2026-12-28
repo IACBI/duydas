@@ -13,6 +13,7 @@ struct Played {
     tells: Vec<Tell>,
     muted: bool,
     volume: f32,
+    source_volumes: Vec<(u32, f32)>,
     fails: Option<fn() -> voice::Error>,
     /// The keys that are watched, and all that ever were.
     watched: usize,
@@ -39,6 +40,10 @@ impl Voice for Playing {
 
     fn set_volume(&self, volume: f32) {
         self.0.played().volume = volume;
+    }
+
+    fn set_source_volumes(&self, volumes: Vec<(u32, f32)>) {
+        self.0.played().source_volumes = volumes;
     }
 }
 
@@ -424,6 +429,31 @@ fn who_speaks_and_what_is_broken_is_over_with_the_voice() {
     other(&world);
     world.say(Word::Leave);
     assert_eq!(other(&world), []);
+}
+
+#[test]
+fn each_voice_has_its_own_volume_in_later_calls_too() {
+    let mut world = World::new();
+    // Before there is a call, and before the voice of one.
+    world.say(Word::Volumes(vec![(5, 0.5)]));
+    world.connect(25);
+    world.join();
+    let volumes = |world: &World| std::mem::take(&mut world.player.played().source_volumes);
+    assert_eq!(volumes(&world), []);
+    world.get_in();
+    assert_eq!(volumes(&world), [(5, 0.5)]);
+    world.say(Word::Volumes(vec![(5, 0.0), (6, 2.0)]));
+    assert_eq!(volumes(&world), [(5, 0.0), (6, 2.0)]);
+    // A call that comes back by itself has another voice.
+    world.voice(voice::Event::Disconnected);
+    world.get_in();
+    assert_eq!(volumes(&world), [(5, 0.0), (6, 2.0)]);
+    world.say(Word::Volumes(Vec::new()));
+    world.say(Word::Leave);
+    world.sent();
+    world.join();
+    world.get_in();
+    assert_eq!(volumes(&world), []);
 }
 
 const DOWN: held::Event = held::Event::Held(true);
