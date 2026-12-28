@@ -252,6 +252,23 @@ So the budget is missed when everybody speaks at once. A conversation lies betwe
 
 `cargo run --release -p duydas-server --example voice` lets clients in rooms of several sizes talk for ten seconds through the server's part of a call, without sockets, on the same machine. A room of 25 with 3 who speak without a pause took **0.7% of one core**, and one in which all 25 do took 6%. Sending each packet takes the system 4.6 µs on top, about twice as long as preparing it. There is no budget for this yet. Details: [ADR 0114](adr/0114-passing-voice-on.md).
 
+## Baseline: a call with 25 people (2026-12-29)
+
+The whole server, with real sockets, TLS and its database. As for the [small server](#baseline-a-small-server-2026-12-26), it and its PostgreSQL 19 shared two hardware threads of one core, in Linux containers on the computer above. The 25 clients ran on the other cores, so there was no real network in between. `examples/call.rs` measures it: a packet of 80 bytes every 20 ms from each of those who speak, without a pause, and the time from one client to another, without devices, Opus and the jitter buffer.
+
+| Speaking | Way | Of one hardware thread | p50 | p99 | Lost |
+|---|---|---|---|---|---|
+| 3 | UDP | 10–13% | 0.6–0.8 ms | 1.4–1.8 ms | none |
+| 10 | UDP | 31% | 1.0 ms | 2.5 ms | none |
+| 25 | UDP | 75–92% | 3–6 ms | 92–181 ms | up to 1.1% |
+| 3 | The web ([ADR 0120](adr/0120-voice-without-udp.md)) | 14–15% | 0.9 ms | 1.8–1.9 ms | none |
+| 10 | The web | 27% | 0.8 ms | 1.5 ms | none |
+| 25 | The web | 54–81% | 0.9–1.0 ms | 2–5 ms | none |
+
+Two runs of 12 to 20 seconds each with 3 who speak, one with 10, and with 25 five over UDP and three over the web. For some runs the part of the processor is that of the server's threads, for others that of its container.
+
+So **a call of 25 in which up to 10 speak at the same time is no work for a small server**, which has 7 to 8 MB of memory then. If all 25 speak without a pause, one thread sends 30,000 packets a second over UDP and has nearly no time left, so packets wait and some are lost. Four fifths of that time are the system's, which takes each packet on its own. Over the web it takes many at once. Handing over several at once with UDP too would be the next step, if calls like that ever matter.
+
 ## Baseline: waiting on sockets (2026-12-19)
 
 `cargo run --release -p duydas-sys --example poll` times an echo of 64 bytes over one connection, and a wake from another thread, while other connections idle: 10,000, or as many as its argument says. Same machine as above, the medians of 20,000 echoes and 1,000 wakes in five runs each:

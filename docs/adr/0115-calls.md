@@ -65,7 +65,7 @@ All voice runs in one thread of its own, beside the event loop. A long query or 
 - **Nobody can take another person out of a call only.** One can take `connect` from their role, or take them out of the channel.
 - **Changing a user's name** is seen in a call within five seconds, as the names are read again with the permissions.
 - **Whoever has worn out their keys, lost their address or was silent for 30 seconds** gets the same `CALL_LOST`. In each case the client has to join anew.
-- **Voice is not measured on a real network,** or on a small server yet.
+- **Voice is not measured on a real network.** On a small server, 25 people in one call are [measured](../performance.md#baseline-a-call-with-25-people-2026-12-29): with up to 10 who speak at the same time it has little to do, and with all 25 it is at its limit.
 
 ## Testing
 

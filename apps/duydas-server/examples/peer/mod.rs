@@ -12,13 +12,14 @@ use duydas_proto::Message;
 use duydas_proto::v1::{ClientFrame, ClientFrameKind, Hello, ServerFrame, ServerFrameKind};
 use duydas_server::serve::GATEWAY;
 
+#[allow(dead_code, reason = "one of the examples has no use for it")]
 pub(crate) const TEXT: &str =
     "Yarın akşam sekizde sesli kanalda buluşalım mı? Yeni sürümü birlikte deneriz.";
 const PATIENCE: Duration = Duration::from_secs(60);
 
 pub(crate) type Failure = Box<dyn std::error::Error + Send + Sync>;
 
-/// A client, connected and greeted.
+/// A client's WebSocket.
 pub(crate) struct Peer {
     socket: TcpStream,
     stream: Stream,
@@ -37,9 +38,26 @@ impl Peer {
         Ok(())
     }
 
+    /// Connects to the gateway and greets.
     pub(crate) fn open(
         address: SocketAddr,
         tls: Option<&Arc<ClientConfig>>,
+        token: &str,
+    ) -> Result<Self, Failure> {
+        let mut peer = Self::connect(address, tls, GATEWAY, token)?;
+        peer.send(ClientFrameKind::Hello(Hello {
+            newest_version: 1,
+            oldest_version: 1,
+            ..Hello::default()
+        }))?;
+        while !matches!(peer.next()?, ServerFrameKind::Resync(_)) {}
+        Ok(peer)
+    }
+
+    pub(crate) fn connect(
+        address: SocketAddr,
+        tls: Option<&Arc<ClientConfig>>,
+        target: &str,
         token: &str,
     ) -> Result<Self, Failure> {
         let now = Instant::now();
@@ -66,7 +84,7 @@ impl Peer {
         let ask = Ask {
             method: "GET",
             host: "localhost",
-            target: GATEWAY,
+            target,
             fields: &[("Authorization", token)],
         };
         let (mut request, mut out) = (Vec::new(), Vec::new());
@@ -82,19 +100,16 @@ impl Peer {
             }
             peer.receive()?;
         }
-        peer.send(ClientFrameKind::Hello(Hello {
-            newest_version: 1,
-            oldest_version: 1,
-            ..Hello::default()
-        }))?;
-        while !matches!(peer.next()?, ServerFrameKind::Resync(_)) {}
         Ok(peer)
     }
 
     pub(crate) fn send(&mut self, kind: ClientFrameKind) -> Result<(), Failure> {
-        let frame = ClientFrame { kind: Some(kind) }.encode();
+        self.send_binary(&ClientFrame { kind: Some(kind) }.encode())
+    }
+
+    pub(crate) fn send_binary(&mut self, data: &[u8]) -> Result<(), Failure> {
         let (mut message, mut out) = (Vec::new(), Vec::new());
-        self.websocket.send_binary(&mut message, &frame)?;
+        self.websocket.send_binary(&mut message, data)?;
         self.stream.send(&message, &mut out)?;
         self.socket.write_all(&out)?;
         Ok(())
@@ -104,25 +119,49 @@ impl Peer {
     #[allow(dead_code, reason = "one of the examples has no use for it")]
     pub(crate) fn stay(&mut self) -> Result<(), Failure> {
         self.socket.set_nonblocking(true)?;
-        let mut buffer = [0; 4096];
-        let read = self.socket.read(&mut buffer);
+        let taken = self.take();
         self.socket.set_nonblocking(false)?;
-        let read = match read {
-            Ok(0) => return Err("the server closed a silent connection".into()),
+        taken.map(drop)
+    }
+
+    /// The messages that are there, or that come within this time.
+    #[allow(dead_code, reason = "only a call has use for it")]
+    pub(crate) fn take_within(&mut self, time: Duration) -> Result<Vec<Vec<u8>>, Failure> {
+        // None would mean for ever.
+        let time = time.max(Duration::from_micros(1));
+        self.socket.set_read_timeout(Some(time))?;
+        let taken = self.take();
+        self.socket.set_read_timeout(Some(PATIENCE))?;
+        taken
+    }
+
+    fn take(&mut self) -> Result<Vec<Vec<u8>>, Failure> {
+        let mut buffer = [0; 16 * 1024];
+        let read = match self.socket.read(&mut buffer) {
+            Ok(0) => return Err("the server closed a connection".into()),
             Ok(read) => read,
-            Err(error) if error.kind() == ErrorKind::WouldBlock => return Ok(()),
+            Err(error) if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
+                return Ok(Vec::new());
+            }
             Err(error) => return Err(error.into()),
         };
-        let (mut message, mut out) = (Vec::new(), Vec::new());
+        let (mut message, mut out, mut taken) = (Vec::new(), Vec::new(), Vec::new());
         self.stream.receive(&buffer[..read], &mut out);
-        let input = self.stream.input();
-        let (used, _) = self
-            .websocket
-            .receive(input, Instant::now(), &mut message)?;
-        self.stream.consume(used);
+        loop {
+            let input = self.stream.input();
+            let (used, event) = self
+                .websocket
+                .receive(input, Instant::now(), &mut message)?;
+            self.stream.consume(used);
+            match event {
+                Some(Event::Binary(bytes)) => taken.push(bytes),
+                Some(event) => return Err(format!("{event:?}").into()),
+                None => break,
+            }
+        }
         self.stream.send(&message, &mut out)?;
         self.socket.write_all(&out)?;
-        Ok(())
+        Ok(taken)
     }
 
     pub(crate) fn next(&mut self) -> Result<ServerFrameKind, Failure> {
