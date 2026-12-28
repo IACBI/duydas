@@ -61,7 +61,7 @@ All voice runs in one thread of its own, beside the event loop. A long query or 
 
 ## Limits
 
-- **There is no way to join without UDP yet.** Networks that block it are a later step of this phase.
+- **There is no way to join without UDP yet.** Networks that block it are a later step of this phase. (Done: ADR 0120.)
 - **Nobody can take another person out of a call only.** One can take `connect` from their role, or take them out of the channel.
 - **Changing a user's name** is seen in a call within five seconds, as the names are read again with the permissions.
 - **Whoever has worn out their keys, lost their address or was silent for 30 seconds** gets the same `CALL_LOST`. In each case the client has to join anew.

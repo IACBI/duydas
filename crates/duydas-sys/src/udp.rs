@@ -22,10 +22,12 @@ pub fn bind_v6(address: SocketAddrV6) -> io::Result<UdpSocket> {
 /// `netinet6/in6.h` and `sys/fcntl.h`.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod unix {
-    use std::ffi::{c_int, c_void};
+    use std::ffi::c_int;
     use std::io;
     use std::net::{SocketAddrV6, UdpSocket};
     use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd};
+
+    use crate::tcp;
 
     #[repr(C)]
     struct Address {
@@ -58,13 +60,6 @@ mod unix {
 
     unsafe extern "C" {
         fn socket(domain: c_int, kind: c_int, protocol: c_int) -> c_int;
-        fn setsockopt(
-            fd: c_int,
-            level: c_int,
-            name: c_int,
-            value: *const c_void,
-            length: u32,
-        ) -> c_int;
         fn bind(fd: c_int, address: *const Address, length: u32) -> c_int;
         #[cfg(target_os = "macos")]
         fn fcntl(fd: c_int, command: c_int, ...) -> c_int;
@@ -89,10 +84,7 @@ mod unix {
         #[cfg(target_os = "macos")]
         // SAFETY: takes no pointers, and a number for this command.
         check(unsafe { fcntl(fd.as_raw_fd(), F_SETFD, FD_CLOEXEC) })?;
-        let yes: c_int = 1;
-        let (value, length) = ((&raw const yes).cast(), size_of::<c_int>() as u32);
-        // SAFETY: the value is a number of that length, which is there until the call returns.
-        check(unsafe { setsockopt(fd.as_raw_fd(), IPPROTO_IPV6, IPV6_V6ONLY, value, length) })?;
+        tcp::set_option(fd.as_raw_fd(), IPPROTO_IPV6, IPV6_V6ONLY, 1)?;
         let address = Address {
             #[cfg(target_os = "macos")]
             length: LENGTH as u8,

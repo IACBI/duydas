@@ -58,7 +58,7 @@ ADR 0050 left a gap: a listener who loses a speaker's first packets just as the 
 
 ## Limits
 
-- **Without UDP there is no call.** The app can say so.
+- **Without UDP there is no call.** The app can say so. (Changed by ADR 0120.)
 - **If the default device changes** during a call, the streams follow it as ADR 0043 says. If someone has chosen a device and takes it out, the call goes on without it, and the app says so (ADR 0117).
 - **Real networks,** where addresses change and packets get lost, were not tried.
 - **If the server restarts** while a user is in a call on their phone and their laptop is on its way back, it does not know any more which came last. The one that is there first stays.

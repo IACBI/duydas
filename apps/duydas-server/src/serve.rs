@@ -2,7 +2,8 @@
 //! gateway behind them and the database beside them.
 //!
 //! `GET /v1/gateway` becomes a WebSocket if it comes with an access token as
-//! `Authorization: Bearer`. The other requests are in `web` (ADR 0071).
+//! `Authorization: Bearer`. `GET /v1/voice` does with the ticket of a place in a call, whose voice then
+//! goes through it (ADR 0120). The other requests are in `web` (ADR 0071).
 
 use std::fmt;
 use std::io;
@@ -12,15 +13,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
-use duydas_net::http::{self, Request};
+use duydas_net::http::{self, Fields, Request};
 use duydas_net::server::{self, Closed, Connections, Handle, Id, Link, Server, Service};
 use duydas_net::tls::{ServerConfig, Stream};
 use duydas_net::websocket::{self, Accept, Code, Limits};
 use duydas_postgres::Pool;
 use duydas_sys::files;
 
-use crate::account::{SessionId, Token};
-use crate::gateway::{Act, Done, Failure, Frame, Gateway, Job};
+use crate::account::SessionId;
+use crate::gateway::{Act, Done, Failure, Frame, Gateway, Job, VoiceTicket};
 use crate::jobs;
 use crate::password::Passwords;
 use crate::store::LogId;
@@ -30,6 +31,16 @@ use crate::web::{self, Answer, Asked, Changed, Place, Step, Ticket, Web, bearer}
 
 /// Where the gateway is.
 pub const GATEWAY: &str = "/v1/gateway";
+
+/// Where a call's voice goes if it cannot go over UDP (ADR 0120).
+pub const VOICE: &str = "/v1/voice";
+/// The longest datagram of a call's voice. Over UDP none of this length would get through a usual
+/// network in one piece.
+const DATAGRAM: usize = 2048;
+/// What may wait for a client, here and in the system, before its voice is dropped: about two seconds
+/// of one speaker.
+const VOICE_UNSENT: usize = 8 * 1024;
+const VOICE_BUFFER: u32 = 8 * 1024;
 
 /// What the link is given at once: a page of long messages is more than it takes.
 const PIECE: usize = 16 * 1024;
@@ -524,6 +535,22 @@ impl Site {
                     voice.command(command);
                 }
             }
+            Act::Tunnel(id, datagram) => reach.with(id, |visitor, link| {
+                // Late voice is of no use, and holds up what comes after it.
+                let waits = |link: &Link<'_>| visitor.out.len() - visitor.taken + link.unsent();
+                if waits(link) > VOICE_UNSENT {
+                    // It may only be much for one turn.
+                    link.flush();
+                }
+                let mut out = Vec::with_capacity(datagram.data().len() + 10);
+                if waits(link) <= VOICE_UNSENT
+                    && let Talk::WebSocket(websocket) = &mut visitor.talk
+                    && websocket.send_binary(&mut out, datagram.data()).is_ok()
+                {
+                    visitor.say(&out);
+                    self.hand_on(visitor, link);
+                }
+            }),
             Act::TellCalls => {
                 if let Some(handle) = self.handle.get() {
                     let _ = handle.send(News(Inner::TellCalls));
@@ -630,7 +657,7 @@ impl Site {
                                 }
                                 let wait = self.web.take_token(place, link.now());
                                 let taken = wait.is_none();
-                                let entering = enter(http, &request, wait, &mut out);
+                                let entering = enter(http, &request, wait, &mut out, bearer);
                                 if taken && entering.is_none() {
                                     self.web.token_was_not_wrong(place);
                                 }
@@ -638,6 +665,29 @@ impl Site {
                                     self.gateway.enter(link.id(), token);
                                     Next::Enter(accept, place)
                                 });
+                            }
+                            Some(http::Event::Request(request)) if request.path == VOICE => {
+                                let (place, notice) = self.web.place(visitor.peer, &request.fields);
+                                visitor.place = place;
+                                if let Some(notice) = notice {
+                                    (self.tell)(notice);
+                                }
+                                let now = link.now();
+                                let wait = self.web.take_token(place, now);
+                                let taken = wait.is_none();
+                                let entering = enter(http, &request, wait, &mut out, ticket);
+                                let is_none = entering.is_none();
+                                let entering = entering.filter(|(_, ticket)| {
+                                    self.gateway.enter_tunnel(link.id(), ticket)
+                                });
+                                if taken && (is_none || entering.is_some()) {
+                                    self.web.token_was_not_wrong(place);
+                                }
+                                if !is_none && entering.is_none() {
+                                    http.close_after_response();
+                                    respond(http, &mut out, &Answer::unauthorized());
+                                }
+                                next = entering.map(|(accept, _)| Next::Voice(accept));
                             }
                             Some(http::Event::Request(request)) => {
                                 let (place, notice) = self.web.place(visitor.peer, &request.fields);
@@ -677,12 +727,28 @@ impl Site {
                             }
                             None => {}
                         }
-                        let goes_on = goes_on && next.is_none();
+                        // What a client says to its voice may be there already.
+                        let goes_on = goes_on && matches!(next, None | Some(Next::Voice(_)));
                         if let Some(next) = next
-                            && let Talk::Http(http, _) = mem::replace(&mut visitor.talk, Talk::Gone)
+                            && let Talk::Http(mut http, _) =
+                                mem::replace(&mut visitor.talk, Talk::Gone)
                         {
                             visitor.talk = match next {
                                 Next::Enter(accept, place) => Talk::Entering(http, accept, place),
+                                Next::Voice(accept) => {
+                                    if accept.switch(&mut http, &mut out).is_err() {
+                                        self.gateway.closed(link.id());
+                                        link.abort();
+                                        return;
+                                    }
+                                    // Without it, only what waits in the system is more.
+                                    let _ = link.set_send_buffer(VOICE_BUFFER);
+                                    let limits = Limits {
+                                        message: DATAGRAM,
+                                        ..Limits::default()
+                                    };
+                                    Talk::WebSocket(websocket::Connection::new(limits, link.now()))
+                                }
                                 Next::Work(ticket, step) => {
                                     // The first step is never the answer.
                                     self.go_on(link.id(), ticket, *step, &mut Reach::None);
@@ -824,16 +890,22 @@ impl Site {
 /// What a request leads to.
 enum Next {
     Enter(Accept, Place),
+    Voice(Accept),
     Work(Ticket, Box<Step>),
 }
 
-/// Answers a request for the gateway, unless it is one that brings a token.
-fn enter(
+fn ticket(fields: &Fields<'_>) -> Option<VoiceTicket> {
+    VoiceTicket::parse(web::credentials(fields)?)
+}
+
+/// Answers a request for a WebSocket, unless it is one that brings what `find` finds.
+fn enter<T>(
     http: &mut http::Connection,
     request: &Request<'_>,
     wait: Option<Duration>,
     out: &mut Vec<u8>,
-) -> Option<(Accept, Token)> {
+    find: impl FnOnce(&Fields<'_>) -> Option<T>,
+) -> Option<(Accept, T)> {
     let accept = match websocket::accept(request) {
         Ok(accept) => accept,
         Err(refusal) => {
@@ -846,7 +918,7 @@ fn enter(
         respond(http, out, &Answer::wait(wait));
         return None;
     }
-    let Some(token) = bearer(&request.fields) else {
+    let Some(token) = find(&request.fields) else {
         http.close_after_response();
         respond(http, out, &Answer::unauthorized());
         return None;

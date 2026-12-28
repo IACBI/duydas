@@ -6,6 +6,7 @@ mod chirp;
 #[path = "../../examples/mouth_to_ear/relay.rs"]
 mod relay;
 
+use crate::stand_in::{Reply, StandIn};
 use chirp::{Chirps, Heard};
 use relay::{Network, Relay};
 
@@ -158,10 +159,11 @@ fn place(addresses: &[SocketAddr]) -> Place {
         candidates: addresses.iter().map(candidate).collect(),
         fingerprint: [0; FINGERPRINT],
         ssrc: 1,
+        tunnel: None,
     }
 }
 
-fn shared() -> Arc<Shared> {
+pub(super) fn shared() -> Arc<Shared> {
     Arc::new(Shared {
         muted: AtomicBool::new(false),
         volume: AtomicU32::new(1.0f32.to_bits()),
@@ -449,6 +451,9 @@ fn engine() -> (Engine, Around) {
         transport: Transport::new(agent, certificate),
         media: Media::new(now, Duration::ZERO).expect("media"),
         sockets: Vec::new(),
+        tunnel: None,
+        udp_until: now,
+        queue: queue.clone(),
         microphone,
         speakers,
         margin: 0,
@@ -662,7 +667,7 @@ fn a_flood_does_not_hold_the_audio_up() {
 fn datagrams_past_the_queue_are_dropped_and_counted() {
     let (local, socket) = open_socket(Ipv4Addr::LOCALHOST.into()).expect("a socket");
     let shared = shared();
-    let (datagrams, listeners) =
+    let (_, datagrams, listeners) =
         listen(&vec![(local, Arc::new(socket))], &shared).expect("threads");
     let from = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("a socket");
     let deadline = Instant::now() + SOON;
@@ -892,4 +897,186 @@ fn a_call_carries_sound_from_one_machine_to_another() {
     assert_eq!(cable.plugs(), 0);
     cable.0.lock().expect("the cable").stop = true;
     card.join().expect("the cable");
+}
+
+/// A network that lets only the web out: what comes through the tunnel gets to this address of the
+/// server's, and the other way round.
+fn web(to: SocketAddr) -> StandIn {
+    StandIn::new(move |_, _| {
+        Reply::Talk(Box::new(move |talk| {
+            let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("a socket");
+            socket.connect(to).expect("connected");
+            let (back, mut send) = (socket.try_clone().expect("a socket"), talk.sender());
+            back.set_read_timeout(Some(Duration::from_millis(100)))
+                .expect("a timeout");
+            let is_over = Arc::new(AtomicBool::new(false));
+            let its_end = Arc::clone(&is_over);
+            let thread = thread::spawn(move || {
+                let mut buffer = [0; 2048];
+                while !its_end.load(Ordering::Relaxed) {
+                    if let Ok(length) = back.recv(&mut buffer) {
+                        send(&buffer[..length]);
+                    }
+                }
+            });
+            while let Some(data) = talk.datagram() {
+                let _ = socket.send(&data);
+            }
+            is_over.store(true, Ordering::Relaxed);
+            thread.join().expect("no panic");
+        }))
+    })
+}
+
+fn tunnel_to(server: &StandIn) -> Option<Tunnel> {
+    Some(Tunnel {
+        address: server.address(),
+        trust: server.trust(),
+        ticket: crate::secret::Secret::new("a ticket".to_owned()),
+    })
+}
+
+#[test]
+fn a_call_goes_through_the_web_where_udp_is_blocked() {
+    let (cable, card) = Cable::start();
+    let mut chirps = Chirps::unbroken(0.25);
+    let probe = cable.plug(
+        None,
+        Some(Box::new(move |out| {
+            chirps.add_to(out);
+        })),
+    );
+    let network = Network {
+        delay: Duration::ZERO,
+        loss: 0.0,
+        speakers: 1,
+    };
+    let [one, other, third] = [(); 3].map(|()| identity());
+    let (relay, mut places) = Relay::start(&[&one, &other, &third], network);
+    let webs = [0, 1, 2].map(|index| web(places[index].candidates[0].address));
+    // The first has no address that reaches the server at all, the second gets no answer, and the
+    // third needs no tunnel.
+    let silent = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("a socket");
+    places[0].candidates.clear();
+    places[1].candidates[0].address = silent.local_addr().expect("its address");
+    for (place, web) in places.iter_mut().zip(&webs) {
+        place.tunnel = tunnel_to(web);
+    }
+    let start = Instant::now();
+    let calls = [&one, &other, &third]
+        .iter()
+        .zip(&places)
+        .map(|(identity, place)| cable.call(false, identity, place).expect("a call"))
+        .collect::<Vec<_>>();
+    for (call, is_tunnel) in calls.iter().zip([true, true, false]) {
+        assert_eq!(call.events.recv_timeout(SOON), Ok(Event::Connected));
+        let path = call.stats().expect("stats").path.expect("a path");
+        assert_eq!(ice::is_tunnel(path.local), is_tunnel, "{path:?}");
+    }
+    // The others' voice comes, whichever way each of them goes.
+    for call in &calls {
+        while call.stats().expect("stats").sources.len() < 2 {
+            assert!(start.elapsed() < SOON * 2, "{:?}", call.stats());
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+    assert_eq!(webs.each_ref().map(|web| web.lines().len()), [1, 1, 0]);
+    // Whoever leaves says goodbye through the tunnel too.
+    let mut calls = calls.into_iter();
+    drop(calls.next());
+    let rest: Vec<_> = calls.collect();
+    let start = Instant::now();
+    while rest
+        .iter()
+        .any(|call| call.stats().expect("stats").sources.len() > 1)
+    {
+        assert!(start.elapsed() < SOON, "no goodbye");
+        thread::sleep(Duration::from_millis(10));
+    }
+    drop((rest, probe, relay));
+    cable.0.lock().expect("the cable").stop = true;
+    card.join().expect("the cable");
+}
+
+/// A network where the first checks get lost.
+#[test]
+fn the_tunnel_is_closed_once_udp_works() {
+    let (cable, card) = Cable::start();
+    let network = Network {
+        delay: Duration::ZERO,
+        loss: 0.0,
+        speakers: 1,
+    };
+    let one = identity();
+    let (relay, mut places) = Relay::start(&[&one], network);
+    let (tell, told) = channel();
+    let tell = Mutex::new(tell);
+    // What goes through this gets nowhere.
+    let web = StandIn::new(move |_, _| {
+        let tell = tell.lock().expect("no panic").clone();
+        Reply::Talk(Box::new(move |talk| {
+            let _ = tell.send("open");
+            // It answers pings, so that only the client ends it.
+            while talk.datagram().is_some() {}
+            let _ = tell.send("closed");
+        }))
+    });
+    let [near, far] = [(); 2].map(|()| {
+        let socket = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("a socket");
+        let timeout = Some(Duration::from_millis(5));
+        socket.set_read_timeout(timeout).expect("a timeout");
+        socket
+    });
+    far.connect(places[0].candidates[0].address)
+        .expect("connected");
+    places[0].candidates[0].address = near.local_addr().expect("its address");
+    places[0].tunnel = tunnel_to(&web);
+    let call = cable.call(false, &one, &places[0]).expect("a call");
+    assert_eq!(told.recv_timeout(SOON), Ok("open"));
+    let is_over = Arc::new(AtomicBool::new(false));
+    let its_end = Arc::clone(&is_over);
+    let router = thread::spawn(move || {
+        // Those until now are lost.
+        near.set_nonblocking(true).expect("set");
+        let mut buffer = [0; 2048];
+        while near.recv_from(&mut buffer).is_ok() {}
+        near.set_nonblocking(false).expect("set");
+        let mut client = None;
+        while !its_end.load(Ordering::Relaxed) {
+            if let Ok((length, from)) = near.recv_from(&mut buffer) {
+                client = Some(from);
+                let _ = far.send(&buffer[..length]);
+            }
+            if let Some(client) = client
+                && let Ok(length) = far.recv(&mut buffer)
+            {
+                let _ = near.send_to(&buffer[..length], client);
+            }
+        }
+    });
+    assert_eq!(call.events.recv_timeout(SOON), Ok(Event::Connected));
+    let path = call.stats().expect("stats").path.expect("a path");
+    assert!(!ice::is_tunnel(path.local), "{path:?}");
+    // The call goes on without it.
+    assert_eq!(told.recv_timeout(SOON), Ok("closed"));
+    assert!(call.stats().is_some());
+    drop((call, relay));
+    is_over.store(true, Ordering::Relaxed);
+    router.join().expect("no panic");
+    cable.0.lock().expect("the cable").stop = true;
+    card.join().expect("the cable");
+}
+
+#[test]
+fn the_tunnel_waits_for_udp_only_so_long() {
+    let server = StandIn::new(|_, _| Reply::Nothing);
+    let (mut engine, _around) = engine();
+    let now = Instant::now();
+    engine.udp_until = now + UDP_FIRST;
+    engine.tunnel = tunnel_to(&server).map(tunnel::Line::new);
+    let is_opened = |engine: &Engine| engine.tunnel.as_ref().map(tunnel::Line::is_opened);
+    assert_eq!(engine.turn(now, &NoDevices), Some(now + UDP_FIRST));
+    assert_eq!(is_opened(&engine), Some(false));
+    assert_eq!(engine.turn(now + UDP_FIRST, &NoDevices), None);
+    assert_eq!(is_opened(&engine), Some(true));
 }

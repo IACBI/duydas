@@ -223,13 +223,15 @@ If the volume of the database was put back as it was instead, run `docker compos
 
 Each channel can have a call. The server passes on what one person says to the others ([ADR 0114](adr/0114-passing-voice-on.md), [ADR 0115](adr/0115-calls.md)). The app has a button beside the channel's name to join it ([ADR 0117](adr/0117-calls-in-the-app.md)).
 
-Voice goes over UDP, and not through the reverse proxy. So the server needs a UDP port that clients can reach directly, usually 3478, and has to know the address that they reach it at:
+Voice goes over UDP if it can, and then not through the reverse proxy. So the server needs a UDP port that clients can reach directly, usually 3478, and has to know the address that they reach it at:
 
 ```sh
 DUYDAS_VOICE_ADDRESS=203.0.113.7:3478
 ```
 
 It has to be an address, not a name. On a machine behind a router it is the router's address, and the router has to forward the port to the machine. If the server has IPv6 too, add that: `203.0.113.7:3478,[2001:db8::7]:3478`. Let the port through the firewall, for example with `ufw allow 3478/udp`. The server says in its log at which address its voice is, but it cannot know whether clients get there.
+
+Some networks, such as those of offices and hotels, block UDP. For whoever is in one, voice goes through a WebSocket to the server's web address instead, at `/v1/voice` ([ADR 0120](adr/0120-voice-without-udp.md)). There is nothing to set for that: a proxy that passes WebSockets on, as [above](#behind-a-reverse-proxy), passes this one on too. It is meant for those few, as voice has more gaps that way. So do not leave the UDP port closed because calls seem to work without it.
 
 - **At most 25 people** are in one call, and `DUYDAS_VOICE_MOST` in all of them together.
 - **For each listener and each person who speaks,** the server sends about 50 kb/s. A call of 25 in which 3 speak at once takes about 3.6 Mb/s out of the server.

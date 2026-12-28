@@ -1164,7 +1164,8 @@ impl Message for ChannelGone {
     }
 }
 
-/// The user has a place in the call. The client connects to one of the addresses now, over UDP. The
+/// The user has a place in the call. The client connects to one of the addresses now, over UDP, or, if
+/// that does not work, through a WebSocket at the path /v1/voice of the server's web address. The
 /// others see it in the call once that is done. If the server hears nothing for 40 seconds, or the
 /// two do not come to an end within some minutes, the place ends.
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -1179,6 +1180,11 @@ pub struct CallJoined {
     /// The SHA-256 hash of the certificate that the server shows in DTLS, 32 bytes.
     pub fingerprint: Vec<u8>,
     pub addresses: Vec<Address>,
+    /// For the WebSocket: the client sends this as the bearer token of its request. It holds as long as
+    /// the place does, and a new WebSocket with it takes the place of the one before. Each binary
+    /// message in it, either way, is one datagram as over UDP, of at most 2048 bytes. The server drops
+    /// what comes too often. Empty if the server has no such way.
+    pub ticket: String,
 }
 
 impl Message for CallJoined {
@@ -1202,6 +1208,9 @@ impl Message for CallJoined {
         for value in &self.addresses {
             len += wire::message_len(6, value);
         }
+        if !self.ticket.is_empty() {
+            len += wire::bytes_len(7, self.ticket.len());
+        }
         len
     }
 
@@ -1224,6 +1233,9 @@ impl Message for CallJoined {
         for value in &self.addresses {
             wire::put_message(out, 6, value);
         }
+        if !self.ticket.is_empty() {
+            wire::put_bytes(out, 7, self.ticket.as_bytes());
+        }
     }
 
     fn merge_field(&mut self, number: u32, value: Value<'_>) -> Result<(), DecodeError> {
@@ -1234,6 +1246,7 @@ impl Message for CallJoined {
             (4, Value::Bytes(value)) => self.ice_password = wire::text(value)?,
             (5, Value::Bytes(value)) => self.fingerprint = value.to_vec(),
             (6, Value::Bytes(value)) => self.addresses.push(Address::decode(value)?),
+            (7, Value::Bytes(value)) => self.ticket = wire::text(value)?,
             _ => {}
         }
         Ok(())
@@ -1249,6 +1262,7 @@ impl fmt::Debug for CallJoined {
             .field("ice_password", &wire::Redacted(self.ice_password.len()))
             .field("fingerprint", &self.fingerprint)
             .field("addresses", &self.addresses)
+            .field("ticket", &wire::Redacted(self.ticket.len()))
             .finish()
     }
 }

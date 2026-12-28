@@ -15,6 +15,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime};
 
+use duydas_net::tls::ClientConfig;
 use duydas_proto::v1::{
     CallEnded, CallJoined, ClientFrameKind, ErrorCode, JoinCall, LeaveCall, SetMuted,
 };
@@ -23,7 +24,10 @@ use duydas_sys::held::{Key, Watch};
 use duydas_voice::ice::{Candidate, Credentials, Kind};
 use duydas_voice::transport::Failure;
 
-use crate::voice::{self, Call, Config, Hears, Identity, Place, Plays};
+use crate::address::Address;
+use crate::secret::Secret;
+use crate::server::{Server, is_token};
+use crate::voice::{self, Call, Config, Hears, Identity, Place, Plays, Tunnel};
 use crate::wire::Nudge;
 
 #[cfg(test)]
@@ -147,6 +151,8 @@ pub struct Calls {
 struct Line {
     /// Each connection has one. What is meant for one before is not sent.
     number: u64,
+    /// The server that it goes to, and whom to trust for its certificate.
+    server: Option<(Address, Arc<ClientConfig>)>,
     nudge: Option<Nudge>,
     out: VecDeque<ClientFrameKind>,
     /// The number of the last time that a place was asked for, as long as an answer to it is news. Each
@@ -282,10 +288,11 @@ impl Calls {
     }
 
     /// The server let the client in.
-    pub(crate) fn connected(&self, nudge: Nudge, most_in_call: u32) {
+    pub(crate) fn connected(&self, nudge: Nudge, server: &Server, most_in_call: u32) {
         // Under the lock, so that the thread cannot say anything for it before it hears of it.
         let mut line = lock(&self.line);
         let number = line.begin(Some(nudge));
+        line.server = Some(server.origin());
         self.say(Word::Online(number, most_in_call));
     }
 
@@ -882,7 +889,8 @@ impl<V: Voices> Seat<V> {
             let _ = words.send(Word::Voice(number, event));
         });
         let config = &wish.config;
-        let started = place(joined)
+        let server = lock(&self.line).server.clone();
+        let started = place(joined, server)
             .ok_or(Why::System)
             .map(|place| self.voices.start(config, is_silent, identity, &place, tell));
         wish.step = Step::Connecting(*at);
@@ -1061,7 +1069,7 @@ fn is_of_one_machine(ip: IpAddr) -> bool {
 }
 
 /// What the server gave, if it makes sense. No device is opened for what does not.
-fn place(joined: CallJoined) -> Option<Place> {
+fn place(joined: CallJoined, server: Option<(Address, Arc<ClientConfig>)>) -> Option<Place> {
     let credentials = Credentials::new(&joined.ice_username, &joined.ice_password).ok()?;
     let addresses = joined.addresses.iter().take(MOST_ADDRESSES);
     let candidates: Option<Vec<_>> = addresses
@@ -1084,8 +1092,16 @@ fn place(joined: CallJoined) -> Option<Place> {
             })
         })
         .collect();
+    // An older server gives no ticket, as it has no tunnels.
+    let ticket = Some(Secret::new(joined.ticket)).filter(|ticket| is_token(ticket.text()));
+    let tunnel = server.zip(ticket).map(|((address, trust), ticket)| Tunnel {
+        address,
+        trust,
+        ticket,
+    });
     Some(Place {
         credentials,
+        tunnel,
         candidates: candidates.filter(|them| !them.is_empty())?,
         fingerprint: joined.fingerprint.try_into().ok()?,
         ssrc: joined.ssrc,

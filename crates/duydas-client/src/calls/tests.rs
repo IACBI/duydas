@@ -1,6 +1,7 @@
 use std::net::Ipv6Addr;
 
 use super::*;
+use crate::stand_in::{Reply, StandIn};
 use duydas_proto::v1::Address;
 use duydas_sys::audio;
 
@@ -309,6 +310,7 @@ fn a_place(join_id: u64) -> CallJoined {
                 port: 3479,
             },
         ],
+        ticket: "a-ticket".to_owned(),
     }
 }
 
@@ -878,7 +880,19 @@ fn places_that_make_no_sense_are_not_taken() {
         addresses: vec![Address { ip, port }],
         ..good()
     };
-    assert!(place(good()).is_some());
+    let server = StandIn::new(|_, _| Reply::Nothing).server().origin();
+    let of = |joined| place(joined, Some(server.clone()));
+    let tunnel = of(good()).expect("a place").tunnel.expect("a tunnel");
+    assert_eq!(
+        (tunnel.address, tunnel.ticket.text()),
+        (server.0.clone(), "a-ticket")
+    );
+    // An older server has none. One that cannot be sent is no reason to stay out of the call.
+    for ticket in ["", "two\r\nlines", "bir bilet", &"a".repeat(513)] {
+        let ticket = ticket.to_owned();
+        let other = of(CallJoined { ticket, ..good() });
+        assert!(other.expect("a place").tunnel.is_none());
+    }
     for wrong in [
         CallJoined {
             ice_username: "abc".to_owned(),
@@ -903,13 +917,13 @@ fn places_that_make_no_sense_are_not_taken() {
             ..good()
         },
     ] {
-        assert!(place(wrong).is_none());
+        assert!(of(wrong).is_none());
     }
     let many = CallJoined {
         addresses: vec![good().addresses[0].clone(); 1000],
         ..good()
     };
-    assert_eq!(place(many).expect("a place").candidates.len(), 8);
+    assert_eq!(of(many).expect("a place").candidates.len(), 8);
 }
 
 /// A user can be faster than the server wants to hear of it.

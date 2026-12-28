@@ -100,6 +100,13 @@ struct World {
     renamed: BTreeSet<i64>,
     /// The last end of a place that a client was told of.
     ended: Option<CallEnded>,
+    /// The tickets for the places that clients were given last.
+    tickets: BTreeMap<u32, String>,
+    /// The connections that are tunnels, with the ticket that they came with.
+    tunnels: BTreeMap<u32, String>,
+    /// What went through tunnels, to the voice thread and from it.
+    to_voice: Vec<(u64, Vec<u8>)>,
+    from_voice: Vec<(u32, Vec<u8>)>,
     /// How often a client saw someone else in a call.
     seen: usize,
 }
@@ -139,6 +146,10 @@ impl World {
             places: BTreeMap::new(),
             news: VecDeque::new(),
             telling: false,
+            tickets: BTreeMap::new(),
+            tunnels: BTreeMap::new(),
+            to_voice: Vec::new(),
+            from_voice: Vec::new(),
             no_calls: BTreeSet::new(),
             no_voice: BTreeSet::new(),
             renamed: BTreeSet::new(),
@@ -248,7 +259,7 @@ impl World {
                 Act::Run(_) | Act::Voice(_) | Act::TellCalls => {}
                 Act::Accept(id) | Act::Refuse(id) | Act::Defer(id) => assert_eq!(*id, this),
                 Act::Send(id, _) | Act::Close(id, ..) => assert_eq!(*id, this),
-                Act::Publish(..) => panic!("for many"),
+                Act::Publish(..) | Act::Tunnel(..) => panic!("for others"),
             }
         }
         self.obey(acts);
@@ -277,6 +288,11 @@ impl World {
                 }
                 self.clients.remove(&connection);
                 self.lagging.remove(&connection);
+                self.tunnels.remove(&connection);
+            }
+            Act::Tunnel(connection, datagram) => {
+                assert!(self.tunnels.contains_key(&connection));
+                self.from_voice.push((connection, datagram.data().to_vec()));
             }
             Act::Send(connection, frame) => self.receive(connection, &frame.0),
             Act::Publish(to, frame) => {
@@ -343,6 +359,8 @@ impl World {
                 client.calls.remove(&gone.channel_id.cast_signed());
             }
             ServerFrameKind::CallJoined(joined) => {
+                assert_eq!(joined.addresses.len(), 1);
+                self.tickets.insert(connection, joined.ticket);
                 if let Some((join_id, _, has_place)) = &mut client.call
                     && *join_id == joined.join_id
                 {

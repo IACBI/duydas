@@ -148,6 +148,7 @@ impl Leg {
             candidates: self.transport.agent().candidates().to_vec(),
             fingerprint: self.transport.fingerprint(),
             ssrc: self.ssrc,
+            tunnel: None,
         }
     }
 

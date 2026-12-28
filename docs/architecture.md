@@ -16,13 +16,13 @@ This document is the map. Decisions and their reasoning live in [`adr/`](adr/REA
 │  │ call engine (devices, sockets)   │                                          │
 │  └───────────┬────────────────────┬─┘                                          │
 └──────────────┼────────────────────┼────────────────────────────────────────────┘
-               │ WSS + HTTPS        │ DTLS-SRTP over UDP / ICE-TCP
+               │ WSS + HTTPS        │ DTLS-SRTP over UDP, or WSS
 ┌──────────────▼────────────────────▼────────────────────────────────────────────┐
 │ duydas-server: auth · gateway · rest · sfu · media           PostgreSQL        │
 └────────────────────────────────────────────────────────────────────────────────┘
 ```
 
-The shape is there, except for ICE over TCP. Today the desktop app runs on the in-house toolkit, without any third-party crate (ADR 0041), signs in to a server (ADR 0079), shows and writes messages in its channels (ADR 0081), lets those who may make channels and invites (ADR 0089) and give roles (ADR 0090), and has calls (ADR 0117) with push-to-talk (ADR 0118) and a volume for each person (ADR 0119). ADR 0021 sets the order in which dependencies are replaced and earlier library choices revised, keeping only Opus and audited cryptography from outside. The crate table records what exists today.
+The shape is there. Today the desktop app runs on the in-house toolkit, without any third-party crate (ADR 0041), signs in to a server (ADR 0079), shows and writes messages in its channels (ADR 0081), lets those who may make channels and invites (ADR 0089) and give roles (ADR 0090), and has calls (ADR 0117) with push-to-talk (ADR 0118) and a volume for each person (ADR 0119), also where UDP is blocked (ADR 0120). ADR 0021 sets the order in which dependencies are replaced and earlier library choices revised, keeping only Opus and audited cryptography from outside. The crate table records what exists today.
 
 ## Crates
 
@@ -71,6 +71,6 @@ Phases 1 to 3 are done, and Phase 4 is under way ([#139](https://github.com/IACB
 | 1 | Vertical slice: minimal server, durable send/replay, real client shell, cache and logout policy |
 | 2 | Invite-only text alpha: roles, invites, moderation basics, TOTP |
 | 3 | Messaging completeness: replies, reactions, uploads, notifications, Turkish/Japanese search |
-| 4 | Voice beta: SFU, devices, push-to-talk, noise suppression, echo cancellation, TURN |
+| 4 | Voice beta: SFU, devices, push-to-talk, noise suppression, echo cancellation, calls where UDP is blocked |
 | 5 | End-to-end encryption track: MLS direct messages, SFrame calls, passkeys, external review |
 | 6 | Release engineering and 1.0: signed packages, verified updates, accessibility gate |

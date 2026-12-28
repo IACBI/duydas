@@ -21,6 +21,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
 use duydas_sys::poll::{Event, Events, Interest, Poller};
+use duydas_sys::tcp;
 
 use timers::{Kind, Timers};
 
@@ -359,6 +360,24 @@ impl Link<'_> {
     #[must_use]
     pub fn unsent(&self) -> usize {
         self.io.waiting()
+    }
+
+    /// Gives the system now what waits for the peer, and not only once the turn is over. For whoever
+    /// wants to know from [`Self::unsent`] whether the peer is behind.
+    pub fn flush(&mut self) {
+        if self.io.phase == Phase::Open {
+            // An error comes again when the rest is written.
+            let _ = self.io.flush();
+        }
+    }
+
+    /// Has the system take only about so many bytes that the peer has not received yet. For what is of
+    /// no use when it comes late: [`Self::unsent`] tells sooner then that the peer is behind.
+    ///
+    /// # Errors
+    /// The system's.
+    pub fn set_send_buffer(&mut self, bytes: u32) -> io::Result<()> {
+        tcp::set_send_buffer(&self.io.socket, bytes)
     }
 
     /// Calls [`Service::sent`] once, as soon as nothing waits for the peer. If nothing does now,

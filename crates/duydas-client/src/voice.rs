@@ -7,6 +7,9 @@
 //! socket ── receiving thread ─ queue▶┘ media+transport└──▶ socket
 //! ```
 //!
+//! Where UDP is blocked, a [tunnel](Tunnel) with a thread of its own is in place of the sockets (ADR
+//! 0120).
+//!
 //! The devices' callbacks only move samples to and from lock-free rings and wake the voice
 //! thread. It alone owns the [`Media`] and the [`Transport`], so nothing they do waits on a
 //! lock.
@@ -29,7 +32,7 @@ pub use duydas_sys::audio::Device;
 use duydas_sys::audio::{self, Direction};
 use duydas_sys::crypto;
 use duydas_voice::dtls::{Certificate, FINGERPRINT};
-use duydas_voice::ice::{self, Agent, Candidate, Credentials, Mode, Path};
+use duydas_voice::ice::{self, Agent, Candidate, Credentials, Kind, Mode, Path};
 use duydas_voice::media::{self, FRAME, HOP, Media, SourceStats};
 use duydas_voice::transport::{self, Failure, Received, Transport};
 
@@ -38,6 +41,9 @@ use ring::{Consumer, Producer, ring};
 mod ring;
 #[cfg(test)]
 mod tests;
+mod tunnel;
+
+pub use tunnel::Tunnel;
 
 /// The microphone's ring: what the voice thread may fall behind before audio is lost, about a
 /// third of a second.
@@ -59,6 +65,8 @@ const QUEUE: usize = 256;
 const BATCH: usize = 64;
 /// How often it is looked at whether the devices work.
 const LOOK_AGAIN: Duration = Duration::from_secs(1);
+/// How long the ways over UDP have before the tunnel is opened as well.
+const UDP_FIRST: Duration = Duration::from_secs(1);
 /// No UDP payload is longer, so none is cut short, which Windows reports as an error.
 const DATAGRAM: usize = 65_535;
 
@@ -160,6 +168,21 @@ pub struct Place {
     pub fingerprint: [u8; FINGERPRINT],
     /// The source that this end's voice has to come as.
     pub ssrc: u32,
+    /// The way that is left if none of the candidates can be reached, if the server has it.
+    pub tunnel: Option<Tunnel>,
+}
+
+impl Place {
+    /// The candidates, and the server's end of the tunnel after them.
+    fn ways(&self) -> Vec<Candidate> {
+        let tunnel = self.tunnel.as_ref().map(|_| Candidate {
+            kind: Kind::Relayed,
+            address: ice::TUNNEL_SERVER,
+            priority: ice::priority(Kind::Relayed, 0),
+            foundation: "tunnel".to_owned(),
+        });
+        self.candidates.iter().cloned().chain(tunnel).collect()
+    }
 }
 
 /// Why a call could not be started.
@@ -382,11 +405,12 @@ impl Call {
                 Err(error) => refused = Some(error),
             }
         }
-        // One address that cannot be used does not matter while another can.
-        if sockets.is_empty() {
+        // One address that cannot be used does not matter while another can, or the tunnel.
+        if sockets.is_empty() && place.tunnel.is_none() {
             return Err(refused.map_or(Error::NoRoute, Error::Socket));
         }
-        let hosts: Vec<SocketAddr> = sockets.iter().map(|&(local, _)| local).collect();
+        let mut hosts: Vec<SocketAddr> = sockets.iter().map(|&(local, _)| local).collect();
+        hosts.extend(place.tunnel.as_ref().map(|_| tunnel::HERE));
         let agent = Agent::new(
             Mode::Full,
             identity.credentials.clone(),
@@ -429,7 +453,7 @@ impl Call {
                             return;
                         }
                     };
-                    let (datagrams, listeners) = match listen(&sockets, &shared) {
+                    let (queue, datagrams, listeners) = match listen(&sockets, &shared) {
                         Ok(listening) => listening,
                         Err(error) => {
                             let _ = opened.send(Err(Error::Thread(error)));
@@ -438,18 +462,26 @@ impl Call {
                     };
                     // Only now, so that the time that the devices took does not count.
                     let (it, now) = (&place, Instant::now());
-                    let taken =
-                        transport.set_remote(&it.credentials, &it.candidates, &it.fingerprint, now);
+                    let ways = it.ways();
+                    let taken = transport.set_remote(&it.credentials, &ways, &it.fingerprint, now);
                     if let Err(error) = taken {
                         drop((devices, listeners));
                         let _ = opened.send(Err(Error::Refused(error)));
                         return;
                     }
                     let _ = opened.send(Ok(()));
+                    let udp_until = if sockets.is_empty() {
+                        now
+                    } else {
+                        now + UDP_FIRST
+                    };
                     let engine = Engine {
                         transport,
                         media,
                         sockets,
+                        tunnel: place.tunnel.map(tunnel::Line::new),
+                        udp_until,
+                        queue,
                         microphone,
                         speakers,
                         margin: 0,
@@ -719,8 +751,14 @@ struct Listeners {
     shared: Arc<Shared>,
 }
 
+/// What comes from the network, on its way to the voice thread.
+type Queue = SyncSender<Datagram>;
+
 /// Starts the receiving threads, which pass what comes to the thread that calls this.
-fn listen(sockets: &Sockets, shared: &Arc<Shared>) -> io::Result<(Receiver<Datagram>, Listeners)> {
+fn listen(
+    sockets: &Sockets,
+    shared: &Arc<Shared>,
+) -> io::Result<(Queue, Receiver<Datagram>, Listeners)> {
     let (queue, datagrams) = sync_channel(QUEUE);
     let mut listeners = Listeners {
         threads: Vec::new(),
@@ -735,16 +773,10 @@ fn listen(sockets: &Sockets, shared: &Arc<Shared>) -> io::Result<(Receiver<Datag
         })?;
         listeners.threads.push((thread, *local, Arc::clone(socket)));
     }
-    Ok((datagrams, listeners))
+    Ok((queue, datagrams, listeners))
 }
 
-fn receive(
-    local: SocketAddr,
-    socket: &UdpSocket,
-    queue: &SyncSender<Datagram>,
-    shared: &Shared,
-    voice: &Thread,
-) {
+fn receive(local: SocketAddr, socket: &UdpSocket, queue: &Queue, shared: &Shared, voice: &Thread) {
     let mut buffer = vec![0; DATAGRAM];
     while !shared.stop.load(Ordering::Acquire) {
         match socket.recv_from(&mut buffer) {
@@ -798,6 +830,12 @@ struct Engine {
     transport: Transport,
     media: Media,
     sockets: Sockets,
+    /// Until there is a way over UDP.
+    tunnel: Option<tunnel::Line>,
+    /// When the tunnel is opened if there is none by then.
+    udp_until: Instant,
+    /// For what comes through the tunnel.
+    queue: Queue,
     microphone: Consumer,
     speakers: Producer,
     /// Samples kept ahead of the speakers beyond a piece of theirs.
@@ -866,6 +904,7 @@ impl Engine {
             }
         }
         self.flush();
+        let tunnel = self.see_to_tunnel(now);
         if self.connected {
             self.tell_who_speaks(now);
             self.look_at_devices(now, devices);
@@ -878,7 +917,38 @@ impl Engine {
             .poll_timeout()
             .into_iter()
             .chain(report)
+            .chain(tunnel)
             .min()
+    }
+
+    /// Opens the tunnel if UDP takes too long, and lets go of it once UDP works. Says when to look
+    /// again, if nothing else happens before.
+    fn see_to_tunnel(&mut self, now: Instant) -> Option<Instant> {
+        let tunnel = self.tunnel.as_mut()?;
+        match self.transport.agent().selected() {
+            Some(path) if !ice::is_tunnel(path.local) => self.tunnel = None,
+            None if !tunnel.is_opened() => {
+                if now < self.udp_until {
+                    return Some(self.udp_until);
+                }
+                let (queue, shared) = (self.queue.clone(), Arc::clone(&self.shared));
+                tunnel.open(queue, shared, thread::current());
+            }
+            _ => {}
+        }
+        None
+    }
+
+    /// Sends a datagram on its way. One that does not go is lost, as any may be: ICE notices when none
+    /// arrive.
+    fn send(&self, path: Path, data: &[u8]) {
+        if ice::is_tunnel(path.local) {
+            if let Some(tunnel) = &self.tunnel {
+                tunnel.send(data);
+            }
+        } else if let Some((_, socket)) = self.sockets.iter().find(|(at, _)| *at == path.local) {
+            let _ = socket.send_to(data, path.remote);
+        }
     }
 
     fn tell_who_speaks(&mut self, now: Instant) {
@@ -972,7 +1042,7 @@ impl Engine {
                 self.packet.clear();
                 let sent = self.transport.send_rtp(now, packet, &mut self.packet);
                 if let Ok(path) = sent {
-                    send(&self.sockets, path.local, path.remote, &self.packet);
+                    self.send(path, &self.packet);
                 }
             }
         }
@@ -984,19 +1054,18 @@ impl Engine {
             .transport
             .send_rtcp(now, &self.report, &mut self.packet);
         if let Ok(path) = sent {
-            send(&self.sockets, path.local, path.remote, &self.packet);
+            self.send(path, &self.packet);
         }
     }
 
     /// Sends what the transport has to send, and acts on what happened to it.
     fn flush(&mut self) {
         while let Some(datagram) = self.transport.poll_transmit() {
-            send(
-                &self.sockets,
-                datagram.local,
-                datagram.remote,
-                &datagram.data,
-            );
+            let path = Path {
+                local: datagram.local,
+                remote: datagram.remote,
+            };
+            self.send(path, &datagram.data);
         }
         while let Some(event) = self.transport.poll_event() {
             let end = match event {
@@ -1039,13 +1108,5 @@ impl Engine {
             dropped: self.shared.dropped.load(Ordering::Relaxed),
             busy: self.busy,
         }
-    }
-}
-
-/// Sends a datagram from the socket at `local`. One that does not go is lost, as any may be:
-/// ICE notices when none arrive.
-fn send(sockets: &Sockets, local: SocketAddr, remote: SocketAddr, data: &[u8]) {
-    if let Some((_, socket)) = sockets.iter().find(|(address, _)| *address == local) {
-        let _ = socket.send_to(data, remote);
     }
 }

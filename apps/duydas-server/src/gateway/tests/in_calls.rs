@@ -3,7 +3,10 @@
 use super::super::calls::{COMES_BACK, EACH_JOIN};
 use super::*;
 use crate::sfu::JoinError;
+use crate::voice::Datagram;
+use duydas_net::base64;
 use duydas_proto::v1::{JoinCall, LeaveCall, SetMuted};
+use std::sync::Arc;
 
 impl World {
     pub(super) fn may_join(&self, user: i64, channel: i64) -> Option<Voice> {
@@ -44,6 +47,10 @@ impl World {
             }
             Command::Leave(number) => {
                 self.places.remove(&number);
+            }
+            Command::Tunnelled(number, data) => {
+                assert!(self.places.contains_key(&number));
+                self.to_voice.push((number, data));
             }
         }
     }
@@ -98,6 +105,25 @@ impl World {
         }
     }
 
+    /// A new connection comes with this ticket. Says whether it is a tunnel now, and its number.
+    fn enter_tunnel(&mut self, ticket: &str) -> (bool, u32) {
+        self.next += 1;
+        let connection = self.next;
+        let entered = VoiceTicket::parse(ticket)
+            .is_some_and(|ticket| self.gateway.enter_tunnel(connection, &ticket));
+        if entered {
+            self.tunnels.insert(connection, ticket.to_owned());
+        }
+        self.follow_one(connection);
+        (entered, connection)
+    }
+
+    fn close_tunnel(&mut self, connection: u32) {
+        self.tunnels.remove(&connection);
+        self.gateway.closed(connection);
+        self.follow_one(connection);
+    }
+
     fn mute(&mut self, connection: u32, muted: bool) {
         self.clients.get_mut(&connection).expect("a client").muted = muted;
         self.say(connection, ClientFrameKind::SetMuted(SetMuted { muted }));
@@ -105,7 +131,19 @@ impl World {
 
     pub(super) fn call_step(&mut self) {
         let user = 1 + self.random.below(4) as i64;
-        match self.random.below(20) {
+        match self.random.below(23) {
+            20 | 21 => {
+                let tickets: Vec<_> = self.tickets.values().cloned().collect();
+                if !tickets.is_empty() {
+                    let at = self.random.below(tickets.len());
+                    self.enter_tunnel(&tickets[at]);
+                }
+            }
+            22 => {
+                if let Some(connection) = self.tunnels.keys().next().copied() {
+                    self.close_tunnel(connection);
+                }
+            }
             0..5 => {
                 if let Some(connection) = self.someone(true) {
                     let channel = self.random.below(4) as i64;
@@ -155,6 +193,9 @@ impl World {
     /// Everyone sees who is in the calls, and only those are there who may.
     pub(super) fn check_calls(&self) {
         self.gateway.check_calls();
+        // No tunnel is left without its place.
+        let tunnels: BTreeSet<u32> = self.tunnels.keys().copied().collect();
+        assert_eq!(self.gateway.tunnels(), tunnels);
         let mut there: BTreeMap<i64, BTreeSet<i64>> = BTreeMap::new();
         for (connection, client) in &self.clients {
             let place = self.gateway.call_of(*connection);
@@ -210,11 +251,12 @@ impl World {
 
 fn place_as(ssrc: u32) -> sfu::Place {
     let host = "203.0.113.5:3478".parse().expect("an address");
+    let hosts = [host, ice::TUNNEL_SERVER];
     let credentials = Credentials::generate().expect("credentials");
     let agent = Agent::new(
         ice::Mode::Lite,
         credentials.clone(),
-        &[host],
+        &hosts,
         ice::Config::default(),
         Instant::now(),
     );
@@ -695,4 +737,118 @@ fn a_call_goes_on_while_the_database_is_away() {
     world.settle();
     assert_eq!(world.ended(), Some(ErrorCode::INTERNAL));
     assert_eq!(world.places.len(), 1);
+}
+
+#[test]
+fn voice_goes_through_a_tunnel_as_long_as_the_place_lasts() {
+    let (mut world, them) = World::with(&[(1, 1), (1, 2)], &[0, 1]);
+    world.join_as(them[0], 1, 4, 0);
+    world.join_as(them[1], 1, 5, 0);
+    world.settle();
+    let tickets = [them[0], them[1]].map(|it| world.tickets[&it].clone());
+    assert_ne!(tickets[0], tickets[1]);
+    let numbers = [them[0], them[1]].map(|it| world.gateway.peers[&it].call.expect("a place"));
+
+    let (entered, tunnel) = world.enter_tunnel(&tickets[0]);
+    assert!(entered);
+    // It is no client of the gateway: whatever comes is for the voice.
+    world.gateway.frame(tunnel, b"to it", world.now);
+    world.follow_one(tunnel);
+    assert_eq!(world.to_voice, [(numbers[0], b"to it".to_vec())]);
+    let datagram = |data: &[u8]| Datagram::new(data, &Arc::default()).expect("room");
+    world
+        .gateway
+        .heard(News::Tunnel(numbers[0], datagram(b"back")));
+    // The other one has none, and there is no third.
+    for number in [numbers[1], 99] {
+        world.gateway.heard(News::Tunnel(number, datagram(b"none")));
+    }
+    world.follow();
+    assert_eq!(world.from_voice, [(tunnel, b"back".to_vec())]);
+
+    // Another one takes its place, and nothing that the first still says counts.
+    let (entered, second) = world.enter_tunnel(&tickets[0]);
+    assert!(entered && world.telling);
+    world.to_voice.clear();
+    world.gateway.frame(tunnel, b"old", world.now);
+    world.gateway.frame(second, b"new", world.now);
+    world.follow_one(second);
+    assert_eq!(world.to_voice, [(numbers[0], b"new".to_vec())]);
+    world.settle();
+    assert_eq!(world.closed, Some((tunnel, Code::NORMAL.0)));
+    world.gateway.closed(tunnel);
+    world.check();
+
+    // One that breaks can be opened again, and the place is still there.
+    world.close_tunnel(second);
+    world.check();
+    let (entered, third) = world.enter_tunnel(&tickets[0]);
+    assert!(entered);
+    world.leave_call(them[0]);
+    world.settle();
+    assert_eq!(world.closed, Some((third, Code::NORMAL.0)));
+    assert!(!world.enter_tunnel(&tickets[0]).0);
+    assert!(world.enter_tunnel(&tickets[1]).0);
+    world.check();
+}
+
+#[test]
+fn only_its_own_ticket_opens_a_tunnel() {
+    let (mut world, them) = World::with(&[(1, 1), (1, 2)], &[0, 1]);
+    world.join_as(them[0], 1, 4, 0);
+    world.join_as(them[1], 1, 5, 0);
+    world.settle();
+    let [one, two] = [0, 1].map(|at| world.tickets[&them[at]].clone());
+    let bytes = |ticket: &str| {
+        let digits = ticket.strip_prefix("duydas_v_").expect("the prefix");
+        base64::decode(digits).expect("base64")
+    };
+    let text = |bytes: &[u8]| format!("duydas_v_{}", base64::encode(bytes));
+    assert_eq!(text(&bytes(&one)), one);
+    // The number of one place with the secret of another.
+    let mut wrong = vec![text(&[&bytes(&one)[..8], &bytes(&two)[8..]].concat())];
+    for at in [0, 7, 8, 39] {
+        let mut changed = bytes(&one);
+        changed[at] ^= 1;
+        wrong.push(text(&changed));
+    }
+    wrong.push(text(&bytes(&one)[..39]));
+    wrong.push(text(&[&bytes(&one)[..], &[0]].concat()));
+    wrong.push(one.replace("duydas_v_", "duydas_a_"));
+    wrong.push(String::new());
+    for wrong in wrong {
+        assert!(!world.enter_tunnel(&wrong).0, "{wrong}");
+    }
+    assert!(world.enter_tunnel(&one).0);
+    // It is not to be read in a log.
+    let ticket = VoiceTicket::parse(&one).expect("a ticket");
+    assert_eq!(format!("{ticket:?}"), "Ticket(1)");
+}
+
+#[test]
+fn a_tunnel_carries_only_so_much() {
+    let (mut world, them) = World::with(&[(1, 1)], &[0]);
+    world.join_as(them[0], 1, 4, 0);
+    world.settle();
+    let ticket = world.tickets[&them[0]].clone();
+    let (_, tunnel) = world.enter_tunnel(&ticket);
+    let carried = |world: &mut World, tunnel, how_many| {
+        world.to_voice.clear();
+        for _ in 0..how_many {
+            world.gateway.frame(tunnel, b"voice", world.now);
+        }
+        world.follow_one(tunnel);
+        world.to_voice.len()
+    };
+    assert_eq!(carried(&mut world, tunnel, 1000), 200);
+    world.now += Duration::from_secs(1);
+    assert_eq!(carried(&mut world, tunnel, 1000), 100);
+    // Nor does another one with the same ticket carry more.
+    let (_, tunnel) = world.enter_tunnel(&ticket);
+    assert_eq!(carried(&mut world, tunnel, 1000), 0);
+    // As much as voice takes never comes to an end.
+    for _ in 0..500 {
+        world.now += Duration::from_millis(20);
+        assert_eq!(carried(&mut world, tunnel, 1), 1);
+    }
 }

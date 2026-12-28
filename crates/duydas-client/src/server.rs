@@ -179,6 +179,11 @@ impl Server {
         }
     }
 
+    /// Where it is, and whom to trust for its certificate.
+    pub(crate) fn origin(&self) -> (Address, Arc<ClientConfig>) {
+        (self.address.clone(), Arc::clone(&self.trust))
+    }
+
     /// Where it is.
     #[must_use]
     pub fn address(&self) -> &Address {
@@ -513,19 +518,28 @@ impl Server {
 
     /// The same server, for connections that something else ends.
     pub(crate) fn another(&self, interrupt: &Interrupt) -> Self {
-        let (address, trust) = (self.address.clone(), Arc::clone(&self.trust));
+        let (address, trust) = self.origin();
         Self::new(address, trust, interrupt.clone())
     }
 
-    /// A new connection that the server made a WebSocket of.
+    /// A new connection that the server made a WebSocket of, for the user's messages.
     pub(crate) fn gateway(&self, token: &Secret) -> Result<Wire, Error> {
+        self.websocket("/v1/gateway", token)
+    }
+
+    /// The same for the voice of the one call that the ticket is for.
+    pub(crate) fn voice(&self, ticket: &Secret) -> Result<Wire, Error> {
+        self.websocket("/v1/voice", ticket)
+    }
+
+    fn websocket(&self, target: &str, token: &Secret) -> Result<Wire, Error> {
         let offer = Offer::new().map_err(Error::Random)?;
         let host = self.address.host();
         let bearer = Secret::new(format!("Bearer {}", token.text()));
         let ask = Ask {
             method: "GET",
             host: &host,
-            target: "/v1/gateway",
+            target,
             fields: &[("Authorization", bearer.text())],
         };
         let mut line = self.line()?;
@@ -797,12 +811,14 @@ fn read<M: Message>(answer: &Answer) -> Result<M, Error> {
     M::decode(&answer.body).map_err(|_| not())
 }
 
+/// Whether a server can mean this as a token, and it can be sent as one.
+pub(crate) fn is_token(text: &str) -> bool {
+    (1..=LONGEST_TOKEN).contains(&text.len()) && text.bytes().all(|b| b.is_ascii_graphic())
+}
+
 fn tokens(answer: &Answer) -> Result<Tokens, Error> {
     let mut tokens: Tokens = read(answer)?;
-    let holds = |token: &str| {
-        (1..=LONGEST_TOKEN).contains(&token.len()) && token.bytes().all(|b| b.is_ascii_graphic())
-    };
-    if holds(&tokens.access_token) && holds(&tokens.refresh_token) {
+    if is_token(&tokens.access_token) && is_token(&tokens.refresh_token) {
         return Ok(tokens);
     }
     wipe_text(&mut tokens.access_token);

@@ -6,15 +6,18 @@
 //! That is looked up again every few seconds as long as anybody is in a call.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fmt;
 use std::hash::Hash;
 use std::mem;
 use std::net::IpAddr;
 use std::time::{Duration, Instant};
 
+use duydas_net::base64;
 use duydas_proto::v1::{
     Address, CallEnded, CallJoined, CallMember, CallState, ErrorCode, JoinCall, ServerFrameKind,
 };
-use duydas_voice::ice::Credentials;
+use duydas_sys::crypto;
+use duydas_voice::ice::{Credentials, is_tunnel};
 
 use super::{Act, Failure, Gateway, Job, RETRY, Reader, SENDERS, SessionId, frame, millis};
 use crate::limit::Limit;
@@ -28,6 +31,10 @@ pub(super) const EACH_JOIN: Duration = Duration::from_secs(3);
 /// How often a user may mute themselves or not, as all who read the channel hear of it.
 const MUTES: u32 = 20;
 const EACH_MUTE: Duration = Duration::from_millis(500);
+/// Datagrams that a client may send through its tunnel at once, and how often another one. Its voice
+/// is 50 a second.
+const DATAGRAMS: u32 = 200;
+const EACH_DATAGRAM: Duration = Duration::from_millis(10);
 /// For how long after it broke a client may come back into a call by itself. Ours does for two minutes.
 pub(super) const COMES_BACK: Duration = Duration::from_secs(300);
 
@@ -52,6 +59,52 @@ enum Stage {
     In(u32),
 }
 
+/// What lets a client have its voice go through a WebSocket (ADR 0120): the number of its place, and
+/// a secret.
+pub(crate) struct Ticket {
+    number: u64,
+    secret: [u8; 32],
+}
+
+impl Ticket {
+    const PREFIX: &str = "duydas_v_";
+
+    fn new(number: u64) -> Result<Self, crypto::Error> {
+        let mut secret = [0; 32];
+        crypto::fill_random(&mut secret)?;
+        Ok(Self { number, secret })
+    }
+
+    /// The ticket in `text`, if it looks like one.
+    pub(crate) fn parse(text: &str) -> Option<Self> {
+        let bytes = base64::decode(text.strip_prefix(Self::PREFIX)?)?;
+        let (number, secret) = bytes.split_first_chunk()?;
+        Some(Self {
+            number: u64::from_be_bytes(*number),
+            secret: secret.try_into().ok()?,
+        })
+    }
+
+    /// What the client gets. It is a secret.
+    fn text(&self) -> String {
+        let bytes = [&self.number.to_be_bytes()[..], &self.secret].concat();
+        format!("{}{}", Self::PREFIX, base64::encode(&bytes))
+    }
+
+    /// Takes as long wherever the two differ.
+    fn is(&self, other: &Self) -> bool {
+        let bytes = self.secret.iter().zip(&other.secret);
+        let differ = bytes.fold(0, |differ, (a, b)| differ | (a ^ b));
+        self.number == other.number && std::hint::black_box(differ) == 0
+    }
+}
+
+impl fmt::Debug for Ticket {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Ticket({})", self.number)
+    }
+}
+
 /// Someone's place in a call.
 #[derive(Debug)]
 struct Place<C> {
@@ -66,6 +119,12 @@ struct Place<C> {
     /// Known once the database has answered.
     voice: Option<Voice>,
     stage: Stage,
+    /// The client has it once it knows how to get to the voice.
+    ticket: Option<Ticket>,
+    /// The WebSocket that the voice goes through, if it does.
+    tunnel: Option<C>,
+    /// When all that came through its tunnels is allowed again. A new one does not begin anew.
+    tunnelled_until: Instant,
 }
 
 #[derive(Debug)]
@@ -81,6 +140,10 @@ pub(super) struct Calls<C> {
     pub(super) from: HashMap<i64, (SessionId, Instant)>,
     /// Those whom the others see.
     channels: HashMap<i64, BTreeSet<u64>>,
+    /// The places whose voice goes through these connections.
+    tunnels: HashMap<C, u64>,
+    /// Those that are to be closed.
+    given_up: Vec<C>,
     /// Channels in which something has changed that nobody was told yet.
     changed: BTreeSet<i64>,
     /// Places that ended, whose clients were not told yet.
@@ -102,6 +165,8 @@ impl<C> Calls<C> {
             users: HashMap::new(),
             from: HashMap::new(),
             channels: HashMap::new(),
+            tunnels: HashMap::new(),
+            given_up: Vec::new(),
             changed: BTreeSet::new(),
             ended: Vec::new(),
             telling: false,
@@ -208,6 +273,9 @@ impl<C: Copy + Eq + Hash> Gateway<C> {
             muted: join.muted,
             voice: None,
             stage: Stage::Asking(Box::new(client)),
+            ticket: None,
+            tunnel: None,
+            tunnelled_until: now,
         };
         self.calls.places.insert(number, place);
         if let Some(peer) = self.peers.get_mut(&connection) {
@@ -313,6 +381,12 @@ impl<C: Copy + Eq + Hash> Gateway<C> {
                 }
             }
             News::Gone(number) => self.end_place(number, Some(ErrorCode::CALL_LOST)),
+            News::Tunnel(number, datagram) => {
+                let place = self.calls.places.get(&number);
+                if let Some(tunnel) = place.and_then(|place| place.tunnel) {
+                    self.acts.push(Act::Tunnel(tunnel, datagram));
+                }
+            }
             News::Look => self.look_at_calls(),
             News::Over => {
                 self.calls.most = 0;
@@ -339,7 +413,11 @@ impl<C: Copy + Eq + Hash> Gateway<C> {
             }
         };
         place.stage = Stage::Connecting(joined.ssrc);
-        let addresses = joined.candidates.iter().map(|candidate| Address {
+        // Without one it still has UDP.
+        place.ticket = Ticket::new(number).ok();
+        let candidates = joined.candidates.iter();
+        let candidates = candidates.filter(|candidate| !is_tunnel(candidate.address));
+        let addresses = candidates.map(|candidate| Address {
             ip: match candidate.address.ip() {
                 IpAddr::V4(ip) => ip.octets().to_vec(),
                 IpAddr::V6(ip) => ip.octets().to_vec(),
@@ -353,9 +431,59 @@ impl<C: Copy + Eq + Hash> Gateway<C> {
             ice_password: joined.credentials.password().to_owned(),
             fingerprint: joined.fingerprint.to_vec(),
             addresses: addresses.collect(),
+            ticket: place.ticket.as_ref().map(Ticket::text).unwrap_or_default(),
         };
         let connection = place.connection;
         self.send(connection, ServerFrameKind::CallJoined(answer));
+    }
+
+    /// The voice of the ticket's place goes through this connection from now on, if the ticket holds.
+    /// Says whether it does. The connection is told of as any other from then on.
+    pub(crate) fn enter_tunnel(&mut self, connection: C, ticket: &Ticket) -> bool {
+        let place = self.calls.places.get_mut(&ticket.number);
+        let Some(place) = place.filter(|it| it.ticket.as_ref().is_some_and(|its| its.is(ticket)))
+        else {
+            return false;
+        };
+        let before = place.tunnel.replace(connection);
+        self.calls.tunnels.insert(connection, ticket.number);
+        if let Some(before) = before {
+            self.give_up_tunnel(before);
+        }
+        true
+    }
+
+    fn give_up_tunnel(&mut self, connection: C) {
+        self.calls.tunnels.remove(&connection);
+        self.calls.given_up.push(connection);
+        self.tell_calls_later();
+    }
+
+    /// Whether this connection is a tunnel. What came through it goes to the voice then.
+    pub(super) fn tunnelled(&mut self, connection: C, bytes: &[u8], now: Instant) -> bool {
+        let Some(&number) = self.calls.tunnels.get(&connection) else {
+            // What comes until it is closed is for nobody.
+            return self.calls.given_up.contains(&connection);
+        };
+        if let Some(place) = self.calls.places.get_mut(&number) {
+            let until = place.tunnelled_until.max(now) + EACH_DATAGRAM;
+            if until <= now + EACH_DATAGRAM * DATAGRAMS {
+                place.tunnelled_until = until;
+                let command = Command::Tunnelled(number, bytes.to_vec());
+                self.acts.push(Act::Voice(command));
+            }
+        }
+        true
+    }
+
+    /// If the connection was a tunnel, its place has none now. The client may open another one.
+    pub(super) fn tunnel_closed(&mut self, connection: C) {
+        self.calls.given_up.retain(|it| *it != connection);
+        if let Some(number) = self.calls.tunnels.remove(&connection)
+            && let Some(place) = self.calls.places.get_mut(&number)
+        {
+            place.tunnel = None;
+        }
     }
 
     /// Ends a place. Its client is told why, unless it knows.
@@ -374,6 +502,9 @@ impl<C: Copy + Eq + Hash> Gateway<C> {
         }
         if !matches!(place.stage, Stage::Asking(_)) {
             self.acts.push(Act::Voice(Command::Leave(number)));
+        }
+        if let Some(tunnel) = place.tunnel {
+            self.give_up_tunnel(tunnel);
         }
         if let Some(there) = self.calls.channels.get_mut(&place.channel)
             && there.remove(&number)
@@ -463,6 +594,10 @@ impl<C: Copy + Eq + Hash> Gateway<C> {
     /// Tells everyone what has changed in the calls. This is what follows [`Act::TellCalls`].
     pub(crate) fn tell_calls(&mut self) {
         self.calls.telling = false;
+        for connection in mem::take(&mut self.calls.given_up) {
+            let code = duydas_net::websocket::Code::NORMAL;
+            self.acts.push(Act::Close(connection, code, ""));
+        }
         for (connection, ended) in mem::take(&mut self.calls.ended) {
             self.send(connection, ServerFrameKind::CallEnded(ended));
         }
@@ -522,10 +657,24 @@ impl<C: Copy + Eq + Hash> Gateway<C> {
         Some((place.channel, matches!(place.stage, Stage::In(_))))
     }
 
+    #[cfg(test)]
+    pub(super) fn tunnels(&self) -> BTreeSet<C>
+    where
+        C: Ord,
+    {
+        self.calls.tunnels.keys().copied().collect()
+    }
+
     /// What has to be true at any time.
     #[cfg(test)]
     pub(super) fn check_calls(&self) {
         let calls = &self.calls;
+        for (connection, number) in &calls.tunnels {
+            let tunnel = calls.places[number].tunnel.as_ref();
+            assert!(tunnel == Some(connection));
+        }
+        let have = calls.places.values().filter(|it| it.tunnel.is_some());
+        assert_eq!(have.count(), calls.tunnels.len());
         for (number, place) in &calls.places {
             assert_eq!(calls.users.get(&place.user), Some(number));
             let peer = &self.peers[&place.connection];

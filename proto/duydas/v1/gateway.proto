@@ -238,7 +238,8 @@ message ChannelGone {
   uint64 channel_id = 1;
 }
 
-// The user has a place in the call. The client connects to one of the addresses now, over UDP. The
+// The user has a place in the call. The client connects to one of the addresses now, over UDP, or, if
+// that does not work, through a WebSocket at the path /v1/voice of the server's web address. The
 // others see it in the call once that is done. If the server hears nothing for 40 seconds, or the
 // two do not come to an end within some minutes, the place ends.
 message CallJoined {
@@ -252,6 +253,11 @@ message CallJoined {
   // The SHA-256 hash of the certificate that the server shows in DTLS, 32 bytes.
   bytes fingerprint = 5;
   repeated Address addresses = 6;
+  // For the WebSocket: the client sends this as the bearer token of its request. It holds as long as
+  // the place does, and a new WebSocket with it takes the place of the one before. Each binary
+  // message in it, either way, is one datagram as over UDP, of at most 2048 bytes. The server drops
+  // what comes too often. Empty if the server has no such way.
+  string ticket = 7 [debug_redact = true];
 }
 
 // Where the server can be reached.

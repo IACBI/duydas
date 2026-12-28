@@ -100,6 +100,12 @@ impl Service for Lines {
                     link.send(&vec![b'x'; number() as usize]).expect("room");
                     link.tell_when_sent();
                 }
+                "flush" => {
+                    link.send(b"now\n").expect("room");
+                    let _ = self.said.send(Said::Sent(link.unsent()));
+                    link.flush();
+                    let _ = self.said.send(Said::Sent(link.unsent()));
+                }
                 "hold" => talk.hold = true,
                 "lazy" => talk.lazy = true,
                 "quit" => {
@@ -455,6 +461,16 @@ fn a_service_is_told_once_that_everything_was_sent() {
         matches!(said, Said::Closed(_, Closed::Finished)),
         "{said:?}"
     );
+}
+
+#[test]
+fn a_service_can_have_it_sent_before_its_turn_is_over() {
+    let server = Running::start(Options::default());
+    let (mut peer, _) = server.connect_named();
+    peer.say("flush\n");
+    assert!(matches!(server.said(), Said::Sent(4)));
+    assert!(matches!(server.said(), Said::Sent(0)));
+    assert_eq!(peer.line(), "now");
 }
 
 #[test]
