@@ -1,6 +1,6 @@
 //! The parts of the Duydaş server: what it keeps in the database (accounts and sessions, invites,
 //! roles, channels, messages and files), the threads that check passwords, [`serve`], which answers the
-//! clients, [`sfu`], which passes their voice on, and [`program`], which is what the operator starts.
+//! clients, [`voice`] with [`sfu`], which pass their voice on, and [`program`], which is what the operator starts.
 
 pub mod account;
 pub mod authenticator;
@@ -21,4 +21,5 @@ pub mod serve;
 mod settings;
 pub mod sfu;
 pub mod store;
+pub mod voice;
 mod web;

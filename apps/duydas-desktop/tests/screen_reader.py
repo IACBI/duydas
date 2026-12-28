@@ -281,9 +281,9 @@ check("roles wanted", Atspi.Action.do_action(roles, 0))
 wait_for("the page of roles", lambda: not descendants(frame, Atspi.Role.CHECK_BOX)
          and len(here()) == 3)
 press(here()[1])
-wait_for("the page for a new role", lambda: len(descendants(frame, Atspi.Role.CHECK_BOX)) == 8)
+wait_for("the page for a new role", lambda: len(descendants(frame, Atspi.Role.CHECK_BOX)) == 10)
 write("kapı")
-box = descendants(frame, Atspi.Role.CHECK_BOX)[3]
+box = descendants(frame, Atspi.Role.CHECK_BOX)[5]
 check("a permission wanted", Atspi.Action.do_action(box, 0))
 wait_for("what it allows chosen", lambda: is_on(box))
 press(here()[2])

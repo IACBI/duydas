@@ -1347,6 +1347,7 @@ fn welcome(data: &mut Data, hello: &Hello) -> Vec<u8> {
         max_content_bytes: 4000,
         log_id: vec![data.log; 16],
         max_file_bytes: data.longest_file,
+        max_in_call: 0,
     }));
     for known in &hello.positions {
         if !data.rooms.iter().any(|room| room.id == known.channel_id) {

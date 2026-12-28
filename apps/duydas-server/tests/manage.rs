@@ -102,7 +102,7 @@ fn whoever_may_makes_channels_and_takes_people_in() {
         );
         let me = |name: &str, permissions| Me {
             name: name.to_owned(),
-            permissions: Permissions::SEND_MESSAGES | Permissions::ATTACH_FILES | permissions,
+            permissions: common::AT_FIRST | permissions,
             has_authenticator: false,
         };
         assert_eq!(
@@ -1049,7 +1049,7 @@ fn nobody_gives_more_than_they_have() {
             let no = make(connection, root, taken, none);
             assert!(matches!(no, Err(ManageError::NameTaken)), "{no:?}");
         }
-        for (name, permissions) in [(" a", none), ("a", Permissions::SPEAK)] {
+        for (name, permissions) in [(" a", none), ("a", Permissions::VIEW_CHANNEL)] {
             let no = make(connection, root, name, permissions);
             assert!(matches!(no, Err(ManageError::Role(_))), "{no:?}");
         }

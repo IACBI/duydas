@@ -2,8 +2,16 @@
 //! fail, and what a client is sent is checked with each frame.
 
 use super::*;
-use duydas_proto::v1::{ChannelPosition, EventKind, MessageCreated, MessageDeleted, Renew};
+use duydas_proto::v1::{
+    CallEnded, CallMember, ChannelPosition, EventKind, MessageCreated, MessageDeleted, Renew,
+};
+use duydas_voice::ice::{self, Agent, Credentials};
 use std::collections::BTreeMap;
+
+use crate::sfu;
+use crate::voice::News;
+
+mod in_calls;
 
 /// Random numbers that are the same in each run (xorshift).
 struct Random(u64);
@@ -36,6 +44,11 @@ struct Client {
     /// Each channel it has, with the numbers of the events after the last `Resync`.
     has: BTreeMap<i64, i64>,
     waiting: HashSet<[u8; 16]>,
+    /// The call it is in or wants to be in, with whether the server has given it a place.
+    call: Option<(u64, i64, bool)>,
+    /// Who is in the calls, as it was told.
+    calls: BTreeMap<i64, Vec<CallMember>>,
+    muted: bool,
 }
 
 /// Everything around the gateway.
@@ -74,15 +87,31 @@ struct World {
     caught_up: usize,
     tails: usize,
     replaced: usize,
+    /// The places that the voice thread has, with the channel, and whether voice is passed on.
+    places: BTreeMap<u64, (i64, bool)>,
+    /// What it said that the gateway has not heard yet.
+    news: VecDeque<News>,
+    /// The gateway wants to tell of the calls.
+    telling: bool,
+    /// Those whom no role lets join calls, or speak there.
+    no_calls: BTreeSet<i64>,
+    no_voice: BTreeSet<i64>,
+    /// Those who have another name now.
+    renamed: BTreeSet<i64>,
+    /// The last end of a place that a client was told of.
+    ended: Option<CallEnded>,
+    /// How often a client saw someone else in a call.
+    seen: usize,
 }
 
+const MOST_IN_CALL: u32 = 3;
 const LOG: LogId = [6; 16];
 const LARGEST_FILE: u64 = 7 << 20;
 
 impl World {
     fn new(seed: u64) -> Self {
         Self {
-            gateway: Gateway::new(LOG, LARGEST_FILE),
+            gateway: Gateway::new(LOG, LARGEST_FILE, MOST_IN_CALL),
             now: Instant::now(),
             random: Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1),
             logs: (1..=3).map(|channel| (channel, Vec::new())).collect(),
@@ -107,6 +136,14 @@ impl World {
             caught_up: 0,
             tails: 0,
             replaced: 0,
+            places: BTreeMap::new(),
+            news: VecDeque::new(),
+            telling: false,
+            no_calls: BTreeSet::new(),
+            no_voice: BTreeSet::new(),
+            renamed: BTreeSet::new(),
+            ended: None,
+            seen: 0,
         }
     }
 
@@ -208,7 +245,7 @@ impl World {
         let acts = self.gateway.acts();
         for act in &acts {
             match act {
-                Act::Run(_) => {}
+                Act::Run(_) | Act::Voice(_) | Act::TellCalls => {}
                 Act::Accept(id) | Act::Refuse(id) | Act::Defer(id) => assert_eq!(*id, this),
                 Act::Send(id, _) | Act::Close(id, ..) => assert_eq!(*id, this),
                 Act::Publish(..) => panic!("for many"),
@@ -248,6 +285,8 @@ impl World {
                     self.receive(connection, &frame.0);
                 }
             }
+            Act::Voice(command) => self.do_voice(command),
+            Act::TellCalls => self.telling = true,
             Act::Run(job) => {
                 if let Job::Tail { channel, after } = &job {
                     let read = !self.gateway.channels[channel].readers.is_empty();
@@ -268,6 +307,7 @@ impl World {
         match kind.expect("a kind") {
             ServerFrameKind::Ready(ready) => {
                 assert_eq!(ready.user_id, client.user.cast_unsigned());
+                assert_eq!(ready.max_in_call, self.gateway.calls.most);
                 assert!(!client.greeted);
                 client.greeted = true;
             }
@@ -300,6 +340,34 @@ impl World {
             }
             ServerFrameKind::ChannelGone(gone) => {
                 client.has.remove(&gone.channel_id.cast_signed());
+                client.calls.remove(&gone.channel_id.cast_signed());
+            }
+            ServerFrameKind::CallJoined(joined) => {
+                if let Some((join_id, _, has_place)) = &mut client.call
+                    && *join_id == joined.join_id
+                {
+                    assert!(!mem::replace(has_place, true), "twice");
+                }
+            }
+            ServerFrameKind::CallEnded(ended) => {
+                assert!(client.greeted);
+                if client.call.is_some_and(|(id, ..)| id == ended.join_id) {
+                    client.call = None;
+                }
+                self.ended = Some(ended);
+            }
+            ServerFrameKind::CallState(state) => {
+                let channel = state.channel_id.cast_signed();
+                assert!(client.has.contains_key(&channel), "a channel it has");
+                let left = self.left.contains_key(&(channel, client.user));
+                assert!(!left, "they left before");
+                let user = client.user.cast_unsigned();
+                self.seen += usize::from(state.members.iter().any(|it| it.user_id != user));
+                if state.members.is_empty() {
+                    client.calls.remove(&channel);
+                } else {
+                    client.calls.insert(channel, state.members);
+                }
             }
             ServerFrameKind::MessageSent(sent) => {
                 let id: [u8; 16] = sent.send_id.try_into().expect("16 bytes");
@@ -403,6 +471,32 @@ impl World {
                     channel,
                     after,
                     result: if fails { Err(failed) } else { Ok(log) },
+                }
+            }
+            Job::Join {
+                connection,
+                number,
+                user,
+                channel,
+            } => Done::MayJoin {
+                connection,
+                number,
+                result: if fails {
+                    Err(failed)
+                } else {
+                    Ok(self.may_join(user, channel))
+                },
+            },
+            Job::Called { places } => {
+                let may = places
+                    .into_iter()
+                    .map(|(number, user, channel)| (number, self.may_join(user, channel)));
+                Done::Called {
+                    result: if fails {
+                        Err(failed)
+                    } else {
+                        Ok(may.collect())
+                    },
                 }
             }
             Job::Write(write) => {
@@ -551,7 +645,8 @@ impl World {
 
     fn step(&mut self) {
         self.now += Duration::from_millis(self.random.below(60) as u64);
-        match self.random.below(100) {
+        match self.random.below(116) {
+            100..116 => self.call_step(),
             0 => self.unhang(None),
             1..4 => self.tell_deleted(),
             4..6 => {
@@ -639,6 +734,7 @@ impl World {
     /// Lets everything come to rest, without failures.
     fn rest(&mut self) {
         self.failures = false;
+
         for connection in mem::take(&mut self.lagging) {
             self.gateway.drained(connection);
             self.follow_one(connection);
@@ -650,11 +746,12 @@ impl World {
         while !self.untold.is_empty() {
             self.tell_deleted();
         }
+        self.settle();
+        // One look may have been under way when something changed, and the next one finds it.
+        self.gateway.heard(News::Look);
+        self.follow();
         loop {
-            while !self.jobs.is_empty() || !self.results.is_empty() {
-                self.work();
-                self.answer();
-            }
+            self.settle();
             self.now += READ_AGAIN;
             self.gateway.retry(self.now);
             self.follow();
@@ -666,6 +763,7 @@ impl World {
 
     /// Everyone has everything that they may read, and nothing else.
     fn check(&self) {
+        self.check_calls();
         for client in self.clients.values().filter(|client| client.greeted) {
             assert!(client.waiting.is_empty(), "an answer is missing");
             let may = self.members.iter().filter(|(_, user)| *user == client.user);
@@ -731,16 +829,22 @@ impl World {
     }
 
     fn settle(&mut self) {
-        while !self.jobs.is_empty() || !self.results.is_empty() {
+        while !self.jobs.is_empty()
+            || !self.results.is_empty()
+            || !self.news.is_empty()
+            || self.telling
+        {
             self.work();
             self.answer();
+            self.hear();
+            self.tell_calls();
         }
     }
 }
 
 /// Plays these games, and counts what happened in them.
-fn play(seeds: std::ops::Range<u64>, steps: usize) -> [usize; 6] {
-    let mut happened = [0; 6];
+fn play(seeds: std::ops::Range<u64>, steps: usize) -> [usize; 7] {
+    let mut happened = [0; 7];
     for seed in seeds {
         let mut world = World::new(seed);
         for round in 0..4 {
@@ -759,6 +863,7 @@ fn play(seeds: std::ops::Range<u64>, steps: usize) -> [usize; 6] {
             world.caught_up,
             world.tails,
             world.replaced,
+            world.seen,
         ];
         happened
             .iter_mut()
@@ -773,7 +878,7 @@ fn whatever_happens_nobody_misses_anything() {
     let long = play(1..200, 400);
     let short = play(1000..1500, 100);
     // It is not true only because nothing happened.
-    let least = [5_000, 5_000, 500, 1_500, 700, 1_000];
+    let least = [5_000, 5_000, 500, 1_500, 700, 1_000, 200];
     let enough = long.iter().zip(least).all(|(count, least)| *count >= least);
     assert!(enough, "{long:?} {short:?}");
 }
@@ -1470,7 +1575,7 @@ fn a_new_token_makes_the_server_look_again() {
 fn only_so_many_jobs_at_once() {
     let (mut world, all) = World::with(&[], &(0..12).collect::<Vec<_>>()[..]);
     assert_eq!(all.len(), 12);
-    let mut gateway = Gateway::<u32>::new(LOG, LARGEST_FILE);
+    let mut gateway = Gateway::<u32>::new(LOG, LARGEST_FILE, 0);
     for n in 0..20 {
         gateway.enter(n, token(1, 1));
     }

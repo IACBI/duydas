@@ -24,6 +24,9 @@ mod tests;
 /// A client looks after 6 s at most whether it is still wanted. One that has left is told so for
 /// this long, also if the first time is lost (RFC 7675 §5.2).
 const TOLD: Duration = Duration::from_secs(13);
+/// How long a client has until its handshake is done. By itself, one that answers checks and nothing
+/// else would keep its place for two minutes.
+const CONNECT_WITHIN: Duration = Duration::from_secs(40);
 /// An RTP header without contributing sources, extensions or padding: only the version is set.
 const PLAIN: u8 = 0x80;
 /// The longest packet that is passed on. SRTP, UDP and IP come on top, and it is still not cut on
@@ -64,6 +67,13 @@ impl Allowance {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct PeerId(u64);
 
+#[cfg(test)]
+impl PeerId {
+    pub(crate) fn for_tests(number: u64) -> Self {
+        Self(number)
+    }
+}
+
 /// What a client is told, so that it finds the server and knows itself.
 #[derive(Debug)]
 pub struct Place {
@@ -89,6 +99,8 @@ pub enum Event {
 pub enum Gone {
     /// It never got through.
     Failed(Failure),
+    /// It has a way to the server, and did not finish the handshake in time.
+    TooSlow,
     /// It said nothing for a while, stopped, or lost its address to another one before it was
     /// connected.
     Disconnected,
@@ -143,7 +155,7 @@ pub struct Options {
     /// the addresses outside, and the caller knows which socket each one belongs to.
     pub hosts: Vec<SocketAddr>,
     pub most_in_room: usize,
-    /// Also counts those that left a moment ago.
+    /// In all rooms together.
     pub most: usize,
 }
 
@@ -151,6 +163,7 @@ struct Peer {
     /// None once it is out of the room.
     room: Option<u64>,
     ssrc: u32,
+    may_speak: bool,
     transport: Transport,
     fragment: String,
     /// The address that was found to be its own. It may have lost it to another one since.
@@ -159,6 +172,8 @@ struct Peer {
     is_known: bool,
     /// When it is next to be looked after, as it is in [`Sfu::timers`].
     due: Option<Instant>,
+    /// When it is given up, unless it is connected by then.
+    connect_by: Option<Instant>,
     /// When it is forgotten, once it is out of the room.
     forget_at: Option<Instant>,
     packets: Instant,
@@ -233,7 +248,7 @@ impl Sfu {
         client: &Credentials,
         fingerprint: &[u8; FINGERPRINT],
     ) -> Result<Place, JoinError> {
-        if self.peers.len() >= self.options.most {
+        if self.in_rooms() >= self.options.most {
             return Err(JoinError::ServerFull);
         }
         let there = self.rooms.get(&room).map_or(0, Vec::len);
@@ -264,11 +279,13 @@ impl Sfu {
         let peer = Peer {
             room: Some(room),
             ssrc,
+            may_speak: true,
             transport,
             fragment,
             path: None,
             is_known: false,
             due: None,
+            connect_by: Some(now + CONNECT_WITHIN),
             forget_at: None,
             packets: now,
             bytes: now,
@@ -283,6 +300,17 @@ impl Sfu {
             candidates,
             fingerprint: self.certificate.fingerprint(),
         })
+    }
+
+    fn in_rooms(&self) -> usize {
+        self.rooms.values().map(Vec::len).sum()
+    }
+
+    /// Whether this client's voice is passed on. It is from the beginning.
+    pub fn set_may_speak(&mut self, id: PeerId, may_speak: bool) {
+        if let Some(peer) = self.peers.get_mut(&id) {
+            peer.may_speak = may_speak;
+        }
     }
 
     fn unused_ssrc(&self) -> Result<u32, crypto::Error> {
@@ -460,7 +488,16 @@ impl Sfu {
                 continue;
             }
             peer.transport.handle_timeout(now);
+            let is_late = peer.connect_by.is_some_and(|at| at <= now)
+                && peer.transport.state() == State::Connecting;
+            if is_late {
+                peer.connect_by = None;
+                peer.transport.close(now);
+            }
             self.settle(id, send);
+            if is_late {
+                self.ended.push((id, Gone::TooSlow));
+            }
         }
         self.finish(now, send);
     }
@@ -484,7 +521,10 @@ impl Sfu {
         }
         while let Some(event) = peer.transport.poll_event() {
             match event {
-                transport::Event::Connected => self.events.push_back(Event::Connected(id)),
+                transport::Event::Connected => {
+                    peer.connect_by = None;
+                    self.events.push_back(Event::Connected(id));
+                }
                 transport::Event::Failed(why) => self.ended.push((id, Gone::Failed(why))),
                 transport::Event::Disconnected => self.ended.push((id, Gone::Disconnected)),
             }
@@ -526,9 +566,19 @@ impl Sfu {
         }
         if let Some(peer) = self.peers.get_mut(&id) {
             peer.room = None;
+            peer.connect_by = None;
             peer.forget_at = Some(now + TOLD);
         }
         self.set_timer(id);
+        // Or someone who joins and leaves all the time would fill the memory. Whoever is forgotten too
+        // early finds out by themselves.
+        if self.peers.len() - self.in_rooms() > self.options.most {
+            let gone = self.peers.iter();
+            let gone = gone.filter_map(|(id, peer)| Some((peer.forget_at?, *id)));
+            if let Some((_, first)) = gone.min() {
+                self.forget(first);
+            }
+        }
         true
     }
 
@@ -552,7 +602,11 @@ impl Sfu {
         let Some(peer) = self.peers.get_mut(&id) else {
             return;
         };
-        let due = [peer.transport.poll_timeout(), peer.forget_at];
+        let due = [
+            peer.transport.poll_timeout(),
+            peer.connect_by,
+            peer.forget_at,
+        ];
         let due = due.into_iter().flatten().min();
         if due == peer.due {
             return;
@@ -577,7 +631,8 @@ impl Peer {
             });
         let packets = PACKETS.take(1, self.packets, now);
         let bytes = BYTES.take(packet.len(), self.bytes, now);
-        let (true, Some(packets), Some(bytes)) = (is_voice, packets, bytes) else {
+        let may_speak = is_voice && self.may_speak;
+        let (true, Some(packets), Some(bytes)) = (may_speak, packets, bytes) else {
             return false;
         };
         (self.packets, self.bytes) = (packets, bytes);

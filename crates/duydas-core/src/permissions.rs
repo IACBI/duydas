@@ -29,9 +29,9 @@ flags! {
     SEND_MESSAGES = 1;
     /// Delete or pin other members' messages.
     MANAGE_MESSAGES = 2;
-    /// Join voice channels.
+    /// Join the calls of the channels that one is in.
     CONNECT = 3;
-    /// Transmit audio in voice channels.
+    /// Be heard in those calls.
     SPEAK = 4;
     /// Create channels, take users into those that one is in, and those who may do less out of them.
     MANAGE_CHANNELS = 5;

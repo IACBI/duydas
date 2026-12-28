@@ -8,6 +8,7 @@ use std::fmt;
 use std::io;
 use std::mem;
 use std::net::{SocketAddr, TcpListener};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -23,6 +24,7 @@ use crate::gateway::{Act, Done, Failure, Frame, Gateway, Job};
 use crate::jobs;
 use crate::password::Passwords;
 use crate::store::LogId;
+use crate::voice::{self, Calls, Voice};
 pub use crate::web::Rules;
 use crate::web::{self, Answer, Asked, Changed, Place, Step, Ticket, Web, bearer};
 
@@ -55,6 +57,9 @@ enum Inner {
     Certificate(Arc<ServerConfig>),
     /// What follows for a request, and whether the database was busy with it until now.
     Step(Id, Ticket, Step, bool),
+    Voice(voice::News),
+    /// The gateway wants to tell many of what changed in calls.
+    TellCalls,
 }
 
 impl News {
@@ -94,6 +99,8 @@ impl fmt::Debug for News {
             Inner::AllChanged => "AllChanged",
             Inner::Certificate(_) => "News(Certificate)",
             Inner::Step(..) => "News(Step)",
+            Inner::Voice(_) => "News(Voice)",
+            Inner::TellCalls => "News(TellCalls)",
         })
     }
 }
@@ -122,12 +129,20 @@ const OWN_FILES: usize = 64;
 
 type Tell = Box<dyn FnMut(Notice<'_>) + Send>;
 
+/// The database that the server keeps everything in.
+#[derive(Debug)]
+pub struct Database {
+    pub pool: Pool,
+    /// What [`log_id`](crate::store::log_id) gives for it.
+    pub log: LogId,
+}
+
 /// Makes the server. Other parts reach it with [`Server::handle`].
 ///
 /// Without `tls`, tokens and messages go over the network as they are. That is for a proxy on the
 /// same machine that does TLS itself.
 ///
-/// `log` is what [`log_id`](crate::store::log_id) gives for the pool's database.
+/// Without `calls`, the server has no voice.
 ///
 /// The gateway and the requests use up to 18 of the pool's connections at once. With fewer, they
 /// wait for each other.
@@ -143,11 +158,11 @@ type Tell = Box<dyn FnMut(Notice<'_>) + Send>;
 /// The system's.
 pub fn server(
     listeners: Vec<TcpListener>,
-    pool: Pool,
-    log: LogId,
+    Database { pool, log }: Database,
     passwords: Passwords,
     tls: Option<Arc<ServerConfig>>,
     rules: Rules,
+    calls: Option<Calls>,
     mut tell: impl FnMut(Notice<'_>) + Send + 'static,
 ) -> io::Result<Server<Site>> {
     let mut options = server::Options {
@@ -165,8 +180,24 @@ pub fn server(
         }
     }
     let handle = Arc::new(OnceLock::new());
+    let most_in_call = calls.as_ref().map_or(0, |calls| calls.most_in_call);
+    let is_over = Arc::new(AtomicBool::new(false));
+    let voice = calls.map(|calls| {
+        let handle: Arc<OnceLock<Handle<News>>> = Arc::clone(&handle);
+        let is_over = Arc::clone(&is_over);
+        Voice::start(calls, move |news| {
+            // Before there is a handle nobody is in a call, so there is only this to tell.
+            if matches!(news, voice::News::Over) {
+                is_over.store(true, Ordering::SeqCst);
+            }
+            if let Some(handle) = handle.get() {
+                let _ = handle.send(News(Inner::Voice(news)));
+            }
+        })
+    });
     let site = Site {
-        gateway: Gateway::new(log, rules.room.longest),
+        gateway: Gateway::new(log, rules.room.longest, most_in_call),
+        voice: voice.transpose()?,
         web: Web::new(rules),
         pool,
         passwords,
@@ -176,12 +207,16 @@ pub fn server(
     };
     let server = Server::new(listeners, site, options)?;
     let _ = handle.set(server.handle());
+    if is_over.load(Ordering::SeqCst) {
+        let _ = server.handle().send(News(Inner::Voice(voice::News::Over)));
+    }
     Ok(server)
 }
 
 /// What the server does with its connections.
 pub struct Site {
     gateway: Gateway<Id>,
+    voice: Option<Voice>,
     web: Web<Id>,
     pool: Pool,
     passwords: Passwords,
@@ -484,6 +519,16 @@ impl Site {
     fn act(&mut self, act: Act<Id>, reach: &mut Reach<'_, '_>) {
         match act {
             Act::Run(job) => self.run(job),
+            Act::Voice(command) => {
+                if let Some(voice) = &self.voice {
+                    voice.command(command);
+                }
+            }
+            Act::TellCalls => {
+                if let Some(handle) = self.handle.get() {
+                    let _ = handle.send(News(Inner::TellCalls));
+                }
+            }
             Act::Publish(to, Frame(frame)) => {
                 // Written once for all of them.
                 let mut message = Vec::with_capacity(frame.len() + 10);
@@ -912,6 +957,8 @@ impl Service for Site {
             Inner::Ended(sessions) => self.gateway.ended(&sessions),
             Inner::Changed(user) => self.gateway.changed(user),
             Inner::AllChanged => self.gateway.all_changed(),
+            Inner::Voice(news) => self.gateway.heard(news),
+            Inner::TellCalls => self.gateway.tell_calls(),
             Inner::Certificate(tls) => {
                 if self.tls.is_some() {
                     self.tls = Some(tls);

@@ -96,7 +96,7 @@ fn roles_are_made_given_and_removed() {
             permissions,
             users,
         };
-        let everyone = role("everyone", WRITE | Permissions::ATTACH_FILES, 2);
+        let everyone = role("everyone", common::AT_FIRST, 2);
         let all = role::list(connection).expect("read");
         assert_eq!(all, std::slice::from_ref(&everyone));
 
@@ -124,7 +124,7 @@ fn roles_are_made_given_and_removed() {
             let taken = role::create(connection, taken, NOTHING);
             assert!(matches!(taken, Err(RoleError::NameTaken)), "{taken:?}");
         }
-        let unused = Permissions::SPEAK;
+        let unused = Permissions::VIEW_CHANNEL;
         for result in [
             role::create(connection, "yeni", WRITE | unused),
             role::set(connection, "boş", WRITE | unused),
@@ -151,11 +151,7 @@ fn roles_are_made_given_and_removed() {
         let all = role::set(connection, "everyone", WRITE | Permissions::ADMINISTRATOR);
         assert!(matches!(all, Err(RoleError::AllAdministrators)), "{all:?}");
         let list = role::list(connection).expect("read");
-        assert_eq!(
-            list[0].permissions,
-            WRITE | Permissions::ATTACH_FILES,
-            "as it was"
-        );
+        assert_eq!(list[0].permissions, common::AT_FIRST, "as it was");
         let none = role::set(connection, "yazar", WRITE);
         assert!(matches!(none, Err(RoleError::None(_))), "{none:?}");
         assert!(

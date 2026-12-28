@@ -20,6 +20,8 @@ pub const IN_USE: Permissions = Permissions::from_bits_retain(
         | Permissions::BAN_MEMBERS.bits()
         | Permissions::CREATE_INVITES.bits()
         | Permissions::ATTACH_FILES.bits()
+        | Permissions::CONNECT.bits()
+        | Permissions::SPEAK.bits()
         | Permissions::ADMINISTRATOR.bits(),
 );
 

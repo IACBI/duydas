@@ -64,6 +64,7 @@ fn ready() -> Frame {
         max_content_bytes: 4000,
         max_file_bytes: 1 << 20,
         log_id: LOG.to_vec(),
+        max_in_call: 0,
     })
 }
 

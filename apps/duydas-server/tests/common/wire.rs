@@ -1,7 +1,7 @@
 //! A server that runs, and clients that wait for what they read.
 
 use std::io::{ErrorKind, Read, Write};
-use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
@@ -14,8 +14,9 @@ use duydas_postgres::{Config, Options, Pool};
 use duydas_proto::Message;
 use duydas_proto::v1::{ClientFrame, ClientFrameKind, ServerFrame, ServerFrameKind};
 use duydas_server::password::Passwords;
-use duydas_server::serve::{News, Rules, server};
+use duydas_server::serve::{Database, News, Rules, server};
 use duydas_server::store::{self, LogId};
+use duydas_server::voice::{Addresses, Calls, Sockets};
 
 use super::PATIENCE;
 
@@ -45,6 +46,34 @@ impl Running {
         tls: Option<Arc<ServerConfig>>,
         rules: Rules,
     ) -> Self {
+        Self::with_calls(config, log, tls, rules, None)
+    }
+
+    /// The same, with voice at a free port of this machine.
+    pub(crate) fn with_voice(config: &Config) -> Self {
+        let log = store::log_id(&mut super::open(config)).expect("a name");
+        let free = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).expect("a port");
+        let address = free.local_addr().expect("an address");
+        drop(free);
+        let addresses = Addresses {
+            public: vec![address],
+            local: None,
+        };
+        let calls = Calls {
+            sockets: Sockets::open(&addresses).expect("a socket"),
+            most_in_call: 25,
+            most: 100,
+        };
+        Self::with_calls(config, log, None, Rules::default(), Some(calls))
+    }
+
+    fn with_calls(
+        config: &Config,
+        log: LogId,
+        tls: Option<Arc<ServerConfig>>,
+        rules: Rules,
+        calls: Option<Calls>,
+    ) -> Self {
         let options = Options {
             connections: 6,
             ..Options::default()
@@ -54,11 +83,11 @@ impl Running {
         let address = listener.local_addr().expect("an address");
         let server = server(
             vec![listener],
-            pool,
-            log,
+            Database { pool, log },
             Passwords::new(1, 4).expect("threads"),
             tls,
             rules,
+            calls,
             |_| {},
         )
         .expect("a server");

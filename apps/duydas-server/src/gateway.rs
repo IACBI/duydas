@@ -28,7 +28,11 @@ use duydas_proto::{Message, PROTOCOL_VERSION, close};
 use crate::account::{Access, Kind, SessionId, Token};
 use crate::limit::Limit;
 use crate::store::{LogId, Sent};
+use crate::voice::Command;
+use calls::Calls;
+pub(crate) use calls::Voice;
 
+mod calls;
 #[cfg(test)]
 mod tests;
 
@@ -116,6 +120,18 @@ pub(crate) enum Job<C> {
         after: Option<i64>,
     },
     Write(Write<C>),
+    /// Finds out whether the user may join the call of a channel.
+    Join {
+        connection: C,
+        number: u64,
+        user: i64,
+        channel: i64,
+    },
+    /// Finds out what those who are in calls may do: the number of the place, the user and the
+    /// channel.
+    Called {
+        places: Vec<(u64, i64, i64)>,
+    },
 }
 
 /// A message to be written.
@@ -188,6 +204,16 @@ pub(crate) enum Done<C> {
         send_id: [u8; 16],
         result: Result<(Sent, Option<Event>), Unwritten>,
     },
+    /// `None` if the user may not.
+    MayJoin {
+        connection: C,
+        number: u64,
+        result: Result<Option<Voice>, Failure>,
+    },
+    /// `None` for those who may not be there any more.
+    Called {
+        result: Result<Vec<(u64, Option<Voice>)>, Failure>,
+    },
 }
 
 impl<C: Copy> Job<C> {
@@ -221,6 +247,16 @@ impl<C: Copy> Job<C> {
                 channel: write.channel,
                 send_id: write.send_id,
                 result: Err(Unwritten::Failed(failure)),
+            },
+            Self::Join {
+                connection, number, ..
+            } => Done::MayJoin {
+                connection,
+                number,
+                result: Err(failure),
+            },
+            Self::Called { .. } => Done::Called {
+                result: Err(failure),
             },
         }
     }
@@ -263,6 +299,10 @@ pub(crate) enum Act<C> {
     /// The gateway has forgotten the connection already.
     Close(C, Code, &'static str),
     Run(Job<C>),
+    /// Something for the voice thread.
+    Voice(Command),
+    /// Calls [`Gateway::tell_calls`] as soon as all connections are at hand.
+    TellCalls,
 }
 
 /// A client's connection whose token was found to be good.
@@ -299,6 +339,11 @@ struct Peer {
     unanswered: usize,
     /// How often in a row it was told to wait.
     refusals: u32,
+    /// Its place in a call, and whether the database is still to be asked about that.
+    call: Option<u64>,
+    wants_call: bool,
+    /// Channels in whose calls something has changed that it was not told yet.
+    calls: BTreeSet<i64>,
 }
 
 impl Peer {
@@ -309,7 +354,10 @@ impl Peer {
     }
 
     fn wants(&self) -> bool {
-        self.renewal.is_some() || self.wants_list || (!self.lagging && !self.behind.is_empty())
+        self.renewal.is_some()
+            || self.wants_list
+            || self.wants_call
+            || (!self.lagging && !self.behind.is_empty())
     }
 }
 
@@ -344,6 +392,8 @@ struct Entering {
 enum Reader<C> {
     Enter(C),
     Peer(C),
+    /// Who may still be in the calls.
+    Calls,
 }
 
 #[derive(Debug)]
@@ -375,11 +425,13 @@ pub(crate) struct Gateway<C> {
     /// How much each user may send, beyond the connection, or connecting anew would give more.
     sending: Limit<i64>,
     renewing: Limit<SessionId>,
+    calls: Calls<C>,
     acts: Vec<Act<C>>,
 }
 
 impl<C: Copy + Eq + Hash> Gateway<C> {
-    pub(crate) fn new(log: LogId, longest_file: u64) -> Self {
+    /// `most_in_call` is 0 if the server has no voice.
+    pub(crate) fn new(log: LogId, longest_file: u64, most_in_call: u32) -> Self {
         Self {
             log,
             longest_file,
@@ -399,6 +451,7 @@ impl<C: Copy + Eq + Hash> Gateway<C> {
             writing: 0,
             sending: Limit::new(BURST, EACH, SENDERS),
             renewing: Limit::new(RENEWALS, EACH_RENEWAL, SENDERS),
+            calls: Calls::new(most_in_call),
             acts: Vec::new(),
         }
     }
@@ -450,12 +503,16 @@ impl<C: Copy + Eq + Hash> Gateway<C> {
     pub(crate) fn drained(&mut self, connection: C) {
         if let Some(peer) = self.peers.get_mut(&connection) {
             peer.lagging = false;
+            self.tell_missed_calls(connection);
             self.want(connection);
         }
     }
 
     pub(crate) fn closed(&mut self, connection: C) {
         self.entering.remove(&connection);
+        if let Some(number) = self.peers.get(&connection).and_then(|peer| peer.call) {
+            self.end_place(number, None);
+        }
         let Some(peer) = self.peers.remove(&connection) else {
             return;
         };
@@ -562,6 +619,15 @@ impl<C: Copy + Eq + Hash> Gateway<C> {
                 let token = Token::parse(Kind::Access, &renew.access_token);
                 self.renew(connection, token, now);
             }
+            Some(ClientFrameKind::JoinCall(join)) if greeted => {
+                self.join_call(connection, join, now);
+            }
+            Some(ClientFrameKind::LeaveCall(leave)) if greeted => {
+                self.leave_call(connection, leave.join_id);
+            }
+            Some(ClientFrameKind::SetMuted(set)) if greeted => {
+                self.set_muted(connection, set.muted, now);
+            }
             // One that this version does not know.
             None if greeted => {}
             _ => {
@@ -605,6 +671,7 @@ impl<C: Copy + Eq + Hash> Gateway<C> {
             max_content_bytes: LONGEST_CONTENT as u32,
             log_id: self.log.to_vec(),
             max_file_bytes: self.longest_file,
+            max_in_call: self.calls.most,
         };
         self.send(connection, ServerFrameKind::Ready(ready));
         self.want(connection);
@@ -771,6 +838,9 @@ impl<C: Copy + Eq + Hash> Gateway<C> {
                     .and_then(|entering| entering.token.take())
                     .map(|token| Job::Look { connection, token }),
                 Reader::Peer(connection) => self.next_job(connection),
+                Reader::Calls => Some(Job::Called {
+                    places: self.who_is_called(),
+                }),
             };
             if let Some(job) = job {
                 self.reading += 1;
@@ -795,6 +865,9 @@ impl<C: Copy + Eq + Hash> Gateway<C> {
             }
         } else if let Some(token) = peer.renewal.take() {
             Job::Look { connection, token }
+        } else if let Some(number) = peer.call.filter(|_| peer.wants_call) {
+            peer.wants_call = false;
+            self.ask_to_join(connection, number)?
         } else if peer.lagging {
             return None;
         } else {
@@ -883,6 +956,22 @@ impl<C: Copy + Eq + Hash> Gateway<C> {
                 self.written(connection, channel, send_id, result);
                 failed
             }
+            Done::MayJoin {
+                connection,
+                number,
+                result,
+            } => {
+                self.reading -= 1;
+                let failed = result.is_err();
+                self.may_join(connection, number, result);
+                failed
+            }
+            Done::Called { result } => {
+                self.reading -= 1;
+                let failed = result.is_err();
+                self.looked_at_calls(result);
+                failed
+            }
         };
         if !failed {
             self.retry(now);
@@ -890,6 +979,7 @@ impl<C: Copy + Eq + Hash> Gateway<C> {
         self.start_reads();
         self.start_tails();
         self.start_writes();
+        self.tell_calls();
     }
 
     fn entered(
@@ -936,6 +1026,9 @@ impl<C: Copy + Eq + Hash> Gateway<C> {
                 lanes: HashMap::new(),
                 unanswered: 0,
                 refusals: 0,
+                call: None,
+                wants_call: false,
+                calls: BTreeSet::new(),
             },
         );
         self.acts.push(Act::Accept(connection));
@@ -990,6 +1083,7 @@ impl<C: Copy + Eq + Hash> Gateway<C> {
         for channel in gone {
             self.gone(connection, channel);
         }
+        self.check_place(connection, |channel| may_read.contains(&channel));
         for (channel, last) in list {
             self.reads(connection, channel, last, positions.get(&channel).copied());
         }
@@ -997,6 +1091,7 @@ impl<C: Copy + Eq + Hash> Gateway<C> {
             // If something changed while they were read, they are read once more.
             peer.unsure = peer.wants_list;
         }
+        self.tell_missed_calls(connection);
         self.want(connection);
     }
 
@@ -1020,6 +1115,9 @@ impl<C: Copy + Eq + Hash> Gateway<C> {
             return;
         };
         if new {
+            if self.calls.is_on(id) {
+                peer.calls.insert(id);
+            }
             match position {
                 Some(at) if at <= last => {
                     peer.at.insert(id, at);
@@ -1052,6 +1150,7 @@ impl<C: Copy + Eq + Hash> Gateway<C> {
         if let Some(peer) = self.peers.get_mut(&connection) {
             peer.at.remove(&id);
             peer.behind.remove(&id);
+            peer.calls.remove(&id);
         }
         if let Some(channel) = self.channels.get_mut(&id) {
             channel.readers.remove(&connection);
@@ -1060,6 +1159,7 @@ impl<C: Copy + Eq + Hash> Gateway<C> {
             channel_id: id.cast_unsigned(),
         };
         self.send(connection, ServerFrameKind::ChannelGone(gone));
+        self.check_place(connection, |channel| channel != id);
     }
 
     fn caught_up(&mut self, connection: C, result: Result<Pages, Failure>) {
@@ -1306,11 +1406,15 @@ impl<C: Copy + Eq + Hash> Gateway<C> {
         let error = Error {
             code,
             send_id: send_id.map(|id| id.to_vec()),
-            // Rounded up: a client that comes back a moment too early is refused again.
-            retry_after_ms: retry_after.map(|wait| wait.as_nanos().div_ceil(1_000_000) as u32),
+            retry_after_ms: retry_after.map(millis),
         };
         self.send(connection, ServerFrameKind::Error(error));
     }
+}
+
+/// Rounded up: a client that comes back a moment too early is refused again.
+fn millis(wait: Duration) -> u32 {
+    wait.as_nanos().div_ceil(1_000_000) as u32
 }
 
 fn frame(kind: ServerFrameKind) -> Frame {

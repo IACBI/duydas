@@ -16,12 +16,14 @@ services:
       DUYDAS_LISTEN: "[::]:8080"
       DUYDAS_TLS_CERTIFICATE: /run/secrets/fullchain.pem
       DUYDAS_TLS_KEY: /run/secrets/privkey.pem
+      # Without it there is no voice. Its port is DUYDAS_VOICE_PORT.
+      DUYDAS_VOICE_ADDRESS: ${DUYDAS_VOICE_ADDRESS:-}
       DUYDAS_DATABASE_HOST: database
       DUYDAS_DATABASE_PASSWORD_FILE: /run/secrets/database-password
       # Nobody else is on the network between the two.
       DUYDAS_DATABASE_TLS: "no"
     secrets: [fullchain.pem, privkey.pem, database-password]
-    ports: ["${DUYDAS_PORT:-443}:8080"]
+    ports: ["${DUYDAS_PORT:-443}:8080", "${DUYDAS_VOICE_PORT:-3478}:${DUYDAS_VOICE_PORT:-3478}/udp"]
     networks: [outside, database]
     restart: unless-stopped
     # It lets clients finish what they are doing.

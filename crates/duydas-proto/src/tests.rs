@@ -1,7 +1,10 @@
+use std::net::Ipv6Addr;
+
 use crate::v1::{
-    ChannelGone, ChannelPosition, ClientFrame, ClientFrameKind, Error, ErrorCode, Event, EventKind,
-    File, FileId, Hello, MessageCreated, MessageSent, Ready, Renew, Resync, SendMessage,
-    ServerFrame, ServerFrameKind,
+    Address, CallEnded, CallJoined, CallMember, CallState, ChannelGone, ChannelPosition,
+    ClientFrame, ClientFrameKind, Error, ErrorCode, Event, EventKind, File, FileId, Hello,
+    JoinCall, LeaveCall, MessageCreated, MessageSent, Ready, Renew, Resync, SendMessage,
+    ServerFrame, ServerFrameKind, SetMuted,
 };
 use crate::{DecodeError, Message};
 
@@ -74,6 +77,21 @@ fn the_bytes_are_those_of_protobuf() {
         "1a050a03616263",
     );
     check(
+        &client(ClientFrameKind::JoinCall(JoinCall {
+            channel_id: 7,
+            join_id: 300,
+            ice_username: "abcd".into(),
+            ice_password: "pw".into(),
+            fingerprint: vec![1, 2, 3],
+            muted: true,
+        })),
+        "2216080710ac021a0461626364220270772a030102033001",
+    );
+    let leave = LeaveCall { join_id: 300 };
+    check(&client(ClientFrameKind::LeaveCall(leave)), "2a0308ac02");
+    let muted = SetMuted { muted: true };
+    check(&client(ClientFrameKind::SetMuted(muted)), "32020801");
+    check(
         &server(ServerFrameKind::Ready(Ready {
             protocol_version: 3,
             server_version: "0.2.0".into(),
@@ -81,8 +99,9 @@ fn the_bytes_are_those_of_protobuf() {
             max_content_bytes: 8000,
             log_id: vec![1, 2, 3],
             max_file_bytes: 25 << 20,
+            max_in_call: 25,
         })),
-        "0a1808031205302e322e30182a20c03e2a03010203308080c00c",
+        "0a1a08031205302e322e30182a20c03e2a03010203308080c00c3819",
     );
     // A message without anything in it still says which one it is.
     check(&server(ServerFrameKind::Ready(Ready::default())), "0a00");
@@ -127,7 +146,57 @@ fn the_bytes_are_those_of_protobuf() {
         "123c080710ad021a35082a10fbe08ee6a9341a0573656c616d2210000102030405060708090a0b0c0d0e0f\
          2a036164613a0c08091205612e706e6718ac02",
     );
+    check(
+        &server(ServerFrameKind::CallJoined(CallJoined {
+            join_id: 300,
+            ssrc: 0xDEAD_BEEF,
+            ice_username: "abcd".into(),
+            ice_password: "pw".into(),
+            fingerprint: vec![1, 2, 3],
+            addresses: vec![
+                Address {
+                    ip: vec![192, 0, 2, 1],
+                    port: 3478,
+                },
+                Address {
+                    ip: Ipv6Addr::LOCALHOST.octets().to_vec(),
+                    port: 1,
+                },
+            ],
+        })),
+        "3a3908ac0210effdb6f50d1a0461626364220270772a0301020332090a04c000020110961b32140a\
+         10000000000000000000000000000000011001",
+    );
+    let muted = CallMember {
+        user_id: 42,
+        name: "ada".into(),
+        ssrc: 0xDEAD_BEEF,
+        muted: true,
+        may_speak: true,
+    };
+    let silent = CallMember {
+        user_id: 43,
+        name: "bob".into(),
+        ssrc: 5,
+        muted: false,
+        may_speak: false,
+    };
+    check(
+        &server(ServerFrameKind::CallState(CallState {
+            channel_id: 7,
+            members: vec![muted, silent],
+        })),
+        "4a2008071211082a120361646118effdb6f50d200128011209082b1203626f621805",
+    );
     // An optional field is there even with the value that would otherwise be left out.
+    check(
+        &server(ServerFrameKind::CallEnded(CallEnded {
+            join_id: 300,
+            code: ErrorCode::CALL_LOST,
+            retry_after_ms: Some(0),
+        })),
+        "420708ac0210151800",
+    );
     check(
         &server(ServerFrameKind::Error(Error {
             code: ErrorCode::RATE_LIMITED,

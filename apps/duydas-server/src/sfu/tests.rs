@@ -65,6 +65,8 @@ struct Net {
     ports: u16,
     /// Whether the server's socket gives IPv4 addresses in IPv6, as one for both families does.
     is_mapped: bool,
+    /// Clients send nothing but STUN.
+    only_checks: bool,
 }
 
 fn options() -> Options {
@@ -89,6 +91,7 @@ impl Net {
             random: Random(1),
             ports: 40_000,
             is_mapped: false,
+            only_checks: false,
         }
     }
 
@@ -175,7 +178,9 @@ impl Net {
                     transport.handle_timeout(now);
                 }
                 while let Some(it) = transport.poll_transmit() {
-                    into(&mut sent, now)(it.local, it.remote, &it.data);
+                    if !self.only_checks || Protocol::of(&it.data) == Some(Protocol::Stun) {
+                        into(&mut sent, now)(it.local, it.remote, &it.data);
+                    }
                 }
             }
             self.post(sent);
@@ -768,6 +773,24 @@ fn whoever_never_comes_is_given_up() {
 }
 
 /// Someone who has a place at the server sends from an address that is another client's.
+/// It answers each check, and does nothing else.
+#[test]
+fn whoever_does_not_finish_is_given_up() {
+    let mut net = Net::new(options());
+    let id = net.join(1);
+    net.only_checks = true;
+    net.run(Duration::from_secs(39));
+    assert!(net.sfu.peers[&id].path.is_some());
+    assert_eq!(net.events, []);
+    net.run(Duration::from_secs(2));
+    assert_eq!(net.events, [Event::Gone(id, Gone::TooSlow)]);
+    // Those who are connected stay.
+    let mut net = Net::new(options());
+    net.room(1, 2);
+    net.run(Duration::from_secs(60));
+    assert_eq!(net.events, []);
+}
+
 #[test]
 fn nobody_takes_the_address_of_another() {
     let mut net = Net::new(options());
@@ -859,10 +882,20 @@ fn there_is_an_end_to_the_places() {
     assert_eq!(net.try_join(1), Err(JoinError::RoomFull));
     net.join(2);
     assert_eq!(net.try_join(2), Err(JoinError::ServerFull));
+    // Whoever leaves makes room at once, also if all of them come back.
     net.leave(ids[0]);
-    assert_eq!(net.try_join(1), Err(JoinError::ServerFull));
+    let mut last = net.join(1);
+    assert_eq!(net.try_join(2), Err(JoinError::ServerFull));
+    // However often that is, no more of those who left are kept than there are places.
+    for _ in 0..20 {
+        net.leave(last);
+        last = net.join(1);
+        assert!(net.sfu.peers.len() <= 6, "{:?}", net.sfu);
+    }
+    let kept = |id| net.sfu.peers.contains_key(id);
+    assert!(kept(&last) && kept(&ids[1]) && !kept(&ids[0]));
     net.run(Duration::from_secs(14));
-    net.join(1);
+    assert_eq!(net.sfu.peers.len(), 3);
 }
 
 #[test]

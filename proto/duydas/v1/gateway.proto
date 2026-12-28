@@ -17,6 +17,9 @@ message ClientFrame {
     Hello hello = 1;
     SendMessage send_message = 2;
     Renew renew = 3;
+    JoinCall join_call = 4;
+    LeaveCall leave_call = 5;
+    SetMuted set_muted = 6;
   }
 }
 
@@ -75,6 +78,38 @@ message Renew {
   string access_token = 1 [debug_redact = true];
 }
 
+// Asks for a place in the call of a channel. Each channel can have one call, which is there as long
+// as someone is in it. The answer is CallJoined or CallEnded.
+//
+// This gives up the place that was asked for on this connection before, also if the answer is
+// CallEnded. A user has one place at a time, so one on another device ends too, unless this is
+// refused at once. A place also ends with the connection that asked for it.
+message JoinCall {
+  uint64 channel_id = 1;
+  // Made by the client, another one for each time it joins. What the server says about this place
+  // has it too.
+  uint64 join_id = 2;
+  // The client's end of the ICE session (RFC 8445): the username fragment and the password.
+  string ice_username = 3;
+  string ice_password = 4 [debug_redact = true];
+  // The SHA-256 hash of the certificate that the client shows in DTLS, 32 bytes.
+  bytes fingerprint = 5;
+  bool muted = 6;
+}
+
+// Gives the place in a call up. There is no answer. What is still on its way about this place says
+// nothing any more. The others hear of it by a CallState.
+message LeaveCall {
+  uint64 join_id = 1;
+}
+
+// Tells the others whether this user has muted themselves. The client itself sends no voice then.
+// It sends this at most 20 times at once, and then twice a second, or the server closes the
+// WebSocket. Without a place in a call it does nothing.
+message SetMuted {
+  bool muted = 1;
+}
+
 // What the server sends.
 message ServerFrame {
   oneof kind {
@@ -84,6 +119,9 @@ message ServerFrame {
     Resync resync = 4;
     ChannelGone channel_gone = 5;
     Error error = 6;
+    CallJoined call_joined = 7;
+    CallEnded call_ended = 8;
+    CallState call_state = 9;
   }
 }
 
@@ -101,6 +139,8 @@ message Ready {
   bytes log_id = 5;
   // The longest file that the server takes, or 0 if it takes none.
   uint64 max_file_bytes = 6;
+  // How many can be in one call, or 0 if the server has no voice.
+  uint32 max_in_call = 7;
 }
 
 // One entry of a channel's event log. The entries of a channel are numbered from 1, without gaps.
@@ -193,6 +233,59 @@ message ChannelGone {
   uint64 channel_id = 1;
 }
 
+// The user has a place in the call. The client connects to one of the addresses now, over UDP. The
+// others see it in the call once that is done. If the server hears nothing for 40 seconds, or the
+// two do not come to an end within some minutes, the place ends.
+message CallJoined {
+  uint64 join_id = 1;
+  // The client sends its voice and its reports as this RTP source. What it sends as another one is
+  // dropped.
+  uint32 ssrc = 2;
+  // The server's end of the ICE session. It is a lite agent (RFC 8445, section 2.5).
+  string ice_username = 3;
+  string ice_password = 4 [debug_redact = true];
+  // The SHA-256 hash of the certificate that the server shows in DTLS, 32 bytes.
+  bytes fingerprint = 5;
+  repeated Address addresses = 6;
+}
+
+// Where the server can be reached.
+message Address {
+  // 4 bytes for IPv4 or 16 for IPv6, in network order.
+  bytes ip = 1;
+  uint32 port = 2;
+}
+
+// The user has no place in the call, or not any more.
+message CallEnded {
+  uint64 join_id = 1;
+  // Why: NOT_ALLOWED, TOO_MANY, RATE_LIMITED, INVALID or INTERNAL, or one of the CALL_ codes.
+  ErrorCode code = 2;
+  // How long to wait before trying again, if that may help.
+  optional uint32 retry_after_ms = 3;
+}
+
+// Who is in the call of a channel that the user may read. It comes after Ready for each channel in
+// which there is a call, and then with each change. It says how it is, and not what changed. With
+// nobody in it the call is over. After connecting anew the client begins without any.
+message CallState {
+  uint64 channel_id = 1;
+  // In the order in which they asked for their places.
+  repeated CallMember members = 2;
+}
+
+message CallMember {
+  uint64 user_id = 1;
+  // The user's name. If it changes, there is another CallState within seconds.
+  string name = 2;
+  // The RTP source that their voice comes as.
+  uint32 ssrc = 3;
+  // They muted themselves.
+  bool muted = 4;
+  // They may speak. Otherwise the server does not pass their voice on.
+  bool may_speak = 5;
+}
+
 // The server did not do what the client asked for, or does not know whether it did.
 message Error {
   ErrorCode code = 1;
@@ -231,7 +324,7 @@ enum ErrorCode {
   // Nobody has the name. Only in answers over HTTPS, to those who may take people into a channel
   // or give roles.
   ERROR_CODE_NO_SUCH_USER = 11;
-  // There are as many as there may be. Only in answers over HTTPS.
+  // There are as many as there may be. Only in CallEnded and in answers over HTTPS.
   ERROR_CODE_TOO_MANY = 12;
   // The user is banned from the server. Only in answers over HTTPS, to whoever has the password.
   ERROR_CODE_BANNED = 13;
@@ -248,4 +341,10 @@ enum ErrorCode {
   ERROR_CODE_FILE_GONE = 18;
   // The server has no room for the file. Only in answers over HTTPS.
   ERROR_CODE_NO_ROOM = 19;
+  // The server has no voice. Only in CallEnded, like the next two.
+  ERROR_CODE_CALL_NO_VOICE = 20;
+  // The voice did not get through, or the way is lost. The client can join anew.
+  ERROR_CODE_CALL_LOST = 21;
+  // The user has joined a call elsewhere.
+  ERROR_CODE_CALL_ELSEWHERE = 22;
 }

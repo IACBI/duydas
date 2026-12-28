@@ -32,9 +32,10 @@ use crate::keeper::{self, BeginError, Begun, Keeper};
 use crate::password::{Chosen, Passwords, Stored, Typed};
 use crate::record::{self, Entry};
 use crate::role;
-use crate::serve::{News, Notice, server};
-use crate::settings::{IdentityFiles, Settings};
+use crate::serve::{Database, News, Notice, server};
+use crate::settings::{IdentityFiles, Settings, VoiceSettings};
 use crate::store::{self, MIGRATIONS};
+use crate::voice::{Calls, Sockets};
 
 const HELP: &str = "\
 Usage: duydas-server [--settings FILE] COMMAND
@@ -64,11 +65,11 @@ Usage: duydas-server [--settings FILE] COMMAND
   invite remove NUMBER      take an invite back. Whoever used it before stays
   role add NAME PERMISSION ...
                             make a role with these permissions, or none: send-messages;
-                            attach-files, to send files with them; manage-messages, to delete the
-                            messages of those who may do less than oneself; manage-channels, to
-                            make channels, to take users into those that one is in, and those who
-                            may do less than oneself out of them; create-invites, to invite into
-                            those; kick-members, to do as `user
+                            attach-files, to send files with them; connect, to join calls; speak, to
+                            be heard there; manage-messages, to delete the messages of those who may
+                            do less than oneself; manage-channels, to make channels, to take users
+                            into those that one is in, and those who may do less than oneself out of
+                            them; create-invites, to invite into those; kick-members, to do as `user
                             remove` to those who may do less than oneself; ban-members, for `user
                             ban`, `user banned` and `user unban` in the same way; manage-roles, to
                             give roles to users who may still do less than oneself with them, and
@@ -604,6 +605,12 @@ fn serve(settings: Settings) -> Result<(), Failure> {
     // Before the tables are changed, as the older version could not go on with them. It is opened
     // for good after that, or clients would wait for an answer all that time.
     drop(listen(&settings.listen)?);
+    let voice_at = settings.voice.as_ref().map(|voice| {
+        let public = voice.addresses.public.iter().map(SocketAddr::to_string);
+        public.collect::<Vec<_>>().join(" and ")
+    });
+    // This one can stay open, as nobody is told of it yet.
+    let calls = settings.voice.map(voice).transpose()?;
     let Begun { keeper, made, log } = match Keeper::begin(&settings.database, &asked) {
         Err(BeginError::Stopped) => {
             say("stopped");
@@ -633,7 +640,15 @@ fn serve(settings: Settings) -> Result<(), Failure> {
     let addresses = addresses?;
     let scheme = if tls.is_some() { "https" } else { "http" };
     let rules = settings.rules;
-    let server = server(listeners, pool, log, passwords, tls, rules, notices())?;
+    let server = server(
+        listeners,
+        Database { pool, log },
+        passwords,
+        tls,
+        rules,
+        calls,
+        notices(),
+    )?;
 
     let handle = server.handle();
     let _ = give_handle.send(handle.clone());
@@ -651,6 +666,9 @@ fn serve(settings: Settings) -> Result<(), Failure> {
     for address in addresses {
         say(&format!("serving on {scheme}://{address}"));
     }
+    if let Some(public) = voice_at {
+        say(&format!("voice at {public}, over UDP"));
+    }
     // What is being written to the database is finished when this drops the pool.
     drop(server.run()?);
     drop(ended);
@@ -659,6 +677,17 @@ fn serve(settings: Settings) -> Result<(), Failure> {
     }
     say("stopped");
     Ok(())
+}
+
+fn voice(settings: VoiceSettings) -> Result<Calls, Failure> {
+    let sockets = Sockets::open(&settings.addresses).map_err(|(address, error)| {
+        format!("cannot listen on {address} over UDP for voice: {error}")
+    })?;
+    Ok(Calls {
+        sockets,
+        most_in_call: settings.most_in_call,
+        most: settings.most,
+    })
 }
 
 fn listen(addresses: &[SocketAddr]) -> Result<Vec<TcpListener>, Failure> {

@@ -593,6 +593,12 @@ impl Gateway {
                     },
                 });
             }
+            // The client does not join calls yet (ADR 0115).
+            Some(
+                ServerFrameKind::CallJoined(_)
+                | ServerFrameKind::CallEnded(_)
+                | ServerFrameKind::CallState(_),
+            ) => {}
             Some(ServerFrameKind::Resync(resync)) => {
                 let (channel_id, sequence) = (resync.channel_id, resync.sequence);
                 if self.positions.len() >= MOST_CHANNELS
