@@ -108,6 +108,8 @@ struct Person {
 struct Heard {
     /// When it was sent, and how long it took.
     packets: Vec<(Duration, Duration)>,
+    /// So many packets were its own.
+    said: u16,
     /// By how much this program was late with one of its own packets.
     latest_send: Duration,
 }
@@ -243,7 +245,8 @@ impl Person {
         Ok(())
     }
 
-    fn say(&mut self, start: Instant, sequence: u16) -> Result<(), Failure> {
+    /// Says so long after the start this was.
+    fn say(&mut self, start: Instant, sequence: u16) -> Result<Duration, Failure> {
         let header = Header {
             marker: false,
             payload_type: PAYLOAD_TYPE,
@@ -252,8 +255,8 @@ impl Person {
             ssrc: self.ssrc,
         };
         let mut payload = [7; PAYLOAD];
-        let now = u64::try_from(start.elapsed().as_nanos())?;
-        payload[..8].copy_from_slice(&now.to_be_bytes());
+        let now = start.elapsed();
+        payload[..8].copy_from_slice(&u64::try_from(now.as_nanos())?.to_be_bytes());
         let (mut packet, mut out) = (Vec::new(), Vec::new());
         rtp::write(&header, &[], &[], Form::OneByte, &payload, &mut packet)
             .map_err(|error| format!("{error:?}"))?;
@@ -261,7 +264,8 @@ impl Person {
             .transport
             .send_rtp(Instant::now(), &packet, &mut out)
             .map_err(|error| format!("{error:?}"))?;
-        self.way.send(path.remote, &out)
+        self.way.send(path.remote, &out)?;
+        Ok(now)
     }
 
     fn report(&mut self) -> Result<(), Failure> {
@@ -307,7 +311,6 @@ impl Person {
     ) -> Result<Heard, Failure> {
         let mut heard = Heard::default();
         let end = start + FRAME * u32::from(frames) + LATE;
-        let mut said = 0;
         let mut report = start + chance(REPORT);
         loop {
             let now = Instant::now();
@@ -320,15 +323,15 @@ impl Person {
                 report = now + REPORT;
             }
             let mut until = end.min(report);
-            if let Some(phase) = speaks.filter(|_| said < frames) {
-                let due = start + phase + FRAME * u32::from(said);
-                if now >= due {
-                    heard.latest_send = heard.latest_send.max(now - due);
-                    said += 1;
-                    self.say(start, said)?;
+            if let Some(phase) = speaks.filter(|_| heard.said < frames) {
+                let due = phase + FRAME * u32::from(heard.said);
+                if now >= start + due {
+                    heard.said += 1;
+                    let sent = self.say(start, heard.said)?;
+                    heard.latest_send = heard.latest_send.max(sent.saturating_sub(due));
                     continue;
                 }
-                until = until.min(due);
+                until = until.min(start + due);
             }
             self.turn(until, Some((start, &mut heard)))?;
         }
@@ -422,13 +425,18 @@ fn main() -> Result<(), Failure> {
         heard.collect::<Result<Vec<_>, _>>()
     })?;
     let latest = heard.iter().map(|it| it.latest_send).max();
+    let said: usize = heard.iter().map(|it| usize::from(it.said)).sum();
     let packets: Vec<_> = heard.into_iter().flat_map(|it| it.packets).collect();
     let slow = packets.iter().filter(|(_, took)| *took > SLOW);
     let slow: BTreeSet<String> = slow
         .map(|(sent, _)| format!("{:3}", sent.as_secs()))
         .collect();
     let times: Vec<Duration> = packets.into_iter().map(|(_, took)| took).collect();
-    let expected = usize::from(frames) * speaking * (people - 1);
+    let unsaid = usize::from(frames) * speaking - said;
+    if unsaid > 0 {
+        println!("  this program was too slow to send {unsaid} packets, which count as nothing");
+    }
+    let expected = said * (people - 1);
     println!(
         "  {} of {expected} packets came, {} are missing",
         times.len(),
