@@ -54,7 +54,7 @@ The caller has two things to see to. It takes a client out of its old place befo
 | 25 | 25 | 6.0% | 2.0 µs |
 | 100 | 3 | 3.0% | 2.0 µs |
 
-Handing a packet to the system took 4.6 µs more on the loopback interface. With that, a room of 25 with 3 speakers takes about 2.3% of a core. For a client that joins, the server works 3 to 4 ms, almost all of it for the handshake. If this runs in one thread, nobody else's voice goes on during that time, which the jitter buffers take. While the machine compiled something else, all of it took up to a third longer.
+Handing a packet to the system took 4.6 µs more on the loopback interface. With that, a room of 25 with 3 speakers takes about 2.3% of a core. (Measured later with the whole server in Linux containers, it was [12 to 13% of a hardware thread](../performance.md#baseline-a-call-with-25-people-2026-12-30).) For a client that joins, the server works 3 to 4 ms, almost all of it for the handshake. If this runs in one thread, nobody else's voice goes on during that time, which the jitter buffers take. While the machine compiled something else, all of it took up to a third longer.
 
 ## Alternatives
 
