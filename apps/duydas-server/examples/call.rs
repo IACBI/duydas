@@ -311,6 +311,8 @@ impl Person {
     ) -> Result<Heard, Failure> {
         let mut heard = Heard::default();
         let end = start + FRAME * u32::from(frames) + LATE;
+        // Later than this the others may not hear it any more.
+        let last = end - LATE / 2;
         let mut report = start + chance(REPORT);
         loop {
             let now = Instant::now();
@@ -321,9 +323,11 @@ impl Person {
                 self.report()?;
                 self.gateway.stay()?;
                 report = now + REPORT;
+                // That may have taken a while.
+                continue;
             }
             let mut until = end.min(report);
-            if let Some(phase) = speaks.filter(|_| heard.said < frames) {
+            if let Some(phase) = speaks.filter(|_| heard.said < frames && now < last) {
                 let due = phase + FRAME * u32::from(heard.said);
                 if now >= start + due {
                     heard.said += 1;
