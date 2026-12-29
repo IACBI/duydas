@@ -79,7 +79,7 @@ jobs:
           tool: cargo-nextest
       - name: Install an X server, Wayland compositors, Japanese and emoji fonts and AT-SPI for the tests
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends xvfb libxtst6 ibus x11-utils sway weston fonts-ipaexfont-gothic fonts-noto-color-emoji at-spi2-core gir1.2-atspi-2.0 python3-gi gnome-keyring
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends xvfb libxtst6 ibus x11-utils x11-xserver-utils sway weston fonts-ipaexfont-gothic fonts-noto-color-emoji at-spi2-core gir1.2-atspi-2.0 python3-gi gnome-keyring
       # -noreset: Xvfb would otherwise reset, refusing connections, each time a test process
       # (its last client) exits.
       - if: runner.os == 'Linux'
@@ -94,9 +94,10 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           xvfb-run -a -s "-screen 0 1280x1024x24 -noreset" dbus-run-session -- bash -ec '
-            # Otherwise IBus replaces the keyboard layout a moment after it starts, and with it
-            # the keys that a test has added.
             gsettings set org.freedesktop.ibus.general use-system-keyboard-layout true
+            # All the same IBus loads the layout anew once, a moment after it has registered, and
+            # with it go the keys that a test has added. This key shows when that is over.
+            xmodmap -e "keycode 248 = F35"
             # First a window that is open before the server starts, then the rest.
             DUYDAS_TEST_XIM_LATE="ibus-daemon --xim --daemonize --replace" XMODIFIERS=@im=ibus \
               cargo nextest run -p duydas-sys --locked \
@@ -106,6 +107,13 @@ jobs:
               sleep 0.1
             done
             xprop -root XIM_SERVERS | grep -q ibus
+            for _ in $(seq 100); do
+              xmodmap -pke | grep -q F35 || break
+              sleep 0.1
+            done
+            if xmodmap -pke | grep -q F35; then
+              echo "::notice::IBus did not load the layout anew within 10 s, so nothing waits for it"
+            fi
             XMODIFIERS=@im=ibus cargo nextest run -p duydas-sys --locked -E "test(/::x11_/)"'
         env:
           DUYDAS_REQUIRE_DBUS: "1"
