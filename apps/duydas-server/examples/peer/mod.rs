@@ -118,10 +118,13 @@ impl Peer {
     /// Reads what is there, without waiting, and answers what has to be answered.
     #[allow(dead_code, reason = "one of the examples has no use for it")]
     pub(crate) fn stay(&mut self) -> Result<(), Failure> {
+        let mut buffer = [0; 16 * 1024];
         self.socket.set_nonblocking(true)?;
-        let taken = self.take();
+        let read = self.read(&mut buffer);
+        // An answer has to go out whole.
         self.socket.set_nonblocking(false)?;
-        taken.map(drop)
+        let read = read?;
+        self.take(&buffer[..read]).map(drop)
     }
 
     /// The messages that are there, or that come within this time.
@@ -129,24 +132,29 @@ impl Peer {
     pub(crate) fn take_within(&mut self, time: Duration) -> Result<Vec<Vec<u8>>, Failure> {
         // None would mean for ever.
         let time = time.max(Duration::from_micros(1));
+        let mut buffer = [0; 16 * 1024];
         self.socket.set_read_timeout(Some(time))?;
-        let taken = self.take();
+        let read = self.read(&mut buffer);
         self.socket.set_read_timeout(Some(PATIENCE))?;
-        taken
+        let read = read?;
+        self.take(&buffer[..read])
     }
 
-    fn take(&mut self) -> Result<Vec<Vec<u8>>, Failure> {
-        let mut buffer = [0; 16 * 1024];
-        let read = match self.socket.read(&mut buffer) {
-            Ok(0) => return Err("the server closed a connection".into()),
-            Ok(read) => read,
+    /// How much there was, if anything.
+    fn read(&mut self, buffer: &mut [u8]) -> Result<usize, Failure> {
+        match self.socket.read(buffer) {
+            Ok(0) => Err("the server closed a connection".into()),
+            Ok(read) => Ok(read),
             Err(error) if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {
-                return Ok(Vec::new());
+                Ok(0)
             }
-            Err(error) => return Err(error.into()),
-        };
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    fn take(&mut self, data: &[u8]) -> Result<Vec<Vec<u8>>, Failure> {
         let (mut message, mut out, mut taken) = (Vec::new(), Vec::new(), Vec::new());
-        self.stream.receive(&buffer[..read], &mut out);
+        self.stream.receive(data, &mut out);
         loop {
             let input = self.stream.input();
             let (used, event) = self
@@ -186,6 +194,10 @@ impl Peer {
 }
 
 pub(crate) fn tell(what: &str, mut times: Vec<Duration>) {
+    if times.is_empty() {
+        println!("  {what}: nothing came");
+        return;
+    }
     times.sort();
     let at = |part: f64| times[((times.len() - 1) as f64 * part) as usize].as_secs_f64() * 1e3;
     println!(

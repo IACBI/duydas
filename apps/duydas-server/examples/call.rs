@@ -11,6 +11,8 @@
 //! which nobody has UDP (ADR 0120); the people, those of them who speak, and for how many seconds.
 //! **This leaves its users and its channel in the database**, so it needs one for nothing else.
 //!
+//! For `udp`, the server's voice has to have an address of the same kind as the one given here.
+//!
 //! The time is from before a client encrypts a packet until another has decrypted it. Neither the
 //! devices nor Opus nor the jitter buffer are in it. Everybody runs in this program, so that all go
 //! by the same clock, and its own threads can hold up what it measures.
@@ -19,8 +21,11 @@
 
 mod peer;
 
-use std::net::{IpAddr, SocketAddr, UdpSocket};
-use std::sync::{Arc, Barrier, OnceLock};
+use std::collections::BTreeSet;
+use std::hash::{BuildHasher as _, Hasher as _, RandomState};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -44,12 +49,14 @@ use peer::{Failure, Peer, tell};
 const FRAME: Duration = Duration::from_millis(20);
 /// What 20 ms of voice have at 32 kbit/s.
 const PAYLOAD: usize = 80;
-/// Voice may take so long before it counts as lost.
+/// So long after the last packet the clients still listen.
 const LATE: Duration = Duration::from_secs(1);
 /// So long until all are connected.
 const SOON: Duration = Duration::from_secs(20);
 /// As often as the client says what it hears.
 const REPORT: Duration = Duration::from_secs(5);
+/// Seconds in which voice took longer are told.
+const SLOW: Duration = Duration::from_millis(50);
 const LONGEST_WAIT: Duration = Duration::from_millis(100);
 
 /// How a client's voice goes to the server and back.
@@ -99,9 +106,16 @@ struct Person {
 
 #[derive(Default)]
 struct Heard {
-    times: Vec<Duration>,
+    /// When it was sent, and how long it took.
+    packets: Vec<(Duration, Duration)>,
     /// By how much this program was late with one of its own packets.
     latest_send: Duration,
+}
+
+/// Clients are not in step, so some do things at nearly the same time, by chance.
+fn chance(below: Duration) -> Duration {
+    let chance = RandomState::new().build_hasher().finish();
+    Duration::from_nanos(chance % below.as_nanos() as u64)
 }
 
 fn candidates(joined: &CallJoined) -> Result<Vec<Candidate>, Failure> {
@@ -130,9 +144,13 @@ impl Person {
         web: bool,
     ) -> Result<Self, Failure> {
         let mut gateway = Peer::open(address, trust, token)?;
-        let socket = UdpSocket::bind("0.0.0.0:0")?;
+        let any: IpAddr = match address {
+            SocketAddr::V4(_) => Ipv4Addr::UNSPECIFIED.into(),
+            SocketAddr::V6(_) => Ipv6Addr::UNSPECIFIED.into(),
+        };
+        let socket = UdpSocket::bind((any, 0))?;
         // Which of its addresses the system uses for this server. Nothing is sent for that.
-        let probe = UdpSocket::bind("0.0.0.0:0")?;
+        let probe = UdpSocket::bind((any, 0))?;
         probe.connect(address)?;
         let own = SocketAddr::new(probe.local_addr()?.ip(), socket.local_addr()?.port());
         let host = if web { tunnel_client(0) } else { own };
@@ -218,9 +236,9 @@ impl Person {
             };
             let packet = Packet::parse(packet).map_err(|error| format!("{error:?}"))?;
             let sent = u64::from_be_bytes(packet.payload[..8].try_into()?);
-            heard
-                .times
-                .push(start.elapsed().saturating_sub(Duration::from_nanos(sent)));
+            let sent = Duration::from_nanos(sent);
+            let took = start.elapsed().saturating_sub(sent);
+            heard.packets.push((sent, took));
         }
         Ok(())
     }
@@ -257,6 +275,29 @@ impl Person {
         self.way.send(path.remote, &out)
     }
 
+    /// Stays in the call until all are there, and says when they begin, if they do.
+    fn wait(
+        &mut self,
+        start: &OnceLock<Instant>,
+        given_up: &AtomicBool,
+    ) -> Result<Option<Instant>, Failure> {
+        let mut report = Instant::now();
+        loop {
+            if given_up.load(Ordering::Relaxed) {
+                return Ok(None);
+            }
+            if let Some(start) = start.get() {
+                return Ok(Some(*start));
+            }
+            if Instant::now() >= report {
+                self.report()?;
+                self.gateway.stay()?;
+                report = Instant::now() + REPORT;
+            }
+            self.turn(Instant::now() + LONGEST_WAIT, None)?;
+        }
+    }
+
     /// Hears the others for so many frames, and speaks if it has a time to begin at.
     fn talk(
         &mut self,
@@ -267,7 +308,7 @@ impl Person {
         let mut heard = Heard::default();
         let end = start + FRAME * u32::from(frames) + LATE;
         let mut said = 0;
-        let mut report = Instant::now();
+        let mut report = start + chance(REPORT);
         loop {
             let now = Instant::now();
             if now >= end {
@@ -352,35 +393,41 @@ fn main() -> Result<(), Failure> {
     }
     let channel = channel.ok_or("no channel")?;
 
-    let mut joining = Vec::new();
-    let mut persons = Vec::new();
-    for token in &tokens {
-        let start = Instant::now();
-        persons.push(Person::join(address, trust.as_ref(), token, channel, web)?);
-        joining.push(start.elapsed());
-    }
-    tell("from connecting to the server to having a voice", joining);
-    println!("  speaking");
-    let (ready, start) = (Barrier::new(people), OnceLock::new());
+    let (start, given_up) = (OnceLock::new(), AtomicBool::new(false));
     let heard = thread::scope(|scope| {
-        let threads: Vec<_> = persons
-            .iter_mut()
-            .enumerate()
-            .map(|(n, person)| {
-                let (ready, start) = (&ready, &start);
-                // People do not speak in step.
-                let speaks = (n < speaking).then(|| FRAME * n as u32 / speaking as u32);
-                scope.spawn(move || {
-                    ready.wait();
-                    person.talk(*start.get_or_init(Instant::now), speaks, frames)
-                })
-            })
-            .collect();
+        let (start, given_up) = (&start, &given_up);
+        let mut threads = Vec::new();
+        let mut joining = Vec::new();
+        for (n, token) in tokens.iter().enumerate() {
+            let begin = Instant::now();
+            let mut person = match Person::join(address, trust.as_ref(), token, channel, web) {
+                Ok(person) => person,
+                Err(error) => {
+                    given_up.store(true, Ordering::Relaxed);
+                    return Err(error);
+                }
+            };
+            joining.push(begin.elapsed());
+            let speaks = (n < speaking).then(|| chance(FRAME));
+            threads.push(scope.spawn(move || match person.wait(start, given_up)? {
+                Some(start) => person.talk(start, speaks, frames),
+                None => Ok(Heard::default()),
+            }));
+        }
+        tell("from connecting to the server to having a voice", joining);
+        println!("  speaking");
+        // Later than anybody waits for something else.
+        start.get_or_init(|| Instant::now() + 2 * LONGEST_WAIT);
         let heard = threads.into_iter().map(|it| it.join().expect("no panic"));
         heard.collect::<Result<Vec<_>, _>>()
     })?;
     let latest = heard.iter().map(|it| it.latest_send).max();
-    let times: Vec<Duration> = heard.into_iter().flat_map(|it| it.times).collect();
+    let packets: Vec<_> = heard.into_iter().flat_map(|it| it.packets).collect();
+    let slow = packets.iter().filter(|(_, took)| *took > SLOW);
+    let slow: BTreeSet<String> = slow
+        .map(|(sent, _)| format!("{:3}", sent.as_secs()))
+        .collect();
+    let times: Vec<Duration> = packets.into_iter().map(|(_, took)| took).collect();
     let expected = usize::from(frames) * speaking * (people - 1);
     println!(
         "  {} of {expected} packets came, {} are missing",
@@ -388,6 +435,8 @@ fn main() -> Result<(), Failure> {
         expected.saturating_sub(times.len())
     );
     tell("from one client to another", times);
+    let slow: Vec<_> = slow.iter().map(|it| it.trim()).collect();
+    println!("  over {SLOW:?} in the seconds: {}", slow.join(", "));
     println!(
         "  this program sent a packet {:.1} ms late at most",
         latest.unwrap_or_default().as_secs_f64() * 1e3
