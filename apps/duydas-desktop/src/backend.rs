@@ -1349,6 +1349,18 @@ mod tests {
             }
         }
 
+        /// Ends the app, and waits until its folder is free for the next one.
+        fn leave(self) {
+            drop(self.commands);
+            loop {
+                match self.events.recv_timeout(PATIENCE) {
+                    Ok(_) => {}
+                    Err(RecvTimeoutError::Disconnected) => return,
+                    Err(RecvTimeoutError::Timeout) => panic!("its thread goes on"),
+                }
+            }
+        }
+
         fn act(&mut self, message: Message) {
             if let Some(command) = self.conversation.update(message) {
                 self.commands.send(command);
@@ -1572,6 +1584,7 @@ mod tests {
             ada.commands.send(Command::Older);
             ada.commands.send(Command::Resume);
             assert_eq!(ada.until_out(), None);
+            ada.leave();
         }
         std::fs::remove_dir_all(&folder).expect("removed");
     }
