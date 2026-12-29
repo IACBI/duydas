@@ -250,24 +250,30 @@ So the budget is missed when everybody speaks at once. A conversation lies betwe
 
 ## Baseline: passing voice on (2026-12-28)
 
-`cargo run --release -p duydas-server --example voice` lets clients in rooms of several sizes talk for ten seconds through the server's part of a call, without sockets, on the same machine. A room of 25 with 3 who speak without a pause took **0.7% of one core**, and one in which all 25 do took 6%. Sending each packet takes the system 4.6 µs on top, about twice as long as preparing it. There is no budget for this yet. Details: [ADR 0114](adr/0114-passing-voice-on.md).
+`cargo run --release -p duydas-server --example voice` lets clients in rooms of several sizes talk for ten seconds through the server's part of a call, without sockets, on the same machine. A room of 25 with 3 who speak without a pause took **0.7% of one core**, and one in which all 25 do took 6%. Sending each packet takes the system 4.6 µs on top, about twice as long as preparing it. On Linux with a network between containers it took [four times that](#baseline-a-call-with-25-people-2026-12-30). There is no budget for this yet. Details: [ADR 0114](adr/0114-passing-voice-on.md).
 
-## Baseline: a call with 25 people (2026-12-29)
+## Baseline: a call with 25 people (2026-12-30)
 
-The whole server, with real sockets, TLS and its database. As for the [small server](#baseline-a-small-server-2026-12-26), it and its PostgreSQL 19 shared two hardware threads of one core, in Linux containers on the computer above. The 25 clients ran on the other cores, so there was no real network in between. `examples/call.rs` measures it: a packet of 80 bytes every 20 ms from each of those who speak, without a pause, and the time from one client to another, without devices, Opus and the jitter buffer.
+The whole server, with real sockets, TLS and its database. As for the [small server](#baseline-a-small-server-2026-12-26), it and its PostgreSQL 19 shared two hardware threads of one core, in Linux containers on the computer above. The 25 clients ran on the other cores. `examples/call.rs` measures it: a packet of 80 bytes every 20 ms from each of those who speak, without a pause, and the time from one client to another, without devices, Opus and the jitter buffer.
 
-| Speaking | Way | Of one hardware thread | p50 | p99 | Lost |
-|---|---|---|---|---|---|
-| 3 | UDP | 10–13% | 0.6–0.8 ms | 1.4–1.8 ms | none |
-| 10 | UDP | 31% | 1.0 ms | 2.5 ms | none |
-| 25 | UDP | 75–92% | 3–6 ms | 92–181 ms | up to 1.1% |
-| 3 | The web ([ADR 0120](adr/0120-voice-without-udp.md)) | 14–15% | 0.9 ms | 1.8–1.9 ms | none |
-| 10 | The web | 27% | 0.8 ms | 1.5 ms | none |
-| 25 | The web | 54–81% | 0.9–1.0 ms | 2–5 ms | none |
+| Speaking | Way | Runs | The server, of one hardware thread | p50 | p99 | Lost |
+|---|---|---|---|---|---|---|
+| 3 | UDP | 2 | 12–13% | 0.7–1.1 ms | 2.2–3.6 ms | none |
+| 10 | UDP | 3 | 27% | 1.0–1.5 ms | 2.9–3.0 ms | none |
+| 25 | UDP | 4 | 65–73% | 2.4–2.8 ms | 5–7 ms, once 74 ms | none |
+| 3 | The web ([ADR 0120](adr/0120-voice-without-udp.md)) | 3 | 14% | 0.8–0.9 ms | 2.2–2.7 ms | none |
+| 10 | The web | 3 | 23% | 0.7–0.8 ms | 1.6–1.7 ms | none |
+| 25 | The web | 3 | 45% | 0.9 ms | 2 ms, once 12 ms | none |
 
-Two runs of 12 to 20 seconds each with 3 who speak, one with 10, and with 25 five over UDP and three over the web. For some runs the part of the processor is that of the server's threads, for others that of its container.
+Each run took 12 to 15 seconds, on a computer that otherwise had little to do. For the web, the server's part is from one run each.
 
-So **a call of 25 in which up to 10 speak at the same time is no work for a small server**, which has 7 to 8 MB of memory then. If all 25 speak without a pause, one thread sends 30,000 packets a second over UDP and has nearly no time left, so packets wait and some are lost. Four fifths of that time are the system's, which takes each packet on its own. Over the web it takes many at once. Handing over several at once with UDP too would be the next step, if calls like that ever matter.
+So **one call of 25 fits on a small server, even if all of them speak**. With 10 who speak at the same time it takes about a quarter of a hardware thread. The server had 8 MB of memory then.
+
+- **Over UDP one thread does it all**, and sending is most of its work: four fifths of its time are the system's, about 18 µs for each packet. That is four times what the [loopback interface on Windows](#baseline-passing-voice-on-2026-12-28) takes. So it is that thread that limits how much is said in all calls together.
+- **It needs the processor to be there.** While other programs took more than nine tenths of the computer, 10 who spoke came to 28 to 50 ms at p99. With 25, two fifths of the voice and more were lost, as the server did not read its socket in time. An earlier version of the program measured that, in two runs each.
+- **The web is not better than UDP,** though it looks so here. Several packets for one listener go out at once, but there was no way to go. On a long line it has gaps when many speak, and one lost packet holds up those behind it (ADR 0120).
+
+Not measured: a real network, a rented small server, several calls at once, and a call beside the 10,000 clients of the small server.
 
 ## Baseline: waiting on sockets (2026-12-19)
 
