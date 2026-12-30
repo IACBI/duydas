@@ -31,8 +31,8 @@ A release build on the development laptop, whose processor was also busy with ot
 
 | Window | Load of one core |
 |---|---|
-| Usual size | 4.0 % |
-| Maximized | 8.6 % |
+| Usual size | 4 to 5 % |
+| Maximized | 8 to 9 % |
 
 While another window has the keyboard, nothing is drawn. Fewer frames a second made no difference that could be measured.
 
