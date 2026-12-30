@@ -7,6 +7,7 @@
 //! [`run`] opens a window; [`UserInterface`] runs the same logic without one.
 
 mod access;
+mod alarm;
 mod app;
 mod drawing;
 pub mod editor;

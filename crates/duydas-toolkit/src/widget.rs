@@ -338,6 +338,9 @@ pub struct DrawCx<'a> {
     /// What the widget that the user is at says of itself, and where that is in the window, in
     /// physical pixels.
     pub(crate) tip: Option<(IRect, String)>,
+    pub(crate) now: Instant,
+    /// When the next frame is wanted.
+    pub(crate) next_frame: Option<Instant>,
 }
 
 impl DrawCx<'_> {
@@ -451,6 +454,23 @@ impl DrawCx<'_> {
         } else {
             interaction.focused == node.id
         }
+    }
+
+    /// The time of this frame.
+    pub fn now(&self) -> Instant {
+        self.now
+    }
+
+    /// Whether something may move by itself: only while the user is at the window.
+    pub fn may_move(&self) -> bool {
+        self.interaction.window_focused
+    }
+
+    /// Asks for another frame after this time, for something that moves. Another may ask for an earlier
+    /// one, and a frame comes at any event too, so what moves goes by [`now`](Self::now).
+    pub fn draw_again_in(&mut self, wait: Duration) {
+        let at = self.now + wait;
+        self.next_frame = Some(self.next_frame.map_or(at, |it| it.min(at)));
     }
 
     /// Says over everything else what `rect` is about, if any of it is in view. There is one tip at a
