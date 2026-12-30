@@ -189,7 +189,7 @@ pub(crate) fn to_window(r: IRect) -> window::Rect {
 /// The text in a widget, which names it.
 pub(crate) fn label(node: &Node) -> String {
     fn collect(node: &Node, label: &mut String) {
-        if let Some(paragraph) = node.text() {
+        if let Some(paragraph) = node.text().filter(|_| !node.is_untold) {
             let text = paragraph.shaped().text();
             if !label.is_empty() && !text.is_empty() {
                 label.push(' ');

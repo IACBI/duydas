@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use duydas_render::{Canvas, IRect, Renderer, Scene};
-use duydas_sys::access::{Event as AccessEvent, NodeId};
+use duydas_sys::access::{Action as AccessAction, Event as AccessEvent, NodeId};
 use duydas_sys::window::{self, Key, KeyEvent, Modifiers, PointerButton};
 use duydas_text::font::Font;
 use duydas_text::testing::boxes;
@@ -825,6 +825,24 @@ fn unseen_text_takes_no_room_and_names_what_it_is_in() {
     let tree = both.take_access_tree().expect("a tree");
     let ids = tree.children(NodeId::WINDOW);
     assert_eq!(tree.get(ids[0]).expect("the button").name, "Name ab");
+}
+
+#[test]
+fn untold_text_has_its_room_and_names_nothing() {
+    let view = |_: &()| {
+        let mark = Element::from(text("N").untold());
+        let press = button(row([mark, label("ab")])).on_press(Msg::Add);
+        column([press.into(), text("c").untold().into()]).into()
+    };
+    let mut ui = ui((), view);
+    let root = ui.layout_tree();
+    assert!(root.children()[1].size().width > 0.0);
+    ui.event(window::Event::Access(AccessEvent::Activated));
+    ui.draw(&mut Scene::new());
+    let tree = ui.take_access_tree().expect("a tree");
+    let ids = tree.children(NodeId::WINDOW);
+    assert_eq!(ids.len(), 1);
+    assert_eq!(tree.get(ids[0]).expect("the button").name, "ab");
 }
 
 #[test]
@@ -2824,4 +2842,310 @@ fn what_is_drawn_knows_the_pointer_and_the_focus_where_it_is_scrolled_to() {
         assert_eq!(focus.expect("the button").y, 48.0);
         assert_eq!(told(at(20, 700)).1, None, "below the window");
     }
+}
+
+/// Something that scrolls by 2000 at most, with a button at its start.
+fn long_view(_: &()) -> Element<'_, Msg> {
+    let button = button(label("a")).on_press(Msg::Add).height(100.0);
+    scrollable(column([
+        button.into(),
+        crate::widgets::Space::new(10.0, 2200.0).into(),
+    ]))
+    .into()
+}
+
+/// Draws whenever a frame is due, and tells where it is scrolled to after each.
+fn frames<A: App>(ui: &mut UserInterface<A>, now: &mut Instant) -> Vec<f32> {
+    let mut offsets = Vec::new();
+    loop {
+        ui.draw(&mut Scene::new());
+        offsets.push(ui.layout_tree().offset);
+        assert!(offsets.len() < 60, "it never rests: {offsets:?}");
+        let Some(next) = ui.next_frame() else {
+            return offsets;
+        };
+        *now = next;
+        ui.set_clock(next);
+    }
+}
+
+fn gliding() -> (UserInterface<Harness<()>>, Instant) {
+    let mut ui = ui((), long_view);
+    let now = Instant::now();
+    ui.set_clock(now);
+    ui.be_smooth();
+    ui.draw(&mut Scene::new());
+    (ui, now)
+}
+
+#[test]
+fn a_notch_scrolls_over_several_frames_and_as_far_as_ever() {
+    let (mut ui, mut now) = gliding();
+    wheel(&mut ui, 50, 50, -1.0);
+    assert!(ui.take_redraw());
+    // Another frame at the same time takes nothing away.
+    ui.draw(&mut Scene::new());
+    ui.draw(&mut Scene::new());
+    let offsets = frames(&mut ui, &mut now);
+    assert!(offsets.len() > 4 && offsets.is_sorted(), "{offsets:?}");
+    assert!((offsets[offsets.len() - 1] - 48.0).abs() < 1e-3);
+    // It goes on where the wheel was turned, wherever the pointer goes.
+    wheel(&mut ui, 50, 50, -2.0);
+    ui.event(window::Event::PointerLeft);
+    let offsets = frames(&mut ui, &mut now);
+    assert!((offsets[offsets.len() - 1] - 144.0).abs() < 1e-3);
+    // Also if it is over something else by then.
+    wheel(&mut ui, 20, 50, 3.0);
+    frames(&mut ui, &mut now);
+    wheel(&mut ui, 20, 50, -1.0);
+    assert_eq!(ui.cursor(), window::Cursor::Pointer);
+    move_to(&mut ui, 50, 250);
+    frames(&mut ui, &mut now);
+    assert_eq!(ui.cursor(), window::Cursor::Default);
+    // Nothing is asked for at the end.
+    wheel(&mut ui, 50, 50, 100.0);
+    let offsets = frames(&mut ui, &mut now);
+    assert_eq!(offsets.last(), Some(&0.0));
+    assert!(offsets.len() < 4, "it was there soon: {offsets:?}");
+    wheel(&mut ui, 50, 50, 1.0);
+    assert_eq!(frames(&mut ui, &mut now), [0.0]);
+}
+
+#[test]
+fn the_wheel_scrolls_at_once_where_nothing_may_move_and_for_a_touchpad() {
+    let offset = |change: fn(&mut UserInterface<Harness<()>>), notches| {
+        let (mut ui, _) = gliding();
+        change(&mut ui);
+        wheel(&mut ui, 50, 50, notches);
+        ui.draw(&mut Scene::new());
+        assert_eq!(ui.next_frame(), None);
+        ui.layout_tree().offset
+    };
+    assert_eq!(offset(|ui| ui.set_motion_welcome(false), -1.0), 48.0);
+    assert_eq!(
+        offset(|ui| ui.event(window::Event::Focused(false)), -1.0),
+        48.0
+    );
+    assert_eq!(offset(|_| {}, -0.25), 12.0);
+    // Also with a notch still on its way, which comes first.
+    assert_eq!(offset(|ui| wheel(ui, 50, 50, -1.0), -0.25), 60.0);
+    // Whoever holds something goes by where everything is.
+    assert_eq!(offset(|ui| button_event(ui, true, 20, 50), -1.0), 48.0);
+}
+
+#[test]
+fn a_button_that_comes_back_is_not_as_the_pointer_left_it() {
+    let mut ui = ui((), |()| quiet_row(false));
+    let mut now = Instant::now();
+    ui.be_smooth();
+    let mut at = |x, y| {
+        now += Duration::from_secs(1);
+        ui.set_clock(now);
+        move_to(&mut ui, x, y);
+        ui.draw(&mut Scene::new());
+        ui.next_frame().is_some()
+    };
+    assert!(!at(20, 10) && at(110, 10), "the button changes");
+    assert!(!at(111, 10), "it has changed");
+    assert!(!at(20, 200), "nobody sees it any more");
+    assert!(!at(20, 10), "it has nothing to come back from");
+}
+
+/// Two that scroll beside each other, and two below each other in one that does.
+#[test]
+fn a_notch_scrolls_only_what_it_was_turned_at() {
+    fn inner<'a>(height: f32) -> Element<'a, Msg> {
+        let inner = scrollable(Space::new(100.0, height + 30.0));
+        inner.width(100.0).height(height).into()
+    }
+    let offsets = |ui: &mut UserInterface<Harness<()>>| {
+        let root = ui.layout_tree();
+        let content = &root.children()[0];
+        let inner = content.children().iter().map(|it| it.offset);
+        (root.offset, inner.collect::<Vec<_>>())
+    };
+    let close = |a: &[f32], b: &[f32]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-3);
+    let start = |view| {
+        let mut ui = ui((), view);
+        let now = Instant::now();
+        ui.set_clock(now);
+        ui.be_smooth();
+        ui.draw(&mut Scene::new());
+        (ui, now)
+    };
+    let (mut ui, mut now) = start(|()| {
+        let beside = |_| {
+            let long = scrollable(Space::new(100.0, 2000.0));
+            Element::from(long.width(100.0).height(200.0))
+        };
+        scrollable(row([0, 1].map(beside))).into()
+    });
+    wheel(&mut ui, 50, 50, -1.0);
+    wheel(&mut ui, 150, 50, -1.0);
+    frames(&mut ui, &mut now);
+    let (outer, both) = offsets(&mut ui);
+    assert!(outer == 0.0 && close(&both, &[48.0, 48.0]), "{both:?}");
+
+    // The first one takes 30, and the second comes under the pointer while the outer one goes on.
+    let nested = |(): &()| {
+        let last = Space::new(100.0, 2000.0).into();
+        scrollable(column([inner(100.0), inner(100.0), last])).into()
+    };
+    let (mut ui, mut now) = start(nested);
+    wheel(&mut ui, 50, 50, -3.0);
+    frames(&mut ui, &mut now);
+    let (outer, both) = offsets(&mut ui);
+    assert!(close(&[outer], &[114.0]), "{outer}");
+    assert!(close(&both, &[30.0, 0.0]), "{both:?}");
+
+    // One back turns at once, although it is turned at the second one.
+    let (mut ui, mut now) = start(nested);
+    wheel(&mut ui, 50, 50, -3.0);
+    while offsets(&mut ui).0 < 60.0 {
+        ui.draw(&mut Scene::new());
+        now = ui.next_frame().expect("it goes on");
+        ui.set_clock(now);
+    }
+    let turned = offsets(&mut ui).0;
+    wheel(&mut ui, 50, 50, 1.0);
+    let after = frames(&mut ui, &mut now);
+    assert!(after.iter().all(|it| *it < turned), "{turned}: {after:?}");
+}
+
+#[test]
+fn a_press_stops_the_wheel_and_a_key_comes_after_all_of_it() {
+    let (mut ui, _) = gliding();
+    wheel(&mut ui, 50, 50, -1.0);
+    ui.draw(&mut Scene::new());
+    let seen = ui.layout_tree().offset;
+    assert!(seen > 0.0 && seen < 48.0);
+    button_event(&mut ui, true, 50, 50);
+    ui.draw(&mut Scene::new());
+    assert_eq!((ui.layout_tree().offset, ui.next_frame()), (seen, None));
+
+    type Then = fn(&mut UserInterface<Harness<()>>);
+    let others: [(Then, f32); 4] = [
+        (|ui| key(ui, Key::Shift, true), 48.0),
+        // A window of another size has something else at that place.
+        (
+            |ui| {
+                ui.event(window::Event::Resized {
+                    width: 400,
+                    height: 280,
+                });
+            },
+            -1.0,
+        ),
+        (
+            |ui| {
+                let focus = AccessEvent::Action(NodeId::WINDOW, AccessAction::Focus);
+                ui.event(window::Event::Access(focus));
+            },
+            48.0,
+        ),
+        // The motion ends in between, and a touchpad goes on.
+        (
+            |ui| {
+                ui.set_motion_welcome(false);
+                wheel(ui, 50, 50, -0.25);
+            },
+            60.0,
+        ),
+    ];
+    for (then, offset) in others {
+        let (mut ui, _) = gliding();
+        wheel(&mut ui, 50, 50, -1.0);
+        ui.draw(&mut Scene::new());
+        let offset = if offset < 0.0 {
+            ui.layout_tree().offset
+        } else {
+            offset
+        };
+        then(&mut ui);
+        assert!((ui.layout_tree().offset - offset).abs() < 1e-3);
+        ui.draw(&mut Scene::new());
+        assert_eq!(ui.next_frame(), None);
+    }
+}
+
+#[test]
+fn a_key_scrolls_from_where_the_wheel_would_end() {
+    let mut ui = ui((), |()| {
+        let long = scrollable(Space::new(100.0, 2000.0));
+        long.focusable(true).into()
+    });
+    ui.set_clock(Instant::now());
+    ui.be_smooth();
+    key(&mut ui, Key::Tab, false);
+    wheel(&mut ui, 50, 50, -1.0);
+    ui.draw(&mut Scene::new());
+    key(&mut ui, Key::Home, false);
+    ui.draw(&mut Scene::new());
+    assert_eq!((ui.layout_tree().offset, ui.next_frame()), (0.0, None));
+}
+
+#[test]
+fn a_button_changes_its_color_softly_and_only_a_press_at_once() {
+    let mut ui = ui_with(
+        ButtonStyle::Secondary,
+        |style| {
+            let button = button(Space::new(60.0, 20.0)).on_press(Msg::Exit);
+            button.style(*style).into()
+        },
+        |style, _| *style = ButtonStyle::Danger,
+        (400, 300),
+        1.0,
+    );
+    let mut now = Instant::now();
+    ui.set_clock(now);
+    ui.be_smooth();
+    let color = |ui: &mut UserInterface<Harness<ButtonStyle>>| {
+        let (mut scene, behind) = (Scene::new(), Theme::DARK.background);
+        ui.draw(&mut scene);
+        let mut canvas = Canvas::new(400, 300, behind).expect("a canvas");
+        Renderer::new().render(&mut scene, &mut canvas, behind);
+        canvas.pixel(30, 10).expect("it is in there")
+    };
+    let rest = color(&mut ui);
+    assert_eq!(ui.next_frame(), None, "the first one is there at once");
+    move_to(&mut ui, 30, 10);
+    let mut seen = vec![color(&mut ui)];
+    assert_eq!(seen[0], rest);
+    while let Some(next) = ui.next_frame() {
+        now = next;
+        ui.set_clock(now);
+        seen.push(color(&mut ui));
+    }
+    let hovered = seen[seen.len() - 1];
+    assert!(hovered != rest && (6..12).contains(&seen.len()), "{seen:?}");
+    assert!(seen[2] != rest && seen[2] != hovered);
+    button_event(&mut ui, true, 30, 10);
+    let pressed = color(&mut ui);
+    assert!(pressed != hovered && ui.next_frame().is_none());
+    ui.event(window::Event::PointerCaptureLost);
+    assert_eq!(color(&mut ui), hovered);
+    let mut after = |ui: &mut UserInterface<Harness<ButtonStyle>>, ms| {
+        now += Duration::from_millis(ms);
+        ui.set_clock(now);
+        color(ui)
+    };
+    // It turns round from where it is.
+    move_to(&mut ui, 300, 200);
+    assert_eq!(after(&mut ui, 0), hovered);
+    let halfway = after(&mut ui, 40);
+    move_to(&mut ui, 30, 10);
+    assert_eq!(after(&mut ui, 0), halfway);
+    assert!(halfway != hovered && halfway != rest);
+    assert_eq!(after(&mut ui, 120), hovered);
+    move_to(&mut ui, 300, 200);
+    after(&mut ui, 0);
+    let back = after(&mut ui, 40);
+    assert!(back != hovered && back != rest);
+    ui.set_motion_welcome(false);
+    assert_eq!((after(&mut ui, 0), ui.next_frame()), (rest, None));
+    // Text on another color could not be read on the way there.
+    ui.set_motion_welcome(true);
+    ui.update(Msg::Add);
+    let danger = after(&mut ui, 0);
+    assert!(danger != rest && ui.next_frame().is_none());
 }

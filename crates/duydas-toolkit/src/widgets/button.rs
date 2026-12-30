@@ -8,6 +8,7 @@ use duydas_sys::window::Cursor;
 use crate::Element;
 use crate::access::{AccessCx, label};
 use crate::event::{Event, Key, PointerButton, Status};
+use crate::fade::Fade;
 use crate::geometry::{Padding, Rect, Size};
 use crate::layout::{Interest, Length, Limits, Node, RowKeys, Sizing};
 use crate::theme::mix;
@@ -82,6 +83,7 @@ struct State {
     pressed: Pressed,
     /// The last [`focus`](Button::focus) that it took.
     focused: Option<u64>,
+    hover: Fade,
 }
 
 /// Whether a click that started on the button is still over it.
@@ -223,12 +225,13 @@ impl<M: Clone> Widget<M> for Button<'_, M> {
             ((size.height - child.size().height) / 2.0).max(0.0).floor(),
         );
         let enabled = self.on_press.is_some();
-        if enabled && let Some(revision) = self.focus {
-            let state = cx.state::<State>();
-            if state.focused != self.focus {
-                state.focused = self.focus;
-                cx.request_focus_once(revision);
-            }
+        let state = cx.state::<State>();
+        if enabled
+            && let Some(revision) = self.focus
+            && state.focused != self.focus
+        {
+            state.focused = self.focus;
+            cx.request_focus_once(revision);
         }
         Node::with_children(size, vec![child]).interest(Interest {
             hover: enabled,
@@ -255,6 +258,9 @@ impl<M: Clone> Widget<M> for Button<'_, M> {
         let hovered = cx.is_hovered(node);
         let is_used = hovered || pressed || cx.shows_focus(node);
         if self.style == ButtonStyle::Quiet && !is_used && !cx.is_focused(node) && !cx.sees_quiet {
+            if let Some(state) = cx.store.get::<State>(node.id()) {
+                state.hover.forget();
+            }
             return;
         }
         let (fill, text) = match self.style {
@@ -269,21 +275,28 @@ impl<M: Clone> Widget<M> for Button<'_, M> {
             ButtonStyle::Row if is_used => (None, theme.text),
             ButtonStyle::Quiet | ButtonStyle::Row => (None, theme.text_muted),
         };
+        let store = cx.store;
+        let hover = match store.get::<State>(node.id()) {
+            Some(state) => state
+                .hover
+                .amount(cx, hovered || pressed, pressed || !enabled),
+            None => f32::from(u8::from(hovered || pressed)),
+        };
         // States move the fill away from the label, so the label keeps its contrast.
         let tint = |base: duydas_render::Color| {
             if !enabled {
                 mix(base, theme.background, 0.5)
             } else if pressed {
                 away(base, text, 0.2)
-            } else if hovered {
-                away(base, text, 0.1)
             } else {
-                base
+                away(base, text, 0.1 * hover)
             }
         };
         let background = match fill {
             Some(color) => Some(tint(color)),
-            None if enabled && (hovered || pressed) => Some(tint(theme.surface)),
+            None if enabled && hover > 0.0 => {
+                Some(tint(theme.surface).with_alpha((255.0 * hover).round() as u8))
+            }
             None => None,
         };
         if let Some(color) = background {

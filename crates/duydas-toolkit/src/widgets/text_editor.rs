@@ -631,7 +631,7 @@ impl<M: Clone> Widget<M> for TextEditor<'_, M> {
                 cx.state::<State>(node).drag = None;
                 Status::Captured
             }
-            Event::Wheel { .. } if self.multiline => {
+            Event::Wheel { .. } if self.multiline && cx.takes_wheel(node) => {
                 let (_, dy) = cx.wheel();
                 let state = cx.state::<State>(node);
                 let max = (state.content - state.viewport).max(0.0);

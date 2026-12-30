@@ -13,6 +13,7 @@ use crate::app::{App, AppCx, Chosen, Copied, Sender};
 use crate::event::Event;
 use crate::fonts::Fonts;
 use crate::geometry::{Point, Size, snap, snap_rect};
+use crate::glide::{self, Glide};
 use crate::id::Id;
 use crate::keymap::Keymap;
 use crate::layout::{Interest, Limits, Node};
@@ -141,6 +142,9 @@ struct Core<M> {
     clock: Option<Instant>,
     /// When something that moves wants the next frame.
     next_frame: Option<Instant>,
+    /// What the wheel still has to scroll.
+    glide: Option<Glide>,
+    route: glide::Route,
     /// Assistive technology wants to know what is on screen.
     access: bool,
     /// What it has not been told yet.
@@ -196,6 +200,8 @@ impl<A: App> UserInterface<A> {
                 popup_hits: 0,
                 clock: None,
                 next_frame: None,
+                glide: None,
+                route: glide::Route::default(),
                 access: false,
                 tree: None,
                 aliases: HashMap::new(),
@@ -471,6 +477,7 @@ impl<A: App> UserInterface<A> {
 
     /// Lays the view out and records it into `scene`.
     pub fn draw(&mut self, scene: &mut Scene) {
+        self.glide_on();
         let theme = self.app.theme();
         let root = self.app.view();
         self.core.views += 1;
@@ -479,6 +486,7 @@ impl<A: App> UserInterface<A> {
         let laid = self.core.layout(&root);
         let core = &mut self.core;
         let window = core.window();
+        let now = core.now();
         let mut cx = DrawCx {
             scene,
             text: &mut core.text,
@@ -494,7 +502,7 @@ impl<A: App> UserInterface<A> {
             text_color: theme.text,
             ime_area: None,
             tip: None,
-            now: core.clock.unwrap_or_else(Instant::now),
+            now,
             pointer: core.pointer,
             next_frame: None,
         };
@@ -507,7 +515,8 @@ impl<A: App> UserInterface<A> {
             draw_tip(&mut cx, of, &says, core.size);
         }
         core.ime_area = cx.ime_area;
-        core.next_frame = cx.next_frame;
+        let glide = core.glide.as_ref().and_then(Glide::next);
+        core.next_frame = cx.next_frame.into_iter().chain(glide).min();
         if core.access {
             let (tree, aliases) = core.access_tree(&root, &laid);
             (core.tree, core.aliases) = (Some(tree), aliases);
@@ -517,6 +526,102 @@ impl<A: App> UserInterface<A> {
     /// Whether the system lets things move by themselves.
     pub(crate) fn set_motion_welcome(&mut self, is_welcome: bool) {
         self.core.interaction.motion_welcome = is_welcome;
+    }
+
+    /// The wheel scrolls smoothly, and colors change softly. Only for someone who draws again at
+    /// [`next_frame`](Self::next_frame).
+    pub(crate) fn be_smooth(&mut self) {
+        self.core.interaction.is_smooth = true;
+    }
+
+    /// Scrolls what is due of a wheel's notch.
+    fn glide_on(&mut self) {
+        let core = &mut self.core;
+        let Some(mut glide) = core.glide.take() else {
+            return;
+        };
+        let part = if core.interaction.may_move() {
+            glide.step(core.now())
+        } else {
+            glide.rest()
+        };
+        // Another frame at the same time scrolls nothing, and takes nothing away.
+        if part == 0.0 || self.wheel_on(&mut glide, part) {
+            self.core.glide = glide.next().map(|_| glide);
+        }
+    }
+
+    /// Scrolls the rest of a wheel's notch, before something that goes by where everything is.
+    fn end_glide(&mut self) {
+        if let Some(mut glide) = self.core.glide.take() {
+            let rest = glide.rest();
+            self.wheel_on(&mut glide, rest);
+        }
+    }
+
+    /// A notch, which begins at once.
+    fn notch(&mut self, by: f32, at: (i32, i32)) {
+        let before = self.core.glide.take();
+        let now = self.core.now();
+        let mut glide = Glide::new(by, at, now);
+        let part = glide.step(now);
+        let has_moved = self.wheel((0.0, part), at);
+        glide.who = std::mem::take(&mut self.core.route.who);
+        if let Some(mut before) = before.filter(|_| !self.core.route.has_jumped) {
+            let is_same = before.who == glide.who;
+            let is_shared = before.who.iter().any(|it| glide.who.contains(it));
+            // Another inner list may have come under the pointer, and it is still one place.
+            if is_same || (is_shared && glide.is_back(&before)) {
+                glide.add(&before);
+            } else {
+                // The pointer is at something else by now.
+                let rest = before.rest();
+                self.wheel_on(&mut before, rest);
+            }
+        }
+        // Otherwise it is at its end.
+        if has_moved {
+            self.core.glide = glide.next().map(|_| glide);
+        }
+    }
+
+    /// Scrolls more of what the glide began with, and tells whether anything moved.
+    fn wheel_on(&mut self, glide: &mut Glide, by: f32) -> bool {
+        let route = glide::Route {
+            at: Some(glide.at),
+            who: std::mem::take(&mut glide.who),
+            ..glide::Route::default()
+        };
+        let has_moved = self.wheel_along(route, (0.0, by));
+        glide.who = std::mem::take(&mut self.core.route.who);
+        has_moved
+    }
+
+    /// Scrolls what is at `at`.
+    fn wheel(&mut self, by: (f32, f32), at: (i32, i32)) -> bool {
+        let route = glide::Route {
+            at: Some(at),
+            is_new: true,
+            ..glide::Route::default()
+        };
+        self.wheel_along(route, by)
+    }
+
+    fn wheel_along(&mut self, route: glide::Route, by: (f32, f32)) -> bool {
+        // Whoever scrolled in between saw what came to be under the pointer.
+        self.core.interaction.clicked = None;
+        let (x, y) = route.at.unwrap_or_default();
+        let position = self.core.logical(x, y);
+        let event = Event::Wheel { position };
+        self.core.route = route;
+        if self.core.interaction.popup.is_some() {
+            self.over_popup(&event, by);
+        } else {
+            self.dispatch(&event, Route::Pointer, by);
+        }
+        self.core.route.at = None;
+        self.core.update_hover();
+        self.core.route.has_moved
     }
 
     /// Nobody is at the window until it says so: it may open behind another one.
@@ -531,6 +636,18 @@ impl<A: App> UserInterface<A> {
 
     /// Handles an event from the window layer. Redraws, exposure and closing are the caller's.
     pub fn event(&mut self, event: window::Event) {
+        match event {
+            // A press stops it: what someone presses is to stay where they see it. As these are the
+            // ways to open a pop-up, nothing scrolls below one either.
+            window::Event::PointerButton { pressed: true, .. } => self.core.glide = None,
+            // It was turned at a place that is somewhere else by now.
+            window::Event::Resized { .. } | window::Event::ScaleFactorChanged { .. } => {
+                self.core.glide = None;
+            }
+            window::Event::Key(key) if key.pressed => self.end_glide(),
+            window::Event::Access(access::Event::Action(..)) => self.end_glide(),
+            _ => {}
+        }
         match event {
             window::Event::ScaleFactorChanged { scale } => {
                 self.core.scale = valid_scale(scale);
@@ -652,23 +769,29 @@ impl<A: App> UserInterface<A> {
             }
             window::Event::PointerCaptureLost => self.cancel_capture(),
             window::Event::Wheel { dx, dy, x, y } => {
-                // Whoever scrolled in between saw what came to be under the pointer.
-                self.core.interaction.clicked = None;
                 if !dx.is_finite() || !dy.is_finite() {
                     return;
                 }
                 self.core.pointer = Some((x, y));
-                let position = self.core.logical(x, y);
-                let (event, wheel) = (
-                    Event::Wheel { position },
-                    (dx * WHEEL_STEP, dy * WHEEL_STEP),
-                );
-                if self.core.interaction.popup.is_some() {
-                    self.over_popup(&event, wheel);
+                let (dx, dy) = (dx * WHEEL_STEP, dy * WHEEL_STEP);
+                let interaction = &self.core.interaction;
+                // A touchpad tells small parts, which are smooth as they are. And whoever drags
+                // something goes by where everything is.
+                let glides = dy != 0.0
+                    && (dy / WHEEL_STEP).fract() == 0.0
+                    && interaction.is_smooth
+                    && interaction.may_move()
+                    && interaction.popup.is_none()
+                    && interaction.capture.is_none();
+                if glides {
+                    if dx != 0.0 {
+                        self.wheel((dx, 0.0), (x, y));
+                    }
+                    self.notch(dy, (x, y));
                 } else {
-                    self.dispatch(&event, Route::Pointer, wheel);
+                    self.end_glide();
+                    self.wheel((dx, dy), (x, y));
                 }
-                self.core.update_hover();
             }
             window::Event::Key(key) => {
                 // The window layer reports the modifiers as they are after the key, both Shift
@@ -1092,11 +1215,19 @@ impl<M> Core<M> {
             relayout: false,
             focus: None,
             focus_taken: &mut self.focus_taken,
+            has_jumped: false,
         };
         let mut node = cx.layout_child(Id::ROOT, root, &Limits::new(Size::ZERO, size));
         let wants_focus = cx.focus;
+        let has_jumped = cx.has_jumped;
         if cx.relayout {
             self.redraw = true;
+        }
+        if has_jumped {
+            // Whoever asked for something is shown that, and not what is a bit beside it.
+            self.glide = None;
+            self.route.who.clear();
+            self.route.has_jumped = true;
         }
         self.laid_out = Some((self.size, self.scale));
         let mut next = 0;
@@ -1233,6 +1364,7 @@ impl<M> Core<M> {
             relayout: false,
             focus: None,
             focus_taken: &mut self.focus_taken,
+            has_jumped: false,
         };
         let mut popup = cx.layout_child(owner.keyed(POPUP_KEY), &element, &limits);
         if cx.relayout {
@@ -1299,6 +1431,11 @@ impl<M> Core<M> {
         for child in &node.children {
             self.index(child, translate, clip, heir);
         }
+    }
+
+    /// The time, or what a test says it is.
+    fn now(&self) -> Instant {
+        self.clock.unwrap_or_else(Instant::now)
     }
 
     /// Hover and cursor from the last layout's hit list.
@@ -1443,19 +1580,21 @@ impl<M> Core<M> {
         let mut messages = Vec::new();
         let window = self.window();
         let popup = self.interaction.popup;
+        let now = self.now();
         let mut cx = EventCx {
             messages: &mut messages,
             store: &mut self.store,
             interaction: &mut self.interaction,
             scale: self.scale,
-            pointer: self.pointer,
+            pointer: self.route.at.or(self.pointer),
+            route: &mut self.route,
             translate: 0,
             // What sticks out of the root is no more clickable than it is hoverable.
             clip: window.intersect(&snap_rect(node.bounds, self.scale)),
             target,
             wheel,
             redraw: false,
-            now: self.clock.unwrap_or_else(Instant::now),
+            now,
             clipboard: &mut self.clipboard,
             paste: &mut self.paste,
         };

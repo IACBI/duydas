@@ -172,6 +172,8 @@ pub(crate) struct Interaction {
     /// Whether the window has keyboard focus.
     pub(crate) window_focused: bool,
     pub(crate) motion_welcome: bool,
+    /// The frames that something asks for are drawn when they are due.
+    pub(crate) is_smooth: bool,
     /// The modifier keys held, as of the last key event.
     pub(crate) modifiers: crate::event::Modifiers,
     /// Whose conventions the keys of text editors follow.
@@ -186,6 +188,12 @@ pub(crate) struct Interaction {
     pub(crate) clicked: Option<Clicked>,
     /// The press that is being handled does not count, so the focus stays where it was.
     pub(crate) is_press_refused: bool,
+}
+
+impl Interaction {
+    pub(crate) fn may_move(&self) -> bool {
+        self.window_focused && self.motion_welcome
+    }
 }
 
 /// Lays widgets out.
@@ -208,6 +216,8 @@ pub struct LayoutCx<'a> {
     pub(crate) focus: Option<Id>,
     /// The last one of [`request_focus_once`](Self::request_focus_once).
     pub(crate) focus_taken: &'a mut Option<(Id, u64)>,
+    /// A list went to another place because it was asked to.
+    pub(crate) has_jumped: bool,
 }
 
 impl LayoutCx<'_> {
@@ -522,7 +532,12 @@ impl DrawCx<'_> {
     /// Whether something may move by itself: only while the user is at the window, has not asked the
     /// system for less motion, and does not live on a battery.
     pub fn may_move(&self) -> bool {
-        self.interaction.window_focused && self.interaction.motion_welcome
+        self.interaction.may_move()
+    }
+
+    /// Whether a color may change over several frames.
+    pub(crate) fn may_fade(&self) -> bool {
+        self.interaction.is_smooth && self.may_move()
     }
 
     /// Whether any of a widget can be seen: a viewport may have scrolled it away. Then what moves in it
@@ -666,6 +681,7 @@ pub struct EventCx<'a, M> {
     pub(crate) target: Option<u32>,
     /// Wheel movement still to scroll, in logical pixels.
     pub(crate) wheel: (f32, f32),
+    pub(crate) route: &'a mut crate::glide::Route,
     pub(crate) redraw: bool,
     /// When the event is handled.
     pub(crate) now: Instant,
@@ -857,8 +873,18 @@ impl<M> EventCx<'_, M> {
         self.wheel
     }
 
+    /// Whether the wheel may scroll this widget, which has to ask before its children do. The later parts
+    /// of a notch scroll only what the first one came to.
+    pub fn takes_wheel(&mut self, node: &Node) -> bool {
+        if self.route.is_new {
+            self.route.who.push(node.id());
+        }
+        self.route.who.contains(&node.id())
+    }
+
     /// Takes scrolled movement off what is left for enclosing scrollables.
     pub fn consume_wheel(&mut self, dx: f32, dy: f32) {
+        self.route.has_moved |= (dx, dy) != (0.0, 0.0);
         self.wheel.0 -= dx;
         self.wheel.1 -= dy;
     }

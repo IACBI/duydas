@@ -20,6 +20,7 @@ use duydas_ui::tokens::{radius, space, text as type_scale};
 use super::Message as AppMessage;
 use super::conversation;
 use super::icons;
+use super::initial;
 use crate::backend::{Command, Manage, Managed, Unmanaged};
 use moderation::{Moderation, Out};
 pub(super) use moderation::{in_row, labelled};
@@ -1391,7 +1392,8 @@ impl Pages {
             } else {
                 self.out_button(l, id, name, &outs)
             };
-            row([name_text.into()].into_iter().chain(remove))
+            let disc = initial::initial(l, theme, name, initial::MEDIUM, false);
+            row([disc, name_text.into()].into_iter().chain(remove))
                 .spacing(space::SM)
                 .align_items(Alignment::Center)
                 .into()

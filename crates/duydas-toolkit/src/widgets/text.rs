@@ -22,6 +22,7 @@ pub struct Text<'a> {
     heading: Option<u8>,
     is_secret: bool,
     is_unseen: bool,
+    is_untold: bool,
     width: Length,
     height: Length,
 }
@@ -35,6 +36,7 @@ pub fn text<'a>(content: impl Into<Cow<'a, str>>) -> Text<'a> {
         heading: None,
         is_secret: false,
         is_unseen: false,
+        is_untold: false,
         width: Length::Shrink,
         height: Length::Shrink,
     }
@@ -100,6 +102,14 @@ impl Text<'_> {
         self
     }
 
+    /// Is drawn, but assistive technology is not told of it, and nothing is called after it: for what
+    /// only repeats something beside it.
+    #[must_use]
+    pub fn untold(mut self) -> Self {
+        self.is_untold = true;
+        self
+    }
+
     /// The width.
     #[must_use]
     pub fn width(mut self, width: impl Into<Length>) -> Self {
@@ -149,7 +159,9 @@ impl<M> Widget<M> for Text<'_> {
             paragraph = laid(Some(final_width));
         }
         let size = if self.is_unseen { Size::ZERO } else { size };
-        Node::new(size).paragraph(paragraph)
+        let mut node = Node::new(size).paragraph(paragraph);
+        node.is_untold = self.is_untold;
+        node
     }
 
     fn draw(&self, cx: &mut DrawCx<'_>, node: &Node) {
@@ -174,7 +186,7 @@ impl<M> Widget<M> for Text<'_> {
     }
 
     fn access(&self, cx: &mut AccessCx<'_>, node: &Node) {
-        if !self.content.is_empty() && !cx.is_naming() {
+        if !self.content.is_empty() && !self.is_untold && !cx.is_naming() {
             let role = self.heading.map_or(Role::Text, Role::Heading);
             cx.add(node, AccessNode::new(role).name(&*self.content));
         }

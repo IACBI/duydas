@@ -582,7 +582,11 @@ fn everyone_sees_who_is_in_a_call_and_who_speaks() {
     // It is seen, but a reader that is at the name does not say it anew each time.
     assert!(is_in_tree(&mut ui, &change("ğ6")));
     hear(&mut ui, Event::Call(News::Speaking(vec![1, 6])));
-    assert_ne!(picture(&mut ui), quiet);
+    // One more has a ring around the disc.
+    let ring = ui.app().theme().primary;
+    let ring = u32::from(ring.r) << 16 | u32::from(ring.g) << 8 | u32::from(ring.b);
+    let rings = |all: &[u32]| all.iter().filter(|it| *it & 0xff_ffff == ring).count();
+    assert!(rings(&picture(&mut ui)) > rings(&quiet) + 10);
     hear(&mut ui, Event::Call(News::Speaking(vec![1, 99])));
     assert_eq!(picture(&mut ui), quiet);
     hear(&mut ui, Event::Call(News::Speaking(vec![6])));

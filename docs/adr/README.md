@@ -128,3 +128,5 @@ Each ADR records one decision: context, decision, consequences. Copy [`template.
 | [0122](0122-a-logo-and-icons.md) | A logo and icons | Accepted |
 | [0123](0123-the-logo-moves.md) | The logo moves | Accepted |
 | [0124](0124-ears-behind-signing-in.md) | Ears behind signing in | Accepted |
+| [0125](0125-a-disc-for-each-person.md) | A disc for each person | Accepted |
+| [0126](0126-smooth-scrolling.md) | Smooth scrolling and soft colors | Accepted |

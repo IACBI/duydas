@@ -11,7 +11,7 @@ use duydas_i18n::{Key, LocalTime, Localizer, args, local_time};
 use duydas_proto::requests::{Channel, HistoryMessage};
 use duydas_toolkit::editor::{Action, Content};
 use duydas_toolkit::widgets::{
-    ButtonStyle, ContainerStyle, Jump, button, column, container, row, text, text_editor,
+    ButtonStyle, ContainerStyle, Jump, Space, button, column, container, row, text, text_editor,
     virtual_list,
 };
 use duydas_toolkit::{Alignment, Element, Length, Padding, Theme, Weight};
@@ -19,6 +19,7 @@ use duydas_ui::tokens::{radius, space, text as type_scale};
 
 use super::Message as AppMessage;
 use super::icons;
+use super::initial;
 use super::manage::{self, Page, Pages, Place, in_row, labelled};
 use crate::backend::{
     Account, Command, Draft, Event, Manage, Offline, Pending, Private, Refusal, State, Unsaved,
@@ -1276,6 +1277,16 @@ impl Conversation {
                 }
                 Row::Day { .. } => false,
             };
+            // Whatever goes on is in line with what is above it.
+            let beside = if goes_on {
+                Space::new(initial::LARGE, 0.0).into()
+            } else {
+                let name = match row {
+                    Row::Written(Written { message, .. }) => message.author_name.as_str(),
+                    Row::Day { .. } | Row::Pending(_) => author.as_str(),
+                };
+                initial::initial(l, theme, name, initial::LARGE, false)
+            };
             let head = text(author).size(type_scale::BODY).weight(Weight::Semibold);
             let time = match row {
                 Row::Written(Written { time, .. }) => *time,
@@ -1353,7 +1364,8 @@ impl Conversation {
                 ..ContainerStyle::default()
             };
             let above = if goes_on { space::XS } else { space::SM };
-            container(column(parts))
+            let parts = column(parts).width(Length::Fill);
+            container(duydas_toolkit::widgets::row([beside, parts.into()]).spacing(space::MD))
                 .padding(Padding {
                     top: above,
                     bottom: space::XS,

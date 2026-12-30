@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use duydas_render::{Canvas, Renderer, Scene};
 use duydas_sys::window::{self, Key};
 
-use super::{Harness, Msg, click, fonts, key, log, wheel};
+use super::{Harness, Msg, click, fonts, frames, key, log, wheel};
 use crate::event::{Event, Status};
 use crate::widgets::{Jump, Space, button, column, container, text, virtual_list};
 use crate::*;
@@ -155,6 +155,69 @@ fn list_ui(chat: Chat) -> UserInterface<Harness<Chat>> {
     let mut ui = UserInterface::new(app, fonts(), (400, 300), 1.0);
     ui.layout_tree();
     ui
+}
+
+/// Whoever asked for a place gets that one, whatever is left of a notch.
+#[test]
+fn a_jump_ends_what_the_wheel_has_left() {
+    for (to, notches, at_top) in [("end", 2.0, 1185), ("start", -2.0, 1000)] {
+        let mut ui = list_ui(chat(200, 20.0, to == "end"));
+        let mut now = Instant::now();
+        ui.set_clock(now);
+        ui.be_smooth();
+        ui.draw(&mut Scene::new());
+        wheel(&mut ui, 50, 50, notches);
+        ui.draw(&mut Scene::new());
+        ui.update(Msg::Toggle(to));
+        now += Duration::from_millis(16);
+        ui.set_clock(now);
+        frames(&mut ui, &mut now);
+        assert_eq!(row_at(&mut ui, 0), Some(at_top), "{to}");
+        assert_eq!(row_at(&mut ui, 299), Some(at_top + 14), "{to}");
+    }
+}
+
+#[test]
+fn a_notch_after_a_jump_scrolls_no_more_than_itself() {
+    let turned = |notches: &[f32]| {
+        let mut ui = list_ui(chat(200, 20.0, false));
+        let mut now = Instant::now();
+        ui.set_clock(now);
+        ui.be_smooth();
+        ui.draw(&mut Scene::new());
+        for by in notches {
+            // Not drawn again between the jump and the wheel.
+            ui.update(Msg::Toggle("start"));
+            wheel(&mut ui, 50, 50, *by);
+        }
+        frames(&mut ui, &mut now);
+        (0..60)
+            .step_by(4)
+            .map(|y| row_at(&mut ui, y))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(turned(&[-3.0, -1.0]), turned(&[-1.0]));
+}
+
+#[test]
+fn a_jump_to_what_is_not_there_leaves_the_wheel_alone() {
+    let turned = |change| {
+        let mut ui = list_ui(chat(200, 20.0, false));
+        let mut now = Instant::now();
+        ui.set_clock(now);
+        ui.be_smooth();
+        ui.draw(&mut Scene::new());
+        wheel(&mut ui, 50, 50, -3.0);
+        ui.update(Msg::Toggle(change));
+        frames(&mut ui, &mut now);
+        (0..60)
+            .step_by(4)
+            .map(|y| row_at(&mut ui, y))
+            .collect::<Vec<_>>()
+    };
+    let all_of_it = turned("grow 1080");
+    assert_eq!(turned("grow 1080, jump nowhere"), all_of_it);
+    assert_ne!(turned("start"), all_of_it);
 }
 
 /// The id of the row a click at `y` presses, if any.

@@ -301,6 +301,7 @@ impl<M> Widget<M> for Scrollable<'_, M> {
     fn event(&self, cx: &mut EventCx<'_, M>, node: &Node, event: &Event) -> Status {
         let viewport = node.clip.unwrap_or(node.bounds());
         let content = std::slice::from_ref(&self.content);
+        let takes_wheel = matches!(event, Event::Wheel { .. }) && cx.takes_wheel(node);
         if cx.target.is_some() && !cx.is_target(node) {
             let status = cx.forward_scrolled(content, node, event, viewport);
             // Whatever has the focus has no use for the key, so it scrolls what is around it. Text
@@ -351,7 +352,7 @@ impl<M> Widget<M> for Scrollable<'_, M> {
         {
             return Status::Captured;
         }
-        if let Event::Wheel { .. } = event {
+        if takes_wheel {
             let (_, dy) = cx.wheel();
             let state = cx.state::<State>(node);
             let before = state.offset;
