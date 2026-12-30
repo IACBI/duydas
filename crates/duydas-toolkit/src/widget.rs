@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use duydas_render::{Color, IRect, Radii, Scene, ScrollLayer};
 
 use crate::access::AccessCx;
+use crate::drawing::Sketch;
 use crate::event::{Event, Status};
 use crate::geometry::{Point, Rect, snap, snap_rect, to_render};
 use crate::id::{Id, key_of};
@@ -453,6 +454,22 @@ impl DrawCx<'_> {
             interaction.ime_owner == node.id
         } else {
             interaction.focused == node.id
+        }
+    }
+
+    /// Draws a shape that is another one in each frame into a square, `units` wide and high for `draw`.
+    pub fn sketch(
+        &mut self,
+        bounds: Rect,
+        units: f32,
+        color: Color,
+        draw: impl FnOnce(&mut Sketch<'_>),
+    ) {
+        let area = self.snap(bounds);
+        let side = (bounds.width * self.scale).round() as u32;
+        if let Some(mask) = self.text.drawings.sketch(side, units, draw) {
+            self.scene
+                .draw_mask(&std::sync::Arc::new(mask), area.x0, area.y0, color);
         }
     }
 

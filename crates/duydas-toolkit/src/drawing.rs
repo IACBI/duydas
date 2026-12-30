@@ -196,16 +196,21 @@ fn arc(
     points.push(to);
 }
 
-/// How much of each pixel a line along these is over, for `side` pixels in each of `side` rows.
-fn line(lines: &Lines, width: f32, side: usize) -> Vec<u8> {
-    let mut squares = vec![f32::INFINITY; side * side];
-    let reach = width / 2.0 + 1.0;
-    for ((x0, y0), (x1, y1)) in lines.segments() {
+/// How much of each pixel a line is over, for `side` pixels in each of `side` rows. Each piece has two
+/// ends, with half the line's width there.
+fn line(pieces: impl Iterator<Item = [(Point, f32); 2]>, side: usize) -> Vec<u8> {
+    // How far inside of the line the middle of each pixel is.
+    let mut depths = vec![f32::NEG_INFINITY; side * side];
+    for [((x0, y0), r0), ((x1, y1), r1)] in pieces {
         let (dx, dy) = (x1 - x0, y1 - y0);
         let length = dx * dx + dy * dy;
+        let reach = r0.max(r1) + 1.0;
         let range = |a: f32, b: f32| {
             let first = (a.min(b) - reach).max(0.0) as usize;
-            first..((a.max(b) + reach).max(0.0) as usize + 1).min(side)
+            first
+                ..((a.max(b) + reach).max(0.0) as usize)
+                    .saturating_add(1)
+                    .min(side)
         };
         for y in range(y0, y1) {
             for x in range(x0, x1) {
@@ -216,14 +221,87 @@ fn line(lines: &Lines, width: f32, side: usize) -> Vec<u8> {
                     0.0
                 };
                 let (ox, oy) = (px - along * dx, py - along * dy);
-                let square = &mut squares[y * side + x];
-                *square = square.min(ox * ox + oy * oy);
+                let depth = r0 + (r1 - r0) * along - (ox * ox + oy * oy).sqrt();
+                let deepest = &mut depths[y * side + x];
+                *deepest = deepest.max(depth);
             }
         }
     }
-    let covered = |square: f32| (width / 2.0 + 0.5 - square.sqrt()).clamp(0.0, 1.0);
-    let covered = squares.into_iter().map(covered);
-    covered.map(|it| (it * 255.0 + 0.5) as u8).collect()
+    let covered = |depth: f32| ((depth + 0.5).clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
+    depths.into_iter().map(covered).collect()
+}
+
+/// A square to draw on in one color, for a shape that is another one in each frame. What does not change
+/// is a [`Drawing`], which is drawn once.
+#[derive(Debug)]
+pub struct Sketch<'a> {
+    side: u32,
+    /// Pixels for each unit.
+    scale: f32,
+    covered: Vec<u8>,
+    rasterizer: &'a mut Rasterizer,
+}
+
+impl<'a> Sketch<'a> {
+    fn new(side: u32, units: f32, rasterizer: &'a mut Rasterizer) -> Self {
+        Self {
+            side,
+            scale: side as f32 / units,
+            covered: vec![0; side as usize * side as usize],
+            rasterizer,
+        }
+    }
+
+    /// Fills a polygon, or takes the area inside it away.
+    pub fn area(&mut self, points: &[(f32, f32)], is_cut: bool) {
+        let scale = self.scale;
+        let points: Vec<_> = points
+            .iter()
+            .map(|it| (it.0 * scale, it.1 * scale))
+            .collect();
+        self.contours(&[&points], is_cut);
+    }
+
+    /// Draws a line through these places, with its width at each and round ends, or takes it away.
+    pub fn line(&mut self, places: &[((f32, f32), f32)], is_cut: bool) {
+        let scale = self.scale;
+        let end = |&((x, y), width): &(Point, f32)| ((x * scale, y * scale), width * scale / 2.0);
+        let pieces = places.windows(2).map(|it| [end(&it[0]), end(&it[1])]);
+        // One place alone is a dot.
+        let dot = places.first().filter(|_| places.len() == 1);
+        let pieces = pieces.chain(dot.map(|it| [end(it); 2]));
+        let covered = line(pieces, self.side as usize);
+        self.add(&covered, is_cut);
+    }
+
+    fn contours(&mut self, contours: &[&[Point]], is_cut: bool) {
+        let contours = contours.iter().copied();
+        let covered = self.rasterizer.area(contours, self.side, self.side);
+        self.add(&covered, is_cut);
+    }
+
+    fn add(&mut self, covered: &[u8], is_cut: bool) {
+        for (all, &covered) in self.covered.iter_mut().zip(covered) {
+            // What is open, times what the part leaves open.
+            let left = |a: u8, b: u8| ((u16::from(a) * u16::from(255 - b) + 127) / 255) as u8;
+            *all = if is_cut {
+                left(*all, covered)
+            } else {
+                255 - left(255 - *all, covered)
+            };
+        }
+    }
+}
+
+/// The places along a path of a [`Part`], close enough together for up to eight pixels a unit. None if it
+/// is not such a path, or is in more than one piece.
+pub fn places(path: &str) -> Option<Vec<(f32, f32)>> {
+    const SCALE: f32 = 8.0;
+    let mut contours = Lines::read(path, SCALE)?.contours;
+    let (points, is_closed) = contours.pop().filter(|_| contours.is_empty())?;
+    let first = points.first().copied().filter(|_| is_closed);
+    let all = points.into_iter().chain(first);
+    Some(all.map(|(x, y)| (x / SCALE, y / SCALE)).collect())
 }
 
 impl Drawing {
@@ -238,35 +316,28 @@ impl Drawing {
     /// How much of each pixel is covered, for `side` pixels in each of `side` rows. None if a path is
     /// not one.
     fn cover(&self, side: u32, rasterizer: &mut Rasterizer) -> Option<Vec<u8>> {
-        let count = side as usize;
-        let scale = side as f32 / self.side;
-        let mut all = vec![0; count * count];
+        let mut sketch = Sketch::new(side, self.side, rasterizer);
         for part in self.parts {
             let (Part::Fill(path)
             | Part::CutFill(path)
             | Part::Line(path, _)
             | Part::CutLine(path, _)) = *part;
-            let lines = Lines::read(path, scale)?;
-            let covered = match *part {
+            let lines = Lines::read(path, sketch.scale)?;
+            let is_cut = matches!(part, Part::CutFill(_) | Part::CutLine(..));
+            match *part {
                 Part::Fill(_) | Part::CutFill(_) => {
-                    rasterizer.area(lines.contours.iter().map(|it| &it.0[..]), side, side)
+                    let contours: Vec<_> = lines.contours.iter().map(|it| &it.0[..]).collect();
+                    sketch.contours(&contours, is_cut);
                 }
                 Part::Line(_, width) | Part::CutLine(_, width) => {
-                    line(&lines, width * scale, count)
+                    let half = width * sketch.scale / 2.0;
+                    let pieces = lines.segments().map(|(a, b)| [(a, half), (b, half)]);
+                    let covered = line(pieces, side as usize);
+                    sketch.add(&covered, is_cut);
                 }
-            };
-            let cuts = matches!(part, Part::CutFill(_) | Part::CutLine(..));
-            for (all, covered) in all.iter_mut().zip(covered) {
-                // What is open, times what the part leaves open.
-                let left = |a: u8, b: u8| ((u16::from(a) * u16::from(255 - b) + 127) / 255) as u8;
-                *all = if cuts {
-                    left(*all, covered)
-                } else {
-                    255 - left(255 - *all, covered)
-                };
             }
         }
-        Some(all)
+        Some(sketch.covered)
     }
 }
 
@@ -285,6 +356,19 @@ pub(crate) struct Drawings {
 }
 
 impl Drawings {
+    /// What `draw` draws, on a square of `units` a side with `side` pixels.
+    pub(crate) fn sketch(
+        &mut self,
+        side: u32,
+        units: f32,
+        draw: impl FnOnce(&mut Sketch<'_>),
+    ) -> Option<Mask> {
+        let side = side.min(MAX_SIDE);
+        let mut sketch = Sketch::new(side, units, &mut self.rasterizer);
+        draw(&mut sketch);
+        Mask::new(side, side, sketch.covered)
+    }
+
     /// `drawing` with `side` pixels a side.
     pub(crate) fn mask(
         &mut self,
@@ -384,6 +468,36 @@ mod tests {
         let bow = area(&drawn(&[Part::Fill("M0 4C0 0 8 0 8 4Z")], 80));
         // Three quarters of the height of its control points, and 3/5 of the box around them.
         assert!((bow - 0.6 * 80.0 * 40.0).abs() < 10.0, "{bow}");
+    }
+
+    #[test]
+    fn a_sketch_has_lines_of_more_than_one_width() {
+        let mut rasterizer = Rasterizer::new();
+        let mut sketch = Sketch::new(80, 8.0, &mut rasterizer);
+        sketch.line(&[((2.0, 4.0), 1.0), ((6.0, 4.0), 3.0)], false);
+        let wide = |x: usize| {
+            let column = sketch.covered.iter().skip(x).step_by(80);
+            column.map(|&it| f32::from(it)).sum::<f32>() / 255.0
+        };
+        let widths = [20, 40, 59].map(wide);
+        for (width, about) in widths.into_iter().zip([10.0, 20.0, 30.0]) {
+            assert!((width - about).abs() < 1.2, "{widths:?}");
+        }
+        sketch.area(&[(0.0, 0.0), (8.0, 0.0), (8.0, 8.0), (0.0, 8.0)], true);
+        assert_eq!(sketch.covered, [0; 6400]);
+        sketch.line(&[((4.0, 4.0), 2.0)], false);
+        assert!((area(&sketch.covered) - std::f32::consts::PI * 100.0).abs() < 10.0);
+    }
+
+    #[test]
+    fn a_path_is_read_as_places() {
+        let square = [(1.0, 1.0), (3.0, 1.0), (3.0, 3.0), (1.0, 1.0)];
+        assert_eq!(places("M1 1H3V3Z").as_deref(), Some(&square[..]));
+        assert_eq!(places("M1 1H3"), Some(vec![(1.0, 1.0), (3.0, 1.0)]));
+        assert_eq!(
+            [places("M1 1H3M2 2H5"), places("no path"), places("")],
+            [None, None, None]
+        );
     }
 
     #[test]
