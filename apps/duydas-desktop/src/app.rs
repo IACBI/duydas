@@ -732,7 +732,7 @@ impl App {
             .weight(Weight::Semibold)
             .width(Length::Fill);
         let open = manage::Message::Open(manage::Page::Settings);
-        let mut settings = button(text(l.tr(Key::SettingsTitle)))
+        let mut settings = icons::alone(&icons::SETTINGS, l.tr(Key::SettingsTitle))
             .style(if conversation.is_in_settings() {
                 ButtonStyle::RowOpen
             } else {

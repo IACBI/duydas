@@ -331,6 +331,9 @@ pub struct DrawCx<'a> {
     /// Where the input method's caret is, in physical window pixels, as the widget taking its
     /// text drew it.
     pub(crate) ime_area: Option<duydas_sys::window::Rect>,
+    /// What the widget that the user is at says of itself, and where that is in the window, in
+    /// physical pixels.
+    pub(crate) tip: Option<(IRect, String)>,
 }
 
 impl DrawCx<'_> {
@@ -443,6 +446,15 @@ impl DrawCx<'_> {
             interaction.ime_owner == node.id
         } else {
             interaction.focused == node.id
+        }
+    }
+
+    /// Says over everything else what `rect` is about. Where the pointer is comes before where the
+    /// keyboard is.
+    pub(crate) fn show_tip(&mut self, rect: Rect, says: &str, is_hovered: bool) {
+        if is_hovered || self.tip.is_none() {
+            let of = snap_rect(rect, self.scale).translate(0, -self.translate);
+            self.tip = Some((of, says.to_owned()));
         }
     }
 

@@ -1,10 +1,11 @@
 //! Toolkit tests, headless, on the box font: at 16 px a narrow character is 8 px wide, a wide
 //! one 16 px and a space 4 px; lines are 1.5 em (24 px) tall.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use duydas_render::{Canvas, Renderer, Scene};
+use duydas_render::{Canvas, IRect, Renderer, Scene};
 use duydas_sys::access::{Event as AccessEvent, NodeId};
 use duydas_sys::window::{self, Key, KeyEvent, Modifiers, PointerButton};
 use duydas_text::font::Font;
@@ -532,6 +533,77 @@ fn an_icon_has_the_color_around_it_and_the_button_its_name() {
     let ids = tree.children(NodeId::WINDOW);
     let button = tree.get(ids[0]).expect("the button");
     assert_eq!((&*button.name, tree.children(ids[0]).len()), ("Send", 0));
+}
+
+/// The colors that are in this part of the window, with how many pixels each has.
+fn colors_in<A: App>(ui: &mut UserInterface<A>, part: IRect) -> HashMap<u32, usize> {
+    let mut scene = Scene::new();
+    ui.draw(&mut scene);
+    let mut canvas = Canvas::new(400, 300, Color::BLACK).expect("a canvas");
+    Renderer::new().render(&mut scene, &mut canvas, Color::BLACK);
+    let mut colors = HashMap::new();
+    for y in part.y0..part.y1 {
+        for x in part.x0..part.x1 {
+            let at = canvas.pixels()[y as usize * 400 + x as usize];
+            *colors.entry(at & 0xff_ffff).or_default() += 1;
+        }
+    }
+    colors
+}
+
+fn rgb_of(color: Color) -> u32 {
+    u32::from(color.r) << 16 | u32::from(color.g) << 8 | u32::from(color.b)
+}
+
+#[test]
+fn a_tip_is_seen_only_while_someone_is_at_the_button() {
+    let mut ui = ui((), |_| {
+        let one = |says| button(Space::new(20.0, 20.0)).tip(says).padding(0.0);
+        let first = one("Send").on_press(Msg::Send);
+        let last = one("Reply").on_press(Msg::Add);
+        let parts = [first.into(), Space::new(10.0, 200.0).into(), last.into()];
+        column(parts).into()
+    });
+    let tip = rgb_of(Theme::DARK.text);
+    let above_last = IRect::new(0, 170, 100, 220);
+    let below_first = IRect::new(0, 20, 100, 60);
+    let seen =
+        |ui: &mut _| [below_first, above_last].map(|part| colors_in(ui, part).contains_key(&tip));
+    assert_eq!(seen(&mut ui), [false, false]);
+    // There is no room above the first one.
+    ui.event(window::Event::PointerMoved { x: 10, y: 10 });
+    assert_eq!(seen(&mut ui), [true, false]);
+    ui.event(window::Event::PointerMoved { x: 10, y: 230 });
+    assert_eq!(seen(&mut ui), [false, true]);
+    ui.event(window::Event::PointerLeft);
+    assert_eq!(seen(&mut ui), [false, false]);
+    key(&mut ui, Key::Tab, false);
+    assert_eq!(seen(&mut ui), [true, false]);
+    // Only one at a time, and the pointer comes first.
+    ui.event(window::Event::PointerMoved { x: 10, y: 230 });
+    assert_eq!(seen(&mut ui), [false, true]);
+    ui.event(window::Event::Access(AccessEvent::Activated));
+    ui.draw(&mut Scene::new());
+    let tree = ui.take_access_tree().expect("a tree");
+    let names = tree.children(NodeId::WINDOW).iter();
+    let names: Vec<_> = names
+        .map(|&id| tree.get(id).expect("a button").name.clone())
+        .collect();
+    assert_eq!(names, ["Send", "Reply"]);
+}
+
+#[test]
+fn the_row_that_is_open_has_a_bar_in_the_accent() {
+    let accent = rgb_of(Theme::DARK.primary);
+    let bar = |style| {
+        let mut ui = ui(style, |style| {
+            let row = button(Space::new(80.0, 24.0)).style(*style);
+            row.on_press(Msg::Send).into()
+        });
+        colors_in(&mut ui, IRect::new(0, 0, 3, 40)).contains_key(&accent)
+    };
+    assert!(bar(ButtonStyle::RowOpen));
+    assert!(!bar(ButtonStyle::Row));
 }
 
 /// Something comes above a button that has the focus. Enter would press it unseen.

@@ -8,12 +8,13 @@ use duydas_proto::requests::{Act, Ban, Entry, HistoryMessage, Member};
 use duydas_toolkit::widgets::{
     Button, ButtonStyle, button, column, container, row, text, virtual_list,
 };
-use duydas_toolkit::{Alignment, Element, Length, Padding, Theme};
+use duydas_toolkit::{Alignment, Drawing, Element, Length, Padding, Theme};
 use duydas_ui::tokens::{space, text as type_scale};
 
 use super::super::Message as AppMessage;
 use super::{Keys, List, Message, Outcome, Page, Pages, act, card, failed, manage, quiet};
 use crate::app::conversation::files::gist_of;
+use crate::app::icons;
 use crate::backend::{Command, Manage, Managed, Unmanaged};
 
 /// Makes the button as high as what is easy to hit, and no higher.
@@ -49,7 +50,16 @@ impl Out {
 
 /// A small button on a message.
 pub(crate) fn in_row<'a>(says: String) -> Button<'a, AppMessage> {
-    button(text(says).size(type_scale::CAPTION))
+    small(button(text(says).size(type_scale::CAPTION)))
+}
+
+/// One that each message has, so that an icon is enough.
+fn icon_in_row<'a>(icon: &'static Drawing, says: String) -> Button<'a, AppMessage> {
+    small(button(icons::beside(icon)).tip(says))
+}
+
+fn small(button: Button<'_, AppMessage>) -> Button<'_, AppMessage> {
+    button
         .style(ButtonStyle::Quiet)
         .padding(Padding::symmetric(BUTTON_PADDING, space::XS))
         .in_row(true)
@@ -146,7 +156,7 @@ impl Pages {
         let id = message.sequence;
         let ask = (!self.is_waiting).then(|| manage(Message::Ask(id)));
         let label = labelled(l, Key::MessageDeleteLabel, message);
-        let delete = in_row(l.tr(Key::MessageDelete)).on_press_maybe(ask);
+        let delete = icon_in_row(&icons::DELETE, l.tr(Key::MessageDelete)).on_press_maybe(ask);
         self.with_keys(delete.label(label), Keys::Ask(id))
     }
 
@@ -158,7 +168,7 @@ impl Pages {
         reply: AppMessage,
     ) -> Element<'a, AppMessage> {
         let label = labelled(l, Key::MessageReplyLabel, message);
-        let button = in_row(l.tr(Key::MessageReply)).on_press(reply);
+        let button = icon_in_row(&icons::REPLY, l.tr(Key::MessageReply)).on_press(reply);
         self.with_keys(button.label(label), Keys::Reply(message.sequence))
     }
 
@@ -170,7 +180,7 @@ impl Pages {
         choose: AppMessage,
     ) -> Element<'a, AppMessage> {
         let label = labelled(l, Key::MessageReactLabel, message);
-        let button = in_row(l.tr(Key::MessageReact)).on_press(choose);
+        let button = icon_in_row(&icons::REACT, l.tr(Key::MessageReact)).on_press(choose);
         self.with_keys(button.label(label), Keys::Choice(message.sequence))
     }
 

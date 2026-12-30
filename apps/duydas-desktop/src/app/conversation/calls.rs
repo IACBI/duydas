@@ -15,7 +15,8 @@ use duydas_toolkit::{Element, Length, Padding, Theme, Weight};
 use duydas_ui::tokens::{space, text as type_scale};
 
 use super::super::Message as AppMessage;
-use super::{Alert, Conversation, Message, Status, one_line};
+use super::{Alert, BESIDE_TITLE, Conversation, Message, Status, one_line};
+use crate::app::icons;
 use crate::backend::Command;
 use crate::settings::Volumes;
 
@@ -581,7 +582,8 @@ impl Conversation {
             && self.status == Status::Online
             && self.pages.may(Permissions::CONNECT);
         (can && !is_there).then(|| {
-            let join = act(l.tr(Key::CallJoin), Message::JoinCall(channel_id));
+            let join = icons::with_text(&icons::JOIN_CALL, l.tr(Key::CallJoin), Length::Shrink);
+            let join = acting(button(join), Message::JoinCall(channel_id)).height(BESIDE_TITLE);
             Element::from(join).key("join-call")
         })
     }
@@ -710,14 +712,16 @@ impl Conversation {
             parts.push(Element::from(close).key("close"));
         } else {
             let is_muted = self.calls.is_muted;
-            let mute = if is_muted {
-                Key::CallUnmute
+            // The icon is how it is now, and the name what a press does.
+            let (icon, mute) = if is_muted {
+                (&icons::MICROPHONE_OFF, Key::CallUnmute)
             } else {
-                Key::CallMute
+                (&icons::MICROPHONE, Key::CallMute)
             };
             // The user may press twice to join. That is not to open the microphone either.
-            let mute = act(l.tr(mute), Message::Mute);
-            let leave = act(l.tr(Key::CallLeave), Message::LeaveCall);
+            let mute = acting(icons::alone(icon, l.tr(mute)), Message::Mute);
+            let leave = icons::alone(&icons::LEAVE_CALL, l.tr(Key::CallLeave));
+            let leave = acting(leave, Message::LeaveCall).style(ButtonStyle::Danger);
             let (mute, leave) = match (self.calls.takes_keys, is_muted) {
                 (false, _) => (mute, leave),
                 (true, false) => (mute.focus(self.calls.visits), leave),
@@ -738,7 +742,11 @@ impl Conversation {
 }
 
 fn act(said: String, message: Message) -> Button<'static, AppMessage> {
-    button(text(said))
+    acting(button(text(said)), message)
+}
+
+fn acting<'a>(button: Button<'a, AppMessage>, message: Message) -> Button<'a, AppMessage> {
+    button
         .style(ButtonStyle::Secondary)
         .on_press(AppMessage::Conversation(message))
         .padding(space::SM)

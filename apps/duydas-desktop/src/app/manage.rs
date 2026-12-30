@@ -19,6 +19,7 @@ use duydas_ui::tokens::{radius, space, text as type_scale};
 
 use super::Message as AppMessage;
 use super::conversation;
+use super::icons;
 use crate::backend::{Command, Manage, Managed, Unmanaged};
 use moderation::{Moderation, Out};
 pub(super) use moderation::{in_row, labelled};
@@ -1054,9 +1055,9 @@ impl Pages {
     /// The buttons that open the pages about the whole server.
     pub(super) fn buttons(&self, l: &Localizer) -> Option<Element<'_, AppMessage>> {
         let mut focus = self.focus(Keys::Buttons);
-        let mut open = |is_offered: bool, key, page| {
+        let mut open = |is_offered: bool, icon, key, page| {
             is_offered.then(|| {
-                let mut open = button(text(l.tr(key)).width(Length::Fill))
+                let mut open = button(icons::with_text(icon, l.tr(key), Length::Fill))
                     .style(if self.page.section() == page {
                         ButtonStyle::RowOpen
                     } else {
@@ -1072,29 +1073,39 @@ impl Pages {
             })
         };
         let buttons = [
-            open(self.me.is_some(), Key::SearchHeading, Page::Search),
+            open(
+                self.me.is_some(),
+                &icons::SEARCH,
+                Key::SearchHeading,
+                Page::Search,
+            ),
             open(
                 self.may(Permissions::MANAGE_CHANNELS),
+                &icons::NEW_CHANNEL,
                 Key::ChannelNew,
                 Page::NewChannel,
             ),
             open(
                 self.may(Permissions::CREATE_INVITES),
+                &icons::INVITES,
                 Key::InvitesHeading,
                 Page::Invites,
             ),
             open(
                 self.may(Permissions::MANAGE_ROLES),
+                &icons::ROLES,
                 Key::RolesHeading,
                 Page::Roles,
             ),
             open(
                 self.may(Permissions::BAN_MEMBERS),
+                &icons::BANS,
                 Key::BansHeading,
                 Page::Bans,
             ),
             open(
                 self.may(Permissions::ADMINISTRATOR),
+                &icons::RECORD,
                 Key::RecordHeading,
                 Page::Record,
             ),

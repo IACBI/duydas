@@ -1,9 +1,54 @@
 //! The icons. All are drawn on a square of 24, as solid shapes with details cut out of them, like the
 //! logo.
 
-use duydas_toolkit::{Drawing, Part};
+use duydas_i18n::{Key, Localizer};
+use duydas_toolkit::widgets::{Button, ButtonStyle, Icon, button, icon as drawn, row, text};
+use duydas_toolkit::{Alignment, Drawing, Element, Length, Part};
+use duydas_ui::tokens::space;
 
 use Part::{CutFill, CutLine, Fill, Line};
+
+/// The side of an icon beside text, and of one alone.
+const BESIDE_TEXT: f32 = 18.0;
+const ALONE: f32 = 20.0;
+
+/// An icon beside text of the usual size.
+pub(crate) fn beside(icon: &'static Drawing) -> Icon {
+    drawn(icon, BESIDE_TEXT)
+}
+
+/// A button that has only an icon. What it does is shown beside it when someone turns to it.
+pub(crate) fn alone<'a, M: Clone + 'a>(icon: &'static Drawing, says: String) -> Button<'a, M> {
+    button(drawn(icon, ALONE)).tip(says)
+}
+
+/// The button beside a password that shows it, or hides it again.
+pub(crate) fn reveal<'a, M: Clone + 'a>(
+    l: &Localizer,
+    is_revealed: bool,
+    press: M,
+) -> Button<'a, M> {
+    let (icon, says) = if is_revealed {
+        (&HIDE, Key::PasswordHide)
+    } else {
+        (&SHOW, Key::PasswordShow)
+    };
+    alone(icon, l.tr(says))
+        .style(ButtonStyle::Row)
+        .on_press(press)
+        .padding(space::MD)
+}
+
+/// An icon and what it stands for, as the content of a button.
+pub(crate) fn with_text<'a, M: Clone + 'a>(
+    icon: &'static Drawing,
+    says: String,
+    width: Length,
+) -> Element<'a, M> {
+    let says = text(says).width(width);
+    let line = row([beside(icon).into(), says.into()]).spacing(space::SM);
+    line.align_items(Alignment::Center).width(width).into()
+}
 
 const fn icon(parts: &'static [Part]) -> Drawing {
     Drawing { side: 24.0, parts }
@@ -232,7 +277,7 @@ mod tests {
             let ink = pixels.iter().filter(|&&it| it > 127).count();
             assert!((800..6000).contains(&ink), "{i}: {ink}");
             // Nothing is cut off at an edge.
-            let is_edge = |at: usize| at < 96 || at >= 95 * 96 || at % 96 == 0 || at % 96 == 95;
+            let is_edge = |at: usize| [at / 96, at % 96].iter().any(|it| [0, 95].contains(it));
             let edge = pixels.iter().enumerate().filter(|it| is_edge(it.0));
             assert_eq!(edge.map(|it| *it.1).max(), Some(0), "{i}");
         }

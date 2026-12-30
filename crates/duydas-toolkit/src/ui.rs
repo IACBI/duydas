@@ -487,11 +487,15 @@ impl<A: App> UserInterface<A> {
             sees_quiet: true,
             text_color: theme.text,
             ime_area: None,
+            tip: None,
         };
         root.widget().draw(&mut cx, &laid.node);
         // The pop-up goes above everything, outside every clip and scroll layer.
         if let Some((popup, node)) = &laid.popup {
             popup.widget().draw(&mut cx, node);
+        }
+        if let Some((of, says)) = cx.tip.take() {
+            draw_tip(&mut cx, of, &says, core.size);
         }
         core.ime_area = cx.ime_area;
         if core.access {
@@ -1438,4 +1442,43 @@ impl<M> Core<M> {
         }
         (status, messages)
     }
+}
+
+/// How far a tip is from what it is about and from the edges of the window, and the room around its
+/// text, in logical pixels.
+const TIP_GAP: f32 = 6.0;
+const TIP_PADDING: (f32, f32) = (8.0, 4.0);
+
+/// Writes what `of` is, above it, or below it where there is no room above. It is over everything
+/// else, and takes no input.
+fn draw_tip(cx: &mut DrawCx<'_>, of: IRect, says: &str, (width, height): (u32, u32)) {
+    let scale = cx.scale;
+    let (width, height) = (width as f32 / scale, height as f32 / scale);
+    let style = crate::TextStyle {
+        size: 13.0,
+        ..crate::TextStyle::default()
+    };
+    let most = width - 2.0 * (TIP_GAP + TIP_PADDING.0);
+    if most <= 0.0 {
+        return;
+    }
+    let paragraph = cx.text.paragraph(says, &style, scale, Some(most * scale));
+    let text = paragraph.size();
+    let size = Size::new(
+        text.width + 2.0 * TIP_PADDING.0,
+        text.height + 2.0 * TIP_PADDING.1,
+    );
+    let logical = |v: i32| v as f32 / scale;
+    let middle = (logical(of.x0) + logical(of.x1)) / 2.0;
+    let last = (width - TIP_GAP - size.width).max(TIP_GAP);
+    let x = (middle - size.width / 2.0).clamp(TIP_GAP, last);
+    let above = logical(of.y0) - TIP_GAP - size.height;
+    let below = (logical(of.y1) + TIP_GAP).min(height - size.height);
+    let y = if above >= 0.0 { above } else { below };
+    let bounds = crate::Rect::new(x, y, size.width, size.height);
+    let theme = *cx.theme;
+    // The colors of the window the other way round, so that it is seen on whatever is below it.
+    cx.fill_rounded(bounds, 5.0, theme.text);
+    let at = crate::Point::new(x + TIP_PADDING.0, y + TIP_PADDING.1);
+    cx.paragraph(&paragraph, at, theme.background);
 }
