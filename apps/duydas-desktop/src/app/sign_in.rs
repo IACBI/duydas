@@ -156,6 +156,8 @@ pub(super) struct Form {
     focus: (Option<Field>, u64),
     /// The field that the user was in last.
     last: Field,
+    /// How often one of them became longer or shorter.
+    typed: u64,
     waiting: Option<Waiting>,
     /// The user was signed in after they had ended the wait.
     is_signed_in: bool,
@@ -176,6 +178,7 @@ impl Form {
             store: None,
             focus: (Some(Field::Address), 0),
             last: Field::Address,
+            typed: 0,
             waiting: None,
             is_signed_in: false,
         }
@@ -196,6 +199,10 @@ impl Form {
         form
     }
 
+    pub(super) fn typed(&self) -> u64 {
+        self.typed
+    }
+
     /// Gives what is to be done, if anything.
     pub(super) fn update(&mut self, message: Message) -> Option<Command> {
         match message {
@@ -203,7 +210,9 @@ impl Form {
             Message::Edit(field, action) if self.waiting.is_none() => {
                 self.last = field;
                 let before = self.account();
+                let length = self.content(field).text().len();
                 self.content(field).perform(action);
+                self.typed += u64::from(self.content(field).text().len() != length);
                 if self.account() != before {
                     self.ask_no_code();
                     // That was the other one's.

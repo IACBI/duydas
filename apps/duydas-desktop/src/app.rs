@@ -27,6 +27,7 @@ use notices::{Change, Item, Notices};
 use sign_in::Form;
 
 pub(crate) mod conversation;
+mod ears;
 mod icons;
 pub(crate) mod logo;
 mod manage;
@@ -878,9 +879,13 @@ impl App {
         .padding(space::XL)
         .width(Length::Fill)
         .align_items(Alignment::Center);
-        scrollable(content)
-            .width(Length::Fill)
-            .height(Length::Fill)
+        let color = self.kept.logo.tint.color(self.theme.dark);
+        let typed = match &self.screen {
+            Screen::SignIn(form) => form.typed(),
+            _ => 0,
+        };
+        scrollable(ears::ears(content, color, typed))
+            .fills(true)
             .into()
     }
 
