@@ -350,6 +350,17 @@ mod tests {
     }
 
     #[test]
+    fn pixels_are_as_many_as_asked_for_or_none() {
+        let drawing = Drawing {
+            side: 8.0,
+            parts: &[Part::Fill("M2 2H6V6H2Z")],
+        };
+        let count = |side| drawing.pixels(side).map(|it| it.len());
+        assert_eq!(count(MAX_SIDE), Some(1024 * 1024));
+        assert_eq!(count(MAX_SIDE + 1), None);
+    }
+
+    #[test]
     fn circles_and_curves_have_their_area() {
         const DISC: &str = "M1 4A3 3 0 1 0 7 4A3 3 0 1 0 1 4Z";
         let disc = area(&drawn(&[Part::Fill(DISC)], 80));

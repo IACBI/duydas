@@ -15,7 +15,7 @@ The app had no face: Windows showed its general icon in the title bar and the ta
 
 **An icon stands alone only where it is widely known:** answering, reacting and deleting on a message, attaching, sending, the microphone, the people, the settings, showing a password. The pages in the side panel and joining a call have words beside the icon. Signing in and out, banning, and every question whether something is really to be deleted have words alone.
 
-**A button with only an icon says its name.** `Button::tip` shows it beside the button as soon as the pointer or the keyboard is on it, and names the button for screen readers. There is no delay: the toolkit has no timers (ADR 0031). There is one tip at a time, for the pointer or for the keyboard, whichever was used last, and none for a button that is scrolled out of view.
+**A button with only an icon says its name.** `Button::tip` shows it beside the button as soon as the pointer or the keyboard is on it, and names the button for screen readers. There is no delay: the toolkit has no timers (ADR 0031). There is one tip at a time, for the pointer or for the keyboard, whichever went somewhere last, and none for a button that is scrolled out of view.
 
 **Leaving a call is red,** the only button that is. The one for the microphone shows how it is now, and its name says what a press does.
 
