@@ -41,11 +41,18 @@ fn of(name: &str) -> &'static Colors {
     &ALL[((hash ^ (hash >> 15)) >> 3) as usize % ALL.len()]
 }
 
+/// Spaces, and marks that say how text runs or breaks.
+fn is_unseen(c: char) -> bool {
+    c.is_whitespace()
+        || c.is_control()
+        || matches!(c, '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
+}
+
 fn letter(l: &Localizer, name: &str) -> String {
     // Marks and what nobody sees come before some names.
     let letters = name.trim_start_matches(|c: char| !c.is_alphanumeric());
     let name = if letters.is_empty() {
-        name.trim_start()
+        name.trim_start_matches(is_unseen)
     } else {
         letters
     };
@@ -104,6 +111,8 @@ mod tests {
         assert_eq!(letter(&english, " e\u{301}va"), "E\u{301}");
         assert_eq!(letter(&english, "\u{200f}\u{5d0}\u{5d1}"), "\u{5d0}");
         assert_eq!(letter(&english, "\u{1f98a}"), "\u{1f98a}");
+        assert_eq!(letter(&english, "\u{200f}\u{1f98a}"), "\u{1f98a}");
+        assert_eq!(letter(&english, " \u{200b}"), "?");
         assert_eq!(letter(&english, ""), "?");
     }
 

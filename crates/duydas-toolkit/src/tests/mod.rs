@@ -2906,6 +2906,7 @@ fn a_notch_scrolls_over_several_frames_and_as_far_as_ever() {
     wheel(&mut ui, 50, 50, 100.0);
     let offsets = frames(&mut ui, &mut now);
     assert_eq!(offsets.last(), Some(&0.0));
+    assert!(offsets.len() < 4, "it was there soon: {offsets:?}");
     wheel(&mut ui, 50, 50, 1.0);
     assert_eq!(frames(&mut ui, &mut now), [0.0]);
 }
@@ -2928,6 +2929,24 @@ fn the_wheel_scrolls_at_once_where_nothing_may_move_and_for_a_touchpad() {
     assert_eq!(offset(|_| {}, -0.25), 12.0);
     // Whoever holds something goes by where everything is.
     assert_eq!(offset(|ui| button_event(ui, true, 20, 50), -1.0), 48.0);
+}
+
+#[test]
+fn a_button_that_comes_back_is_not_as_the_pointer_left_it() {
+    let mut ui = ui((), |()| quiet_row(false));
+    let mut now = Instant::now();
+    ui.be_smooth();
+    let mut at = |x, y| {
+        now += Duration::from_secs(1);
+        ui.set_clock(now);
+        move_to(&mut ui, x, y);
+        ui.draw(&mut Scene::new());
+        ui.next_frame().is_some()
+    };
+    assert!(!at(20, 10) && at(110, 10), "the button changes");
+    assert!(!at(111, 10), "it has changed");
+    assert!(!at(20, 200), "nobody sees it any more");
+    assert!(!at(20, 10), "it has nothing to come back from");
 }
 
 /// Two that scroll beside each other, and two below each other in one that does.
@@ -2966,17 +2985,29 @@ fn a_notch_scrolls_only_what_it_was_turned_at() {
     assert!(outer == 0.0 && close(&both, &[48.0, 48.0]), "{both:?}");
 
     // The first one takes 30, and the second comes under the pointer while the outer one goes on.
-    let (mut ui, mut now) = start(|()| {
+    let nested = |(): &()| {
         let last = Space::new(100.0, 2000.0).into();
         scrollable(column([inner(100.0), inner(100.0), last])).into()
-    });
+    };
+    let (mut ui, mut now) = start(nested);
     wheel(&mut ui, 50, 50, -3.0);
     frames(&mut ui, &mut now);
     let (outer, both) = offsets(&mut ui);
-    assert!(
-        close(&[outer], &[114.0]) && close(&both, &[30.0, 0.0]),
-        "{outer} {both:?}"
-    );
+    assert!(close(&[outer], &[114.0]), "{outer}");
+    assert!(close(&both, &[30.0, 0.0]), "{both:?}");
+
+    // One back turns at once, although it is turned at the second one.
+    let (mut ui, mut now) = start(nested);
+    wheel(&mut ui, 50, 50, -3.0);
+    while offsets(&mut ui).0 < 60.0 {
+        ui.draw(&mut Scene::new());
+        now = ui.next_frame().expect("it goes on");
+        ui.set_clock(now);
+    }
+    let turned = offsets(&mut ui).0;
+    wheel(&mut ui, 50, 50, 1.0);
+    let after = frames(&mut ui, &mut now);
+    assert!(after.iter().all(|it| *it < turned), "{turned}: {after:?}");
 }
 
 #[test]

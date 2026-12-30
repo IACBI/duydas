@@ -277,7 +277,9 @@ impl<M: Clone> Widget<M> for Button<'_, M> {
         };
         let store = cx.store;
         let hover = match store.get::<State>(node.id()) {
-            Some(state) => state.hover.amount(cx, hovered || pressed, pressed),
+            Some(state) => state
+                .hover
+                .amount(cx, hovered || pressed, pressed || !enabled),
             None => f32::from(u8::from(hovered || pressed)),
         };
         // States move the fill away from the label, so the label keeps its contrast.

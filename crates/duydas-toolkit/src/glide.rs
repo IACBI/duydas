@@ -36,9 +36,14 @@ impl Glide {
 
     /// Goes on with what an earlier notch has left. One the other way takes its place.
     pub(crate) fn add(&mut self, before: &Self) {
-        if self.left * before.left > 0.0 {
+        if !self.is_back(before) {
             self.left += before.left;
         }
+    }
+
+    /// Whether it goes the other way.
+    pub(crate) fn is_back(&self, before: &Self) -> bool {
+        self.left * before.left < 0.0
     }
 
     /// How far to scroll now, however long the last time is ago.

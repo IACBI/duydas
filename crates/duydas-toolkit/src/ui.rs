@@ -568,7 +568,10 @@ impl<A: App> UserInterface<A> {
         let has_moved = self.wheel((0.0, part), at);
         glide.who = std::mem::take(&mut self.core.route.who);
         if let Some(mut before) = before {
-            if before.who == glide.who {
+            let is_same = before.who == glide.who;
+            let is_shared = before.who.iter().any(|it| glide.who.contains(it));
+            // Another inner list may have come under the pointer, and it is still one place.
+            if is_same || (is_shared && glide.is_back(&before)) {
                 glide.add(&before);
             } else {
                 // The pointer is at something else by now.
