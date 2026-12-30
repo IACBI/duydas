@@ -48,6 +48,10 @@ The same window and machine, with the client, its TLS and the form for signing i
 
 With channels, their history and the live connection ([ADR 0081](adr/0081-channels-in-the-app.md)), before anyone signs in: **7.0 MB** private bytes, 19 MB working set, an executable of **1.9 MB**. The first frame came after 50 ms (28–101) in 11 starts on a busy computer, which cannot be compared with the numbers above.
 
+### With calls, icons and what moves (2026-12-30)
+
+The same window and machine, on a quiet computer, with calls, the icons and the logo ([ADR 0122](adr/0122-a-logo-and-icons.md), [ADR 0123](adr/0123-the-logo-moves.md)) and the ears behind signing in ([ADR 0124](adr/0124-ears-behind-signing-in.md)). `cargo xtask perf --runs 11`, before anyone signs in: the first frame after **37 ms** (33–132, the longest being the first start), **8.0 MB** private bytes (7.9–8.2), 19 MB working set, an executable of **3.7 MB**.
+
 ### With a channel from the last time (2026-12-26)
 
 A session in the system's store for secrets and a channel of 200 messages, of which the encrypted cache has the newest 50. The server does not answer, so all that is there comes from the device. Release build on the same machine, which was busy with other programs, 11 starts one after another:
