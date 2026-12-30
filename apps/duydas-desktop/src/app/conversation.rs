@@ -18,6 +18,7 @@ use duydas_toolkit::{Alignment, Element, Length, Padding, Theme, Weight};
 use duydas_ui::tokens::{radius, space, text as type_scale};
 
 use super::Message as AppMessage;
+use super::icons;
 use super::manage::{self, Page, Pages, Place, in_row, labelled};
 use crate::backend::{
     Account, Command, Draft, Event, Manage, Offline, Pending, Private, Refusal, State, Unsaved,
@@ -35,6 +36,9 @@ pub(super) use reactions::name as emoji_name;
 /// the history pane away.
 const COMPOSER_MAX_HEIGHT: f32 = 240.0;
 
+/// The height of the buttons beside the title: with the same one for all, none moves when another
+/// comes or goes.
+const BESIDE_TITLE: f32 = 40.0;
 /// How much of a message is above another one that answers it, in characters.
 const LONGEST_QUOTE: usize = 80;
 /// A channel's name with more characters is above the buttons and not beside them.
@@ -1130,7 +1134,8 @@ impl Conversation {
                 .weight(Weight::Semibold)
                 .width(Length::Fill);
             let open = manage::Message::Open(Page::People);
-            let people = button(text(l.tr(Key::PeopleOpen)))
+            let people = icons::alone(&icons::PEOPLE, l.tr(Key::PeopleOpen))
+                .height(BESIDE_TITLE)
                 .style(ButtonStyle::Secondary)
                 .on_press(AppMessage::Conversation(Message::Manage(open)))
                 .padding(space::SM);
@@ -1208,11 +1213,7 @@ impl Conversation {
                 Key::ComposerHint
             };
             let hint = quiet(l.tr(hint)).size(type_scale::CAPTION);
-            let hint = Element::from(hint.width(Length::Fill)).key("hint");
-            let below = row(self.attach_button(l).into_iter().chain([hint]))
-                .spacing(space::MD)
-                .align_items(Alignment::Center);
-            parts.push(Element::from(below).key("below"));
+            parts.push(Element::from(hint.width(Length::Fill)).key("hint"));
         }
         // An answer that came after the user had left its page.
         parts.extend(self.pages.outcome(l, theme));
@@ -1493,10 +1494,14 @@ impl Conversation {
             .padding(space::MD)
             .max_height(COMPOSER_MAX_HEIGHT)
             .focus(self.visits);
-        let send = button(text(l.tr(Key::ComposerSend)))
+        let send = icons::alone(&icons::SEND, l.tr(Key::ComposerSend))
             .on_press(AppMessage::Conversation(Message::Send))
             .padding(space::MD);
-        let composer = row([editor.into(), send.into()])
+        // After the field, so that the messages stay one step before it for the keys.
+        let attach = self.attach_button(l);
+        let editor = Element::from(editor).key("editor");
+        let send = Element::from(send).key("send");
+        let composer = row([editor].into_iter().chain(attach).chain([send]))
             .spacing(space::SM)
             .align_items(Alignment::End)
             .width(Length::Fill);

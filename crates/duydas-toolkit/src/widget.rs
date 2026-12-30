@@ -160,6 +160,8 @@ pub(crate) struct Interaction {
     pub(crate) focused: Option<Id>,
     /// Whether focus came from the keyboard, so a focus ring should show.
     pub(crate) focus_visible: bool,
+    /// The keyboard was used to go somewhere since the pointer last moved.
+    pub(crate) are_keys_last: bool,
     /// The widget that captured the pointer.
     pub(crate) capture: Option<Id>,
     /// The widget composing with the input method; none once it left the view.
@@ -324,6 +326,8 @@ pub struct DrawCx<'a> {
     pub(crate) origin: i32,
     /// Physical pixels the enclosing scroll layers moved their content up by.
     pub(crate) translate: i32,
+    /// What the enclosing clips and viewports leave visible, in physical window pixels.
+    pub(crate) clip: IRect,
     pub(crate) background: Color,
     pub(crate) text_color: Color,
     /// Quiet buttons are seen before anyone turns to them.
@@ -331,6 +335,9 @@ pub struct DrawCx<'a> {
     /// Where the input method's caret is, in physical window pixels, as the widget taking its
     /// text drew it.
     pub(crate) ime_area: Option<duydas_sys::window::Rect>,
+    /// What the widget that the user is at says of itself, and where that is in the window, in
+    /// physical pixels.
+    pub(crate) tip: Option<(IRect, String)>,
 }
 
 impl DrawCx<'_> {
@@ -446,6 +453,17 @@ impl DrawCx<'_> {
         }
     }
 
+    /// Says over everything else what `rect` is about, if any of it is in view. There is one tip at a
+    /// time: where the pointer is or where the keyboard is, whichever was used last.
+    pub(crate) fn show_tip(&mut self, rect: Rect, says: &str, is_hovered: bool) {
+        let of = snap_rect(rect, self.scale).translate(0, -self.translate);
+        let of = of.intersect(&self.clip);
+        let is_first = is_hovered != self.interaction.are_keys_last;
+        if !of.is_empty() && (is_first || self.tip.is_none()) {
+            self.tip = Some((of, says.to_owned()));
+        }
+    }
+
     /// Tells the input method where the caret is, a rectangle in the content's coordinates, so
     /// its candidate window opens beside it instead of over it. For the widget that
     /// [takes its text](Self::takes_ime).
@@ -500,7 +518,10 @@ impl DrawCx<'_> {
     pub fn with_clip(&mut self, rect: Rect, f: impl FnOnce(&mut Self)) {
         let clip = self.snap(rect);
         self.scene.push_clip(clip);
+        let saved = self.clip;
+        self.clip = saved.intersect(&snap_rect(rect, self.scale).translate(0, -self.translate));
         f(self);
+        self.clip = saved;
         self.scene.pop_clip();
     }
 
@@ -516,11 +537,13 @@ impl DrawCx<'_> {
             background: self.background,
         };
         self.scene.push_scroll_layer(layer);
-        let saved = (self.origin, self.translate);
+        let saved = (self.origin, self.translate, self.clip);
+        let visible = snap_rect(viewport, self.scale).translate(0, -self.translate);
+        self.clip = self.clip.intersect(&visible);
         self.origin = snap(viewport.y, self.scale);
         self.translate = add_translation(self.translate, node.scroll);
         f(self);
-        (self.origin, self.translate) = saved;
+        (self.origin, self.translate, self.clip) = saved;
         self.scene.pop_scroll_layer();
     }
 }

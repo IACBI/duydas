@@ -24,12 +24,15 @@ pub enum ButtonStyle {
     /// As [`Secondary`](Self::Secondary), with border and text in the accent: one of several that is
     /// on. What is in it keeps its colors, which the fill of [`Primary`](Self::Primary) may hide.
     Chosen,
+    /// Filled with the color of errors: for what ends something at once.
+    Danger,
     /// Text only, until hovered.
     Text,
     /// As [`Text`](Self::Text), and as quiet as a caption until hovered or focused: for something
     /// that each row of a long list has.
     Quiet,
-    /// One line of a list to go through, such as a channel: muted text, until hovered.
+    /// One line of a list to go through, such as a channel, or an icon beside a field: muted, until
+    /// hovered.
     Row,
     /// As [`Row`](Self::Row), for the line that is open now: with a fill, and a bar in the accent at
     /// its start, as the fill alone is faint.
@@ -47,6 +50,7 @@ pub struct Button<'a, M> {
     height: Length,
     style: ButtonStyle,
     label: Option<Cow<'a, str>>,
+    tip: Option<Cow<'a, str>>,
     focus: Option<u64>,
     catches_focus: bool,
     in_row: bool,
@@ -64,6 +68,7 @@ pub fn button<'a, M>(content: impl Into<Element<'a, M>>) -> Button<'a, M> {
         height: Length::Shrink,
         style: ButtonStyle::Primary,
         label: None,
+        tip: None,
         focus: None,
         catches_focus: false,
         in_row: false,
@@ -140,6 +145,15 @@ impl<'a, M> Button<'a, M> {
     #[must_use]
     pub fn label(mut self, label: impl Into<Cow<'a, str>>) -> Self {
         self.label = Some(label.into());
+        self
+    }
+
+    /// What it does in a word or two, for a button without text in it. It is shown beside the button
+    /// while the pointer is on it or the keyboard has got to it, and it is the button's name unless
+    /// there is a [`label`](Self::label), which has to have it in it.
+    #[must_use]
+    pub fn tip(mut self, tip: impl Into<Cow<'a, str>>) -> Self {
+        self.tip = Some(tip.into());
         self
     }
 
@@ -246,6 +260,8 @@ impl<M: Clone> Widget<M> for Button<'_, M> {
         let (fill, text) = match self.style {
             ButtonStyle::Primary => (Some(theme.primary), theme.on_primary),
             ButtonStyle::Secondary => (Some(theme.surface), theme.text),
+            // That color is one for text on the background, so the background is seen on it as well.
+            ButtonStyle::Danger => (Some(theme.danger), theme.background),
             ButtonStyle::Chosen => (Some(theme.surface), theme.primary),
             ButtonStyle::Text => (None, theme.primary),
             ButtonStyle::Quiet if is_used => (None, theme.primary),
@@ -293,10 +309,19 @@ impl<M: Clone> Widget<M> for Button<'_, M> {
                 };
                 cx.fill_rounded(bar, BAR / 2.0, theme.primary);
             }
-            ButtonStyle::Primary | ButtonStyle::Text | ButtonStyle::Quiet | ButtonStyle::Row => {}
+            ButtonStyle::Primary
+            | ButtonStyle::Danger
+            | ButtonStyle::Text
+            | ButtonStyle::Quiet
+            | ButtonStyle::Row => {}
         }
         if cx.shows_focus(node) {
             cx.stroke(bounds.expand(3.0), RADIUS + 3.0, 2.0, theme.focus);
+        }
+        if let Some(tip) = &self.tip
+            && (hovered || cx.shows_focus(node))
+        {
+            cx.show_tip(bounds, tip, hovered);
         }
         let text = if enabled {
             text
@@ -394,7 +419,7 @@ impl<M: Clone> Widget<M> for Button<'_, M> {
     }
 
     fn access(&self, cx: &mut AccessCx<'_>, node: &Node) {
-        let name = match &self.label {
+        let name = match self.label.as_ref().or(self.tip.as_ref()) {
             Some(label) => label.clone().into_owned(),
             None => label(node),
         };

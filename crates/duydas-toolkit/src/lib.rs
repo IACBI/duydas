@@ -8,6 +8,7 @@
 
 mod access;
 mod app;
+mod drawing;
 pub mod editor;
 mod emoji;
 mod event;
@@ -29,6 +30,7 @@ mod tests;
 
 pub use access::AccessCx;
 pub use app::{App, AppCx, Error, Sender, Settings, run};
+pub use drawing::{Drawing, Part};
 pub use duydas_render::{Color, Image, MAX_DIMENSION};
 pub use duydas_sys::access::{
     Action as AccessAction, Node as AccessNode, NodeId as AccessId, Role, Tree as AccessTree,

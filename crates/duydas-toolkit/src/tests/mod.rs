@@ -1,17 +1,18 @@
 //! Toolkit tests, headless, on the box font: at 16 px a narrow character is 8 px wide, a wide
 //! one 16 px and a space 4 px; lines are 1.5 em (24 px) tall.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use duydas_render::{Canvas, Renderer, Scene};
+use duydas_render::{Canvas, IRect, Renderer, Scene};
 use duydas_sys::access::{Event as AccessEvent, NodeId};
 use duydas_sys::window::{self, Key, KeyEvent, Modifiers, PointerButton};
 use duydas_text::font::Font;
 use duydas_text::testing::boxes;
 
 use crate::widgets::{
-    ButtonStyle, ContainerStyle, Space, button, column, container, pick_list, picture, row,
+    ButtonStyle, ContainerStyle, Space, button, column, container, icon, pick_list, picture, row,
     scrollable, squares, text, vertical_rule, virtual_list, wrap,
 };
 use crate::*;
@@ -501,6 +502,149 @@ fn a_list_in_a_row_has_its_own_current_row() {
         (seen(&mut ui, 0), seen(&mut ui, 40)),
         (Seen::Nothing, Seen::Nothing)
     );
+}
+
+/// An icon alone names nothing: the button does, and the icon has the button's color.
+#[test]
+fn an_icon_has_the_color_around_it_and_the_button_its_name() {
+    static SQUARE: Drawing = Drawing {
+        side: 2.0,
+        parts: &[Part::Fill("M0 0H2V2H0Z")],
+    };
+    let mut ui = ui((), |_| {
+        let send = button(icon(&SQUARE, 20.0)).label("Send").padding(4.0);
+        send.on_press(Msg::Send).into()
+    });
+    assert_eq!(ui.layout_tree().size(), Size::new(28.0, 28.0));
+    ui.event(window::Event::Access(AccessEvent::Activated));
+    let mut scene = Scene::new();
+    ui.draw(&mut scene);
+    let mut canvas = Canvas::new(400, 300, Color::BLACK).expect("a canvas");
+    Renderer::new().render(&mut scene, &mut canvas, Color::BLACK);
+    let theme = Theme::DARK;
+    let at = |x: usize, y: usize| canvas.pixels()[y * 400 + x] & 0xff_ffff;
+    let rgb =
+        |color: Color| u32::from(color.r) << 16 | u32::from(color.g) << 8 | u32::from(color.b);
+    assert_eq!(
+        (at(14, 2), at(14, 14)),
+        (rgb(theme.primary), rgb(theme.on_primary))
+    );
+    let tree = ui.take_access_tree().expect("a tree");
+    let ids = tree.children(NodeId::WINDOW);
+    let button = tree.get(ids[0]).expect("the button");
+    assert_eq!((&*button.name, tree.children(ids[0]).len()), ("Send", 0));
+}
+
+/// The colors that are in this part of the window, with how many pixels each has.
+fn colors_in<A: App>(ui: &mut UserInterface<A>, part: IRect) -> HashMap<u32, usize> {
+    let mut scene = Scene::new();
+    ui.draw(&mut scene);
+    let mut canvas = Canvas::new(400, 300, Color::BLACK).expect("a canvas");
+    Renderer::new().render(&mut scene, &mut canvas, Color::BLACK);
+    let mut colors = HashMap::new();
+    for y in part.y0..part.y1 {
+        for x in part.x0..part.x1 {
+            let at = canvas.pixels()[y as usize * 400 + x as usize];
+            *colors.entry(at & 0xff_ffff).or_default() += 1;
+        }
+    }
+    colors
+}
+
+fn rgb_of(color: Color) -> u32 {
+    u32::from(color.r) << 16 | u32::from(color.g) << 8 | u32::from(color.b)
+}
+
+#[test]
+fn a_tip_is_seen_only_while_someone_is_at_the_button() {
+    let mut ui = ui((), |_| {
+        let one = |says| button(Space::new(20.0, 20.0)).tip(says).padding(0.0);
+        let first = one("Send").on_press(Msg::Send);
+        let last = one("Reply").on_press(Msg::Add);
+        let parts = [first.into(), Space::new(10.0, 200.0).into(), last.into()];
+        column(parts).into()
+    });
+    let tip = rgb_of(Theme::DARK.text);
+    let above_last = IRect::new(0, 170, 100, 220);
+    let below_first = IRect::new(0, 20, 100, 60);
+    let seen =
+        |ui: &mut _| [below_first, above_last].map(|part| colors_in(ui, part).contains_key(&tip));
+    assert_eq!(seen(&mut ui), [false, false]);
+    // There is no room above the first one.
+    ui.event(window::Event::PointerMoved { x: 10, y: 10 });
+    assert_eq!(seen(&mut ui), [true, false]);
+    ui.event(window::Event::PointerMoved { x: 10, y: 230 });
+    assert_eq!(seen(&mut ui), [false, true]);
+    ui.event(window::Event::PointerLeft);
+    assert_eq!(seen(&mut ui), [false, false]);
+    key(&mut ui, Key::Tab, false);
+    assert_eq!(seen(&mut ui), [true, false]);
+    // Only one at a time, for what was used last. Windows may tell a move that is none.
+    ui.event(window::Event::PointerMoved { x: 10, y: 230 });
+    assert_eq!(seen(&mut ui), [false, true]);
+    key(&mut ui, Key::Tab, false);
+    key(&mut ui, Key::Tab, false);
+    ui.event(window::Event::PointerMoved { x: 10, y: 230 });
+    assert_eq!(seen(&mut ui), [true, false]);
+    ui.event(window::Event::PointerMoved { x: 11, y: 230 });
+    assert_eq!(seen(&mut ui), [false, true]);
+    ui.event(window::Event::Access(AccessEvent::Activated));
+    ui.draw(&mut Scene::new());
+    let tree = ui.take_access_tree().expect("a tree");
+    let names = tree.children(NodeId::WINDOW).iter();
+    let names: Vec<_> = names
+        .map(|&id| tree.get(id).expect("a button").name.clone())
+        .collect();
+    assert_eq!(names, ["Send", "Reply"]);
+}
+
+/// Its text is inside it, whichever way that runs.
+#[test]
+fn a_tip_has_its_text_in_it() {
+    for says in ["Send", "\u{5e9}\u{5dc}\u{5d7}"] {
+        let mut ui = ui(says, |says| {
+            let send = button(Space::new(20.0, 20.0)).tip(*says).padding(0.0);
+            send.on_press(Msg::Send).into()
+        });
+        ui.event(window::Event::PointerMoved { x: 10, y: 10 });
+        // Without its edges, which have colors between too.
+        let all = colors_in(&mut ui, IRect::new(12, 30, 26, 44));
+        assert!(all.len() > 4, "{says}: {all:x?}");
+    }
+}
+
+#[test]
+fn no_tip_is_left_of_a_button_that_was_scrolled_away() {
+    let mut ui = ui((), |_| {
+        let send = button(Space::new(20.0, 20.0)).tip("Send").padding(0.0);
+        let parts = [
+            send.on_press(Msg::Send).into(),
+            Space::new(20.0, 600.0).into(),
+        ];
+        let list = scrollable(column(parts)).height(100.0);
+        column([Space::new(20.0, 100.0).into(), list.into()]).into()
+    });
+    let tip = rgb_of(Theme::DARK.text);
+    let has = |ui: &mut _| colors_in(ui, IRect::new(0, 0, 100, 200)).contains_key(&tip);
+    ui.layout_tree();
+    key(&mut ui, Key::Tab, false);
+    assert!(has(&mut ui));
+    wheel(&mut ui, 15, 180, -3.0);
+    assert!(!has(&mut ui));
+}
+
+#[test]
+fn the_row_that_is_open_has_a_bar_in_the_accent() {
+    let accent = rgb_of(Theme::DARK.primary);
+    let bar = |style| {
+        let mut ui = ui(style, |style| {
+            let row = button(Space::new(80.0, 24.0)).style(*style);
+            row.on_press(Msg::Send).into()
+        });
+        colors_in(&mut ui, IRect::new(0, 0, 3, 40)).contains_key(&accent)
+    };
+    assert!(bar(ButtonStyle::RowOpen));
+    assert!(!bar(ButtonStyle::Row));
 }
 
 /// Something comes above a button that has the focus. Enter would press it unseen.

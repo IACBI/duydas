@@ -19,6 +19,7 @@ use duydas_ui::tokens::{space, text as type_scale};
 use super::super::Message as AppMessage;
 use super::manage::{Page, in_row};
 use super::{Alert, Conversation, Message, Row};
+use crate::app::icons;
 use crate::backend::{Command, Pending, Private, State, Unattachable, Unsaved};
 
 /// The button of a file does something else after each press, and the second click of two that
@@ -32,6 +33,9 @@ const CHOSEN_MAX_HEIGHT: f32 = 96.0;
 /// So many characters of the name of a chosen file are there, half of them of its end, which tells
 /// what it is. With more, there is no room for its button in a small window.
 const CHOSEN_NAME: usize = 24;
+
+/// Wide characters go on in another line beyond this, also so that the button has room.
+const CHOSEN_NAME_WIDTH: f32 = 240.0;
 
 /// A message waits so long for files that are still looked at. They go with the next one then.
 const LONGEST_LOOK: Duration = Duration::from_secs(10);
@@ -439,12 +443,14 @@ impl Conversation {
                 let name = both_ends(&file.name, CHOSEN_NAME / 2);
                 let args = args!(name = name.as_str(), size = bytes.as_str());
                 let detach = Message::Detach(file.upload_id);
-                let remove = button(text(l.tr(Key::FileDetach)).size(type_scale::CAPTION))
+                let remove = button(icons::beside(&icons::CLOSE))
+                    .tip(l.tr(Key::FileDetach))
                     .style(ButtonStyle::Text)
                     .on_press(AppMessage::Conversation(detach))
                     .padding(Padding::symmetric(space::XS, space::SM))
                     .label(l.tr_args(Key::FileDetachLabel, &args!(name = file.name.as_str())));
                 let said = text(l.tr_args(Key::FileNamed, &args)).size(type_scale::CAPTION);
+                let said = container(said).max_width(CHOSEN_NAME_WIDTH);
                 let line = row([said.into(), remove.into()]).align_items(Alignment::Center);
                 Element::from(line).key(format!("{:?}", file.upload_id))
             };
@@ -470,10 +476,10 @@ impl Conversation {
 
     pub(super) fn attach_button<'a>(&self, l: &Localizer) -> Option<Element<'a, AppMessage>> {
         self.may_attach().then(|| {
-            let attach = button(text(l.tr(Key::ComposerAttach)))
-                .style(ButtonStyle::Secondary)
+            let attach = icons::alone(&icons::ATTACH, l.tr(Key::ComposerAttach))
+                .style(ButtonStyle::Row)
                 .on_press(AppMessage::Conversation(Message::Attach))
-                .padding(space::SM);
+                .padding(space::MD);
             Element::from(attach).key("attach")
         })
     }

@@ -13,6 +13,7 @@ use duydas_toolkit::{Alignment, Element, Length, Theme, Weight};
 use duydas_ui::tokens::{radius, space, text as type_scale};
 
 use super::Message as AppMessage;
+use super::icons;
 use super::manage::is_blank;
 use crate::backend::{Account, Command, Problem, SignIn};
 
@@ -455,15 +456,8 @@ impl Form {
         let name = input(Field::Name, &self.name, Key::UserName);
         let password =
             input(Field::Password, &self.password, Key::Password).reveal(self.is_revealed);
-        let reveal = if self.is_revealed {
-            Key::PasswordHide
-        } else {
-            Key::PasswordShow
-        };
-        let reveal = button(text(l.tr(reveal)))
-            .style(ButtonStyle::Text)
-            .on_press(AppMessage::SignIn(Message::Reveal(!self.is_revealed)))
-            .padding(space::MD);
+        let reveal = AppMessage::SignIn(Message::Reveal(!self.is_revealed));
+        let reveal = icons::reveal(l, self.is_revealed, reveal);
         let password = row([password.into(), reveal.into()])
             .spacing(space::XS)
             .align_items(Alignment::Center);

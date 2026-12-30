@@ -17,8 +17,8 @@ user-name = User name
 # Label of the field for the password.
 password = Password
 # Buttons beside the password that show it as it is, and as dots again.
-password-show = Show
-password-hide = Hide
+password-show = Show password
+password-hide = Hide password
 # Below the field for a new password.
 # Variables:
 #   $count (Number) - the fewest characters

@@ -474,6 +474,7 @@ impl<A: App> UserInterface<A> {
         self.core.redraw = false;
         let laid = self.core.layout(&root);
         let core = &mut self.core;
+        let window = core.window();
         let mut cx = DrawCx {
             scene,
             text: &mut core.text,
@@ -483,15 +484,20 @@ impl<A: App> UserInterface<A> {
             scale: core.scale,
             origin: 0,
             translate: 0,
+            clip: window,
             background: theme.background.with_alpha(255),
             sees_quiet: true,
             text_color: theme.text,
             ime_area: None,
+            tip: None,
         };
         root.widget().draw(&mut cx, &laid.node);
         // The pop-up goes above everything, outside every clip and scroll layer.
         if let Some((popup, node)) = &laid.popup {
             popup.widget().draw(&mut cx, node);
+        }
+        if let Some((of, says)) = cx.tip.take() {
+            draw_tip(&mut cx, of, &says, core.size);
         }
         core.ime_area = cx.ime_area;
         if core.access {
@@ -553,6 +559,12 @@ impl<A: App> UserInterface<A> {
                 }
             }
             window::Event::PointerMoved { x, y } => {
+                // Windows tells it again without a move, such as when something appears.
+                if self.core.pointer != Some((x, y))
+                    && std::mem::take(&mut self.core.interaction.are_keys_last)
+                {
+                    self.core.redraw = true;
+                }
                 self.core.pointer = Some((x, y));
                 self.core.has_pointer_left = false;
                 let position = self.core.logical(x, y);
@@ -1090,6 +1102,7 @@ impl<M> Core<M> {
         {
             interaction.focused = Some(id);
             interaction.focus_visible = true;
+            interaction.are_keys_last = true;
             // Whatever it is in scrolls to it with the next layout.
             self.reveal = Some(id);
             self.redraw = true;
@@ -1345,6 +1358,7 @@ impl<M> Core<M> {
     fn focus(&mut self, id: Id) {
         self.interaction.focused = Some(id);
         self.interaction.focus_visible = true;
+        self.interaction.are_keys_last = true;
         self.reveal = Some(id);
         self.redraw = true;
     }
@@ -1438,4 +1452,46 @@ impl<M> Core<M> {
         }
         (status, messages)
     }
+}
+
+/// How far a tip is from what it is about and from the edges of the window, and the room around its
+/// text, in logical pixels.
+const TIP_GAP: f32 = 6.0;
+const TIP_PADDING: (f32, f32) = (8.0, 4.0);
+
+/// Writes what `of` is, above it, or below it where there is no room above. It is over everything
+/// else, and takes no input.
+fn draw_tip(cx: &mut DrawCx<'_>, of: IRect, says: &str, (width, height): (u32, u32)) {
+    let scale = cx.scale;
+    let (width, height) = (width as f32 / scale, height as f32 / scale);
+    let style = crate::TextStyle {
+        size: 13.0,
+        ..crate::TextStyle::default()
+    };
+    let most = width - 2.0 * (TIP_GAP + TIP_PADDING.0);
+    if most <= 0.0 {
+        return;
+    }
+    let paragraph = cx.text.paragraph(says, &style, scale, Some(most * scale));
+    let text = paragraph.size();
+    // Right-to-left text is at the right of the width that it was laid out for.
+    let own = paragraph.layout().width();
+    let paragraph = cx.text.paragraph(says, &style, scale, Some(own));
+    let size = Size::new(
+        text.width + 2.0 * TIP_PADDING.0,
+        text.height + 2.0 * TIP_PADDING.1,
+    );
+    let logical = |v: i32| v as f32 / scale;
+    let middle = (logical(of.x0) + logical(of.x1)) / 2.0;
+    let last = (width - TIP_GAP - size.width).max(TIP_GAP);
+    let x = (middle - size.width / 2.0).clamp(TIP_GAP, last);
+    let above = logical(of.y0) - TIP_GAP - size.height;
+    let below = (logical(of.y1) + TIP_GAP).min(height - size.height);
+    let y = if above >= 0.0 { above } else { below };
+    let bounds = crate::Rect::new(x, y, size.width, size.height);
+    let theme = *cx.theme;
+    // The colors of the window the other way round, so that it is seen on whatever is below it.
+    cx.fill_rounded(bounds, 5.0, theme.text);
+    let at = crate::Point::new(x + TIP_PADDING.0, y + TIP_PADDING.1);
+    cx.paragraph(&paragraph, at, theme.background);
 }

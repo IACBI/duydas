@@ -10,6 +10,7 @@ use duydas_ui::tokens::{space, text as type_scale};
 
 use super::super::Message as AppMessage;
 use super::{FORM_WIDTH, Keys, Message, Outcome, Page, Pages, act, is_blank, manage, quiet};
+use crate::app::icons;
 use crate::backend::{Command, Manage, Unmanaged};
 
 #[derive(Debug, Clone)]
@@ -216,18 +217,8 @@ impl Pages {
             Some(revision) => new.focus(revision),
             None => new,
         };
-        let reveal = if form.is_revealed {
-            Key::PasswordHide
-        } else {
-            Key::PasswordShow
-        };
-        let reveal = act(
-            l.tr(reveal),
-            ButtonStyle::Text,
-            Some(Message::Password(PasswordMessage::Reveal(
-                !form.is_revealed,
-            ))),
-        );
+        let reveal = Message::Password(PasswordMessage::Reveal(!form.is_revealed));
+        let reveal = icons::reveal(l, form.is_revealed, manage(reveal));
         let new = row([new.into(), reveal.into()])
             .spacing(space::XS)
             .align_items(Alignment::Center);

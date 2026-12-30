@@ -125,3 +125,4 @@ Each ADR records one decision: context, decision, consequences. Copy [`template.
 | [0119](0119-a-volume-for-each-person.md) | A volume for each person | Accepted |
 | [0120](0120-voice-without-udp.md) | Voice where UDP is blocked | Accepted |
 | [0121](0121-a-calmer-main-screen.md) | A calmer main screen | Accepted |
+| [0122](0122-a-logo-and-icons.md) | A logo and icons | Accepted |

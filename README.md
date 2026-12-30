@@ -1,6 +1,11 @@
 <a id="top"></a>
 # Duydaş
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/logo-dark.svg">
+  <img src="docs/images/logo-light.svg" alt="Duydaş" width="96" height="96">
+</picture>
+
 Open-source community chat and voice for the desktop, written in Rust. Early development.
 
 [![CI](https://github.com/IACBI/duydas/actions/workflows/ci.yml/badge.svg)](https://github.com/IACBI/duydas/actions/workflows/ci.yml)
