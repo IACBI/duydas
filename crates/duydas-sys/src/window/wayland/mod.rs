@@ -252,6 +252,7 @@ struct Inner {
     exiting: Cell<bool>,
     keyboard: RefCell<Keyboard>,
     pointer: RefCell<Pointer>,
+    touch: RefCell<input::Touch>,
     cursor: Cell<Cursor>,
     cursors: RefCell<Cursors>,
     text_input: RefCell<TextInput>,
@@ -355,6 +356,7 @@ impl Inner {
             exiting: Cell::new(false),
             keyboard: RefCell::new(Keyboard::default()),
             pointer: RefCell::new(Pointer::default()),
+            touch: RefCell::default(),
             cursor: Cell::new(Cursor::Default),
             cursors: RefCell::new(Cursors::default()),
             text_input: RefCell::new(TextInput::new()),
@@ -844,6 +846,8 @@ impl Inner {
             self.keyboard_event(&mut event);
         } else if event.is(&WL_POINTER) {
             self.pointer_event(&event);
+        } else if event.is(&WL_TOUCH) {
+            self.touch_event(&event);
         } else if event.is(&ZWP_TEXT_INPUT_V3) {
             self.text_input_event(&event);
         } else if event.is(&WL_DATA_DEVICE) || event.is(&WL_DATA_OFFER) || event.is(&WL_DATA_SOURCE)
@@ -1328,6 +1332,7 @@ impl Inner {
         } else {
             self.map_pending.set(false);
             self.pointer_gone();
+            self.touch_cancelled();
             if let Some((written, _)) = self.pending_commit.take() {
                 self.buffers.borrow_mut().unused(written.buffer);
             }

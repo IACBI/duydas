@@ -410,12 +410,12 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use super::sys;
-use super::wire::{self, Interface};
+use super::wire::{self, Interface, Value};
 use crate::window::notices;
 use crate::window::portal::tests::Desktop;
 use crate::window::{
     ColorScheme, Context, Error, Event, Frame, Handler, ImeEvent, Key, KeyEvent, PointerButton,
-    Rect, WindowOptions,
+    Rect, TouchPhase, WindowOptions,
 };
 
 static COMPOSITOR: Mutex<()> = Mutex::new(());
@@ -2206,4 +2206,95 @@ fn wayland_the_user_comes_back_by_a_notice() {
         assert_eq!(ACTIVATED.get(), is_sent);
         desktop.end();
     }
+}
+
+/// What a touch screen says is played to the window: neither sway nor Weston takes a virtual one.
+#[derive(Default)]
+struct Fingers {
+    shown: bool,
+    events: Vec<Event>,
+}
+
+impl Handler for Fingers {
+    fn event(&mut self, cx: &mut Context, event: Event) {
+        assert_ne!(event, Event::Wake, "the test hung: {:?}", self.events);
+        match event {
+            Event::Resized { .. } if !self.shown => {
+                self.shown = true;
+                watchdog(cx);
+                let inner = inner(cx);
+                let ours = inner.surface;
+                let fixed = |v: i32| Value::Fixed(v * 256);
+                inner.touch.borrow_mut().id = 77;
+                let say = |opcode, args| {
+                    inner.touch_event(&wire::Event {
+                        object: 77,
+                        interface: &WL_TOUCH,
+                        opcode,
+                        args,
+                    });
+                };
+                let down = |serial, surface, id, x, y| {
+                    let (serial, id) = (Value::Uint(serial), Value::Int(id));
+                    let surface = Value::Object(surface);
+                    let args = vec![serial, Value::Uint(0), surface, id, fixed(x), fixed(y)];
+                    say(wl_touch::event::DOWN, args);
+                };
+                let motion = |id, x, y| {
+                    let args = vec![Value::Uint(0), Value::Int(id), fixed(x), fixed(y)];
+                    say(wl_touch::event::MOTION, args);
+                };
+                let up = |id| {
+                    let args = vec![Value::Uint(0), Value::Uint(0), Value::Int(id)];
+                    say(wl_touch::event::UP, args);
+                };
+                // On something that is not ours.
+                down(1, ours + 1000, 3, 1, 1);
+                motion(3, 2, 2);
+                up(3);
+                let serial = inner.input_serial.get();
+                assert_ne!(serial, 1);
+                down(5, ours, 0, 10, 20);
+                assert_eq!(inner.input_serial.get(), 5);
+                down(6, ours, 1, 90, 90);
+                motion(1, 91, 91);
+                motion(0, 12, 34);
+                up(1);
+                up(0);
+                motion(0, 1, 1);
+                down(7, ours, 0, 40, 40);
+                say(wl_touch::event::CANCEL, Vec::new());
+                up(0);
+                inner.touch.borrow_mut().id = 0;
+            }
+            Event::Touch { phase, .. } => {
+                self.events.push(event);
+                if phase == TouchPhase::Cancelled {
+                    cx.exit();
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+#[test]
+fn wayland_tells_of_the_first_finger() {
+    use TouchPhase::{Cancelled, Down, Moved, Up};
+
+    let Some(_compositor) = compositor() else {
+        return;
+    };
+    let fingers = run(WindowOptions::default(), Fingers::default()).expect("run");
+    let touch = |phase, x, y| Event::Touch { phase, x, y };
+    assert_eq!(
+        fingers.events,
+        [
+            touch(Down, 10, 20),
+            touch(Moved, 12, 34),
+            touch(Up, 12, 34),
+            touch(Down, 40, 40),
+            touch(Cancelled, 40, 40),
+        ]
+    );
 }

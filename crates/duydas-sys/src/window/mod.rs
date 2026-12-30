@@ -447,6 +447,16 @@ pub enum Event {
     /// Another window or the system took the mouse while buttons were held. Treat every
     /// button as released and cancel the drag; this is not a click.
     PointerCaptureLost,
+    /// A finger on a touch screen, which moves no pointer. Only the first one is told of: others that
+    /// come while it is there are not.
+    Touch {
+        /// What it did.
+        phase: TouchPhase,
+        /// Horizontal position.
+        x: i32,
+        /// Vertical position.
+        y: i32,
+    },
     /// The wheel or touchpad scrolled, in notches: 1.0 is one wheel detent, fractions come
     /// from high-resolution devices. Positive `dy` means the wheel turned away from the user
     /// (scroll content up, toward the start); positive `dx` means right. How far a notch
@@ -479,6 +489,19 @@ pub enum Event {
     /// The user chose the notice of [`Context::notify`]. The window came to the front, as far as the
     /// system lets it.
     NoticeChosen,
+}
+
+/// What a finger does on a touch screen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TouchPhase {
+    /// It touched the screen.
+    Down,
+    /// It moved, also out of the window.
+    Moved,
+    /// It was lifted.
+    Up,
+    /// The system took it, such as for a gesture of its own: whatever it did was not meant.
+    Cancelled,
 }
 
 /// What the user is told outside of the window, in the system's own way.

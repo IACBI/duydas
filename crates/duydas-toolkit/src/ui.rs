@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use duydas_render::{IRect, Scene};
 use duydas_sys::access::{self, Action, NodeId, Tree};
-use duydas_sys::window::{self, Cursor, ImeEvent, Key, Modifiers, NextNotice, Notice};
+use duydas_sys::window::{self, Cursor, ImeEvent, Key, Modifiers, NextNotice, Notice, TouchPhase};
 use duydas_text::shaping::Language;
 
 use crate::access::{AccessCx, node_id, to_window};
@@ -19,6 +19,7 @@ use crate::keymap::Keymap;
 use crate::layout::{Interest, Limits, Node};
 use crate::store::Store;
 use crate::text::{TextStats, TextSystem};
+use crate::touch::{Doing, Move, Touch};
 use crate::widget::{
     DrawCx, Element, EventCx, Interaction, LayoutCx, OverlayCx, Requester, add_translation,
 };
@@ -150,6 +151,8 @@ struct Core<M> {
     /// What the wheel still has to scroll.
     glide: Option<Glide>,
     route: glide::Route,
+    /// The finger on the screen, and what it scrolls.
+    touch: Option<(Touch, Glide)>,
     /// Assistive technology wants to know what is on screen.
     access: bool,
     /// What it has not been told yet.
@@ -209,6 +212,7 @@ impl<A: App> UserInterface<A> {
                 next_frame: None,
                 glide: None,
                 route: glide::Route::default(),
+                touch: None,
                 access: false,
                 tree: None,
                 aliases: HashMap::new(),
@@ -550,6 +554,8 @@ impl<A: App> UserInterface<A> {
         };
         let part = if core.interaction.may_move() {
             glide.step(core.now())
+        } else if glide.is_after_finger() {
+            return;
         } else {
             glide.rest()
         };
@@ -561,7 +567,8 @@ impl<A: App> UserInterface<A> {
 
     /// Scrolls the rest of a wheel's notch, before something that goes by where everything is.
     fn end_glide(&mut self) {
-        if let Some(mut glide) = self.core.glide.take() {
+        let glide = self.core.glide.take();
+        if let Some(mut glide) = glide.filter(|it| !it.is_after_finger()) {
             let rest = glide.rest();
             self.wheel_on(&mut glide, rest);
         }
@@ -570,6 +577,7 @@ impl<A: App> UserInterface<A> {
     /// A notch, which begins at once.
     fn notch(&mut self, by: f32, at: (i32, i32)) {
         let before = self.core.glide.take();
+        let before = before.filter(|it| !it.is_after_finger());
         let now = self.core.now();
         let mut glide = Glide::new(by, at, now);
         let part = glide.step(now);
@@ -632,6 +640,126 @@ impl<A: App> UserInterface<A> {
         self.core.route.has_moved
     }
 
+    /// A finger scrolls what is under it, up or down. Without moving it presses, as a click does, and
+    /// along a line it drags, as the pointer does with its button held.
+    fn touch(&mut self, phase: TouchPhase, at: (i32, i32)) {
+        let now = self.core.now();
+        if phase == TouchPhase::Down {
+            self.cancel_touch();
+            // Someone holds something with the mouse.
+            if self.core.interaction.capture.is_none() {
+                let has_stopped = self.core.glide.take().is_some();
+                self.core.is_key_last = false;
+                let touch = Touch::new(at, has_stopped, now);
+                self.core.touch = Some((touch, Glide::new(0.0, at, now)));
+            }
+            return;
+        }
+        let scale = self.core.scale;
+        let Some((mut touch, mut scrolls)) = self.core.touch.take() else {
+            return;
+        };
+        match phase {
+            TouchPhase::Moved => {
+                let was_waiting = matches!(touch.doing, Doing::Waiting { .. });
+                match touch.moved(at, scale, now) {
+                    Move::Nothing => {}
+                    Move::Scroll(by) if was_waiting => {
+                        // Nothing is under a finger as it is under a pointer.
+                        self.event(window::Event::PointerLeft);
+                        self.wheel((0.0, by), touch.start);
+                        scrolls.who = std::mem::take(&mut self.core.route.who);
+                    }
+                    Move::Scroll(by) => {
+                        self.wheel_on(&mut scrolls, by);
+                    }
+                    Move::BeginDrag => {
+                        if self.shows_buttons(touch.start) {
+                            // It would drag something that was not there to be seen.
+                            touch.doing = Doing::Scrolling;
+                        } else {
+                            self.finger_button(true, touch.start);
+                            self.pointer_to(at);
+                        }
+                    }
+                    Move::Drag => self.pointer_to(at),
+                }
+                self.core.touch = Some((touch, scrolls));
+            }
+            TouchPhase::Up => match touch.doing {
+                Doing::Waiting { has_stopped: true } => {}
+                Doing::Waiting { has_stopped: false } => {
+                    // The first press on a message shows its buttons, and presses none.
+                    if !self.shows_buttons(touch.start) {
+                        self.finger_button(true, touch.start);
+                        self.finger_button(false, touch.start);
+                        if !self.is_beside_buttons() {
+                            // It would look as if it were still pressed, and say what it is for.
+                            self.event(window::Event::PointerLeft);
+                        }
+                    }
+                }
+                Doing::Dragging => {
+                    self.finger_button(false, touch.at);
+                    self.event(window::Event::PointerLeft);
+                }
+                Doing::Scrolling => {
+                    let speed = touch.speed(scale, now);
+                    let interaction = &self.core.interaction;
+                    if speed != 0.0 && interaction.is_smooth && interaction.may_move() {
+                        let glide = Glide::after_finger(speed, touch.start, scrolls.who, now);
+                        self.core.glide = Some(glide);
+                        self.core.redraw = true;
+                    }
+                }
+            },
+            TouchPhase::Cancelled | TouchPhase::Down => {
+                if touch.doing == Doing::Dragging {
+                    self.cancel_capture();
+                    self.event(window::Event::PointerLeft);
+                }
+            }
+        }
+    }
+
+    fn cancel_touch(&mut self) {
+        if let Some((touch, _)) = &self.core.touch {
+            self.touch(TouchPhase::Cancelled, touch.at);
+        }
+    }
+
+    fn pointer_to(&mut self, (x, y): (i32, i32)) {
+        self.event(window::Event::PointerMoved { x, y });
+    }
+
+    fn finger_button(&mut self, pressed: bool, (x, y): (i32, i32)) {
+        self.event(window::Event::PointerButton {
+            button: window::PointerButton::Left,
+            pressed,
+            x,
+            y,
+        });
+    }
+
+    /// Whether the pointer is on a row that shows its buttons, and on nothing in it. What is behind the
+    /// row, such as the list it is in, does not count.
+    fn is_beside_buttons(&self) -> bool {
+        let place = |id| self.core.hits.iter().position(|hit| hit.id == id);
+        let interaction = &self.core.interaction;
+        let row = interaction.hovered_within.and_then(place);
+        row.is_some() && interaction.hovered.and_then(place) < row
+    }
+
+    /// Brings the pointer there. Whether that shows a button under it which was not seen before.
+    fn shows_buttons(&mut self, at: (i32, i32)) -> bool {
+        let before = self.core.interaction.hovered_within;
+        self.pointer_to(at);
+        let interaction = &self.core.interaction;
+        let hits = &self.core.hits;
+        let is_quiet = |id| hits.iter().any(|h| h.id == id && h.interest.is_quiet);
+        interaction.hovered_within != before && interaction.hovered.is_some_and(is_quiet)
+    }
+
     /// Nobody is at the window until it says so: it may open behind another one.
     pub(crate) fn begin_unfocused(&mut self) {
         self.core.interaction.window_focused = false;
@@ -654,7 +782,9 @@ impl<A: App> UserInterface<A> {
             // It was turned at a place that is somewhere else by now.
             window::Event::Resized { .. } | window::Event::ScaleFactorChanged { .. } => {
                 self.core.glide = None;
+                self.cancel_touch();
             }
+            window::Event::Focused(false) => self.cancel_touch(),
             window::Event::Key(key) if key.pressed => {
                 self.end_glide();
                 self.core.is_key_last = true;
@@ -785,6 +915,7 @@ impl<A: App> UserInterface<A> {
                 self.core.update_hover();
             }
             window::Event::PointerCaptureLost => self.cancel_capture(),
+            window::Event::Touch { phase, x, y } => self.touch(phase, (x, y)),
             window::Event::Wheel { dx, dy, x, y } => {
                 if !dx.is_finite() || !dy.is_finite() {
                     return;

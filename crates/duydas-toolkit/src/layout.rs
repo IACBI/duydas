@@ -220,6 +220,8 @@ pub struct Interest {
     /// [browsable list](crate::widgets::VirtualList::browsable) that it is in. What the row is called
     /// says nothing of it either, but for [`names_row`](Self::names_row).
     pub in_row: bool,
+    /// It is only seen while its row is, so to say: under the pointer, or with the keys in it.
+    pub(crate) is_quiet: bool,
     /// The text in it is part of what the row is called all the same.
     pub names_row: bool,
     /// The list last had the keys on that row.

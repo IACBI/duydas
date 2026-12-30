@@ -190,6 +190,7 @@ where
             focusable: true,
             in_row: false,
             names_row: false,
+            is_quiet: false,
             in_current_row: false,
             row_keys: RowKeys::Away,
             inherits_focus: false,

@@ -86,7 +86,7 @@ For orientation only: the Phase 0 Iced shell reached its first redraw in 82 ms w
 - **Wayland/X11 and Cocoa backends come next.** Until then, `run` returns `Error::Unsupported` on those platforms, and the desktop app keeps using Iced everywhere. Amended 2026-12-05: ADR 0035 adds the X11 backend; Wayland and Cocoa follow. Amended 2026-12-07: ADR 0036 adds the Wayland backend and ADR 0037 the Cocoa one.
 - **Not covered yet:**
   - Text Services Framework features beyond IMM32 (reconversion);
-  - touch and pen input;
+  - pen input (touch came with ADR 0128);
   - drag and drop;
   - window icon and system theme changes.
 

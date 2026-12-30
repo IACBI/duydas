@@ -1,4 +1,5 @@
-//! What a wheel's notch scrolls, spread over the next frames.
+//! What a wheel's notch scrolls, or a finger that was lifted while it moved, spread over the next
+//! frames.
 
 use std::time::{Duration, Instant};
 
@@ -10,6 +11,8 @@ const FRAME: Duration = Duration::from_millis(16);
 const SHORTEST: Duration = Duration::from_millis(1);
 /// After this time, a bit more than a third is left. Longer looks softer, and feels late.
 const REACH: f32 = 0.045;
+/// The same after a finger: the content goes on as if it had some weight.
+const REACH_OF_FINGER: f32 = 0.325;
 /// As little as this is not worth another frame, in logical pixels.
 const REST: f32 = 0.5;
 
@@ -23,6 +26,7 @@ pub(crate) struct Glide {
     /// What it scrolls, the innermost last: whatever comes under that place later stays as it is.
     pub(crate) who: Vec<Id>,
     last: Instant,
+    reach: f32,
 }
 
 impl Glide {
@@ -33,7 +37,24 @@ impl Glide {
             at,
             who: Vec::new(),
             last: now.checked_sub(FRAME).unwrap_or(now),
+            reach: REACH,
         }
+    }
+
+    /// Goes on as fast as a finger did, in logical pixels per second, and then slower and slower.
+    pub(crate) fn after_finger(speed: f32, at: (i32, i32), who: Vec<Id>, now: Instant) -> Self {
+        Self {
+            left: speed * REACH_OF_FINGER,
+            at,
+            who,
+            last: now,
+            reach: REACH_OF_FINGER,
+        }
+    }
+
+    /// Whatever comes ends it, and what is left of it is dropped: nobody asked for a certain place.
+    pub(crate) fn is_after_finger(&self) -> bool {
+        self.reach > REACH
     }
 
     /// Goes on with what an earlier notch has left. One the other way takes its place.
@@ -56,7 +77,7 @@ impl Glide {
         }
         let since = since.as_secs_f32();
         self.last = self.last.max(now);
-        let left = self.left * (-since / REACH).exp();
+        let left = self.left * (-since / self.reach).exp();
         let left = if left.abs() < REST { 0.0 } else { left };
         let part = self.left - left;
         self.left = left;

@@ -9,7 +9,7 @@ use std::os::unix::fs::FileExt;
 use std::time::{Duration, Instant};
 
 use super::super::x11::keys::{self, ModifierKey};
-use super::super::{Cursor, Event, Key, KeyEvent, Modifiers, PointerButton};
+use super::super::{Cursor, Event, Key, KeyEvent, Modifiers, PointerButton, TouchPhase};
 use super::Inner;
 use super::protocol::*;
 use super::wire::{self, Arg};
@@ -193,6 +193,16 @@ pub(super) struct Pointer {
     axes: Axes,
 }
 
+/// The first finger on the window or its decorations. Others do nothing until it is lifted.
+#[derive(Debug, Default)]
+pub(super) struct Touch {
+    pub(super) id: u32,
+    /// The finger's id, and the surface it is on.
+    finger: Option<(i32, u32)>,
+    /// Surface-local logical position.
+    position: (f64, f64),
+}
+
 fn button(code: u32) -> Option<(PointerButton, u32)> {
     // linux/input-event-codes.h: BTN_LEFT is 0x110.
     match code {
@@ -244,6 +254,105 @@ impl Inner {
         } else if capabilities & wl_seat::CAPABILITY_POINTER == 0 && pointer != 0 {
             self.release_pointer();
         }
+        let touch = self.touch.borrow().id;
+        if capabilities & wl_seat::CAPABILITY_TOUCH != 0 && touch == 0 && seat != 0 {
+            let id = self.request(seat, wl_seat::GET_TOUCH, [Arg::New]);
+            self.touch.borrow_mut().id = id;
+        } else if capabilities & wl_seat::CAPABILITY_TOUCH == 0 && touch != 0 {
+            self.release_touch();
+        }
+    }
+
+    fn release_touch(&self) {
+        self.touch_cancelled();
+        let id = std::mem::take(&mut self.touch.borrow_mut().id);
+        if id != 0 && self.conn.borrow().version(id).is_some_and(|v| v >= 3) {
+            self.request(id, wl_touch::RELEASE, []);
+        }
+    }
+
+    /// The compositor took the finger, or there is no touch screen any more.
+    pub(super) fn touch_cancelled(&self) {
+        let (finger, position) = {
+            let mut touch = self.touch.borrow_mut();
+            (touch.finger.take(), touch.position)
+        };
+        match finger {
+            Some((_, surface)) if surface == self.surface => {
+                self.push_touch(TouchPhase::Cancelled, position);
+            }
+            Some(_) => self.decor_leave(),
+            None => {}
+        }
+    }
+
+    fn push_touch(&self, phase: TouchPhase, position: (f64, f64)) {
+        let (x, y) = self.physical_position(position);
+        self.push(Event::Touch { phase, x, y });
+    }
+
+    pub(super) fn touch_event(&self, event: &wire::Event) {
+        // linux/input-event-codes.h
+        const LEFT: u32 = 0x110;
+        let mut touch = self.touch.borrow_mut();
+        if event.object != touch.id {
+            return;
+        }
+        match event.opcode {
+            wl_touch::event::DOWN => {
+                let (serial, surface, id) = (event.uint(0), event.uint(2), event.int(3));
+                let is_ours = surface == self.surface || self.is_decor(surface);
+                if touch.finger.is_some() || !is_ours {
+                    return;
+                }
+                let position = (event.fixed(4), event.fixed(5));
+                touch.finger = Some((id, surface));
+                touch.position = position;
+                drop(touch);
+                self.input_serial.set(serial);
+                if surface == self.surface {
+                    self.push_touch(TouchPhase::Down, position);
+                } else {
+                    self.decor_button(surface, position, LEFT, true, serial);
+                }
+            }
+            wl_touch::event::MOTION => {
+                let Some((id, surface)) = touch.finger else {
+                    return;
+                };
+                if id != event.int(1) {
+                    return;
+                }
+                let position = (event.fixed(2), event.fixed(3));
+                touch.position = position;
+                drop(touch);
+                if surface == self.surface {
+                    self.push_touch(TouchPhase::Moved, position);
+                }
+            }
+            wl_touch::event::UP => {
+                let Some((id, surface)) = touch.finger else {
+                    return;
+                };
+                if id != event.int(2) {
+                    return;
+                }
+                touch.finger = None;
+                let position = touch.position;
+                drop(touch);
+                if surface == self.surface {
+                    self.push_touch(TouchPhase::Up, position);
+                } else {
+                    self.decor_button(surface, position, LEFT, false, event.uint(0));
+                    self.decor_leave();
+                }
+            }
+            wl_touch::event::CANCEL => {
+                drop(touch);
+                self.touch_cancelled();
+            }
+            _ => {}
+        }
     }
 
     fn release_keyboard(&self) {
@@ -274,6 +383,7 @@ impl Inner {
     pub(super) fn keyboard_teardown(&self) {
         self.release_keyboard();
         self.release_pointer();
+        self.release_touch();
     }
 
     pub(super) fn keyboard_event(&self, event: &mut wire::Event) {

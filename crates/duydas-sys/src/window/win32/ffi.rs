@@ -192,6 +192,13 @@ pub(super) const WM_XBUTTONDOWN: u32 = 0x020B;
 pub(super) const WM_XBUTTONUP: u32 = 0x020C;
 pub(super) const WM_MOUSEHWHEEL: u32 = 0x020E;
 pub(super) const WM_CAPTURECHANGED: u32 = 0x0215;
+pub(super) const WM_POINTERUPDATE: u32 = 0x0245;
+pub(super) const WM_POINTERDOWN: u32 = 0x0246;
+pub(super) const WM_POINTERUP: u32 = 0x0247;
+pub(super) const WM_POINTERCAPTURECHANGED: u32 = 0x024C;
+/// `POINTER_MESSAGE_FLAG_CANCELED`
+pub(super) const POINTER_CANCELED: u16 = 0x8000;
+pub(super) const PT_TOUCH: u32 = 2;
 pub(super) const WM_IME_SETCONTEXT: u32 = 0x0281;
 pub(super) const WM_IME_NOTIFY: u32 = 0x0282;
 pub(super) const WM_MOUSELEAVE: u32 = 0x02A3;
@@ -345,6 +352,7 @@ unsafe extern "system" {
     pub(super) fn ClientToScreen(hwnd: Handle, point: *mut Point) -> i32;
     pub(super) fn GetFocus() -> Handle;
     pub(super) fn GetForegroundWindow() -> Handle;
+    pub(super) fn GetPointerType(pointer: u32, kind: *mut u32) -> i32;
     pub(super) fn ScreenToClient(hwnd: Handle, point: *mut Point) -> i32;
     pub(super) fn BeginPaint(hwnd: Handle, paint: *mut PaintStruct) -> Handle;
     pub(super) fn EndPaint(hwnd: Handle, paint: *const PaintStruct) -> i32;
