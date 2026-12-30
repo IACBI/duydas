@@ -123,4 +123,4 @@ An unchanged frame still builds and lays out the whole tree, all 200 messages, w
   - system theme detection;
   - the switch that removes Iced.
 - Rebuilding the tree on every event that can change something trades some work for simplicity: no diffing and no invalidation bugs. Pointer moves, the most frequent event, skip it.
-- An app gets no timers yet. Caret blinking and animations need deadlines in the loop, which come after text editing (ADR 0032).
+- An app gets no timers yet. A widget that moves can ask for its next frame (ADR 0123); caret blinking and timers of an app would come after text editing (ADR 0032).

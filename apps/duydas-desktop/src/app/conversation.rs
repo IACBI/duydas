@@ -930,6 +930,11 @@ impl Conversation {
         self.revision += 1;
     }
 
+    /// There is no connection yet, and no reason why there will be none.
+    pub(crate) fn is_connecting(&self) -> bool {
+        self.status == Status::Connecting
+    }
+
     /// What is wrong with the connection, or that there is none yet.
     pub(crate) fn trouble(&self, l: &Localizer) -> Option<String> {
         Some(l.tr(match self.status {

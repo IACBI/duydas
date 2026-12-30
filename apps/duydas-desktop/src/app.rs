@@ -723,7 +723,9 @@ impl App {
             .size(type_scale::TITLE)
             .weight(Weight::Semibold);
         let brand = row([
-            logo::logo(self.kept.logo, self.theme, 28.0).into(),
+            logo::logo(self.kept.logo, self.theme, 28.0)
+                .moves(conversation.is_connecting())
+                .into(),
             name.into(),
         ])
         .spacing(space::SM)

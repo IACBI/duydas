@@ -185,6 +185,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 - The app's main screen is calmer (ADR 0121): the settings are on a page of their own, messages of one person stand below one name, and the buttons on a message are seen when the pointer or the keyboard is on it.
 - A logo, in the window, on the first screen and in the side panel, and icons on the buttons where everyone knows the sign, which say their name when the pointer or the keyboard is on them (ADR 0122).
+- The logo moves on the first screen and while the app connects, and flows into its other shape under the pointer. Its shape, color and movement can be chosen in the settings. Nothing moves while another window has the keyboard, on a battery, or if the system asks for less motion (ADR 0123).
 - `duydas-voice` depends on `duydas-sys` now, for SRTP's cryptography (ADR 0050).
 - The desktop app runs on the in-house toolkit (ADR 0041) instead of Iced. On Windows 11 its first frame comes 28 ms after it starts (1.4 s or more before), it uses 6.5 MB of private memory (246 MB), and its executable is 1 MB (8 MB). The message history is no longer cut off at 200 messages.
 - No third-party crates are left (ADR 0021), and CI refuses any from a registry. Localization (own FTL parser and resolver, hand-written CLDR data for en, tr and ja), permission flags, system language detection, windows, rendering, text and widgets are all written in-house; `duydas-sys` is the only crate allowed `unsafe`.
