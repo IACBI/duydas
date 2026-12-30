@@ -14,6 +14,8 @@ const AGAIN: Duration = Duration::from_millis(100);
 struct State {
     at: Option<Instant>,
     is_over: bool,
+    /// A time was set, or called off, since it last began to wake.
+    is_set: bool,
 }
 
 #[derive(Debug, Default)]
@@ -40,10 +42,11 @@ impl Shared {
                     .unwrap_or_else(PoisonError::into_inner),
                 Some(Duration::ZERO) => {
                     state.at = None;
+                    state.is_set = false;
                     drop(state);
                     let is_heard = wake();
                     let mut state = self.lock();
-                    if !is_heard && state.at.is_none() {
+                    if !is_heard && !state.is_set {
                         state.at = Some(Instant::now() + AGAIN);
                     }
                     state
@@ -88,7 +91,10 @@ impl Alarm {
             }
         }
         if let Some(shared) = &self.shared {
-            let before = std::mem::replace(&mut shared.lock().at, at);
+            let mut state = shared.lock();
+            state.is_set = true;
+            let before = std::mem::replace(&mut state.at, at);
+            drop(state);
             if before != at {
                 shared.news.notify_one();
             }
@@ -166,6 +172,25 @@ mod tests {
         });
         let calls = [(); 2].map(|()| heard.recv_timeout(LONG).expect("a wake"));
         assert_eq!(calls, [1, 2]);
+        let more = heard.recv_timeout(AGAIN * 3);
+        assert_eq!(more, Err(mpsc::RecvTimeoutError::Timeout));
+    }
+
+    #[test]
+    fn one_that_is_called_off_while_it_wakes_stays_so() {
+        let (tell, heard) = mpsc::channel();
+        let (go_on, wait) = mpsc::channel::<()>();
+        let mut alarm = Alarm::default();
+        alarm.set(Some(Instant::now()), || {
+            Box::new(move || {
+                let _ = tell.send(());
+                let _ = wait.recv();
+                false
+            })
+        });
+        heard.recv_timeout(LONG).expect("a wake");
+        alarm.set(None, || unreachable!("it has one"));
+        go_on.send(()).expect("the thread");
         let more = heard.recv_timeout(AGAIN * 3);
         assert_eq!(more, Err(mpsc::RecvTimeoutError::Timeout));
     }

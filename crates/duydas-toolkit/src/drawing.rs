@@ -265,12 +265,15 @@ impl<'a> Sketch<'a> {
     }
 
     /// What `draw` draws on a square of `units` a side: how much of each pixel is covered, for `side`
-    /// pixels in each of `side` rows.
-    pub fn pixels(side: u32, units: f32, draw: impl FnOnce(&mut Sketch<'_>)) -> Vec<u8> {
+    /// pixels in each of `side` rows. None for more than 1024 rows, as nothing is drawn that large.
+    pub fn pixels(side: u32, units: f32, draw: impl FnOnce(&mut Sketch<'_>)) -> Option<Vec<u8>> {
+        if side > MAX_SIDE {
+            return None;
+        }
         let mut rasterizer = Rasterizer::new();
-        let mut sketch = Sketch::new(side.min(MAX_SIDE), units, &mut rasterizer);
+        let mut sketch = Sketch::new(side, units, &mut rasterizer);
         draw(&mut sketch);
-        sketch.covered
+        Some(sketch.covered)
     }
 
     /// Fills a polygon, or takes the area inside it away.
@@ -463,6 +466,7 @@ mod tests {
         let count = |side| drawing.pixels(side).map(|it| it.len());
         assert_eq!(count(MAX_SIDE), Some(1024 * 1024));
         assert_eq!(count(MAX_SIDE + 1), None);
+        assert_eq!(Sketch::pixels(MAX_SIDE + 1, 1.0, |_| {}), None);
     }
 
     #[test]
@@ -513,7 +517,8 @@ mod tests {
     #[test]
     fn what_is_outside_or_no_number_draws_nothing_there() {
         let line = |places: &[((f32, f32), f32)], units| {
-            let pixels = Sketch::pixels(16, units, |it| it.line(places, false));
+            let pixels =
+                Sketch::pixels(16, units, |it| it.line(places, false)).expect("small enough");
             pixels.iter().map(|it| u32::from(*it)).sum::<u32>()
         };
         for far in [-40.0, 40.0, 1e30, f32::INFINITY] {

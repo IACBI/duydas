@@ -127,6 +127,10 @@ impl<M> Widget<M> for Logo {
 
     fn draw(&self, cx: &mut DrawCx<'_>, node: &Node) {
         if !cx.is_in_view(node) {
+            // It begins anew when it comes back, as it cannot tell what it missed.
+            if let Some(kept) = cx.state::<Cell<State>>(node) {
+                kept.take();
+            }
             return;
         }
         let color = self.look.tint.color(self.is_on_dark);

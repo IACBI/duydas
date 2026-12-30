@@ -463,7 +463,7 @@ mod tests {
     const SIDE: u32 = 128;
 
     fn pixels(motion: &Motion) -> Vec<u8> {
-        Sketch::pixels(SIDE, 256.0, |sketch| motion.draw(sketch))
+        Sketch::pixels(SIDE, 256.0, |sketch| motion.draw(sketch)).expect("small enough")
     }
 
     /// How many pixels are different, whole ones and parts of them together.
