@@ -78,6 +78,8 @@ struct Ear {
     quick: f32,
     /// How much it listens, 0 to 1.
     heeds: f32,
+    /// How much is to be seen of it where it is.
+    seen: f32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -93,6 +95,8 @@ struct Crowd {
     columns: usize,
     ears: Vec<Ear>,
     sounds: Vec<Sound>,
+    /// The next step changes something that can be seen.
+    moves: bool,
     /// Until the next sound that nobody made, in seconds.
     pause: f32,
     chance: u32,
@@ -172,12 +176,20 @@ impl Crowd {
         }
         // One long step would throw them round.
         let seconds = seconds.min(LONGEST_STEP);
-        let furthest = self.size.width.hypot(self.size.height) + LENGTH;
-        for sound in &mut self.sounds {
-            sound.reach += SPEED * seconds;
-        }
-        self.sounds.retain(|it| it.reach < furthest);
+        let (right, bottom) = (self.size.width, self.size.height);
+        self.sounds.retain_mut(|it| {
+            it.reach += SPEED * seconds;
+            // To the corner that is furthest from it. The window may have become smaller since.
+            let x = it.from.x.max(right - it.from.x);
+            let y = it.from.y.max(bottom - it.from.y);
+            it.reach < x.hypot(y) + LENGTH
+        });
+        self.moves = !self.sounds.is_empty();
         for ear in &mut self.ears {
+            if ear.seen == 0.0 {
+                ear.calm();
+                continue;
+            }
             let mut heard = None;
             let mut much: f32 = 0.0;
             for sound in &self.sounds {
@@ -195,20 +207,27 @@ impl Crowd {
                     much = much.max(ease((NEAR - far) / (NEAR - CLOSE)));
                 }
             }
-            ear.step(seconds, heard, much);
+            self.moves |= ear.step(seconds, heard, much);
         }
     }
 
     /// Has them all rest at once.
     fn calm(&mut self) {
         self.sounds.clear();
-        for ear in &mut self.ears {
-            (ear.direction, ear.speed, ear.heeds) = (ear.rest, 0.0, 0.0);
-        }
+        self.moves = false;
+        self.ears.iter_mut().for_each(Ear::calm);
     }
 
-    fn rests(&self) -> bool {
-        self.sounds.is_empty() && self.ears.iter().all(Ear::rests)
+    /// Finds out how much is to be seen of each, where the crowd is at `corner`.
+    fn look(&mut self, corner: Point, view: Rect, in_front: &[Rect]) {
+        for ear in &mut self.ears {
+            let at = Point::new(corner.x + ear.at.x, corner.y + ear.at.y);
+            let is_in_view = at.x + SIDE > view.x
+                && at.x - SIDE < view.right()
+                && at.y + SIDE > view.y
+                && at.y - SIDE < view.bottom();
+            ear.seen = if is_in_view { seen(at, in_front) } else { 0.0 };
+        }
     }
 }
 
@@ -228,10 +247,16 @@ impl Ear {
             speed: 0.0,
             quick: 0.85 + odd(number | 3) * 0.35,
             heeds: 0.0,
+            seen: 1.0,
         }
     }
 
-    fn step(&mut self, seconds: f32, heard: Option<Point>, much: f32) {
+    fn calm(&mut self) {
+        (self.direction, self.speed, self.heeds) = (self.rest, 0.0, 0.0);
+    }
+
+    /// Whether anything of it went on.
+    fn step(&mut self, seconds: f32, heard: Option<Point>, much: f32) -> bool {
         // Where its mouth is while it is not turned.
         const FACES: (f32, f32) = (-6.0, 8.0);
         let (goal, pull) = match heard {
@@ -247,17 +272,12 @@ impl Ear {
         let haste = if much > self.heeds { 9.0 } else { 1.5 };
         self.heeds += (much - self.heeds) * (seconds * haste).min(1.0);
         // What nobody could see any more is over.
-        if heard.is_none()
-            && self.heeds < 0.01
-            && shorter(self.rest - self.direction).abs() < 0.01
-            && self.speed.abs() < 0.02
-        {
-            (self.direction, self.speed, self.heeds) = (self.rest, 0.0, 0.0);
+        let is_there = shorter(goal - self.direction).abs() < 0.01 && self.speed.abs() < 0.02;
+        if is_there && (much - self.heeds).abs() < 0.01 {
+            (self.direction, self.speed, self.heeds) = (goal, 0.0, much);
+            return false;
         }
-    }
-
-    fn rests(&self) -> bool {
-        self.direction == self.rest && self.speed == 0.0 && self.heeds == 0.0
+        true
     }
 
     /// Which of the drawings shows it.
@@ -293,6 +313,9 @@ impl<M> Ears<'_, M> {
         let bounds = node.bounds();
         let inside = |it: Point| Point::new(it.x - bounds.x, it.y - bounds.y);
         state.crowd.fill(bounds.size());
+        let in_front: Vec<_> = content.children().iter().map(Node::bounds).collect();
+        let corner = Point::new(bounds.x, bounds.y);
+        state.crowd.look(corner, cx.view(), &in_front);
         let is_typed = std::mem::replace(&mut state.typed, self.typed) != self.typed;
         if cx.may_move() {
             if is_typed && let Some(field) = cx.focused_in(node) {
@@ -300,11 +323,13 @@ impl<M> Ears<'_, M> {
                 state.crowd.hear(inside(middle));
             }
             let since = state.last.map(|it| cx.now().saturating_duration_since(it));
-            let seconds = since.map_or(0.0, |it| it.as_secs_f32().min(1.0));
-            state.crowd.step(seconds, cx.pointer().map(inside));
-            state.last = Some(cx.now());
-            let is_calm = state.crowd.rests();
-            cx.draw_again_in(if is_calm { WATCH } else { FRAME });
+            // Whatever is in front of them may have more frames.
+            if since.is_none_or(|it| it >= FRAME * 3 / 4) {
+                let seconds = since.map_or(0.0, |it| it.as_secs_f32().min(1.0));
+                state.crowd.step(seconds, cx.pointer().map(inside));
+                state.last = Some(cx.now());
+            }
+            cx.draw_again_in(if state.crowd.moves { FRAME } else { WATCH });
         } else {
             state.crowd.calm();
             state.last = None;
@@ -315,19 +340,17 @@ impl<M> Ears<'_, M> {
             state.stamps.clear();
         }
         state.stamps.resize_with(usize::from(DIRECTIONS), || None);
-        let in_front: Vec<_> = content.children().iter().map(Node::bounds).collect();
         for ear in &state.crowd.ears {
-            let at = Point::new(bounds.x + ear.at.x, bounds.y + ear.at.y);
-            let seen = seen(at, &in_front);
-            let alpha = (seen * (0.17 + 0.5 * ear.heeds) * 255.0) as u8;
+            let at = Point::new(corner.x + ear.at.x, corner.y + ear.at.y);
+            let alpha = (ear.seen * (0.17 + 0.5 * ear.heeds) * 255.0) as u8;
             if alpha == 0 {
                 continue;
             }
             let direction = ear.drawn();
             let stamp = &mut state.stamps[usize::from(direction)];
             let stamp = stamp.get_or_insert_with(|| turned(cx, direction));
-            let corner = Point::new(at.x - SIDE / 2.0, at.y - SIDE / 2.0);
-            cx.stamp(stamp, corner, self.color.with_alpha(alpha));
+            let at = Point::new(at.x - SIDE / 2.0, at.y - SIDE / 2.0);
+            cx.stamp(stamp, at, self.color.with_alpha(alpha));
         }
     }
 }

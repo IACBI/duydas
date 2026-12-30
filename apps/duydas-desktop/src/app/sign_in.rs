@@ -156,7 +156,7 @@ pub(super) struct Form {
     focus: (Option<Field>, u64),
     /// The field that the user was in last.
     last: Field,
-    /// How often something was written or deleted in any of them.
+    /// How often one of them became longer or shorter.
     typed: u64,
     waiting: Option<Waiting>,
     /// The user was signed in after they had ended the wait.
@@ -210,9 +210,9 @@ impl Form {
             Message::Edit(field, action) if self.waiting.is_none() => {
                 self.last = field;
                 let before = self.account();
-                let is_move = matches!(action, Action::Select(_) | Action::SelectAll);
-                self.typed += u64::from(!is_move);
+                let length = self.content(field).text().len();
                 self.content(field).perform(action);
+                self.typed += u64::from(self.content(field).text().len() != length);
                 if self.account() != before {
                     self.ask_no_code();
                     // That was the other one's.

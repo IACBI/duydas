@@ -501,11 +501,17 @@ impl DrawCx<'_> {
         is_in.then(|| Point::new(x as f32 / self.scale, y as f32 / self.scale))
     }
 
+    /// The part of the content being drawn that is in view, in logical pixels.
+    pub fn view(&self) -> Rect {
+        let clip = self.clip.translate(0, self.translate);
+        let [x, y, right, bottom] =
+            [clip.x0, clip.y0, clip.x1, clip.y1].map(|it| it as f32 / self.scale);
+        Rect::new(x, y, right - x, bottom - y)
+    }
+
     /// Where the widget with keyboard focus is, if it is this one or in it.
     pub fn focused_in(&self, node: &Node) -> Option<Rect> {
-        let mut rect = node.find(self.interaction.focused?)?;
-        (rect.x, rect.y) = (rect.x + node.bounds().x, rect.y + node.bounds().y);
-        Some(rect)
+        node.find_absolute(self.interaction.focused?)
     }
 
     /// The time of this frame.

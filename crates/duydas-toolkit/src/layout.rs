@@ -460,6 +460,16 @@ impl Node {
         })
     }
 
+    /// The bounds of the node with this id once they are absolute: this node or one in it, but not in
+    /// anything that scrolls by itself.
+    pub(crate) fn find_absolute(&self, id: Id) -> Option<Rect> {
+        if self.id == Some(id) {
+            return Some(self.bounds);
+        }
+        let children = self.children.iter().filter(|_| !self.scrolls);
+        children.into_iter().find_map(|it| it.find_absolute(id))
+    }
+
     /// [`find`](Self::find), but not in anything that scrolls by itself.
     pub(crate) fn find_unscrolled(&self, id: Id) -> Option<Rect> {
         if self.id == Some(id) {

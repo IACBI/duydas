@@ -176,7 +176,14 @@ impl<M> Widget<M> for Scrollable<'_, M> {
         let attempt = |cx: &mut LayoutCx<'_>, overflow: bool| {
             let gutter = if overflow { GUTTER } else { 0.0 };
             let content_limits = Limits::new(
-                Size::new(0.0, if self.fills { max_height } else { 0.0 }),
+                Size::new(
+                    0.0,
+                    if self.fills && max_height.is_finite() {
+                        max_height
+                    } else {
+                        0.0
+                    },
+                ),
                 Size::new((max_width - gutter).max(0.0), f32::INFINITY),
             );
             let child = cx.layout_child(id, &self.content, &content_limits);

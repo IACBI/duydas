@@ -22,6 +22,12 @@ fn off(ear: &Ear, from: Point) -> f32 {
     shorter(to - mouth.1.atan2(mouth.0)).abs()
 }
 
+impl Ear {
+    fn rests(&self) -> bool {
+        self.direction == self.rest && self.speed == 0.0 && self.heeds == 0.0
+    }
+}
+
 #[test]
 fn they_are_all_over_the_window() {
     let crowd = crowd();
@@ -55,7 +61,7 @@ fn a_sound_turns_the_near_ones_first_and_is_forgotten() {
     for _ in 0..30 * 12 {
         crowd.step(STEP, None);
     }
-    assert!(crowd.rests());
+    assert!(crowd.ears.iter().all(Ear::rests) && !crowd.moves);
 }
 
 #[test]
@@ -72,30 +78,77 @@ fn they_turn_to_the_pointer_only_near_it() {
         }
         assert_eq!(ear.rests(), far >= NEAR, "{ear:?}");
     }
+    // One that stays where it is needs no more frames.
+    for _ in 0..60 {
+        crowd.step(STEP, Some(pointer));
+    }
+    assert!(!crowd.moves);
+    crowd.step(STEP, None);
+    assert!(crowd.moves);
 }
 
-/// Neither a spring that is too strong for the step, nor the long way round.
+/// It goes the shorter way, over some frames, and hardly too far.
 #[test]
-fn none_turns_too_far_in_any_step_that_there_can_be() {
+fn none_is_thrown_round_by_any_step_that_there_can_be() {
     for step in [STEP, LONGEST_STEP] {
-        for direction in 0..16 {
+        for direction in 0..16u8 {
             let mut ear = Ear::new(3, 4);
-            let angle = f32::from(direction as u8) / 16.0 * TAU;
+            let angle = f32::from(direction) / 16.0 * TAU;
             let from = Point::new(
                 ear.at.x + 100.0 * angle.cos(),
                 ear.at.y + 100.0 * angle.sin(),
             );
-            let mut before = off(&ear, from);
-            // Only the first step after a pause is that long.
-            ear.step(step, Some(from), 1.0);
+            let whole = off(&ear, from);
+            let mut turned = 0.0;
             for _ in 0..90 {
-                ear.step(STEP, Some(from), 1.0);
-                assert!(off(&ear, from) < before.max(0.0) + 0.6, "{step} {ear:?}");
-                before = before.min(off(&ear, from));
+                let before = ear.direction;
+                ear.step(step, Some(from), 1.0);
+                let far = shorter(ear.direction - before).abs();
+                assert!(far < 0.7, "{step} {direction}: {far}");
+                turned += far;
             }
-            assert!(off(&ear, from) < 0.01, "{step} {ear:?}");
+            assert!(off(&ear, from) < 0.02, "{step} {ear:?}");
+            assert!(
+                turned < whole + 0.5,
+                "{step} {direction}: {turned} of {whole}"
+            );
         }
     }
+}
+
+#[test]
+fn those_that_nobody_sees_do_nothing() {
+    let mut crowd = crowd();
+    let view = Rect::new(0.0, 200.0, 1100.0, 300.0);
+    let card = Rect::new(400.0, 200.0, 300.0, 300.0);
+    crowd.look(Point::new(0.0, 0.0), view, &[card]);
+    for (at, is_seen) in [
+        ((550.0, 350.0), false),
+        ((100.0, 350.0), true),
+        ((100.0, 650.0), false),
+    ] {
+        let at = Point::new(at.0, at.1);
+        for _ in 0..30 {
+            crowd.step(STEP, Some(at));
+        }
+        let near = |it: &&Ear| distance(it.at, at) < 60.0;
+        let heeds = crowd.ears.iter().filter(near).any(|it| it.heeds > 0.5);
+        assert_eq!(heeds, is_seen, "{at:?}");
+    }
+}
+
+#[test]
+fn a_sound_is_heard_to_its_end_in_a_window_that_became_smaller() {
+    let mut crowd = crowd();
+    crowd.hear(Point::new(1100.0, 0.0));
+    crowd.fill(Size::new(300.0, 300.0));
+    crowd.pause = f32::INFINITY;
+    let mut heeds: f32 = 0.0;
+    while !crowd.sounds.is_empty() {
+        crowd.step(STEP, None);
+        heeds = heeds.max(crowd.ears[0].heeds);
+    }
+    assert!(heeds > 0.9, "{heeds}");
 }
 
 #[test]
@@ -129,7 +182,7 @@ fn a_sound_comes_by_itself_now_and_then() {
             begun.push(step as f32 * STEP);
         }
     }
-    assert!(begun[0] < 1.5, "{begun:?}");
+    assert!(begun[0] < 1.5 && begun.len() >= 4, "{begun:?}");
     for pair in begun.windows(2) {
         assert!((8.9..16.2).contains(&(pair[1] - pair[0])), "{begun:?}");
     }

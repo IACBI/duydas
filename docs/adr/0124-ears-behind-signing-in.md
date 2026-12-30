@@ -11,19 +11,19 @@ The logo moves on the first screen (ADR 0123), and all around it was empty. That
 
 **Small ears are all over the window,** each the fold of an ear in one thin line, 62 logical pixels apart and a little out of line. Each has a direction of its own while there is nothing to hear.
 
-**They turn to what they hear.** A sound begins at one of the sides every nine to sixteen seconds and goes through the window. The ears that it reaches turn to where it came from and are easier to see, and then forget it. Typing in a field is a sound from there. Near the pointer they turn to the pointer.
+**They turn to what they hear.** A sound begins at one of the sides every nine to sixteen seconds and goes through the window. The ears that it reaches turn to where it came from and are easier to see, and then forget it. Typing in a field is a sound from there, which tells those who see the screen no more than the dots in the field for a password do. Near the pointer they turn to the pointer.
 
 **They leave room for what is to be read.** None is behind the logo, a text, the form or the list of languages, and around those they fade.
 
-**They are only where nobody is signed in yet:** while the app opens, on the form, while it signs out. Behind messages they would be in the way.
+**They are only where there is nothing else to look at:** while the app opens, on the form, and when it asks about signing out or does it. Behind messages they would be in the way.
 
-**They have the color that the user chose for the logo.** They rest at once whenever the logo does: while another window has the keyboard, on a battery, and if the system asks for less motion. A screen reader is not told of them.
+**They have the color that the user chose for the logo.** They rest whenever the logo does (ADR 0123): while another window has the keyboard, on a battery, and if the system asks for less motion. A screen reader is not told of them.
 
 ### How it works
 
 `Ears` is a widget around the content of that screen, inside of what scrolls, so all of it is in the same coordinates. `Scrollable::fills` has the content be at least as high as the window. The places and directions come from the row and the column alone, so an ear stays the same one when the window becomes larger.
 
-An ear is drawn once for each of 256 directions in which it is shown, as a `Stamp`, and only copied from then on. While all of them rest, the widget looks eight times a second whether the pointer is there or a sound is due, and the renderer finds that nothing changed. While any turns, it is 30 times.
+An ear is drawn once for each of 256 directions in which it is shown, as a `Stamp`, and only copied from then on. While all of them rest, the widget looks eight times a second whether the pointer is there or a sound is due, and the renderer finds that nothing changed. While any turns, it is 30 times. Those that are out of view or behind something do nothing.
 
 ## Measured
 

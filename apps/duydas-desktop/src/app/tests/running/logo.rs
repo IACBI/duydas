@@ -115,10 +115,30 @@ fn signing_in_needs_no_frames_while_the_user_is_elsewhere() {
     for scene in &mut scenes {
         ui.event(WindowEvent::PointerMoved { x: 40, y: 200 });
         ui.draw(scene);
+        assert_eq!(ui.next_frame(), None);
     }
     assert!(format!("{:?}", scenes[0]) == format!("{:?}", scenes[1]));
     ui.event(WindowEvent::Focused(true));
     assert!(wait(&mut ui).is_some());
+}
+
+/// What is typed is heard from its field, which is deep in the form.
+#[test]
+fn what_is_typed_is_a_sound_from_its_field() {
+    let (mut ui, _commands) = open(UiLocale::SHIPPED[0], SIZES[0], 1.0);
+    hear(&mut ui, Event::SignedOut(None));
+    let typed = |ui: &Ui| match &ui.app().screen {
+        Screen::SignIn(form) => form.typed(),
+        _ => unreachable!("the form is there"),
+    };
+    let edit = |ui: &mut Ui, action| {
+        ui.update(Message::SignIn(sign_in::Message::Edit(Field::Name, action)));
+        typed(ui)
+    };
+    let before = typed(&ui);
+    assert_eq!(edit(&mut ui, Action::Undo), before);
+    assert_eq!(edit(&mut ui, Action::Insert("a".to_owned())), before + 1);
+    assert_eq!(edit(&mut ui, Action::SelectAll), before + 1);
 }
 
 #[test]
