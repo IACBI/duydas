@@ -1526,7 +1526,10 @@ fn the_button_of_a_form_is_seen_whole() {
             };
             let bounds = tree.get(id).expect("a node").bounds;
             // Text with room around it: 23 + 2 * 12.
-            assert!(bounds.height >= 46, "{locale:?} {wrong:?}: {bounds:?}");
+            assert!(
+                bounds.height >= 46 && bounds.y >= 0,
+                "{locale:?} {wrong:?}: {bounds:?}"
+            );
             let bottom = bounds.y + bounds.height.cast_signed();
             assert!(
                 bottom <= SIZES[0].1.cast_signed(),
@@ -1536,32 +1539,40 @@ fn the_button_of_a_form_is_seen_whole() {
     }
 }
 
-/// How many pixels of the window have the color of what cannot be put right.
-fn red(ui: &mut Ui) -> usize {
+/// Whether this button has the color of what cannot be put right.
+fn is_red(ui: &mut Ui, name: &str) -> bool {
+    let tree = tree(ui);
+    let [(id, _)] = buttons(&tree, name)[..] else {
+        panic!("{name}");
+    };
+    let bounds = tree.get(id).expect("a node").bounds;
+    // Inside its edge, and left of its text.
+    let (x, y) = (bounds.x + 5, bounds.y + bounds.height.cast_signed() / 2);
+    let at = y.cast_unsigned() * SIZES[0].0 + x.cast_unsigned();
     let danger = Theme::DARK.danger;
     let danger = u32::from(danger.r) << 16 | u32::from(danger.g) << 8 | u32::from(danger.b);
-    let pixels = calls::picture(ui);
-    pixels
-        .iter()
-        .filter(|&&it| it & 0x00ff_ffff == danger)
-        .count()
+    calls::picture(ui)[at as usize] & 0x00ff_ffff == danger
 }
 
 /// The button that takes something away does not look like the one that sends a message.
 #[test]
 fn what_takes_something_away_is_red() {
     let (mut ui, _commands) = at_with(Page::People, ALL);
-    answer(
-        &mut ui,
-        Manage::Members(3),
-        Ok(people(&[(1, "ada"), (2, "bora")])),
-    );
-    assert_eq!(red(&mut ui), 0);
+    let all = people(&[(1, "ada"), (2, "bora")]);
+    answer(&mut ui, Manage::Members(3), Ok(all));
     push(&mut ui, &named(Key::PersonRemoveLabel, "bora"));
     // Nothing is decided yet.
-    assert_eq!(red(&mut ui), 0);
-    push(&mut ui, &words(Key::PersonBan));
-    assert!(red(&mut ui) > 500);
+    let ban = words(Key::PersonBan);
+    assert!(!is_red(&mut ui, &ban));
+    push(&mut ui, &ban);
+    assert!(is_red(&mut ui, &ban));
+
+    let (mut ui, _commands) = start(UiLocale::SHIPPED[0], SIZES[0], 1.0);
+    let waits = pending(3, "text", State::Waiting);
+    hear(&mut ui, Event::Pending(vec![waits]));
+    ui.update(Message::SignOut);
+    draw(&mut ui);
+    assert!(is_red(&mut ui, &words(Key::SignOutAnyway)));
 }
 
 /// Whoever is signing out is not welcomed.

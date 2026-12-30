@@ -1836,6 +1836,43 @@ fn hover_and_clicks_agree_on_what_sticks_out_of_its_parent() {
     assert_eq!(hovered, !log(&ui).is_empty(), "hover and click disagree");
 }
 
+/// A press gives the focus to a button at the lower edge. A key would bring its ring into view too.
+#[test]
+fn what_a_press_leads_to_moves_as_little_as_it_can() {
+    for (by_key, scroll) in [(false, 0), (true, 4)] {
+        let mut ui = ui_with(
+            0,
+            |revision| {
+                let first = button(Space::new(20.0, 16.0)).padding(0.0);
+                // It ends where the view does.
+                let last = button(Space::new(20.0, 16.0)).padding(0.0);
+                let last = last.on_press(Msg::Add).focus(*revision);
+                let parts = [
+                    first.on_press(Msg::Send).into(),
+                    Space::new(20.0, 68.0).into(),
+                    last.into(),
+                    Space::new(20.0, 200.0).into(),
+                ];
+                scrollable(column(parts)).height(100.0).into()
+            },
+            |revision, _| *revision += 1,
+            (200, 200),
+            1.0,
+        );
+        ui.layout_tree();
+        click(&mut ui, 10, 8);
+        if by_key {
+            key(&mut ui, Key::Enter, false);
+        } else {
+            // Once more at the same place, where the focus has moved away meanwhile.
+            ui.layout_tree();
+            click(&mut ui, 10, 8);
+        }
+        ui.layout_tree();
+        assert_eq!(ui.layout_tree().scroll, scroll, "{by_key}");
+    }
+}
+
 #[test]
 fn revealing_through_nested_scrollables_shows_the_target() {
     let mut ui = ui((), |_| {

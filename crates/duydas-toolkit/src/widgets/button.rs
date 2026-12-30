@@ -488,11 +488,13 @@ mod tests {
     use super::*;
     use crate::theme::{Theme, contrast_ratio};
 
+    /// Those of the main buttons also while they are disabled, as they say then what is going on.
     #[test]
-    fn labels_keep_aa_contrast_in_every_state() {
+    fn labels_keep_aa_contrast() {
         for theme in [Theme::DARK, Theme::LIGHT] {
             let pairs = [
                 (theme.primary, theme.on_primary),
+                (theme.danger, theme.background),
                 (theme.surface, theme.text),
                 // A chosen one, and a text button while hovered or pressed.
                 (theme.surface, theme.primary),

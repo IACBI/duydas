@@ -18,8 +18,6 @@ use crate::layout::{Interest, Length, Limits, Node, RowKeys, Sizing};
 use crate::theme::mix;
 use crate::widget::{DrawCx, EventCx, LayoutCx, OverlayCx, Widget};
 
-use super::scrollable::RING;
-
 /// The scrollbar's column, reserved only while the content overflows.
 const GUTTER: f32 = 10.0;
 const THUMB: f32 = 6.0;
@@ -907,6 +905,7 @@ impl<'a, T, M: Clone> Widget<M> for VirtualList<'a, T, M> {
         // spare, its top goes to the view's top, which is the same pixel however it rounds.
         let mut revealed = false;
         let scale = cx.scale();
+        let ring = cx.room_for_ring();
         let mut found = cx.reveal().and_then(|target| {
             laid.iter()
                 .find_map(|(&i, (_, node))| node.find(target).map(|rect| (i, rect)))
@@ -928,14 +927,9 @@ impl<'a, T, M: Clone> Widget<M> for VirtualList<'a, T, M> {
             let state = cx.state::<State>();
             let height = f64::from(rect.height);
             let fits = |spare: &f32| rect.height + 2.0 * spare <= size.height;
-            let spare = Some(1.0 / scale).filter(fits).unwrap_or(0.0);
-            // What is out of view comes with the ring around it. Something at the top moves as little as
-            // it can: the pointer may be on it.
-            let ring = Some(spare + RING).filter(fits).unwrap_or(spare);
+            let spares = [1.0 / scale + ring, 1.0 / scale];
+            let spare = spares.into_iter().find(fits).unwrap_or(0.0);
             let top = state.row_top(i) + f64::from(rect.y);
-            let part = 1.0 / f64::from(scale);
-            let is_seen = top + height > offset + part && top + height - part <= offset + viewport;
-            let ring = if is_seen { spare } else { ring };
             let above = top - f64::from(spare) < offset;
             let below = top + height + f64::from(spare) > offset + viewport;
             let aim = if spare == 0.0 {
@@ -943,9 +937,9 @@ impl<'a, T, M: Clone> Widget<M> for VirtualList<'a, T, M> {
                 // pixel row there.
                 ((top - offset).abs() > 1e-9).then_some(Aim::Anchor(i, -rect.y))
             } else if above {
-                Some(Aim::Anchor(i, ring - rect.y))
+                Some(Aim::Anchor(i, spare - rect.y))
             } else if below {
-                Some(Aim::Anchor(i, size.height - rect.y - rect.height - ring))
+                Some(Aim::Anchor(i, size.height - rect.y - rect.height - spare))
             } else {
                 None
             };

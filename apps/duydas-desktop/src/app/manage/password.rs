@@ -226,7 +226,10 @@ impl Pages {
         let hint = l.tr_args(Key::PasswordHint, &args!(count = shortest));
         let group = |field, name: &'static str, mut parts: Vec<Element<'a, AppMessage>>| {
             let said = (self.is_said_at() == field).then(|| self.outcome(l, theme));
-            let is_short = matches!(self.outcome, Some(Outcome::NewPassword(_)));
+            let is_short = matches!(
+                self.outcome,
+                Some(Outcome::NewPassword(PasswordError::TooShort))
+            );
             if said.is_some() && is_short && field == Keys::NewPassword {
                 // It says the same as the hint.
                 parts.remove(2);

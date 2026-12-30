@@ -22,7 +22,7 @@ person-ban-ask = Ban { $name }? They are removed from all channels, lose their r
 # What was done. Also said by screen readers.
 person-out-of-server-done = { $name } was removed from all channels.
 person-banned = { $name } was banned.
-person-server-not-allowed = You can't do that to { $name }. You need permission for it, and they must have fewer permissions than you.
+person-server-not-allowed = You can't do that to { $name }. You need permission for it, every permission they have, and at least one more.
 
 # Button below the list of channels for those who may ban, and the heading of its page.
 bans-heading = Banned people

@@ -445,7 +445,7 @@ impl Form {
         // is sent there sees why.
         let group = |field, name: &'static str, mut parts: Vec<Element<'a, AppMessage>>| {
             let wrong = self.wrong.filter(|wrong| wrong.field(self.is_new) == field);
-            if matches!(wrong, Some(Wrong::Password(_))) {
+            if wrong == Some(Wrong::Password(PasswordError::TooShort)) {
                 // It says the same.
                 parts.truncate(2);
             }

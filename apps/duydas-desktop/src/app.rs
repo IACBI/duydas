@@ -852,11 +852,11 @@ impl App {
                 .padding(space::MD)
         };
         let buttons = row([
-            act(Key::Cancel, ButtonStyle::Primary, Message::Stay)
+            act(Key::Cancel, ButtonStyle::Secondary, Message::Stay)
                 .focus(0)
                 .catch_focus(true)
                 .into(),
-            act(Key::SignOutAnyway, ButtonStyle::Secondary, Message::SignOut).into(),
+            act(Key::SignOutAnyway, ButtonStyle::Danger, Message::SignOut).into(),
         ])
         .spacing(space::SM);
         let lost = self.would_be_lost(conversation).into_iter();

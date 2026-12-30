@@ -143,7 +143,7 @@ manage-not-allowed = You no longer have permission to do this.
 # When someone was not taken out of a channel.
 # Variables:
 #   $name (String) - their user name
-person-not-allowed = You can't remove { $name }. You need permission to manage channels, and they must have fewer permissions than you.
+person-not-allowed = You can't remove { $name }. You need permission to manage channels, every permission they have, and at least one more.
 # When an invite was not made.
 invite-not-allowed = You no longer have permission to invite, or you are no longer in one of these channels.
 # When an invite was not taken back.

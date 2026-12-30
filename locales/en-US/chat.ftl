@@ -61,7 +61,7 @@ message-too-long = This message is too long. Shorten it, or send it in parts.
 # The connection to the server. "online" is only said by screen readers, once it is there.
 connecting = Connecting to the server…
 online = Connected
-offline-unreachable = There is no connection to the server. { app-name } is trying to reconnect. What you write is sent once it has.
+offline-unreachable = There is no connection to the server. { app-name } is trying to reconnect. What you write will be sent once the connection is back.
 offline-refused = The server can't serve you at the moment. { app-name } keeps trying.
 offline-not-trusted = This server can't prove that it is the one it says it is. { app-name } sends nothing to it, and keeps trying.
 offline-not-duydas = There is no { app-name } server at this address at the moment. { app-name } keeps trying.

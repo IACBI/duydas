@@ -33,9 +33,10 @@ mod reactions;
 #[cfg(test)]
 pub(super) use reactions::name as emoji_name;
 
-/// Upper bound for the composer before it scrolls internally, so a large paste cannot squeeze
-/// the history pane away.
-const COMPOSER_MAX_HEIGHT: f32 = FIELD_HEIGHT + 9.0 * type_scale::BODY * 1.5;
+/// So many lines more than one the composer has before it scrolls, so that a large paste cannot squeeze
+/// the messages away, and fewer while the chosen files are above it.
+const MORE_LINES: f32 = 9.0;
+const MORE_LINES_WITH_FILES: f32 = 4.0;
 
 /// How tall a field with one line is, and with it the button beside it.
 pub(super) const FIELD_HEIGHT: f32 = type_scale::BODY * 1.5 + 2.0 * space::MD;
@@ -1511,13 +1512,18 @@ impl Conversation {
     fn composer(&self, l: &Localizer) -> Element<'_, AppMessage> {
         let title = self.title().unwrap_or_default();
         let channel = title.trim_start_matches('#');
+        let more = if self.has_chosen() {
+            MORE_LINES_WITH_FILES
+        } else {
+            MORE_LINES
+        };
         let editor = text_editor(self.draft())
             .placeholder(l.tr_args(Key::ComposerPlaceholder, &args!(channel = channel)))
             .on_action(|action| AppMessage::Conversation(Message::Edit(action)))
             .on_submit(AppMessage::Conversation(Message::Send))
             .size(type_scale::BODY)
             .padding(space::MD)
-            .max_height(COMPOSER_MAX_HEIGHT)
+            .max_height(FIELD_HEIGHT + more * type_scale::BODY * 1.5)
             .focus(self.visits);
         let send = icons::alone(&icons::SEND, l.tr(Key::ComposerSend))
             .on_press(AppMessage::Conversation(Message::Send))

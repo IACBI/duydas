@@ -196,6 +196,9 @@ impl Interaction {
     }
 }
 
+/// How far the ring reaches around what has the focus.
+const RING: f32 = 4.0;
+
 /// Lays widgets out.
 #[derive(Debug)]
 pub struct LayoutCx<'a> {
@@ -206,6 +209,7 @@ pub struct LayoutCx<'a> {
     pub(crate) text: &'a mut TextSystem,
     pub(crate) scale: f32,
     pub(crate) reveal: Option<Id>,
+    pub(crate) is_focus_by_key: bool,
     pub(crate) focused: Option<Id>,
     /// The window's size or scale changed since the last layout.
     pub(crate) resizing: bool,
@@ -278,6 +282,12 @@ impl LayoutCx<'_> {
     /// view.
     pub fn reveal(&self) -> Option<Id> {
         self.reveal
+    }
+
+    /// How much room what is brought into view needs on each side for the ring around it. None after a
+    /// press: what was pressed is to move as little as it can, or the pointer is not on it any more.
+    pub(crate) fn room_for_ring(&self) -> f32 {
+        if self.is_focus_by_key { RING } else { 0.0 }
     }
 
     /// The widget with the keyboard focus.

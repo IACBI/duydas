@@ -11,15 +11,15 @@ The new interface (ADR 0121 to ADR 0126) came in parts, and each part was looked
 
 **What can be typed in or opened has an edge that can be seen.** Fields and lists had the edge of a card, which is only there to look calm. The theme has another color for them, `outline`, with a contrast of at least 3 to 1.
 
-**What takes something away is red** when the app asks whether it is meant. Before, it had the color of the button that sends a message. Lifting a ban takes nothing away, and where there are several ways to do it no button stands out.
+**What takes something away is red** when the app asks whether it is meant. Signing out with messages that were not sent is one of them. Before, it had the color of the button that sends a message. Lifting a ban takes nothing away, and where there are several ways to do it no button stands out.
 
-**What the keys lead to is shown with the ring around it.** Lists and pages scrolled only as far as the button itself. Something that is seen already does not move for its ring, as the pointer may be on it.
+**What the keys lead to is shown with the ring around it.** Lists and pages scrolled only as far as the button itself. After a press they still do, as the pointer may be on what was pressed.
 
 **The first screen welcomes only who comes.** Signing out has a heading of its own, and the forms have a smaller logo, so each fits into the window that the app opens at first.
 
 **An error takes the place of the hint that says the same,** and stands at the field that it is about.
 
-**A page is at most 800 px wide,** and the ways back from it are on one line. A name at the left and its button at the right belong together, which nobody saw across a wide screen.
+**A page is at most 800 px wide,** and the ways back from it are beside each other where they fit. A name at the left and its button at the right belong together, which nobody saw across a wide screen.
 
 **A tip may be below its button.** That of the microphone covered the line that says which call it is.
 

@@ -99,6 +99,10 @@ struct Core<M> {
     hits: Vec<Hit>,
     orders: HashMap<Id, u32>,
     reveal: Option<Id>,
+    /// The focus went on by a key, and not by a press that the pointer may still be at.
+    is_focus_by_key: bool,
+    /// A key, or a screen reader, was used since the last press of the pointer.
+    is_key_last: bool,
     /// The button that last took focus because it was asked to, and which time that was.
     focus_taken: Option<(Id, u64)>,
     /// The button whose press started the capture.
@@ -176,6 +180,8 @@ impl<A: App> UserInterface<A> {
                 hits: Vec::new(),
                 orders: HashMap::new(),
                 reveal: None,
+                is_focus_by_key: false,
+                is_key_last: false,
                 focus_taken: None,
                 capture_button: None,
                 capture_kind: None,
@@ -639,13 +645,22 @@ impl<A: App> UserInterface<A> {
         match event {
             // A press stops it: what someone presses is to stay where they see it. As these are the
             // ways to open a pop-up, nothing scrolls below one either.
-            window::Event::PointerButton { pressed: true, .. } => self.core.glide = None,
+            window::Event::PointerButton { pressed: true, .. } => {
+                self.core.glide = None;
+                self.core.is_key_last = false;
+            }
             // It was turned at a place that is somewhere else by now.
             window::Event::Resized { .. } | window::Event::ScaleFactorChanged { .. } => {
                 self.core.glide = None;
             }
-            window::Event::Key(key) if key.pressed => self.end_glide(),
-            window::Event::Access(access::Event::Action(..)) => self.end_glide(),
+            window::Event::Key(key) if key.pressed => {
+                self.end_glide();
+                self.core.is_key_last = true;
+            }
+            window::Event::Access(access::Event::Action(..)) => {
+                self.end_glide();
+                self.core.is_key_last = true;
+            }
             _ => {}
         }
         match event {
@@ -1210,6 +1225,7 @@ impl<M> Core<M> {
             text: &mut self.text,
             scale: self.scale,
             reveal: self.reveal.take(),
+            is_focus_by_key: self.is_focus_by_key,
             focused: self.interaction.focused,
             resizing,
             relayout: false,
@@ -1257,6 +1273,7 @@ impl<M> Core<M> {
             interaction.focused = Some(id);
             interaction.focus_visible = true;
             interaction.are_keys_last = true;
+            self.is_focus_by_key = self.is_key_last;
             // Whatever it is in scrolls to it with the next layout.
             self.reveal = Some(id);
             self.redraw = true;
@@ -1359,6 +1376,7 @@ impl<M> Core<M> {
             text: &mut self.text,
             scale,
             reveal: None,
+            is_focus_by_key: false,
             focused: None,
             resizing,
             relayout: false,
@@ -1519,6 +1537,7 @@ impl<M> Core<M> {
         self.interaction.focused = Some(id);
         self.interaction.focus_visible = true;
         self.interaction.are_keys_last = true;
+        self.is_focus_by_key = true;
         self.reveal = Some(id);
         self.redraw = true;
     }

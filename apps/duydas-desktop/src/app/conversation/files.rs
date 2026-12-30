@@ -434,6 +434,13 @@ impl Conversation {
         listed(files.map(|file| named(&file.name, size(l, file.bytes), theme.text_muted)))
     }
 
+    /// Files that were chosen, or cannot be, are above the composer.
+    pub(super) fn has_chosen(&self) -> bool {
+        let chosen = self.shown.and_then(|id| self.files.chosen.get(&id));
+        let not = self.files.not_chosen.as_ref().map(|(id, _)| *id);
+        chosen.is_some_and(|it| !it.is_empty()) || (not.is_some() && not == self.shown)
+    }
+
     /// Beside the composer: what is chosen, and what cannot be.
     pub(super) fn chosen_files<'a>(
         &'a self,
