@@ -11,6 +11,7 @@ use duydas_text::glyph_cache::GlyphCache;
 use duydas_text::layout::{Align, Layout, LineHeight, ShapedText, TextOptions};
 use duydas_text::shaping::Language;
 
+use crate::drawing::Drawings;
 use crate::emoji::{Emoji, Look};
 use crate::fonts::Fonts;
 use crate::geometry::Size;
@@ -117,7 +118,8 @@ pub(crate) struct TextSystem {
     laid: HashMap<u64, LaidEntry>,
     glyphs: GlyphCache<Option<Arc<Mask>>>,
     emoji: Emoji,
-    pass: u64,
+    pub(crate) drawings: Drawings,
+    pub(crate) pass: u64,
     stats: TextStats,
     /// Whether any entry is a secret.
     has_secrets: bool,
@@ -169,6 +171,7 @@ impl TextSystem {
             laid: HashMap::new(),
             glyphs: GlyphCache::default(),
             emoji: Emoji::default(),
+            drawings: Drawings::default(),
             pass: 0,
             stats: TextStats::default(),
             has_secrets: false,
@@ -191,6 +194,7 @@ impl TextSystem {
     /// that this one did not use.
     pub(crate) fn end_pass(&mut self) {
         self.emoji.end_pass(self.pass);
+        self.drawings.end_pass(self.pass);
         if self.has_secrets {
             let pass = self.pass;
             self.shaped.retain(|_, e| !e.is_secret || e.pass == pass);

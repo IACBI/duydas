@@ -11,7 +11,7 @@ use duydas_text::font::Font;
 use duydas_text::testing::boxes;
 
 use crate::widgets::{
-    ButtonStyle, ContainerStyle, Space, button, column, container, pick_list, picture, row,
+    ButtonStyle, ContainerStyle, Space, button, column, container, icon, pick_list, picture, row,
     scrollable, squares, text, vertical_rule, virtual_list, wrap,
 };
 use crate::*;
@@ -501,6 +501,37 @@ fn a_list_in_a_row_has_its_own_current_row() {
         (seen(&mut ui, 0), seen(&mut ui, 40)),
         (Seen::Nothing, Seen::Nothing)
     );
+}
+
+/// An icon alone names nothing: the button does, and the icon has the button's color.
+#[test]
+fn an_icon_has_the_color_around_it_and_the_button_its_name() {
+    static SQUARE: Drawing = Drawing {
+        side: 2.0,
+        parts: &[Part::Fill("M0 0H2V2H0Z")],
+    };
+    let mut ui = ui((), |_| {
+        let send = button(icon(&SQUARE, 20.0)).label("Send").padding(4.0);
+        send.on_press(Msg::Send).into()
+    });
+    assert_eq!(ui.layout_tree().size(), Size::new(28.0, 28.0));
+    ui.event(window::Event::Access(AccessEvent::Activated));
+    let mut scene = Scene::new();
+    ui.draw(&mut scene);
+    let mut canvas = Canvas::new(400, 300, Color::BLACK).expect("a canvas");
+    Renderer::new().render(&mut scene, &mut canvas, Color::BLACK);
+    let theme = Theme::DARK;
+    let at = |x: usize, y: usize| canvas.pixels()[y * 400 + x] & 0xff_ffff;
+    let rgb =
+        |color: Color| u32::from(color.r) << 16 | u32::from(color.g) << 8 | u32::from(color.b);
+    assert_eq!(
+        (at(14, 2), at(14, 14)),
+        (rgb(theme.primary), rgb(theme.on_primary))
+    );
+    let tree = ui.take_access_tree().expect("a tree");
+    let ids = tree.children(NodeId::WINDOW);
+    let button = tree.get(ids[0]).expect("the button");
+    assert_eq!((&*button.name, tree.children(ids[0]).len()), ("Send", 0));
 }
 
 /// Something comes above a button that has the focus. Enter would press it unseen.

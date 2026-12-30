@@ -115,6 +115,40 @@ impl Rasterizer {
         self.fill()
     }
 
+    /// How much of each pixel the area inside `contours` covers, 0 to 255, for `width` pixels in each
+    /// of `height` rows. Each contour is the points of a polygon, in pixels with y down, and what is
+    /// outside of the image is cut off. Areas that overlap count as in a glyph.
+    pub fn area<'a>(
+        &mut self,
+        contours: impl IntoIterator<Item = &'a [(f32, f32)]>,
+        width: u32,
+        height: u32,
+    ) -> Vec<u8> {
+        let (width, height) = (width as usize, height as usize);
+        self.cells.clear();
+        self.cells.resize((width + 2) * height, 0.0);
+        for points in contours {
+            let next = points.iter().cycle().skip(1);
+            for (&from, &to) in points.iter().zip(next) {
+                accumulate(&mut self.cells, width + 2, width as f32, height, from, to);
+            }
+        }
+        self.covered(width, height)
+    }
+
+    /// The coverage of each pixel, from the cells.
+    fn covered(&self, width: usize, height: usize) -> Vec<u8> {
+        let mut data = Vec::with_capacity(width * height);
+        for row in self.cells.chunks_exact(width + 2) {
+            let mut sum = 0.0f32;
+            data.extend(row[..width].iter().map(|&cell| {
+                sum += cell;
+                (sum.abs().min(1.0) * 255.0 + 0.5) as u8
+            }));
+        }
+        data
+    }
+
     /// The segments a glyph flattens into, in pixels, as `[x0, y0, x1, y1]`.
     #[cfg(test)]
     pub(super) fn flatten(
@@ -178,14 +212,7 @@ impl Rasterizer {
                 (s.x1 - left, s.y1 - top),
             );
         }
-        let mut data = Vec::with_capacity(width * height);
-        for row in self.cells.chunks_exact(stride) {
-            let mut sum = 0.0f32;
-            data.extend(row[..width].iter().map(|&cell| {
-                sum += cell;
-                (sum.abs().min(1.0) * 255.0 + 0.5) as u8
-            }));
-        }
+        let data = self.covered(width, height);
         Ok(Some(GlyphImage {
             left: left as i32,
             top: top as i32,

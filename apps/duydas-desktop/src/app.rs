@@ -27,6 +27,7 @@ use notices::{Change, Item, Notices};
 use sign_in::Form;
 
 pub(crate) mod conversation;
+mod icons;
 mod manage;
 mod notices;
 mod sign_in;

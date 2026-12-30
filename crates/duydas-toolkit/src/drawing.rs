@@ -1,0 +1,438 @@
+//! Drawings of one color, such as icons, from paths as SVG writes them.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use duydas_render::Mask;
+use duydas_text::font::Rasterizer;
+
+/// The sizes of drawings that are kept. An app has some dozens of icons, in few sizes.
+const KEPT: usize = 256;
+/// The most pixels that a side of a drawing gets.
+const MAX_SIDE: u32 = 1024;
+/// How far, in pixels, a flattened curve may stray from the true one.
+const TOLERANCE: f32 = 1.0 / 32.0;
+/// Pieces that one curve may be cut into.
+const MAX_PIECES: f32 = 256.0;
+
+/// A square drawing of one color, which it gets where it is shown.
+#[derive(Debug)]
+pub struct Drawing {
+    /// The length of a side, in the units of the paths. It begins at 0, 0 at the top left.
+    pub side: f32,
+    /// What it is made of. Each part is drawn over those before it.
+    pub parts: &'static [Part],
+}
+
+/// A part of a [`Drawing`]. The paths are as in SVG, with the commands M, L, H, V, C, A and Z, all of
+/// them for absolute places and each with its letter. The arcs are of circles: both radii are the same.
+#[derive(Debug, Clone, Copy)]
+pub enum Part {
+    /// The area inside a path.
+    Fill(&'static str),
+    /// A line along a path, this wide, with round ends and corners.
+    Line(&'static str, f32),
+    /// Takes away the area inside a path.
+    CutFill(&'static str),
+    /// Takes away such a line.
+    CutLine(&'static str, f32),
+}
+
+type Point = (f32, f32);
+
+/// A path as straight lines, in pixels.
+#[derive(Debug, Default)]
+struct Lines {
+    /// Each contour, and whether it goes back to where it began.
+    contours: Vec<(Vec<Point>, bool)>,
+}
+
+impl Lines {
+    /// None if it is not such a path.
+    fn read(path: &str, scale: f32) -> Option<Self> {
+        let mut lines = Self::default();
+        let mut words = Words { rest: path };
+        let mut at = (0.0, 0.0);
+        while let Some(command) = words.command() {
+            if command == 'M' {
+                at = words.point(scale)?;
+                lines.contours.push((vec![at], false));
+                continue;
+            }
+            let (points, is_closed) = lines.contours.last_mut()?;
+            if *is_closed {
+                return None;
+            }
+            match command {
+                'L' => points.push(words.point(scale)?),
+                'H' => points.push((words.number()? * scale, at.1)),
+                'V' => points.push((at.0, words.number()? * scale)),
+                'C' => {
+                    let (a, b) = (words.point(scale)?, words.point(scale)?);
+                    curve(points, [at, a, b, words.point(scale)?]);
+                }
+                'A' => {
+                    let radius = words.number()? * scale;
+                    let (other, _turn) = (words.number()? * scale, words.number()?);
+                    if other != radius {
+                        return None;
+                    }
+                    let (is_large, is_clockwise) = (words.number()? != 0.0, words.number()? != 0.0);
+                    arc(
+                        points,
+                        at,
+                        radius,
+                        is_large,
+                        is_clockwise,
+                        words.point(scale)?,
+                    );
+                }
+                'Z' => *is_closed = true,
+                _ => return None,
+            }
+            at = *points.last()?;
+        }
+        (words.rest.is_empty() && !lines.contours.is_empty()).then_some(lines)
+    }
+
+    /// The lines from point to point.
+    fn segments(&self) -> impl Iterator<Item = (Point, Point)> {
+        self.contours.iter().flat_map(|(points, is_closed)| {
+            let last = points.last().copied();
+            let back = last.filter(|_| *is_closed).zip(points.first().copied());
+            // A dot is a line that goes nowhere.
+            let dot = last.zip(last).filter(|_| points.len() == 1);
+            let pairs = points.windows(2).map(|pair| (pair[0], pair[1]));
+            pairs.chain(back).chain(dot)
+        })
+    }
+}
+
+/// What a path says, one after the other.
+struct Words<'a> {
+    rest: &'a str,
+}
+
+impl Words<'_> {
+    fn command(&mut self) -> Option<char> {
+        let command = self.rest.chars().next().filter(char::is_ascii_uppercase)?;
+        self.rest = &self.rest[1..];
+        Some(command)
+    }
+
+    fn number(&mut self) -> Option<f32> {
+        let rest = self.rest.trim_start_matches(' ');
+        let is_inside =
+            |(i, c): (usize, char)| c.is_ascii_digit() || c == '.' || (i == 0 && c == '-');
+        let end = rest.char_indices().find(|&it| !is_inside(it));
+        let (number, rest) = rest.split_at(end.map_or(rest.len(), |(i, _)| i));
+        self.rest = rest;
+        number.parse().ok()
+    }
+
+    fn point(&mut self, scale: f32) -> Option<Point> {
+        Some((self.number()? * scale, self.number()? * scale))
+    }
+}
+
+/// The points of a Bézier curve after its first one.
+fn curve(points: &mut Vec<Point>, [p0, p1, p2, p3]: [Point; 4]) {
+    let bend = |a: Point, b: Point, c: Point| (a.0 - 2.0 * b.0 + c.0).hypot(a.1 - 2.0 * b.1 + c.1);
+    let bend = bend(p0, p1, p2).max(bend(p1, p2, p3));
+    let pieces = (0.75 * bend / TOLERANCE).sqrt().ceil();
+    let pieces = pieces.clamp(1.0, MAX_PIECES);
+    for i in 1..=pieces as u32 {
+        let t = i as f32 / pieces;
+        let u = 1.0 - t;
+        let part = [u * u * u, 3.0 * u * u * t, 3.0 * u * t * t, t * t * t];
+        let along = |of: fn(Point) -> f32| {
+            part[0] * of(p0) + part[1] * of(p1) + part[2] * of(p2) + part[3] * of(p3)
+        };
+        points.push((along(|p| p.0), along(|p| p.1)));
+    }
+}
+
+/// The points of an arc of a circle after its first one, as SVG describes arcs. A radius that is too
+/// small to reach `to` grows until it does.
+fn arc(
+    points: &mut Vec<Point>,
+    from: Point,
+    radius: f32,
+    is_large: bool,
+    is_clockwise: bool,
+    to: Point,
+) {
+    let (half_x, half_y) = ((to.0 - from.0) / 2.0, (to.1 - from.1) / 2.0);
+    let half = half_x.hypot(half_y);
+    if half == 0.0 {
+        return;
+    }
+    let radius = radius.max(half);
+    // How far the center is from the middle between the two, to one side or the other.
+    let away = (radius * radius - half * half).max(0.0).sqrt() / half;
+    let away = if is_large == is_clockwise {
+        away
+    } else {
+        -away
+    };
+    let center = (
+        from.0 + half_x + away * half_y,
+        from.1 + half_y - away * half_x,
+    );
+    let start = (from.1 - center.1).atan2(from.0 - center.0);
+    let end = (to.1 - center.1).atan2(to.0 - center.0);
+    let whole = std::f32::consts::TAU;
+    let turn = (end - start).rem_euclid(whole);
+    let turn = if is_clockwise { turn } else { turn - whole };
+    let step = 2.0 * (1.0 - TOLERANCE / radius).clamp(0.0, 1.0).acos();
+    let pieces = (turn.abs() / step).ceil().clamp(1.0, MAX_PIECES);
+    for i in 1..pieces as u32 {
+        let angle = start + turn * i as f32 / pieces;
+        points.push((
+            center.0 + radius * angle.cos(),
+            center.1 + radius * angle.sin(),
+        ));
+    }
+    points.push(to);
+}
+
+/// How much of each pixel a line along these is over, for `side` pixels in each of `side` rows.
+fn line(lines: &Lines, width: f32, side: usize) -> Vec<u8> {
+    let mut squares = vec![f32::INFINITY; side * side];
+    let reach = width / 2.0 + 1.0;
+    for ((x0, y0), (x1, y1)) in lines.segments() {
+        let (dx, dy) = (x1 - x0, y1 - y0);
+        let length = dx * dx + dy * dy;
+        let range = |a: f32, b: f32| {
+            let first = (a.min(b) - reach).max(0.0) as usize;
+            first..((a.max(b) + reach).max(0.0) as usize + 1).min(side)
+        };
+        for y in range(y0, y1) {
+            for x in range(x0, x1) {
+                let (px, py) = (x as f32 + 0.5 - x0, y as f32 + 0.5 - y0);
+                let along = if length > 0.0 {
+                    ((px * dx + py * dy) / length).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                let (ox, oy) = (px - along * dx, py - along * dy);
+                let square = &mut squares[y * side + x];
+                *square = square.min(ox * ox + oy * oy);
+            }
+        }
+    }
+    let covered = |square: f32| (width / 2.0 + 0.5 - square.sqrt()).clamp(0.0, 1.0);
+    let covered = squares.into_iter().map(covered);
+    covered.map(|it| (it * 255.0 + 0.5) as u8).collect()
+}
+
+impl Drawing {
+    /// How much of each pixel it covers, 0 to 255, for `side` pixels in each of `side` rows: for a
+    /// place outside of the window that wants a picture of its own. None if a path is not one.
+    pub fn pixels(&self, side: u32) -> Option<Vec<u8>> {
+        self.cover(side.min(MAX_SIDE), &mut Rasterizer::new())
+    }
+
+    /// How much of each pixel is covered, for `side` pixels in each of `side` rows. None if a path is
+    /// not one.
+    fn cover(&self, side: u32, rasterizer: &mut Rasterizer) -> Option<Vec<u8>> {
+        let count = side as usize;
+        let scale = side as f32 / self.side;
+        let mut all = vec![0; count * count];
+        for part in self.parts {
+            let (Part::Fill(path)
+            | Part::CutFill(path)
+            | Part::Line(path, _)
+            | Part::CutLine(path, _)) = *part;
+            let lines = Lines::read(path, scale)?;
+            let covered = match *part {
+                Part::Fill(_) | Part::CutFill(_) => {
+                    rasterizer.area(lines.contours.iter().map(|it| &it.0[..]), side, side)
+                }
+                Part::Line(_, width) | Part::CutLine(_, width) => {
+                    line(&lines, width * scale, count)
+                }
+            };
+            let cuts = matches!(part, Part::CutFill(_) | Part::CutLine(..));
+            for (all, covered) in all.iter_mut().zip(covered) {
+                // What is open, times what the part leaves open.
+                let left = |a: u8, b: u8| ((u16::from(a) * u16::from(255 - b) + 127) / 255) as u8;
+                *all = if cuts {
+                    left(*all, covered)
+                } else {
+                    255 - left(255 - *all, covered)
+                };
+            }
+        }
+        Some(all)
+    }
+}
+
+struct Kept {
+    /// None if it cannot be drawn.
+    mask: Option<Arc<Mask>>,
+    /// The last pass that showed it.
+    pass: u64,
+}
+
+/// The drawings that were shown lately, in the sizes that they had.
+#[derive(Default)]
+pub(crate) struct Drawings {
+    masks: HashMap<(usize, u32), Kept>,
+    rasterizer: Rasterizer,
+}
+
+impl Drawings {
+    /// `drawing` with `side` pixels a side.
+    pub(crate) fn mask(
+        &mut self,
+        drawing: &'static Drawing,
+        side: u32,
+        pass: u64,
+    ) -> Option<Arc<Mask>> {
+        let side = side.min(MAX_SIDE);
+        // It is never dropped, so no other one gets to be at its address.
+        let key = (std::ptr::from_ref(drawing).addr(), side);
+        let rasterizer = &mut self.rasterizer;
+        let kept = self.masks.entry(key).or_insert_with(|| {
+            let covered = drawing.cover(side, rasterizer);
+            let mask = covered.and_then(|it| Mask::new(side, side, it));
+            Kept {
+                mask: mask.map(Arc::new),
+                pass,
+            }
+        });
+        kept.pass = pass;
+        kept.mask.clone()
+    }
+
+    /// Once there are too many, drops those that the last two passes did not show.
+    pub(crate) fn end_pass(&mut self, pass: u64) {
+        if self.masks.len() > KEPT {
+            self.masks.retain(|_, it| it.pass + 1 >= pass);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn drawn(parts: &'static [Part], side: u32) -> Vec<u8> {
+        let drawing = Drawing { side: 8.0, parts };
+        let drawn = drawing.cover(side, &mut Rasterizer::new());
+        drawn.expect("a drawing")
+    }
+
+    /// How many pixels are covered, together.
+    fn area(drawn: &[u8]) -> f32 {
+        drawn.iter().map(|&it| f32::from(it)).sum::<f32>() / 255.0
+    }
+
+    #[test]
+    fn an_area_is_filled_and_cut_exactly() {
+        let square = drawn(&[Part::Fill("M2 2H6V6H2Z")], 8);
+        for (i, &covered) in square.iter().enumerate() {
+            let is_in = (2..6).contains(&(i % 8)) && (2..6).contains(&(i / 8));
+            assert_eq!(covered, if is_in { 255 } else { 0 }, "{i}");
+        }
+        let half = drawn(
+            &[Part::Fill("M2 2H6V6H2Z"), Part::CutFill("M4 0H8V8H4Z")],
+            8,
+        );
+        assert_eq!(area(&half), 8.0);
+        // Between two pixels each gets its half, and what is over the edge is not there.
+        let over = drawn(&[Part::Fill("M-4 1.5H9V2.5H-4Z")], 8);
+        assert_eq!(over[8..24], [128; 16]);
+        assert_eq!(area(&over[24..]), 0.0);
+    }
+
+    #[test]
+    fn circles_and_curves_have_their_area() {
+        const DISC: &str = "M1 4A3 3 0 1 0 7 4A3 3 0 1 0 1 4Z";
+        let disc = area(&drawn(&[Part::Fill(DISC)], 80));
+        let true_area = std::f32::consts::PI * 900.0;
+        assert!((disc - true_area).abs() < 10.0, "{disc} {true_area}");
+        // The small and the large arc between the same places, each way around.
+        let areas = ["0 0", "0 1", "1 0", "1 1"].map(|how| {
+            let path = format!("M4 1A3 3 0 {how} 7 4L4 4Z");
+            let path: &'static str = path.leak();
+            let parts: &'static [Part] = vec![Part::Fill(path)].leak();
+            area(&drawn(parts, 80)) / 900.0
+        });
+        let quarter = std::f32::consts::FRAC_PI_4;
+        // Three are parts of the square and circles around it; the second is a quarter of a disc.
+        assert!((areas[0] - (1.0 - quarter)).abs() < 0.01, "{areas:?}");
+        assert!((areas[1] - quarter).abs() < 0.01, "{areas:?}");
+        assert!((areas[2] - 3.0 * quarter).abs() < 0.02, "{areas:?}");
+        let bow = area(&drawn(&[Part::Fill("M0 4C0 0 8 0 8 4Z")], 80));
+        // Three quarters of the height of its control points, and 3/5 of the box around them.
+        assert!((bow - 0.6 * 80.0 * 40.0).abs() < 10.0, "{bow}");
+    }
+
+    #[test]
+    fn lines_have_their_width_and_round_ends() {
+        let line = area(&drawn(&[Part::Line("M2 4H6", 2.0)], 80));
+        let true_area = 40.0 * 20.0 + std::f32::consts::PI * 100.0;
+        assert!((line - true_area).abs() < 10.0, "{line} {true_area}");
+        let dot = area(&drawn(&[Part::Line("M4 4", 2.0)], 80));
+        assert!((dot - std::f32::consts::PI * 100.0).abs() < 10.0, "{dot}");
+        // The line back to the beginning belongs to it only if the path is closed.
+        let [open, closed] = [
+            [Part::Line("M2 2H6V6", 1.0)].as_slice(),
+            &[Part::Line("M2 2H6V6Z", 1.0)],
+        ]
+        .map(|parts| {
+            let parts: &'static [Part] = parts.to_vec().leak();
+            drawn(parts, 8)[3 * 8 + 3]
+        });
+        assert_eq!((open, closed > 100), (0, true));
+        let cut = drawn(
+            &[Part::Fill("M0 0H8V8H0Z"), Part::CutLine("M4 -4V12", 2.0)],
+            8,
+        );
+        assert_eq!(cut[..8], [255, 255, 255, 0, 0, 255, 255, 255]);
+    }
+
+    #[test]
+    fn what_is_no_path_is_not_drawn() {
+        for path in [
+            "",
+            "L2 2",
+            "M2",
+            "M2 2L",
+            "M2 2l1 1",
+            "M2 2A3 4 0 0 1 5 5",
+            "M2 2Q1 1 3 3",
+            "M2 2ZL3 3",
+            "M2 2 3 3",
+            "é",
+        ] {
+            assert!(Lines::read(path, 1.0).is_none(), "{path}");
+        }
+    }
+
+    #[test]
+    fn a_drawing_is_kept_in_each_size_while_it_is_shown() {
+        static DOT: Drawing = Drawing {
+            side: 8.0,
+            parts: &[Part::Line("M4 4", 4.0)],
+        };
+        let mut drawings = Drawings::default();
+        let first = drawings.mask(&DOT, 16, 1).expect("a mask");
+        let again = drawings.mask(&DOT, 16, 2).expect("a mask");
+        assert!(Arc::ptr_eq(&first, &again));
+        for side in 20..20 + KEPT as u32 {
+            drawings.mask(&DOT, side, 2);
+        }
+        drawings.end_pass(3);
+        assert_eq!(drawings.masks.len(), KEPT + 1);
+        drawings.mask(&DOT, 16, 9);
+        drawings.end_pass(9);
+        assert_eq!(drawings.masks.len(), 1);
+        assert_eq!(
+            drawings.mask(&DOT, 1 << 20, 9).map(|it| it.width()),
+            Some(MAX_SIDE)
+        );
+    }
+}
