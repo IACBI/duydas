@@ -172,6 +172,8 @@ pub(crate) struct Interaction {
     /// Whether the window has keyboard focus.
     pub(crate) window_focused: bool,
     pub(crate) motion_welcome: bool,
+    /// The frames that something asks for are drawn when they are due.
+    pub(crate) is_smooth: bool,
     /// The modifier keys held, as of the last key event.
     pub(crate) modifiers: crate::event::Modifiers,
     /// Whose conventions the keys of text editors follow.
@@ -529,6 +531,11 @@ impl DrawCx<'_> {
     /// system for less motion, and does not live on a battery.
     pub fn may_move(&self) -> bool {
         self.interaction.may_move()
+    }
+
+    /// Whether a color may change over several frames.
+    pub(crate) fn may_fade(&self) -> bool {
+        self.interaction.is_smooth && self.may_move()
     }
 
     /// Whether any of a widget can be seen: a viewport may have scrolled it away. Then what moves in it

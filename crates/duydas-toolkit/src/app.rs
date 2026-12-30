@@ -335,7 +335,7 @@ pub fn run<A: App + 'static>(settings: Settings, app: A) -> Result<A, Error> {
     let dark = app.theme().dark;
     let mut ui = UserInterface::new(app, fonts, (0, 0), 1.0);
     ui.begin_unfocused();
-    ui.glide();
+    ui.be_smooth();
     if let Some(language) = &settings.language {
         ui.set_language(language);
     }

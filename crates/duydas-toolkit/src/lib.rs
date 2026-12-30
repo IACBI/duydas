@@ -13,6 +13,7 @@ mod drawing;
 pub mod editor;
 mod emoji;
 mod event;
+mod fade;
 mod fonts;
 mod geometry;
 mod glide;

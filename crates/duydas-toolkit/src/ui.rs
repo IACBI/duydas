@@ -142,8 +142,6 @@ struct Core<M> {
     clock: Option<Instant>,
     /// When something that moves wants the next frame.
     next_frame: Option<Instant>,
-    /// Someone draws the frames that come by themselves, so the wheel may scroll in several.
-    glides: bool,
     /// What the wheel still has to scroll.
     glide: Option<Glide>,
     /// Assistive technology wants to know what is on screen.
@@ -201,7 +199,6 @@ impl<A: App> UserInterface<A> {
                 popup_hits: 0,
                 clock: None,
                 next_frame: None,
-                glides: false,
                 glide: None,
                 access: false,
                 tree: None,
@@ -528,9 +525,10 @@ impl<A: App> UserInterface<A> {
         self.core.interaction.motion_welcome = is_welcome;
     }
 
-    /// The wheel scrolls smoothly. Only for someone who draws again at [`next_frame`](Self::next_frame).
-    pub(crate) fn glide(&mut self) {
-        self.core.glides = true;
+    /// The wheel scrolls smoothly, and colors change softly. Only for someone who draws again at
+    /// [`next_frame`](Self::next_frame).
+    pub(crate) fn be_smooth(&mut self) {
+        self.core.interaction.is_smooth = true;
     }
 
     /// Scrolls what is due of a wheel's notch.
@@ -733,8 +731,8 @@ impl<A: App> UserInterface<A> {
                 let core = &mut self.core;
                 // A touchpad tells small parts, which are smooth as they are.
                 let is_notch = (dy / WHEEL_STEP).fract() == 0.0 || core.glide.is_some();
-                let glides = core.glides
-                    && is_notch
+                let glides = is_notch
+                    && core.interaction.is_smooth
                     && core.interaction.may_move()
                     && core.interaction.popup.is_none();
                 if !glides {

@@ -8,6 +8,7 @@ use duydas_sys::window::Cursor;
 use crate::Element;
 use crate::access::{AccessCx, label};
 use crate::event::{Event, Key, PointerButton, Status};
+use crate::fade::Fade;
 use crate::geometry::{Padding, Rect, Size};
 use crate::layout::{Interest, Length, Limits, Node, RowKeys, Sizing};
 use crate::theme::mix;
@@ -82,6 +83,7 @@ struct State {
     pressed: Pressed,
     /// The last [`focus`](Button::focus) that it took.
     focused: Option<u64>,
+    fill: Fade,
 }
 
 /// Whether a click that started on the button is still over it.
@@ -223,12 +225,13 @@ impl<M: Clone> Widget<M> for Button<'_, M> {
             ((size.height - child.size().height) / 2.0).max(0.0).floor(),
         );
         let enabled = self.on_press.is_some();
-        if enabled && let Some(revision) = self.focus {
-            let state = cx.state::<State>();
-            if state.focused != self.focus {
-                state.focused = self.focus;
-                cx.request_focus_once(revision);
-            }
+        let state = cx.state::<State>();
+        if enabled
+            && let Some(revision) = self.focus
+            && state.focused != self.focus
+        {
+            state.focused = self.focus;
+            cx.request_focus_once(revision);
         }
         Node::with_children(size, vec![child]).interest(Interest {
             hover: enabled,
@@ -285,6 +288,15 @@ impl<M: Clone> Widget<M> for Button<'_, M> {
             Some(color) => Some(tint(color)),
             None if enabled && (hovered || pressed) => Some(tint(theme.surface)),
             None => None,
+        };
+        let store = cx.store;
+        let background = match store.get::<State>(node.id()) {
+            Some(state) => {
+                let to = background.unwrap_or(tint(theme.surface).with_alpha(0));
+                let color = state.fill.color(cx, to, pressed);
+                (color.a > 0).then_some(color)
+            }
+            None => background,
         };
         if let Some(color) = background {
             cx.fill_rounded(bounds, RADIUS, color);

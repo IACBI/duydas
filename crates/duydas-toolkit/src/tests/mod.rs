@@ -2873,7 +2873,7 @@ fn gliding() -> (UserInterface<Harness<()>>, Instant) {
     let mut ui = ui((), long_view);
     let now = Instant::now();
     ui.set_clock(now);
-    ui.glide();
+    ui.be_smooth();
     ui.draw(&mut Scene::new());
     (ui, now)
 }
@@ -2937,4 +2937,48 @@ fn a_press_stops_the_wheel_and_a_key_comes_after_all_of_it() {
     assert!((ui.layout_tree().offset - 48.0).abs() < 1e-3);
     ui.draw(&mut Scene::new());
     assert_eq!(ui.next_frame(), None);
+}
+
+#[test]
+fn a_button_changes_its_color_softly_and_only_a_press_at_once() {
+    let mut ui = ui((), |_| {
+        let button = button(Space::new(60.0, 20.0)).on_press(Msg::Add);
+        button.style(ButtonStyle::Secondary).into()
+    });
+    let mut now = Instant::now();
+    ui.set_clock(now);
+    ui.be_smooth();
+    let color = |ui: &mut UserInterface<Harness<()>>| {
+        let (mut scene, behind) = (Scene::new(), Theme::DARK.background);
+        ui.draw(&mut scene);
+        let mut canvas = Canvas::new(400, 300, behind).expect("a canvas");
+        Renderer::new().render(&mut scene, &mut canvas, behind);
+        canvas.pixel(30, 10).expect("it is in there")
+    };
+    let rest = color(&mut ui);
+    assert_eq!(ui.next_frame(), None, "the first one is there at once");
+    move_to(&mut ui, 30, 10);
+    let mut seen = vec![color(&mut ui)];
+    assert_eq!(seen[0], rest);
+    while let Some(next) = ui.next_frame() {
+        now = next;
+        ui.set_clock(now);
+        seen.push(color(&mut ui));
+    }
+    let hovered = seen[seen.len() - 1];
+    assert!(hovered != rest && (6..12).contains(&seen.len()), "{seen:?}");
+    assert!(seen[2] != rest && seen[2] != hovered);
+    button_event(&mut ui, true, 30, 10);
+    let pressed = color(&mut ui);
+    assert!(pressed != hovered && ui.next_frame().is_none());
+    button_event(&mut ui, false, 30, 10);
+    assert_eq!(color(&mut ui), pressed);
+    // Halfway back it turns round from there.
+    now += Duration::from_millis(60);
+    ui.set_clock(now);
+    let halfway = color(&mut ui);
+    ui.event(window::Event::PointerLeft);
+    assert_eq!(color(&mut ui), halfway);
+    ui.set_motion_welcome(false);
+    assert_eq!((color(&mut ui), ui.next_frame()), (rest, None));
 }
