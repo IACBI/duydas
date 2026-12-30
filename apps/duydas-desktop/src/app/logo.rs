@@ -1,6 +1,7 @@
 //! The logo: a D with the fold of an ear in it (ADR 0122).
 
-use duydas_toolkit::{Color, Drawing, Part};
+use duydas_toolkit::widgets::{Icon, icon};
+use duydas_toolkit::{Color, Drawing, Part, Theme};
 
 /// The D. Both shapes have it, or nearly so.
 const BODY: &str = "M50 20H130A108 108 0 0 1 130 236H50A20 20 0 0 1 30 216V40A20 20 0 0 1 50 20Z";
@@ -18,9 +19,14 @@ pub(crate) static FACE: Drawing = Drawing {
 pub(crate) const ON_LIGHT: Color = Color::hex(0x0c6f75);
 pub(crate) const ON_DARK: Color = Color::hex(0x35c4c0);
 
+/// The face, `side` logical pixels wide and high.
+pub(crate) fn logo(theme: Theme, side: f32) -> Icon {
+    icon(&FACE, side).color(if theme.dark { ON_DARK } else { ON_LIGHT })
+}
+
 #[cfg(test)]
 mod tests {
-    use duydas_toolkit::{Theme, contrast_ratio};
+    use duydas_toolkit::contrast_ratio;
 
     use super::*;
 

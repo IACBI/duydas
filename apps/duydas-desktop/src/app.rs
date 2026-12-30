@@ -715,7 +715,19 @@ impl App {
             Element::from(call).key("call")
         });
         let own_call = own_call.into_iter();
-        let parts = [Element::from(rows).key("rows")]
+        let name = text(l.tr(Key::AppName))
+            .size(type_scale::TITLE)
+            .weight(Weight::Semibold);
+        let brand = row([logo::logo(self.theme, 28.0).into(), name.into()])
+            .spacing(space::SM)
+            .align_items(Alignment::Center);
+        // In line with the names of the channels.
+        let brand = container(brand).padding(Padding {
+            left: space::XL,
+            bottom: space::XS,
+            ..Padding::all(space::MD)
+        });
+        let parts = [brand.into(), Element::from(rows).key("rows")]
             .into_iter()
             .chain(own_call)
             .chain([horizontal_rule().into(), self.own_name(conversation)]);
@@ -836,6 +848,7 @@ impl App {
         let l = &self.l10n;
         let languages = container(self.languages()).max_width(SIDEBAR_WIDTH);
         let content = column([
+            logo::logo(self.theme, 72.0).into(),
             text(l.tr(Key::WelcomeHeading))
                 .size(type_scale::DISPLAY)
                 .heading(1)

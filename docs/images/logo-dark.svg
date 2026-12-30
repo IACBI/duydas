@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256">
+  <mask id="fold">
+    <rect width="256" height="256" fill="#fff"/>
+    <path d="M20 200H92A24 24 0 0 0 116 176C116 148 168 146 168 104A48 48 0 0 0 72 104A26 26 0 0 0 124 104" fill="none" stroke="#000" stroke-width="22"/>
+  </mask>
+  <path d="M50 20H130A108 108 0 0 1 130 236H50A20 20 0 0 1 30 216V40A20 20 0 0 1 50 20Z" fill="#35c4c0" mask="url(#fold)"/>
+</svg>
