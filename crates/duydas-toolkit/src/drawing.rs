@@ -221,7 +221,10 @@ fn line(pieces: impl Iterator<Item = [(Point, f32); 2]>, side: usize) -> Vec<u8>
                     0.0
                 };
                 let (ox, oy) = (px - along * dx, py - along * dy);
-                let depth = r0 + (r1 - r0) * along - (ox * ox + oy * oy).sqrt();
+                let half = r0 + (r1 - r0) * along;
+                // One that is thinner than a pixel covers no more of it than it is wide.
+                let depth = half - (ox * ox + oy * oy).sqrt();
+                let depth = depth.min(2.0 * half - 0.5);
                 let deepest = &mut depths[y * side + x];
                 *deepest = deepest.max(depth);
             }
@@ -250,6 +253,15 @@ impl<'a> Sketch<'a> {
             covered: vec![0; side as usize * side as usize],
             rasterizer,
         }
+    }
+
+    /// What `draw` draws on a square of `units` a side: how much of each pixel is covered, for `side`
+    /// pixels in each of `side` rows.
+    pub fn pixels(side: u32, units: f32, draw: impl FnOnce(&mut Sketch<'_>)) -> Vec<u8> {
+        let mut rasterizer = Rasterizer::new();
+        let mut sketch = Sketch::new(side.min(MAX_SIDE), units, &mut rasterizer);
+        draw(&mut sketch);
+        sketch.covered
     }
 
     /// Fills a polygon, or takes the area inside it away.

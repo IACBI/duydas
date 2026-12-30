@@ -10,6 +10,8 @@ use duydas_client::calls::held::Key;
 use duydas_client::voice::Config;
 use duydas_i18n::UiLocale;
 
+use crate::app::logo::{Look, Movement, Shape, Tint};
+
 /// Its name in the app's folder.
 const NAME: &str = "settings.txt";
 /// While it is being written.
@@ -22,6 +24,7 @@ const NOTICES: &str = "notices";
 const MICROPHONE: &str = "microphone";
 const SPEAKERS: &str = "speakers";
 const TALK: &str = "talk";
+const LOGO: &str = "logo";
 /// The server and the user that the volumes are for, and then one for each person.
 const VOLUMES_FOR: &str = "volumes-for";
 const VOLUME: &str = "volume";
@@ -132,6 +135,47 @@ impl Talk {
     }
 }
 
+const fn shape_name(shape: Shape) -> &'static str {
+    match shape {
+        Shape::Fold => "fold",
+        Shape::Line => "line",
+    }
+}
+
+const fn tint_name(tint: Tint) -> &'static str {
+    match tint {
+        Tint::Turquoise => "turquoise",
+        Tint::Amber => "amber",
+        Tint::Pomegranate => "pomegranate",
+        Tint::Olive => "olive",
+    }
+}
+
+const fn movement_name(movement: Option<Movement>) -> &'static str {
+    match movement {
+        None => "changing",
+        Some(Movement::Wave) => "wave",
+        Some(Movement::Curl) => "curl",
+        Some(Movement::Drops) => "drops",
+    }
+}
+
+/// Its three words, in any order, each of which is as if nobody had chosen it if it is not known.
+fn look(value: &str) -> Look {
+    let is_there = |name: &str| value.split_whitespace().any(|it| it == name);
+    let shape = Shape::ALL.into_iter().find(|it| is_there(shape_name(*it)));
+    let tint = Tint::ALL.into_iter().find(|it| is_there(tint_name(*it)));
+    let movements = Movement::ALL.map(Some).into_iter();
+    let movement = movements
+        .flatten()
+        .find(|it| is_there(movement_name(Some(*it))));
+    Look {
+        shape: shape.unwrap_or_default(),
+        tint: tint.unwrap_or_default(),
+        movement,
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct Settings {
     /// `None` for that of the system.
@@ -140,6 +184,8 @@ pub(crate) struct Settings {
     /// Those for calls.
     pub(crate) devices: Config,
     pub(crate) talk: Talk,
+    /// The logo in the app.
+    pub(crate) logo: Look,
     pub(crate) volumes: Volumes,
 }
 
@@ -183,6 +229,7 @@ impl Settings {
                 MICROPHONE => settings.devices.microphone = device(value),
                 SPEAKERS => settings.devices.speakers = device(value),
                 TALK => settings.talk = Talk::from_name(value),
+                LOGO => settings.logo = look(value),
                 VOLUMES_FOR => {
                     settings.volumes = Volumes {
                         owner: value.to_owned(),
@@ -218,6 +265,13 @@ impl Settings {
             }
         }
         content += &format!("{TALK} = {}\n", self.talk.name());
+        let Look {
+            shape,
+            tint,
+            movement,
+        } = self.logo;
+        let (shape, tint) = (shape_name(shape), tint_name(tint));
+        content += &format!("{LOGO} = {shape} {tint} {}\n", movement_name(movement));
         // Last, as there may be many.
         let Volumes { owner, all } = &self.volumes;
         if !all.is_empty() && !owner.contains(char::is_control) && owner.len() <= LONGEST_OWNER {
@@ -260,13 +314,29 @@ mod tests {
         let folder = std::env::temp_dir().join(name);
         fs::create_dir_all(&folder).expect("a folder");
         assert_eq!(Settings::read(Some(&folder)), Settings::default());
-        for (language, notices, talk) in [
-            (Some(UiLocale::TrTr), Notices::Count, Talk::Held(None)),
-            (None, Notices::Nothing, Talk::Always),
+        let look = |shape, tint, movement| Look {
+            shape,
+            tint,
+            movement,
+        };
+        for (language, notices, talk, logo) in [
+            (
+                Some(UiLocale::TrTr),
+                Notices::Count,
+                Talk::Held(None),
+                look(Shape::Line, Tint::Amber, Some(Movement::Curl)),
+            ),
+            (
+                None,
+                Notices::Nothing,
+                Talk::Always,
+                look(Shape::Fold, Tint::Olive, Some(Movement::Drops)),
+            ),
             (
                 Some(UiLocale::JaJp),
                 Notices::Text,
                 Talk::Held(Some(Key::RightControl)),
+                look(Shape::Line, Tint::Pomegranate, None),
             ),
         ] {
             let settings = Settings {
@@ -277,6 +347,7 @@ mod tests {
                     speakers: Some("x".repeat(LONGEST_DEVICE)),
                 },
                 talk,
+                logo,
                 volumes: Volumes {
                     owner: "https://duydas.example:8443 ada lovelace".to_owned(),
                     all: vec![(u64::MAX, 0), (7, 200)],
@@ -306,6 +377,11 @@ mod tests {
         );
         assert_eq!(parse("notices = loud\nlanguage = tlh"), Settings::default());
         assert_eq!(parse("\u{FFFD}\0"), Settings::default());
+        assert_eq!(parse("logo = cube wave"), {
+            let mut settings = Settings::default();
+            settings.logo.movement = Some(Movement::Wave);
+            settings
+        });
         assert_eq!(parse("microphone =\nspeakers = "), Settings::default());
     }
 

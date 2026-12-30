@@ -44,3 +44,24 @@ talk-purpose = Push-to-talk
 # Names of keys, as they are printed on them or usually called.
 key-right-control = Right Ctrl
 key-scroll-lock = Scroll Lock
+# Heading of the part of the screen with how the app's logo looks, a D with the fold of an ear in it. Below
+# it are three lists, each with its label first and then what is in it.
+settings-logo = Logo
+logo-shape = Shape of the logo
+logo-shape-fold = Fold
+# The D and the ear are drawn in one line.
+logo-shape-line = One line
+logo-color = Color of the logo
+logo-color-turquoise = Turquoise
+logo-color-amber = Amber
+logo-color-pomegranate = Pomegranate
+logo-color-olive = Olive
+logo-movement = Movement of the logo
+# Another one of the three below now and then.
+logo-movement-changing = Changing
+# Something passes through the fold and widens it.
+logo-movement-wave = Wave
+# The fold rolls up and out again.
+logo-movement-curl = Curl
+# Drops go along the fold into the ear.
+logo-movement-drops = Drops
