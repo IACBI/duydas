@@ -244,9 +244,7 @@ impl<M> Widget<M> for Scrollable<'_, M> {
         }
         let offset = state.offset.clamp(0.0, state.max_offset());
         state.offset = offset;
-        // Also if there is no room for it now.
-        let is_kept = |it: &(Id, Rect)| kept == Some(it.0) || is_seen(it, offset);
-        state.kept = focused.filter(is_kept).map(|(id, _)| id);
+        state.kept = focused.filter(|it| is_seen(it, offset)).map(|(id, _)| id);
         let viewport = Rect::new(0.0, 0.0, (size.width - gutter).max(0.0), size.height);
         Node::with_children(size, vec![child])
             .clip(viewport)

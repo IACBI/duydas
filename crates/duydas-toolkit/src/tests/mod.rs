@@ -461,6 +461,48 @@ fn keys_after_a_click_into_a_list_show_where_they_are() {
     assert_eq!(both(&mut ui), (Seen::RowAndButton, Seen::Nothing));
 }
 
+/// The arrow keys scroll in such a row, and show where they are as when they go to another.
+#[test]
+fn keys_in_a_row_that_is_taller_than_the_view_show_where_they_are() {
+    let mut ui = ui([1, 2], |rows| {
+        let list = virtual_list(
+            rows,
+            |row| *row,
+            |_| {
+                let parts = [Space::new(10.0, 40.0).into(), quiet_row(false)];
+                column(parts.into_iter().chain([Space::new(10.0, 300.0).into()])).into()
+            },
+        );
+        list.height(80.0).browsable(true).into()
+    });
+    key(&mut ui, Key::Tab, false);
+    key(&mut ui, Key::Home, false);
+    click(&mut ui, 50, 10);
+    ui.event(window::Event::PointerLeft);
+    assert_eq!(seen(&mut ui, 40), Seen::Nothing);
+    key(&mut ui, Key::ArrowDown, false);
+    assert_eq!(seen(&mut ui, 0), Seen::RowAndButton);
+}
+
+/// The row that the keys are on has a list of its own, which they are not in.
+#[test]
+fn a_list_in_a_row_has_its_own_current_row() {
+    let mut ui = ui([1, 2], |rows| {
+        let inner = |_: &u32| {
+            let list = virtual_list(rows, |row| *row, |_| quiet_row(false));
+            list.height(80.0).estimate(40.0).browsable(true).into()
+        };
+        let list = virtual_list(&rows[..1], |row| *row, inner);
+        list.height(200.0).browsable(true).into()
+    });
+    key(&mut ui, Key::Tab, false);
+    key(&mut ui, Key::Home, false);
+    assert_eq!(
+        (seen(&mut ui, 0), seen(&mut ui, 40)),
+        (Seen::Nothing, Seen::Nothing)
+    );
+}
+
 /// Something comes above a button that has the focus. Enter would press it unseen.
 #[test]
 fn what_has_the_focus_is_not_pushed_out_of_view() {
@@ -506,19 +548,24 @@ fn what_has_the_focus_is_not_pushed_out_of_view() {
 /// The window is so small for a while that not even the button fits.
 #[test]
 fn what_has_the_focus_is_in_view_again_when_there_is_room() {
-    let view = |(): &()| {
+    let view = |above: &f32| {
         let send = button(Space::new(20.0, 40.0))
             .padding(0.0)
             .on_press(Msg::Add);
         let clipped = container(send).clip(true);
         let parts = [
-            Space::new(10.0, 220.0).into(),
+            Space::new(10.0, *above).into(),
             clipped.into(),
             Space::new(10.0, 400.0).into(),
         ];
         scrollable(column(parts)).height(Length::Fill).into()
     };
-    let mut ui = ui_with((), view, |_, _| {}, (400, 100), 1.0);
+    let grow: fn(&mut f32, &Msg) = |above, message| {
+        if *message == Msg::Send {
+            *above += 200.0;
+        }
+    };
+    let mut ui = ui_with(220.0, view, grow, (400, 100), 1.0);
     key(&mut ui, Key::Tab, false);
     let before = ui.layout_tree().offset;
     assert!((160.0..=220.0).contains(&before), "{before}");
@@ -526,10 +573,14 @@ fn what_has_the_focus_is_in_view_again_when_there_is_room() {
     for height in [10, 100] {
         ui.event(window::Event::Resized { width: 400, height });
         after = ui.layout_tree().offset;
-        ui.update(Msg::Send);
+        ui.update(Msg::Exit);
         assert_eq!(ui.layout_tree().offset, after);
     }
     assert!((160.0..=220.0).contains(&after), "{after}");
+    // What cuts it off does not scroll, and moves with it.
+    ui.update(Msg::Send);
+    let after = ui.layout_tree().offset;
+    assert!((360.0..=420.0).contains(&after), "{after}");
 }
 
 /// What the wheel does to a list inside does not move what is around it.
