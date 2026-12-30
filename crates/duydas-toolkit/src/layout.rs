@@ -324,8 +324,11 @@ impl Node {
     pub(crate) fn be_current_row(&mut self, keys: RowKeys) {
         self.interest.in_current_row = true;
         self.interest.row_keys = keys;
-        for child in &mut self.children {
-            child.be_current_row(keys);
+        // Another list in it says itself which of its rows is the one.
+        if !self.interest.inherits_focus {
+            for child in &mut self.children {
+                child.be_current_row(keys);
+            }
         }
     }
 
@@ -443,6 +446,24 @@ impl Node {
             };
             let rounded = (self.offset * scale).fract() != 0.0;
             Some((rect, levels + u32::from(rounded)))
+        })
+    }
+
+    /// [`find`](Self::find), but not in anything that is cut off or scrolls by itself.
+    pub(crate) fn find_unscrolled(&self, id: Id) -> Option<Rect> {
+        if self.id == Some(id) {
+            return Some(Rect::from_size(self.size()));
+        }
+        if self.clip.is_some() {
+            return None;
+        }
+        self.children.iter().find_map(|child| {
+            let found = child.find_unscrolled(id)?;
+            Some(Rect {
+                x: found.x + child.bounds.x,
+                y: found.y + child.bounds.y,
+                ..found
+            })
         })
     }
 

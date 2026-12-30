@@ -1,7 +1,7 @@
 //! Vertical scrolling.
 
 use crate::access::AccessCx;
-use crate::event::{Event, Key, PointerButton, Status};
+use crate::event::{Event, Key, KeyEvent, Modifiers, PointerButton, Status};
 use crate::geometry::{Rect, Size};
 use crate::layout::{Interest, Length, Limits, Node, Sizing};
 use crate::theme::mix;
@@ -53,8 +53,8 @@ struct State {
     width: f32,
     /// The tallest the scrollable could be then.
     height: f32,
-    /// What had the focus and was in view, and its top in the content.
-    focused: Option<(Id, f32)>,
+    /// What has the focus and is in view, until the user scrolls.
+    kept: Option<Id>,
     /// Whether `overflowed` at `width` was found with the bar's column given back, when the
     /// bar might not be needed; false after a resize kept the bar without asking.
     checked: bool,
@@ -72,6 +72,10 @@ impl State {
         let offset = offset.clamp(0.0, self.max_offset());
         let moved = offset != self.offset;
         self.offset = offset;
+        if moved {
+            // They may want to see something else than what has the focus.
+            self.kept = None;
+        }
         moved
     }
 }
@@ -97,6 +101,20 @@ impl<M> Scrollable<'_, M> {
         self.focusable = focusable;
         self
     }
+}
+
+/// Where a key scrolls to.
+fn step(key: Key, state: &State) -> Option<f32> {
+    let page = state.viewport * 0.9;
+    Some(match key {
+        Key::ArrowUp => state.offset - KEY_STEP,
+        Key::ArrowDown => state.offset + KEY_STEP,
+        Key::PageUp => state.offset - page,
+        Key::PageDown => state.offset + page,
+        Key::Home => 0.0,
+        Key::End => state.max_offset(),
+        _ => return None,
+    })
 }
 
 /// The track and thumb, when the content overflows.
@@ -181,16 +199,20 @@ impl<M> Widget<M> for Scrollable<'_, M> {
         // Revealed with a physical pixel to spare for each layer between scrolled by a fraction
         // of one, so the target is in view as drawn, not only as laid out.
         let scale = cx.scale();
-        // What came or grew above whatever has the focus is not to push it out of view: a key would
-        // press it all the same.
+        // What has the focus stays in view when something comes above it, or when there is less room:
+        // a key would press it all the same. Not while a pop-up is open, which would move with it
+        // under the pointer.
+        let has_popup = cx.has_popup;
         let focused = cx.focused();
-        let before = cx.state::<State>().focused;
-        let focused = focused.and_then(|id| Some((id, child.find(id)?)));
-        let is_pushed = |(id, rect): &(Id, Rect)| {
-            before.is_some_and(|(before, top)| before == *id && top != rect.y)
+        let focused = focused.and_then(|id| Some((id, child.find_unscrolled(id)?)));
+        let is_seen = |(_, rect): &(Id, Rect), offset: f32| {
+            rect.y >= offset - 1.0 && rect.bottom() <= offset + size.height + 1.0
         };
-        let pushed = focused.filter(is_pushed).map(|(id, _)| id);
-        let reveal = cx.reveal().or(pushed).and_then(|target| {
+        let state = cx.state::<State>();
+        let (kept, offset) = (state.kept, state.offset);
+        let is_lost = |it: &(Id, Rect)| !has_popup && kept == Some(it.0) && !is_seen(it, offset);
+        let lost = focused.filter(is_lost).map(|(id, _)| id);
+        let reveal = cx.reveal().or(lost).and_then(|target| {
             let (rect, levels) = child.find_scrolled(target, scale, size.height)?;
             // Only while the spare fits: past that it could push the target itself out.
             let spare = levels as f32 / scale;
@@ -221,10 +243,9 @@ impl<M> Widget<M> for Scrollable<'_, M> {
         }
         let offset = state.offset.clamp(0.0, state.max_offset());
         state.offset = offset;
-        let is_seen = |(_, rect): &(Id, Rect)| {
-            rect.y >= offset - 1.0 && rect.bottom() <= offset + size.height + 1.0
-        };
-        state.focused = focused.filter(is_seen).map(|(id, rect)| (id, rect.y));
+        if !has_popup {
+            state.kept = focused.filter(|it| is_seen(it, offset)).map(|(id, _)| id);
+        }
         let viewport = Rect::new(0.0, 0.0, (size.width - gutter).max(0.0), size.height);
         Node::with_children(size, vec![child])
             .clip(viewport)
@@ -266,7 +287,17 @@ impl<M> Widget<M> for Scrollable<'_, M> {
         let viewport = node.clip.unwrap_or(node.bounds());
         let content = std::slice::from_ref(&self.content);
         if cx.target.is_some() && !cx.is_target(node) {
-            return cx.forward_scrolled(content, node, event, viewport);
+            let status = cx.forward_scrolled(content, node, event, viewport);
+            // Whatever has the focus has no use for the key, so it scrolls what is around it. Text
+            // that is above the first button could not be read with the keyboard otherwise.
+            return match event {
+                Event::Key(key)
+                    if !status.is_captured() && key.modifiers == Modifiers::default() =>
+                {
+                    Self::scroll_by_key(cx, node, *key)
+                }
+                _ => status,
+            };
         }
         if cx.is_target(node) {
             return self.targeted(cx, node, event);
@@ -361,25 +392,31 @@ impl<M> Scrollable<'_, M> {
                 cx.request_redraw();
                 Status::Captured
             }
-            Event::Key(key) if key.pressed => {
-                let state = cx.state::<State>(node);
-                let page = state.viewport * 0.9;
-                let target = match key.key {
-                    Key::ArrowUp => state.offset - KEY_STEP,
-                    Key::ArrowDown => state.offset + KEY_STEP,
-                    Key::PageUp => state.offset - page,
-                    Key::PageDown => state.offset + page,
-                    Key::Home => 0.0,
-                    Key::End => state.max_offset(),
-                    _ => return Status::Ignored,
-                };
-                if state.scroll_to(target) {
-                    cx.request_redraw();
+            Event::Key(key) => match Self::scroll_by_key(cx, node, *key) {
+                // At its end already: the keys are still its own.
+                Status::Ignored if key.pressed && step(key.key, &State::default()).is_some() => {
+                    Status::Captured
                 }
-                Status::Captured
-            }
+                status => status,
+            },
             _ => Status::Ignored,
         }
+    }
+
+    /// Captured if it moved.
+    fn scroll_by_key(cx: &mut EventCx<'_, M>, node: &Node, key: KeyEvent) -> Status {
+        if !key.pressed {
+            return Status::Ignored;
+        }
+        let state = cx.state::<State>(node);
+        let Some(target) = step(key.key, state) else {
+            return Status::Ignored;
+        };
+        if !state.scroll_to(target) {
+            return Status::Ignored;
+        }
+        cx.request_redraw();
+        Status::Captured
     }
 }
 

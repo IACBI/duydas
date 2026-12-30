@@ -451,6 +451,15 @@ fn a_change_on_another_device_is_seen() {
     step(&mut ui, StepMessage::Code(insert("1")));
     step(&mut ui, StepMessage::TurnOff);
     assert_eq!(asked(&commands), [turn_off("geheim2", "1")]);
+
+    // And off again over there.
+    let (mut ui, _commands) = at_step(false);
+    type_text(&mut ui, "geheim");
+    press(&mut ui, KeyName::Enter, false);
+    answer(&mut ui, begin("geheim"), Err(why));
+    assert!(names(&mut ui).contains(&words(Key::SecondStepIsOn)));
+    hear(&mut ui, me(false));
+    assert!(!names(&mut ui).contains(&words(Key::SecondStepIsOn)));
 }
 
 /// Then there is nothing any more that the recovery codes are for.

@@ -1307,13 +1307,10 @@ fn below_a_name(ui: &mut Ui, messages: &[HistoryMessage]) -> Vec<bool> {
     assert_eq!(rows.len(), messages.len());
     for ((name, _), message) in rows.iter().zip(messages) {
         assert!(name.starts_with(&message.author_name), "{name}");
-        let minute = message.created_at_ms / 60_000 % 60;
-        // Some zones are not whole hours off.
-        let says = |minute: u64| name.contains(&format!(":{:02}", minute % 60));
-        assert!(
-            [0, 15, 30, 45].iter().any(|off| says(minute + off)),
-            "{name}"
-        );
+        let at = duydas_i18n::local_time(message.created_at_ms).expect("a time");
+        let l = Localizer::new(UiLocale::SHIPPED[0]);
+        let time = l.format_time(at.hour, at.minute).expect("a time");
+        assert!(name.contains(&time), "{name}: {time}");
     }
     have_no_name(ui)
 }
@@ -1347,6 +1344,29 @@ fn what_one_person_writes_in_a_row_stands_below_one_name() {
     // An answer says whose it is, and what comes after it goes on.
     let answer = all(&[(1, noon, 0), (1, noon, 1), (1, noon, 0)]);
     assert_eq!(below_a_name(&mut ui, &answer), [false, false, true]);
+    // What it answers makes it taller, so its height is that of one that nothing stands above.
+    let heights = |ui: &mut Ui| -> Vec<u32> {
+        let rows = message_rows(ui).into_iter();
+        rows.map(|(_, height)| height).collect()
+    };
+    below_a_name(&mut ui, &all(&[(1, noon, 1), (1, noon, 0), (1, noon, 1)]));
+    let rows = heights(&mut ui);
+    // A row may begin between two pixels.
+    assert!(rows[0].abs_diff(rows[2]) <= 1, "{rows:?}");
+    let waits = |reply_to, content| Pending {
+        reply_to,
+        ..pending(3, content, State::Waiting)
+    };
+    let waiting = vec![
+        waits(1, "text a"),
+        waits(0, "text ab"),
+        waits(1, "text abc"),
+    ];
+    hear(&mut ui, Event::Pending(waiting));
+    let rows = heights(&mut ui);
+    assert!(rows[4] + 10 < rows[3], "{rows:?}");
+    assert!(rows[3].abs_diff(rows[5]) <= 1, "{rows:?}");
+    hear(&mut ui, Event::Pending(Vec::new()));
     // A minute later it is another day, once in 24 hours wherever this runs.
     let quarters = (0..96).map(|quarter| noon + quarter * 15);
     let across = quarters.filter(|&at| {
@@ -1434,8 +1454,11 @@ fn the_button_that_signs_out_stays_in_view_with_the_keys() {
     hear(&mut ui, Event::SignedIn(account()));
     push(&mut ui, &words(Key::SettingsTitle));
     let sign_out = words(Key::SignOut);
+    let mut steps = 0;
     while focused(&mut ui) != sign_out {
         press(&mut ui, KeyName::Tab, false);
+        steps += 1;
+        assert!(steps < 40, "it never has the keys");
     }
     assert!(is_in_view(&mut ui, &sign_out));
     let online = Event::Online {
@@ -1463,6 +1486,30 @@ fn pages_belong_to_the_button_that_leads_to_them() {
     ] {
         assert_eq!(page.section(), section);
     }
+    // It has the bar at its start, and no other has.
+    let buttons = [Key::SettingsTitle, Key::RolesHeading, Key::BansHeading];
+    for (page, marked) in [
+        (Page::Messages, None),
+        (Page::Password, Some(Key::SettingsTitle)),
+        (Page::RoleForm(None), Some(Key::RolesHeading)),
+        (Page::Bans, Some(Key::BansHeading)),
+    ] {
+        let (mut ui, _commands) = at_with(page, ALL);
+        let pixels = calls::picture(&mut ui);
+        for button in buttons {
+            let (id, _) = buttons_named(&mut ui, button);
+            let bounds = tree(&mut ui).get(id).expect("a node").bounds;
+            let (x, y) = (bounds.x + 1, bounds.y + bounds.height.cast_signed() / 2);
+            let at = y.cast_unsigned() * SIZES[0].0 + x.cast_unsigned();
+            let is_marked = pixels[at as usize] & 0x00ff_ffff == 0x00f2_a93b;
+            assert_eq!(is_marked, marked == Some(button), "{page:?}: {button:?}");
+        }
+    }
+}
+
+/// The first of the buttons that are called this.
+fn buttons_named(ui: &mut Ui, key: Key) -> (NodeId, bool) {
+    buttons(&tree(ui), &words(key))[0]
 }
 
 /// Those pages are opened from the settings.

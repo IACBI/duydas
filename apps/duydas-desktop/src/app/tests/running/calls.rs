@@ -288,7 +288,14 @@ fn whoever_stays_is_in_the_settings_again() {
     hear(&mut ui, Event::Call(broken));
     push(&mut ui, &words(Key::CallReconnect));
     assert!(joined(&commands).is_some());
-    push(&mut ui, &words(Key::Cancel));
+    is(&mut ui, At::In { channel_id: 3 });
+    assert_eq!(focused(&mut ui), words(Key::Cancel));
+    press(&mut ui, KeyName::Enter, false);
+    assert!(
+        commands
+            .try_iter()
+            .all(|it| !matches!(it, Command::Mute(_)))
+    );
     assert!(has_button(&mut ui, &words(Key::SignOut)));
     assert_eq!(focused(&mut ui), words(Key::PageClose));
     push(&mut ui, &words(Key::PageClose));
@@ -324,9 +331,11 @@ fn a_call_leaves_room_for_the_channels_and_the_settings() {
         let mut seen = Vec::new();
         for _ in 0..20 {
             press(&mut ui, KeyName::Tab, false);
-            let name = focused(&mut ui);
-            assert!(is_in_view(&mut ui, &name), "{locale:?}: {name}");
-            seen.push(name);
+            // The page's heading is called the same as the button that leads to it.
+            let tree = tree(&mut ui);
+            let node = tree.focus().and_then(|id| tree.get(id)).expect("a focus");
+            assert!(!node.offscreen, "{locale:?}: {}", node.name);
+            seen.push(node.name.clone());
         }
         for key in [
             Key::CallMute,
@@ -337,7 +346,23 @@ fn a_call_leaves_room_for_the_channels_and_the_settings() {
             assert!(seen.contains(&l.tr(key)), "{locale:?}: {key:?} in {seen:?}");
         }
         assert!(seen.contains(&format!("#{long}")));
+        // What is wrong is above the buttons, and can be read without a pointer.
+        let broken = l.tr(Key::CallMicrophoneBroken);
+        push_focus(&mut ui, &l.tr(Key::CallMute));
+        press(&mut ui, KeyName::Home, false);
+        assert!(is_in_view(&mut ui, &broken), "{locale:?}");
     }
+}
+
+/// Goes on with Tab until this has the keys.
+fn push_focus(ui: &mut Ui, name: &str) {
+    for _ in 0..40 {
+        if focused(ui) == name {
+            return;
+        }
+        press(ui, KeyName::Tab, false);
+    }
+    panic!("{name} never has the keys");
 }
 
 fn point(ui: &mut Ui, (x, y): (i32, i32), pressed: bool) {
@@ -1171,7 +1196,7 @@ fn a_key_that_is_not_here_stays_chosen() {
 }
 
 /// All that is drawn.
-fn picture(ui: &mut Ui) -> Vec<u32> {
+pub(super) fn picture(ui: &mut Ui) -> Vec<u32> {
     use duydas_render::{Canvas, Color, Renderer};
     let mut canvas = Canvas::new(SIZES[0].0, SIZES[0].1, Color::WHITE).expect("a canvas");
     let mut scene = Scene::new();

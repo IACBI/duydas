@@ -512,6 +512,7 @@ impl App {
     }
 
     fn converse(&mut self, message: conversation::Message, cx: &mut AppCx<'_, Message>) {
+        let is_leaving = matches!(self.screen, Screen::Leaving(_));
         let conversation = match &mut self.screen {
             Screen::Conversation(conversation) => conversation,
             // The dialog may still have been open, and the call goes on.
@@ -531,6 +532,10 @@ impl App {
         let was_shown = (conversation.shown, conversation.page(&self.l10n));
         let is_volume = matches!(message, conversation::Message::Volume(..));
         let command = conversation.update(message);
+        if is_leaving {
+            // The keys stay with the question.
+            conversation.settle_call_keys();
+        }
         // If the session is not kept, nothing is to say later whom they were with.
         let is_kept = is_volume && conversation.account.is_kept;
         let volumes = is_kept.then(|| conversation.volumes().clone());

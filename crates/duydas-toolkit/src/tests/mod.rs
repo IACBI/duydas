@@ -11,8 +11,8 @@ use duydas_text::font::Font;
 use duydas_text::testing::boxes;
 
 use crate::widgets::{
-    ButtonStyle, ContainerStyle, Space, button, column, container, picture, row, scrollable,
-    squares, text, vertical_rule, virtual_list, wrap,
+    ButtonStyle, ContainerStyle, Space, button, column, container, pick_list, picture, row,
+    scrollable, squares, text, vertical_rule, virtual_list, wrap,
 };
 use crate::*;
 
@@ -373,6 +373,21 @@ fn a_pointer_that_left_during_a_press_is_in_no_row() {
     ui.event(window::Event::PointerCaptureLost);
     // It has the focus since the press, and Enter would press it.
     assert_eq!(seen(&mut ui, 0), Seen::Button);
+
+    // What held the pointer goes away first.
+    let view = |is_there: &bool| {
+        let row = is_there.then(|| quiet_row(false).key("first"));
+        column(row.into_iter().chain([quiet_row(false).key("next")])).into()
+    };
+    let go: fn(&mut bool, &Msg) = |is_there, _| *is_there = false;
+    let mut ui = ui_with(true, view, go, (400, 300), 1.0);
+    move_to(&mut ui, 120, 10);
+    button_event(&mut ui, true, 120, 10);
+    ui.event(window::Event::PointerLeft);
+    ui.update(Msg::Send);
+    assert_eq!(seen(&mut ui, 0), Seen::Nothing);
+    ui.event(window::Event::PointerCaptureLost);
+    assert_eq!(seen(&mut ui, 0), Seen::Nothing);
 }
 
 /// Two rows to go through with the arrow keys, and a button after them.
@@ -416,6 +431,12 @@ fn keys_after_a_click_into_a_list_show_where_they_are() {
     assert_eq!(both(&mut ui), (Seen::RowAndButton, Seen::Nothing));
     key(&mut ui, Key::ArrowDown, false);
     assert_eq!(both(&mut ui), (Seen::Nothing, Seen::RowAndButton));
+    // Where the pointer clicks into the list again, none of that is left.
+    move_to(&mut ui, 50, 10);
+    ui.draw(&mut Scene::new());
+    ui.take_redraw();
+    click(&mut ui, 50, 10);
+    assert!(ui.take_redraw());
     // Enter would press the button that was clicked.
     click(&mut ui, 120, 10);
     ui.event(window::Event::PointerLeft);
@@ -448,12 +469,95 @@ fn what_has_the_focus_is_not_pushed_out_of_view() {
     ui.update(Msg::Send);
     // Its lower edge is at 20 + 200 + 40.
     assert_eq!(offset(&mut ui), 160.0);
-    // Whoever scrolls away from it wants to see something else, also when more comes.
+    // Nor if there is less room for it.
+    ui.event(window::Event::Resized {
+        width: 400,
+        height: 60,
+    });
+    assert_eq!(offset(&mut ui), 200.0);
+    // Whoever scrolls away from it wants to see something else, also when more comes before that is
+    // drawn.
     wheel(&mut ui, 50, 50, -10.0);
+    ui.update(Msg::Send);
     let away = offset(&mut ui);
-    assert!(away > 260.0);
+    assert!(away > 500.0, "{away}");
     ui.update(Msg::Send);
     assert_eq!(offset(&mut ui), away);
+}
+
+/// What the wheel does to a list inside does not move what is around it.
+#[test]
+fn scrolling_inside_does_not_move_the_outside_back_to_the_focus() {
+    let view = |(): &()| {
+        let inside = column([
+            Space::new(10.0, 120.0).into(),
+            button(label("ab")).on_press(Msg::Add).into(),
+            Space::new(10.0, 1000.0).into(),
+        ]);
+        let inside = scrollable(inside).height(160.0);
+        scrollable(column([inside.into(), Space::new(10.0, 400.0).into()]))
+            .height(100.0)
+            .into()
+    };
+    let mut ui = ui((), view);
+    key(&mut ui, Key::Tab, false);
+    let before = ui.layout_tree().offset;
+    assert_eq!(before, 60.0);
+    for _ in 0..4 {
+        wheel(&mut ui, 50, 50, -1.0);
+        assert_eq!(ui.layout_tree().offset, before);
+    }
+}
+
+/// There is text above the first button that is longer than the view.
+#[test]
+fn keys_that_a_button_does_not_use_scroll_what_it_is_in() {
+    let view = |(): &()| {
+        let parts = [
+            Space::new(10.0, 300.0).into(),
+            button(label("ab")).on_press(Msg::Add).into(),
+        ];
+        scrollable(column(parts)).height(100.0).into()
+    };
+    let mut ui = ui((), view);
+    key(&mut ui, Key::Tab, false);
+    assert_eq!(ui.layout_tree().offset, 240.0);
+    key(&mut ui, Key::Home, false);
+    assert_eq!(ui.layout_tree().offset, 0.0);
+    key(&mut ui, Key::ArrowDown, false);
+    assert_eq!(ui.layout_tree().offset, 40.0);
+    key(&mut ui, Key::End, false);
+    assert_eq!(ui.layout_tree().offset, 240.0);
+    key(&mut ui, Key::Enter, false);
+    assert_eq!(log(&ui), [Msg::Add]);
+}
+
+/// The menu would come to be under a pointer that is held down, and be chosen from.
+#[test]
+fn an_open_menu_does_not_move_with_its_owner() {
+    let view = |above: &f32| {
+        let words: &[&'static str] = &["ab", "cd", "ef"];
+        let list = pick_list(words, Some("ab"), Msg::Pick).size(16.0);
+        let parts = [
+            Space::new(10.0, *above).into(),
+            list.into(),
+            Space::new(10.0, 400.0).into(),
+        ];
+        scrollable(column(parts)).height(300.0).into()
+    };
+    let grow: fn(&mut f32, &Msg) = |above, message| {
+        if *message == Msg::Send {
+            *above += 300.0;
+        }
+    };
+    let mut ui = ui_with(50.0, view, grow, (400, 300), 1.0);
+    move_to(&mut ui, 20, 70);
+    button_event(&mut ui, true, 20, 70);
+    ui.draw(&mut Scene::new());
+    ui.update(Msg::Send);
+    ui.draw(&mut Scene::new());
+    button_event(&mut ui, false, 20, 70);
+    assert_eq!(log(&ui), [Msg::Send]);
 }
 
 #[test]

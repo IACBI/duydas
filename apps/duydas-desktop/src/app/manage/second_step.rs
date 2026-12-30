@@ -184,7 +184,11 @@ impl Pages {
         if !is_on {
             // They went with it.
             self.step.codes = Vec::new();
-            if matches!(self.outcome, Some(Outcome::StepOn)) {
+            let says_on = matches!(
+                self.outcome,
+                Some(Outcome::StepOn | Outcome::Not(_, Unmanaged::HasAuthenticator))
+            );
+            if says_on {
                 self.outcome = None;
             }
         }

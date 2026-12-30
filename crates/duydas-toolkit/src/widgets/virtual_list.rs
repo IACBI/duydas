@@ -1406,6 +1406,10 @@ impl<T, M: Clone> VirtualList<'_, T, M> {
                     _ => return Status::Ignored,
                 };
                 self.scroll(cx, node, base, target, Some(toward));
+                if self.browsable {
+                    // As when it goes to another row: this one is taller than the view.
+                    cx.focus(node);
+                }
                 Status::Captured
             }
             _ => Status::Ignored,

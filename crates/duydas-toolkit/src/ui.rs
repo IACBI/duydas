@@ -883,7 +883,7 @@ impl<A: App> UserInterface<A> {
                 .rev()
                 .find(|hit| hit.interest.focusable && contains(&hit.rect, x, y))
                 .map(|hit| hit.id);
-            if core.interaction.focused != target {
+            if core.interaction.focused != target || core.interaction.focus_visible {
                 core.interaction.focused = target;
                 core.redraw = true;
             }
@@ -983,10 +983,7 @@ impl<A: App> UserInterface<A> {
             self.core.interaction.capture = None;
             self.core.capture_button = None;
             self.core.redraw = true;
-            if std::mem::take(&mut self.core.has_pointer_left) {
-                self.core.pointer = None;
-                self.core.update_hover();
-            }
+            self.core.update_hover();
         } else if self.core.interaction.popup.is_some() {
             let root = self.app.view();
             self.core.views += 1;
@@ -1056,6 +1053,7 @@ impl<M> Core<M> {
             scale: self.scale,
             reveal: self.reveal.take(),
             focused: self.interaction.focused,
+            has_popup: self.interaction.popup.is_some(),
             resizing,
             relayout: false,
             focus: None,
@@ -1196,6 +1194,7 @@ impl<M> Core<M> {
             scale,
             reveal: None,
             focused: None,
+            has_popup: false,
             resizing,
             relayout: false,
             focus: None,
@@ -1270,6 +1269,10 @@ impl<M> Core<M> {
 
     /// Hover and cursor from the last layout's hit list.
     fn update_hover(&mut self) {
+        // Nothing holds it any more, for whatever reason.
+        if self.interaction.capture.is_none() && std::mem::take(&mut self.has_pointer_left) {
+            self.pointer = None;
+        }
         // Under an open pop-up, nothing is hovered. One closed since the last layout no longer
         // hides anything, and its widgets are gone, though the hit list still holds them.
         let above = match (self.interaction.popup, self.popup_rect) {
