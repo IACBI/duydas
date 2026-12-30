@@ -1299,9 +1299,9 @@ impl Handler for Shown {
         cx.notify(Some(&notice));
         let has_icon = || STATE.with(|state| state.has_icon.get());
         assert!(has_icon());
-        assert!(notice::show(cx.imp.hwnd(), &notice));
+        assert!(notice::show(cx.imp.hwnd(), &notice, 0));
         cx.notify(None);
-        assert!(!has_icon() && !notice::show(cx.imp.hwnd(), &notice));
+        assert!(!has_icon() && !notice::show(cx.imp.hwnd(), &notice, 0));
         cx.exit();
     }
 }

@@ -6,22 +6,21 @@ use crate::window::IconImage;
 /// What the third argument of `CreateIconFromResourceEx` has to be.
 const VERSION: u32 = 0x0003_0000;
 
-/// `image` as Windows keeps it in a file with icons: a bitmap with its lowest row first, and below it a
-/// mask with a bit for each pixel. With alpha in the bitmap the mask is not looked at, and has to be
-/// there all the same.
-fn resource(image: &IconImage) -> Vec<u8> {
+/// How many numbers of 32 bits a BITMAPINFOHEADER has.
+const HEADER: usize = 10;
+
+/// `image` as Windows keeps it in a file with icons, which it wants aligned: a bitmap with its lowest row
+/// first, and below it a mask with a bit for each pixel. With alpha in the bitmap the mask is not looked
+/// at, and has to be there all the same.
+fn resource(image: &IconImage) -> Vec<u32> {
     let side = image.side as usize;
-    let mask = side.div_ceil(32) * 4 * side;
-    let mut out = Vec::with_capacity(40 + side * side * 4 + mask);
-    out.extend(40u32.to_le_bytes());
-    out.extend(image.side.to_le_bytes());
-    // Both of them, one above the other.
-    out.extend((image.side * 2).to_le_bytes());
-    out.extend(1u16.to_le_bytes());
-    out.extend(32u16.to_le_bytes());
-    out.extend([0; 24]);
+    let mask = side.div_ceil(32) * side;
+    let mut out = Vec::with_capacity(HEADER + side * side + mask);
+    // The height is that of both, one above the other. Then one plane, with 32 bits for each pixel.
+    out.extend([40, image.side, image.side * 2, 32 << 16 | 1]);
+    out.resize(HEADER, 0);
     for row in image.pixels.chunks_exact(side.max(1)).rev() {
-        out.extend(row.iter().flat_map(|pixel| pixel.to_le_bytes()));
+        out.extend(row);
     }
     out.resize(out.len() + mask, 0);
     out
@@ -42,11 +41,11 @@ struct Icon(Handle);
 
 impl Icon {
     fn new(images: &[IconImage], side: i32) -> Option<Self> {
-        let bytes = resource(best(images, u32::try_from(side).ok()?)?);
-        let length = u32::try_from(bytes.len()).ok()?;
-        // SAFETY: bytes is an icon as resources have it, of this length, and outlives the call.
+        let data = resource(best(images, u32::try_from(side).ok()?)?);
+        let length = u32::try_from(size_of_val(&data[..])).ok()?;
+        // SAFETY: data is an icon as resources have it, of this length, and outlives the call.
         let icon = unsafe {
-            ffi::CreateIconFromResourceEx(bytes.as_ptr(), length, 1, VERSION, side, side, 0)
+            ffi::CreateIconFromResourceEx(data.as_ptr().cast(), length, 1, VERSION, side, side, 0)
         };
         (icon != 0).then_some(Self(icon))
     }
@@ -76,19 +75,23 @@ impl Icons {
         }
     }
 
-    /// Gives them to the window. It must not outlive them, or has to get others first.
+    /// Gives them to the window, which has none of those before afterwards, also where one could not be
+    /// made. It must not outlive them, or has to get others first.
     pub(super) fn show(&self, hwnd: Handle) {
-        for (kind, icon) in [(ffi::ICON_SMALL, &self.small), (ffi::ICON_BIG, &self.big)] {
-            if let Some(icon) = icon {
-                // SAFETY: hwnd is a live window of this thread, and the icon is alive.
-                unsafe { ffi::DefWindowProcW(hwnd, ffi::WM_SETICON, kind, icon.0) };
-            }
+        for (kind, icon) in [(ffi::ICON_SMALL, self.small()), (ffi::ICON_BIG, self.big())] {
+            // SAFETY: hwnd is a live window of this thread, and the icon is alive or 0 for none.
+            unsafe { ffi::DefWindowProcW(hwnd, ffi::WM_SETICON, kind, icon) };
         }
     }
 
     /// The small one, or 0.
     pub(super) fn small(&self) -> Handle {
         self.small.as_ref().map_or(0, |icon| icon.0)
+    }
+
+    /// The large one, or 0.
+    pub(super) fn big(&self) -> Handle {
+        self.big.as_ref().map_or(0, |icon| icon.0)
     }
 }
 
@@ -119,16 +122,16 @@ mod tests {
 
     #[test]
     fn a_resource_has_its_lowest_row_first_and_a_mask() {
-        let bytes = resource(&image(16));
-        assert_eq!(bytes.len(), 40 + 16 * 16 * 4 + 4 * 16);
-        assert_eq!(bytes[8..12], 32u32.to_le_bytes());
-        assert_eq!(bytes[40..44], (0xff00_0000 | (15 * 16u32)).to_le_bytes());
+        let data = resource(&image(16));
+        assert_eq!(data.len(), 10 + 16 * 16 + 16);
+        assert_eq!(data[..4], [40, 16, 32, 0x0020_0001]);
+        assert_eq!(data[10], 0xff00_0000 | (15 * 16));
     }
 
     #[test]
     fn windows_makes_icons_from_them() {
         let icons = Icons::new(&[image(16), image(32)], 96);
-        assert!(icons.small() != 0 && icons.big.is_some());
+        assert!(icons.small() != 0 && icons.big() != 0);
         assert_eq!(Icons::new(&[], 96).small(), 0);
     }
 }

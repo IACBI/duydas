@@ -411,7 +411,7 @@ fn icon_property(images: &[IconImage]) -> Vec<c_ulong> {
     let mut out = Vec::new();
     for image in images.iter().filter(|it| it.is_whole()) {
         if out.len() + image.pixels.len() + 2 > MOST_ICON_PIXELS {
-            break;
+            continue;
         }
         out.extend([image.side; 2].map(c_ulong::from));
         out.extend(image.pixels.iter().map(|&it| c_ulong::from(it)));

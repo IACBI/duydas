@@ -474,6 +474,7 @@ impl<A: App> UserInterface<A> {
         self.core.redraw = false;
         let laid = self.core.layout(&root);
         let core = &mut self.core;
+        let window = core.window();
         let mut cx = DrawCx {
             scene,
             text: &mut core.text,
@@ -483,6 +484,7 @@ impl<A: App> UserInterface<A> {
             scale: core.scale,
             origin: 0,
             translate: 0,
+            clip: window,
             background: theme.background.with_alpha(255),
             sees_quiet: true,
             text_color: theme.text,
@@ -557,6 +559,12 @@ impl<A: App> UserInterface<A> {
                 }
             }
             window::Event::PointerMoved { x, y } => {
+                // Windows tells it again without a move, such as when something appears.
+                if self.core.pointer != Some((x, y))
+                    && std::mem::take(&mut self.core.interaction.are_keys_last)
+                {
+                    self.core.redraw = true;
+                }
                 self.core.pointer = Some((x, y));
                 self.core.has_pointer_left = false;
                 let position = self.core.logical(x, y);
@@ -1094,6 +1102,7 @@ impl<M> Core<M> {
         {
             interaction.focused = Some(id);
             interaction.focus_visible = true;
+            interaction.are_keys_last = true;
             // Whatever it is in scrolls to it with the next layout.
             self.reveal = Some(id);
             self.redraw = true;
@@ -1349,6 +1358,7 @@ impl<M> Core<M> {
     fn focus(&mut self, id: Id) {
         self.interaction.focused = Some(id);
         self.interaction.focus_visible = true;
+        self.interaction.are_keys_last = true;
         self.reveal = Some(id);
         self.redraw = true;
     }
@@ -1464,6 +1474,9 @@ fn draw_tip(cx: &mut DrawCx<'_>, of: IRect, says: &str, (width, height): (u32, u
     }
     let paragraph = cx.text.paragraph(says, &style, scale, Some(most * scale));
     let text = paragraph.size();
+    // Right-to-left text is at the right of the width that it was laid out for.
+    let own = paragraph.layout().width();
+    let paragraph = cx.text.paragraph(says, &style, scale, Some(own));
     let size = Size::new(
         text.width + 2.0 * TIP_PADDING.0,
         text.height + 2.0 * TIP_PADDING.1,

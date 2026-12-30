@@ -15,7 +15,9 @@ const NIF_TIP: u32 = 0x04;
 const NIF_INFO: u32 = 0x10;
 const NIF_SHOWTIP: u32 = 0x80;
 
+const NIIF_USER: u32 = 0x4;
 const NIIF_NOSOUND: u32 = 0x10;
+const NIIF_LARGE_ICON: u32 = 0x20;
 const NIIF_RESPECT_QUIET_TIME: u32 = 0x80;
 
 const NOTIFYICON_VERSION_4: u32 = 4;
@@ -144,8 +146,8 @@ pub(super) fn hide(hwnd: Handle) -> bool {
     tell(NIM_MODIFY, &NotifyIconDataW::new(hwnd, NIF_INFO))
 }
 
-/// Shows a notification at the icon that is there.
-pub(super) fn show(hwnd: Handle, notice: &Notice) -> bool {
+/// Shows a notification at the icon that is there, with the large icon `own` in it unless that is 0.
+pub(super) fn show(hwnd: Handle, notice: &Notice, own: Handle) -> bool {
     let mut data = NotifyIconDataW::new(hwnd, NIF_INFO | NIF_TIP | NIF_SHOWTIP);
     data.tip = field(&notice.title);
     data.info_title = field(&notice.title);
@@ -156,6 +158,10 @@ pub(super) fn show(hwnd: Handle, notice: &Notice) -> bool {
         &notice.text
     });
     data.info_flags = NIIF_RESPECT_QUIET_TIME;
+    if own != 0 {
+        data.info_flags |= NIIF_USER | NIIF_LARGE_ICON;
+        data.balloon_icon = own;
+    }
     if notice.is_quiet {
         data.info_flags |= NIIF_NOSOUND;
     }

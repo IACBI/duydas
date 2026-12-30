@@ -34,6 +34,9 @@ const CHOSEN_MAX_HEIGHT: f32 = 96.0;
 /// what it is. With more, there is no room for its button in a small window.
 const CHOSEN_NAME: usize = 24;
 
+/// Wide characters go on in another line beyond this, also so that the button has room.
+const CHOSEN_NAME_WIDTH: f32 = 240.0;
+
 /// A message waits so long for files that are still looked at. They go with the next one then.
 const LONGEST_LOOK: Duration = Duration::from_secs(10);
 
@@ -447,6 +450,7 @@ impl Conversation {
                     .padding(Padding::symmetric(space::XS, space::SM))
                     .label(l.tr_args(Key::FileDetachLabel, &args!(name = file.name.as_str())));
                 let said = text(l.tr_args(Key::FileNamed, &args)).size(type_scale::CAPTION);
+                let said = container(said).max_width(CHOSEN_NAME_WIDTH);
                 let line = row([said.into(), remove.into()]).align_items(Alignment::Center);
                 Element::from(line).key(format!("{:?}", file.upload_id))
             };

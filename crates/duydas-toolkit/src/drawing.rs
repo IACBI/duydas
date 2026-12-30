@@ -228,9 +228,11 @@ fn line(lines: &Lines, width: f32, side: usize) -> Vec<u8> {
 
 impl Drawing {
     /// How much of each pixel it covers, 0 to 255, for `side` pixels in each of `side` rows: for a
-    /// place outside of the window that wants a picture of its own. None if a path is not one.
+    /// place outside of the window that wants a picture of its own. None if a path is not one, or for
+    /// more than 1024 pixels.
     pub fn pixels(&self, side: u32) -> Option<Vec<u8>> {
-        self.cover(side.min(MAX_SIDE), &mut Rasterizer::new())
+        let is_small = side <= MAX_SIDE;
+        is_small.then(|| self.cover(side, &mut Rasterizer::new()))?
     }
 
     /// How much of each pixel is covered, for `side` pixels in each of `side` rows. None if a path is
@@ -354,17 +356,20 @@ mod tests {
         let true_area = std::f32::consts::PI * 900.0;
         assert!((disc - true_area).abs() < 10.0, "{disc} {true_area}");
         // The small and the large arc between the same places, each way around.
-        let areas = ["0 0", "0 1", "1 0", "1 1"].map(|how| {
+        let areas = ["0 0", "0 1", "1 0"].map(|how| {
             let path = format!("M4 1A3 3 0 {how} 7 4L4 4Z");
             let path: &'static str = path.leak();
             let parts: &'static [Part] = vec![Part::Fill(path)].leak();
             area(&drawn(parts, 80)) / 900.0
         });
         let quarter = std::f32::consts::FRAC_PI_4;
-        // Three are parts of the square and circles around it; the second is a quarter of a disc.
+        // Parts of the square and circles around it; the second is a quarter of a disc.
         assert!((areas[0] - (1.0 - quarter)).abs() < 0.01, "{areas:?}");
         assert!((areas[1] - quarter).abs() < 0.01, "{areas:?}");
         assert!((areas[2] - 3.0 * quarter).abs() < 0.02, "{areas:?}");
+        // The large one the other way round has room here: three quarters, and a whole square.
+        let rest = area(&drawn(&[Part::Fill("M3 2A1 1 0 1 1 4 3L3 3Z")], 80)) / 100.0;
+        assert!((rest - 3.0 * quarter - 1.0).abs() < 0.02, "{rest}");
         let bow = area(&drawn(&[Part::Fill("M0 4C0 0 8 0 8 4Z")], 80));
         // Three quarters of the height of its control points, and 3/5 of the box around them.
         assert!((bow - 0.6 * 80.0 * 40.0).abs() < 10.0, "{bow}");

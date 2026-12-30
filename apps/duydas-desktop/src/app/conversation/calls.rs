@@ -10,8 +10,8 @@ use duydas_client::voice::Config;
 use duydas_core::permissions::Permissions;
 use duydas_i18n::{Key, Localizer, args};
 use duydas_proto::v1::{CallMember, ErrorCode};
-use duydas_toolkit::widgets::{Button, ButtonStyle, button, column, pick_list, row, text};
-use duydas_toolkit::{Element, Length, Padding, Theme, Weight};
+use duydas_toolkit::widgets::{Button, ButtonStyle, Space, button, column, pick_list, row, text};
+use duydas_toolkit::{Alignment, Element, Length, Padding, Theme, Weight};
 use duydas_ui::tokens::{space, text as type_scale};
 
 use super::super::Message as AppMessage;
@@ -583,7 +583,10 @@ impl Conversation {
             && self.pages.may(Permissions::CONNECT);
         (can && !is_there).then(|| {
             let join = icons::with_text(&icons::JOIN_CALL, l.tr(Key::CallJoin), Length::Shrink);
-            let join = acting(button(join), Message::JoinCall(channel_id)).height(BESIDE_TITLE);
+            // At least as high as the others, and higher where its text takes two lines.
+            let least = Space::new(0.0, BESIDE_TITLE - 2.0 * space::SM);
+            let join = row([least.into(), join]).align_items(Alignment::Center);
+            let join = acting(button(join), Message::JoinCall(channel_id));
             Element::from(join).key("join-call")
         })
     }

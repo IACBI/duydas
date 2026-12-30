@@ -1430,12 +1430,15 @@ impl Context {
             let message = unsafe { ffi::RegisterWindowMessageW(name.as_ptr()) };
             self.with_state(|s| s.new_taskbar.set(message));
         }
+        let (icon, big) = self.with_state(|s| {
+            let icons = s.icons.borrow();
+            icons.as_ref().map_or((0, 0), |it| (it.small(), it.big()))
+        });
         // The icon is gone if the taskbar was started anew and did not say so yet.
-        let is_shown = has_icon && notice::hide(self.hwnd) && notice::show(self.hwnd, notice);
-        let icon = self.with_state(State::small_icon);
+        let is_shown = has_icon && notice::hide(self.hwnd) && notice::show(self.hwnd, notice, big);
         if !is_shown && notice::add(self.hwnd, &notice.title, icon) {
             self.with_state(|s| s.has_icon.set(true));
-            notice::show(self.hwnd, notice);
+            notice::show(self.hwnd, notice, big);
         }
     }
 

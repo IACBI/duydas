@@ -2944,7 +2944,7 @@ fn x11_the_window_has_its_icon_in_all_sizes() {
         pixels: vec![1],
     };
     let options = WindowOptions {
-        icon: vec![image(2, 0xff35_c4c0), broken, image(1, 7), image(4096, 0)],
+        icon: vec![image(4096, 0), image(2, 0xff35_c4c0), broken, image(1, 7)],
         ..WindowOptions::default()
     };
     let found = run(options, WithIcon::default()).expect("run");

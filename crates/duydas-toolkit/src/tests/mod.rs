@@ -579,8 +579,14 @@ fn a_tip_is_seen_only_while_someone_is_at_the_button() {
     assert_eq!(seen(&mut ui), [false, false]);
     key(&mut ui, Key::Tab, false);
     assert_eq!(seen(&mut ui), [true, false]);
-    // Only one at a time, and the pointer comes first.
+    // Only one at a time, for what was used last. Windows may tell a move that is none.
     ui.event(window::Event::PointerMoved { x: 10, y: 230 });
+    assert_eq!(seen(&mut ui), [false, true]);
+    key(&mut ui, Key::Tab, false);
+    key(&mut ui, Key::Tab, false);
+    ui.event(window::Event::PointerMoved { x: 10, y: 230 });
+    assert_eq!(seen(&mut ui), [true, false]);
+    ui.event(window::Event::PointerMoved { x: 11, y: 230 });
     assert_eq!(seen(&mut ui), [false, true]);
     ui.event(window::Event::Access(AccessEvent::Activated));
     ui.draw(&mut Scene::new());
@@ -590,6 +596,41 @@ fn a_tip_is_seen_only_while_someone_is_at_the_button() {
         .map(|&id| tree.get(id).expect("a button").name.clone())
         .collect();
     assert_eq!(names, ["Send", "Reply"]);
+}
+
+/// Its text is inside it, whichever way that runs.
+#[test]
+fn a_tip_has_its_text_in_it() {
+    for says in ["Send", "\u{5e9}\u{5dc}\u{5d7}"] {
+        let mut ui = ui(says, |says| {
+            let send = button(Space::new(20.0, 20.0)).tip(*says).padding(0.0);
+            send.on_press(Msg::Send).into()
+        });
+        ui.event(window::Event::PointerMoved { x: 10, y: 10 });
+        // Without its edges, which have colors between too.
+        let all = colors_in(&mut ui, IRect::new(12, 30, 26, 44));
+        assert!(all.len() > 4, "{says}: {all:x?}");
+    }
+}
+
+#[test]
+fn no_tip_is_left_of_a_button_that_was_scrolled_away() {
+    let mut ui = ui((), |_| {
+        let send = button(Space::new(20.0, 20.0)).tip("Send").padding(0.0);
+        let parts = [
+            send.on_press(Msg::Send).into(),
+            Space::new(20.0, 600.0).into(),
+        ];
+        let list = scrollable(column(parts)).height(100.0);
+        column([Space::new(20.0, 100.0).into(), list.into()]).into()
+    });
+    let tip = rgb_of(Theme::DARK.text);
+    let has = |ui: &mut _| colors_in(ui, IRect::new(0, 0, 100, 200)).contains_key(&tip);
+    ui.layout_tree();
+    key(&mut ui, Key::Tab, false);
+    assert!(has(&mut ui));
+    wheel(&mut ui, 15, 180, -3.0);
+    assert!(!has(&mut ui));
 }
 
 #[test]

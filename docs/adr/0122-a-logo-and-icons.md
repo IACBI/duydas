@@ -15,7 +15,7 @@ The app had no face: Windows showed its general icon in the title bar and the ta
 
 **An icon stands alone only where it is widely known:** answering, reacting and deleting on a message, attaching, sending, the microphone, the people, the settings, showing a password. The pages in the side panel and joining a call have words beside the icon. Signing in and out, banning, and every question whether something is really to be deleted have words alone.
 
-**A button with only an icon says its name.** `Button::tip` shows it beside the button as soon as the pointer or the keyboard is on it, and names the button for screen readers. There is no delay: the toolkit has no timers (ADR 0031).
+**A button with only an icon says its name.** `Button::tip` shows it beside the button as soon as the pointer or the keyboard is on it, and names the button for screen readers. There is no delay: the toolkit has no timers (ADR 0031). There is one tip at a time, for the pointer or for the keyboard, whichever was used last, and none for a button that is scrolled out of view.
 
 **Leaving a call is red,** the only button that is. The one for the microphone shows how it is now, and its name says what a press does.
 
@@ -23,9 +23,9 @@ The app had no face: Windows showed its general icon in the title bar and the ta
 
 ### How they are drawn
 
-`Drawing` has paths as SVG writes them, a part of it: absolute commands, each with its letter, and arcs of circles. The rasterizer for glyphs fills them, a line is made a shape first, and what is cut out is taken from what is there. The result is kept for each size. There is no file to load and nothing to parse from outside.
+`Drawing` has paths as SVG writes them, a part of it: absolute commands, each with its letter, and arcs of circles. The rasterizer for glyphs fills them, a line covers what is within half its width of it, and what is cut out is taken from what is there. The result is kept for each size. There is no file to load and nothing to parse from outside.
 
-The window gets the logo in eight sizes. Windows makes its icons from the nearest one, again when the window comes to a display with another scale. On X11 it is `_NET_WM_ICON`.
+The window gets the logo in eight sizes. Windows makes its icons from the next larger one, again when the window comes to a display with another scale. On X11 it is `_NET_WM_ICON`.
 
 ## Alternatives
 
