@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use duydas_render::{Canvas, Color, Renderer};
 use duydas_toolkit as toolkit;
 use duydas_toolkit::UserInterface;
-use duydas_toolkit::widgets::{column, container, scrollable, text};
+use duydas_toolkit::widgets::{Space, column, scrollable};
 
 use super::super::super::logo::{Look, Movement, Shape, Tint, logo};
 use super::*;
@@ -67,11 +67,7 @@ impl toolkit::App for Alone {
 
     fn view(&self) -> toolkit::Element<'_, ()> {
         let logo = logo(Look::default(), toolkit::Theme::DARK, 96.0).moves(true);
-        scrollable(column([
-            logo.into(),
-            container(text("")).height(320.0).into(),
-        ]))
-        .into()
+        scrollable(column([logo.into(), Space::new(0.0, 320.0).into()])).into()
     }
 }
 

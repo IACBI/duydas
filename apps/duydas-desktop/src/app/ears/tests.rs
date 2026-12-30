@@ -2,7 +2,7 @@ use duydas_render::Scene;
 use duydas_sys::window::{Event as WindowEvent, Key, KeyEvent, Modifiers};
 use duydas_text::font::Font;
 use duydas_text::testing::boxes;
-use duydas_toolkit::widgets::{button, text};
+use duydas_toolkit::widgets::{Space, button};
 use duydas_toolkit::{App, AppCx, Fonts, UserInterface};
 
 use super::*;
@@ -147,7 +147,7 @@ impl App for Around {
     }
 
     fn view(&self) -> Element<'_, ()> {
-        let content = button(text("a")).on_press(());
+        let content = button(Space::new(20.0, 20.0)).on_press(());
         ears(content, Color::WHITE, self.0).into()
     }
 }
