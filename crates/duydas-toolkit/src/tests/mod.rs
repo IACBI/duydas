@@ -2843,3 +2843,98 @@ fn what_is_drawn_knows_the_pointer_and_the_focus_where_it_is_scrolled_to() {
         assert_eq!(told(at(20, 700)).1, None, "below the window");
     }
 }
+
+/// Something that scrolls by 2000 at most, with a button at its start.
+fn long_view(_: &()) -> Element<'_, Msg> {
+    let button = button(label("a")).on_press(Msg::Add).height(100.0);
+    scrollable(column([
+        button.into(),
+        crate::widgets::Space::new(10.0, 2200.0).into(),
+    ]))
+    .into()
+}
+
+/// Draws whenever a frame is due, and tells where it is scrolled to after each.
+fn frames<A: App>(ui: &mut UserInterface<A>, now: &mut Instant) -> Vec<f32> {
+    let mut offsets = Vec::new();
+    loop {
+        ui.draw(&mut Scene::new());
+        offsets.push(ui.layout_tree().offset);
+        assert!(offsets.len() < 60, "it never rests: {offsets:?}");
+        let Some(next) = ui.next_frame() else {
+            return offsets;
+        };
+        *now = next;
+        ui.set_clock(next);
+    }
+}
+
+fn gliding() -> (UserInterface<Harness<()>>, Instant) {
+    let mut ui = ui((), long_view);
+    let now = Instant::now();
+    ui.set_clock(now);
+    ui.glide();
+    ui.draw(&mut Scene::new());
+    (ui, now)
+}
+
+#[test]
+fn a_notch_scrolls_over_several_frames_and_as_far_as_ever() {
+    let (mut ui, mut now) = gliding();
+    wheel(&mut ui, 50, 50, -1.0);
+    assert!(ui.take_redraw());
+    let offsets = frames(&mut ui, &mut now);
+    assert!(offsets.len() > 4 && offsets.is_sorted(), "{offsets:?}");
+    assert!((offsets[offsets.len() - 1] - 48.0).abs() < 1e-3);
+    // It goes on where the wheel was turned, wherever the pointer goes.
+    wheel(&mut ui, 50, 50, -2.0);
+    ui.event(window::Event::PointerLeft);
+    let offsets = frames(&mut ui, &mut now);
+    assert!((offsets[offsets.len() - 1] - 144.0).abs() < 1e-3);
+    // Nothing is asked for at the end.
+    wheel(&mut ui, 50, 50, 100.0);
+    let offsets = frames(&mut ui, &mut now);
+    assert_eq!(offsets.last(), Some(&0.0));
+    wheel(&mut ui, 50, 50, 1.0);
+    assert_eq!(frames(&mut ui, &mut now), [0.0]);
+}
+
+#[test]
+fn the_wheel_scrolls_at_once_where_nothing_may_move_and_for_a_touchpad() {
+    let offset = |change: fn(&mut UserInterface<Harness<()>>), notches| {
+        let (mut ui, _) = gliding();
+        change(&mut ui);
+        wheel(&mut ui, 50, 50, notches);
+        let offset = ui.layout_tree().offset;
+        ui.draw(&mut Scene::new());
+        assert_eq!(ui.next_frame().is_none(), offset != 0.0);
+        offset
+    };
+    assert_eq!(offset(|ui| ui.set_motion_welcome(false), -1.0), 48.0);
+    assert_eq!(
+        offset(|ui| ui.event(window::Event::Focused(false)), -1.0),
+        48.0
+    );
+    assert_eq!(offset(|_| {}, -0.25), 12.0);
+    assert_eq!(offset(|_| {}, -1.0), 0.0);
+}
+
+#[test]
+fn a_press_stops_the_wheel_and_a_key_comes_after_all_of_it() {
+    let (mut ui, _) = gliding();
+    wheel(&mut ui, 50, 50, -1.0);
+    ui.draw(&mut Scene::new());
+    let seen = ui.layout_tree().offset;
+    assert!(seen > 0.0 && seen < 48.0);
+    button_event(&mut ui, true, 50, 50);
+    ui.draw(&mut Scene::new());
+    assert_eq!((ui.layout_tree().offset, ui.next_frame()), (seen, None));
+
+    let (mut ui, _) = gliding();
+    wheel(&mut ui, 50, 50, -1.0);
+    ui.draw(&mut Scene::new());
+    key(&mut ui, Key::Shift, true);
+    assert!((ui.layout_tree().offset - 48.0).abs() < 1e-3);
+    ui.draw(&mut Scene::new());
+    assert_eq!(ui.next_frame(), None);
+}

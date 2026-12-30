@@ -15,6 +15,7 @@ mod emoji;
 mod event;
 mod fonts;
 mod geometry;
+mod glide;
 mod heights;
 mod id;
 mod keymap;

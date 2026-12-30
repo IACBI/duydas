@@ -188,6 +188,12 @@ pub(crate) struct Interaction {
     pub(crate) is_press_refused: bool,
 }
 
+impl Interaction {
+    pub(crate) fn may_move(&self) -> bool {
+        self.window_focused && self.motion_welcome
+    }
+}
+
 /// Lays widgets out.
 #[derive(Debug)]
 pub struct LayoutCx<'a> {
@@ -522,7 +528,7 @@ impl DrawCx<'_> {
     /// Whether something may move by itself: only while the user is at the window, has not asked the
     /// system for less motion, and does not live on a battery.
     pub fn may_move(&self) -> bool {
-        self.interaction.window_focused && self.interaction.motion_welcome
+        self.interaction.may_move()
     }
 
     /// Whether any of a widget can be seen: a viewport may have scrolled it away. Then what moves in it
