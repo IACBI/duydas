@@ -279,16 +279,16 @@ impl Inner {
         };
         match finger {
             Some((_, surface)) if surface == self.surface => {
-                self.push_touch(TouchPhase::Cancelled, position);
+                self.push_touch(TouchPhase::Cancelled, position, 0);
             }
             Some(_) => self.decor_leave(),
             None => {}
         }
     }
 
-    fn push_touch(&self, phase: TouchPhase, position: (f64, f64)) {
+    fn push_touch(&self, phase: TouchPhase, position: (f64, f64), time: u32) {
         let (x, y) = self.physical_position(position);
-        self.push(Event::Touch { phase, x, y });
+        self.push(Event::Touch { phase, x, y, time });
     }
 
     pub(super) fn touch_event(&self, event: &wire::Event) {
@@ -311,7 +311,7 @@ impl Inner {
                 drop(touch);
                 self.input_serial.set(serial);
                 if surface == self.surface {
-                    self.push_touch(TouchPhase::Down, position);
+                    self.push_touch(TouchPhase::Down, position, event.uint(1));
                 } else {
                     self.decor_button(surface, position, LEFT, true, serial);
                 }
@@ -327,7 +327,7 @@ impl Inner {
                 touch.position = position;
                 drop(touch);
                 if surface == self.surface {
-                    self.push_touch(TouchPhase::Moved, position);
+                    self.push_touch(TouchPhase::Moved, position, event.uint(0));
                 }
             }
             wl_touch::event::UP => {
@@ -341,7 +341,7 @@ impl Inner {
                 let position = touch.position;
                 drop(touch);
                 if surface == self.surface {
-                    self.push_touch(TouchPhase::Up, position);
+                    self.push_touch(TouchPhase::Up, position, event.uint(1));
                 } else {
                     self.decor_button(surface, position, LEFT, false, event.uint(0));
                     self.decor_leave();

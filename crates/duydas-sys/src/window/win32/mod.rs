@@ -200,6 +200,7 @@ impl State {
         self.composing.set(false);
         self.high_surrogate.set(None);
         self.pointer_inside.set(false);
+        self.finger.set(0);
         self.pointer.set((0, 0));
         self.buttons.set(0);
         self.redraw_deferred.set(false);
@@ -236,15 +237,19 @@ impl State {
     /// What this message says of the finger that is told of, if it is about that one.
     fn finger_phase(&self, msg: u32, wparam: usize) -> Option<TouchPhase> {
         let id = loword(wparam);
+        // The first of several. Whoever was told of before is gone then, even if nobody said so.
+        let is_first = hiword(wparam) & ffi::POINTER_PRIMARY != 0;
+        let is_cancelled = hiword(wparam) & ffi::POINTER_CANCELED != 0;
         match (msg, self.finger.get()) {
-            (ffi::WM_POINTERDOWN, 0) => {
+            (ffi::WM_POINTERDOWN, finger) if finger == 0 || is_first => {
                 self.finger.set(id);
                 Some(TouchPhase::Down)
             }
-            (ffi::WM_POINTERUPDATE, finger) if finger == id => Some(TouchPhase::Moved),
-            (ffi::WM_POINTERUP, finger) if finger == id => {
+            (ffi::WM_POINTERUPDATE, finger) if finger == id && !is_cancelled => {
+                Some(TouchPhase::Moved)
+            }
+            (ffi::WM_POINTERUPDATE | ffi::WM_POINTERUP, finger) if finger == id => {
                 self.finger.set(0);
-                let is_cancelled = hiword(wparam) & ffi::POINTER_CANCELED != 0;
                 Some(if is_cancelled {
                     TouchPhase::Cancelled
                 } else {
@@ -954,10 +959,10 @@ fn handle(state: &State, hwnd: Handle, msg: u32, wparam: usize, lparam: isize) -
         }
         ffi::WM_POINTERDOWN | ffi::WM_POINTERUPDATE | ffi::WM_POINTERUP => {
             let id = loword(wparam);
-            let mut kind = 0;
-            // SAFETY: kind is a live, writable u32.
-            unsafe { ffi::GetPointerType(u32::from(id), &raw mut kind) };
-            if kind != ffi::PT_TOUCH {
+            let mut info = ffi::PointerInfo::default();
+            // SAFETY: info is a live, writable POINTER_INFO.
+            unsafe { ffi::GetPointerInfo(u32::from(id), &raw mut info) };
+            if info.kind != ffi::PT_TOUCH {
                 // Windows makes mouse messages of a pen.
                 return None;
             }
@@ -968,18 +973,24 @@ fn handle(state: &State, hwnd: Handle, msg: u32, wparam: usize, lparam: isize) -
             let phase = state.finger_phase(msg, wparam);
             if let Some(phase) = phase {
                 let ffi::Point { x, y } = point;
-                state.push(Event::Touch { phase, x, y });
+                let time = info.time;
+                state.push(Event::Touch { phase, x, y, time });
             }
             // Handled, also for other fingers: Windows would make a mouse of them.
             Some(0)
         }
         ffi::WM_POINTERCAPTURECHANGED => {
             let id = loword(wparam);
-            if id != 0 && state.finger.get() == id {
-                state.finger.set(0);
-                let (phase, x, y) = (TouchPhase::Cancelled, 0, 0);
-                state.push(Event::Touch { phase, x, y });
+            if id == 0 || state.finger.get() != id {
+                return None;
             }
+            state.finger.set(0);
+            state.push(Event::Touch {
+                phase: TouchPhase::Cancelled,
+                x: 0,
+                y: 0,
+                time: 0,
+            });
             Some(0)
         }
         ffi::WM_CAPTURECHANGED => {

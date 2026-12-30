@@ -21,7 +21,13 @@ ADR 0023 left touch out. Windows makes a mouse of a finger for such a program: a
 
 **A button that is seen only under the pointer is shown before it can be pressed.** The first touch of a message shows its buttons, wherever on the message it is. Otherwise someone would delete a message with a button that was never there to be seen.
 
+A button counts as seen once it was drawn. What a finger presses is what was there when it touched: if something else has come to that place since, it presses nothing.
+
 **After any other touch nothing is under the pointer,** so no button looks as if it were still pressed.
+
+**The mouse comes first.** A finger does nothing while a button of the mouse holds something, and a press of the mouse ends what the finger does.
+
+**How fast a finger was goes by the time the system gives its events,** not by when the app gets to them.
 
 **The rules of ADR 0123 hold.** Where nothing may move by itself, the content stops with the finger.
 
@@ -35,7 +41,7 @@ ADR 0023 left touch out. Windows makes a mouse of a finger for such a program: a
 
 - To scroll with a scroll bar, a finger has to begin sideways. It scrolls the content anywhere else.
 - Not on X11, where it takes XInput2, and where most desktops send a finger as a mouse. Macs have no touch screens. A pen is still a mouse to the app.
-- What was scrolled with a finger costs a frame for every step of the finger, and then one for each of the screen's frames until it stops.
+- While a finger scrolls, and until what it scrolled stops, the window is drawn again up to once for each of the screen's frames.
 
 ## Testing
 

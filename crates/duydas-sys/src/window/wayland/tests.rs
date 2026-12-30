@@ -2237,15 +2237,15 @@ impl Handler for Fingers {
                 let down = |serial, surface, id, x, y| {
                     let (serial, id) = (Value::Uint(serial), Value::Int(id));
                     let surface = Value::Object(surface);
-                    let args = vec![serial, Value::Uint(0), surface, id, fixed(x), fixed(y)];
+                    let args = vec![serial, Value::Uint(100), surface, id, fixed(x), fixed(y)];
                     say(wl_touch::event::DOWN, args);
                 };
                 let motion = |id, x, y| {
-                    let args = vec![Value::Uint(0), Value::Int(id), fixed(x), fixed(y)];
+                    let args = vec![Value::Uint(200), Value::Int(id), fixed(x), fixed(y)];
                     say(wl_touch::event::MOTION, args);
                 };
                 let up = |id| {
-                    let args = vec![Value::Uint(0), Value::Uint(0), Value::Int(id)];
+                    let args = vec![Value::Uint(0), Value::Uint(300), Value::Int(id)];
                     say(wl_touch::event::UP, args);
                 };
                 // On something that is not ours.
@@ -2286,15 +2286,15 @@ fn wayland_tells_of_the_first_finger() {
         return;
     };
     let fingers = run(WindowOptions::default(), Fingers::default()).expect("run");
-    let touch = |phase, x, y| Event::Touch { phase, x, y };
+    let touch = |phase, x, y, time| Event::Touch { phase, x, y, time };
     assert_eq!(
         fingers.events,
         [
-            touch(Down, 10, 20),
-            touch(Moved, 12, 34),
-            touch(Up, 12, 34),
-            touch(Down, 40, 40),
-            touch(Cancelled, 40, 40),
+            touch(Down, 10, 20, 100),
+            touch(Moved, 12, 34, 200),
+            touch(Up, 12, 34, 300),
+            touch(Down, 40, 40, 100),
+            touch(Cancelled, 40, 40, 0),
         ]
     );
 }

@@ -1336,7 +1336,12 @@ impl Handler for Fingers {
                 (ffi::WM_POINTERUP, 7),
                 (ffi::WM_POINTERDOWN, 9),
                 (ffi::WM_POINTERUP, 0x8000_0009),
-                (ffi::WM_POINTERDOWN, 10),
+                (ffi::WM_POINTERDOWN, 9),
+                (ffi::WM_POINTERUPDATE, 0x8000_0009),
+                (ffi::WM_POINTERUPDATE, 9),
+                (ffi::WM_POINTERDOWN, 12),
+                (ffi::WM_POINTERDOWN, 0x2000_000A),
+                (ffi::WM_POINTERUP, 12),
             ];
             self.phases = messages
                 .map(|(msg, wparam)| imp.with_state(|state| state.finger_phase(msg, wparam)))
@@ -1373,9 +1378,16 @@ fn only_the_first_finger_is_told_of() {
             Some(Up),
             down,
             Some(Cancelled),
-            down
+            down,
+            Some(Cancelled),
+            None,
+            down,
+            down,
+            None
         ]
     );
-    let phase = Cancelled;
-    assert_eq!(fingers.events, [Event::Touch { phase, x: 0, y: 0 }]);
+    let [Event::Touch { phase, .. }] = fingers.events[..] else {
+        panic!("{:?}", fingers.events);
+    };
+    assert_eq!(phase, Cancelled);
 }

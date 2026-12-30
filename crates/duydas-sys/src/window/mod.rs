@@ -456,6 +456,8 @@ pub enum Event {
         x: i32,
         /// Vertical position.
         y: i32,
+        /// When, in milliseconds since some moment. It starts again at 0 after 49 days.
+        time: u32,
     },
     /// The wheel or touchpad scrolled, in notches: 1.0 is one wheel detent, fractions come
     /// from high-resolution devices. Positive `dy` means the wheel turned away from the user

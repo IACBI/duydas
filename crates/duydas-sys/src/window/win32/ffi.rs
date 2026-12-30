@@ -55,6 +55,26 @@ pub(super) struct Msg {
     pub(super) pt: Point,
 }
 
+/// `POINTER_INFO`
+#[repr(C)]
+#[derive(Default)]
+pub(super) struct PointerInfo {
+    pub(super) kind: u32,
+    pub(super) id: u32,
+    pub(super) frame: u32,
+    pub(super) flags: u32,
+    pub(super) source: Handle,
+    pub(super) target: Handle,
+    pub(super) places: [Point; 4],
+    /// In milliseconds since the system started.
+    pub(super) time: u32,
+    pub(super) history: u32,
+    pub(super) input_data: i32,
+    pub(super) keys: u32,
+    pub(super) performance_count: u64,
+    pub(super) change: i32,
+}
+
 #[repr(C)]
 #[derive(Debug, Default)]
 pub(super) struct PaintStruct {
@@ -198,6 +218,8 @@ pub(super) const WM_POINTERUP: u32 = 0x0247;
 pub(super) const WM_POINTERCAPTURECHANGED: u32 = 0x024C;
 /// `POINTER_MESSAGE_FLAG_CANCELED`
 pub(super) const POINTER_CANCELED: u16 = 0x8000;
+/// `POINTER_MESSAGE_FLAG_PRIMARY`
+pub(super) const POINTER_PRIMARY: u16 = 0x2000;
 pub(super) const PT_TOUCH: u32 = 2;
 pub(super) const WM_IME_SETCONTEXT: u32 = 0x0281;
 pub(super) const WM_IME_NOTIFY: u32 = 0x0282;
@@ -352,7 +374,7 @@ unsafe extern "system" {
     pub(super) fn ClientToScreen(hwnd: Handle, point: *mut Point) -> i32;
     pub(super) fn GetFocus() -> Handle;
     pub(super) fn GetForegroundWindow() -> Handle;
-    pub(super) fn GetPointerType(pointer: u32, kind: *mut u32) -> i32;
+    pub(super) fn GetPointerInfo(pointer: u32, info: *mut PointerInfo) -> i32;
     pub(super) fn ScreenToClient(hwnd: Handle, point: *mut Point) -> i32;
     pub(super) fn BeginPaint(hwnd: Handle, paint: *mut PaintStruct) -> Handle;
     pub(super) fn EndPaint(hwnd: Handle, paint: *const PaintStruct) -> i32;

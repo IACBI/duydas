@@ -1007,3 +1007,28 @@ fn a_menu_opens_at_a_pick_list_that_is_scrolled_out_of_view() {
     assert_eq!(combo(&mut ui).1, Some(true));
     assert!(popup(&mut ui).is_some());
 }
+
+#[test]
+fn a_finger_scrolls_a_long_menu_and_picks_from_it() {
+    let mut ui = picker_ui(&ITEMS, None, standard, 1.0);
+    let mut finger = |phase, y| {
+        let (x, time) = (20, 0);
+        ui.event(window::Event::Touch { phase, x, y, time });
+    };
+    finger(window::TouchPhase::Down, 20);
+    finger(window::TouchPhase::Up, 20);
+    // As far as the wheel in the test above.
+    finger(window::TouchPhase::Down, 200);
+    finger(window::TouchPhase::Moved, 180);
+    finger(window::TouchPhase::Moved, 152);
+    finger(window::TouchPhase::Up, 152);
+    assert!(popup(&mut ui).is_some());
+    let mut finger = |phase| {
+        let (x, y, time) = (20, 50, 0);
+        ui.event(window::Event::Touch { phase, x, y, time });
+    };
+    finger(window::TouchPhase::Down);
+    finger(window::TouchPhase::Up);
+    assert_eq!(log(&ui), [Msg::Pick("item 01")]);
+    assert_eq!(popup(&mut ui), None);
+}

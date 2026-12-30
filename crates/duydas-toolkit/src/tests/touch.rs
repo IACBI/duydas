@@ -5,14 +5,18 @@ use std::time::{Duration, Instant};
 use duydas_render::Scene;
 use duydas_sys::window::{self, Key, TouchPhase};
 
-use super::{Harness, Msg, key, label, log, quiet_row, ui};
+use super::{Harness, Msg, Seen, key, label, log, quiet_row, seen, ui};
 use crate::widgets::{button, column, scrollable, text_input};
 use crate::*;
 
 type Ui<S> = UserInterface<Harness<S>>;
 
+fn finger_at<S>(ui: &mut Ui<S>, phase: TouchPhase, x: i32, y: i32, time: u32) {
+    ui.event(window::Event::Touch { phase, x, y, time });
+}
+
 fn finger<S>(ui: &mut Ui<S>, phase: TouchPhase, x: i32, y: i32) {
-    ui.event(window::Event::Touch { phase, x, y });
+    finger_at(ui, phase, x, y, 100);
 }
 
 fn tap<S>(ui: &mut Ui<S>, x: i32, y: i32) {
@@ -41,11 +45,11 @@ fn buttons() -> (Ui<()>, Instant) {
 
 /// Up by 10 every 10 ms, from 150 to 50.
 fn swipe(ui: &mut Ui<()>, now: &mut Instant) {
-    finger(ui, TouchPhase::Down, 50, 150);
-    for step in 1..=10 {
+    finger_at(ui, TouchPhase::Down, 50, 150, 0);
+    for (time, y) in (10..=100).step_by(10).zip((50..=140).rev().step_by(10)) {
         *now += Duration::from_millis(10);
         ui.set_clock(*now);
-        finger(ui, TouchPhase::Moved, 50, 150 - step * 10);
+        finger_at(ui, TouchPhase::Moved, 50, y, time);
         ui.draw(&mut Scene::new());
     }
 }
@@ -56,9 +60,7 @@ fn the_content_goes_with_the_finger_and_nothing_is_pressed() {
     swipe(&mut ui, &mut now);
     assert_eq!(ui.layout_tree().offset, 100.0);
     // It rested, so nothing goes on.
-    now += Duration::from_millis(200);
-    ui.set_clock(now);
-    finger(&mut ui, TouchPhase::Up, 50, 50);
+    finger_at(&mut ui, TouchPhase::Up, 50, 50, 300);
     ui.draw(&mut Scene::new());
     assert_eq!((ui.layout_tree().offset, ui.next_frame()), (100.0, None));
     assert_eq!(log(&ui), []);
@@ -126,6 +128,32 @@ fn a_swipe_ends_by_itself_and_a_key_drops_the_rest() {
 }
 
 #[test]
+fn what_comes_after_a_swipe_begins_where_that_ends() {
+    let swiped = || {
+        let (mut ui, mut now) = buttons();
+        swipe(&mut ui, &mut now);
+        finger(&mut ui, TouchPhase::Up, 50, 50);
+        (ui, now)
+    };
+    let rest = |ui: &mut Ui<()>| {
+        ui.draw(&mut Scene::new());
+        while let Some(next) = ui.next_frame() {
+            ui.set_clock(next);
+            ui.draw(&mut Scene::new());
+        }
+        ui.layout_tree().offset
+    };
+    let (mut ui, _) = swiped();
+    super::wheel(&mut ui, 50, 50, -1.0);
+    assert!((rest(&mut ui) - 148.0).abs() < 1e-3);
+    // The charger is pulled out.
+    let (mut ui, now) = swiped();
+    ui.set_motion_welcome(false);
+    ui.set_clock(now + Duration::from_millis(50));
+    assert_eq!(rest(&mut ui), 100.0);
+}
+
+#[test]
 fn a_finger_that_is_taken_away_presses_nothing() {
     let (mut ui, _) = buttons();
     finger(&mut ui, TouchPhase::Down, 50, 50);
@@ -133,6 +161,11 @@ fn a_finger_that_is_taken_away_presses_nothing() {
     finger(&mut ui, TouchPhase::Up, 50, 50);
     finger(&mut ui, TouchPhase::Down, 50, 50);
     ui.event(window::Event::Focused(false));
+    finger(&mut ui, TouchPhase::Up, 50, 50);
+    assert_eq!(log(&ui), []);
+    finger(&mut ui, TouchPhase::Down, 50, 50);
+    let (width, height) = (400, 200);
+    ui.event(window::Event::Resized { width, height });
     finger(&mut ui, TouchPhase::Up, 50, 50);
     assert_eq!(log(&ui), []);
     // Nor one that leaves the button sideways.
@@ -153,14 +186,103 @@ fn the_buttons_of_a_row_are_seen_before_they_can_be_pressed() {
         scrollable(column(rows).spacing(0.0)).height(200.0).into()
     });
     ui.draw(&mut Scene::new());
+    assert_eq!(seen(&mut ui, 0), Seen::Nothing);
     tap(&mut ui, 110, 10);
     assert_eq!(log(&ui), []);
+    assert_eq!(seen(&mut ui, 0), Seen::ButtonInUse);
     tap(&mut ui, 110, 10);
     assert_eq!(log(&ui), [Msg::Add]);
+    // Only what has the focus now, as after a click.
+    assert_eq!(seen(&mut ui, 0), Seen::Button);
     // Another touch beside them shows them as well.
     tap(&mut ui, 50, 10);
+    assert_eq!(seen(&mut ui, 0), Seen::RowAndButton);
     tap(&mut ui, 110, 10);
     assert_eq!(log(&ui), [Msg::Add, Msg::Add]);
+    // Nobody has seen it as long as it is not drawn.
+    for _ in 0..2 {
+        finger(&mut ui, TouchPhase::Down, 110, 10);
+        finger(&mut ui, TouchPhase::Up, 110, 10);
+    }
+    assert_eq!(log(&ui).len(), 2);
+    // Nor is it dragged.
+    ui.event(window::Event::PointerLeft);
+    ui.draw(&mut Scene::new());
+    finger(&mut ui, TouchPhase::Down, 110, 10);
+    finger(&mut ui, TouchPhase::Moved, 122, 10);
+    finger(&mut ui, TouchPhase::Up, 110, 10);
+    ui.draw(&mut Scene::new());
+    assert_eq!(log(&ui).len(), 2);
+}
+
+#[test]
+fn where_the_finger_is_lifted_counts() {
+    let (mut ui, _) = buttons();
+    finger(&mut ui, TouchPhase::Down, 50, 50);
+    finger(&mut ui, TouchPhase::Up, 250, 50);
+    assert_eq!(log(&ui), []);
+    finger(&mut ui, TouchPhase::Down, 50, 150);
+    finger(&mut ui, TouchPhase::Up, 50, 100);
+    assert_eq!((log(&ui).len(), ui.layout_tree().offset), (0, 50.0));
+}
+
+#[test]
+fn what_came_under_the_finger_meanwhile_is_not_pressed() {
+    let mut ui = super::ui_with(
+        false,
+        |has_come| {
+            let one = |n: u32| {
+                let button = button(label("ab")).width(100.0).height(40.0);
+                Element::from(button.on_press(Msg::Press(n))).key(n)
+            };
+            let new = has_come.then(|| one(0));
+            column(new.into_iter().chain([one(1)])).spacing(0.0).into()
+        },
+        |has_come, msg| *has_come = matches!(msg, Msg::Add),
+        (400, 300),
+        1.0,
+    );
+    ui.draw(&mut Scene::new());
+    finger(&mut ui, TouchPhase::Down, 50, 20);
+    ui.update(Msg::Add);
+    finger(&mut ui, TouchPhase::Up, 50, 20);
+    assert_eq!(log(&ui), [Msg::Add]);
+    tap(&mut ui, 50, 20);
+    assert_eq!(log(&ui).last(), Some(&Msg::Press(0)));
+}
+
+#[test]
+fn the_mouse_comes_before_a_finger() {
+    let (mut ui, _) = buttons();
+    finger(&mut ui, TouchPhase::Down, 50, 20);
+    super::move_to(&mut ui, 50, 60);
+    super::button_event(&mut ui, true, 50, 60);
+    finger(&mut ui, TouchPhase::Up, 50, 20);
+    finger(&mut ui, TouchPhase::Down, 50, 60);
+    finger(&mut ui, TouchPhase::Up, 50, 60);
+    assert_eq!(log(&ui), []);
+    super::button_event(&mut ui, false, 50, 60);
+    assert_eq!(log(&ui), [Msg::Press(1)]);
+}
+
+#[test]
+fn only_what_a_finger_scrolled_goes_on() {
+    let (mut ui, _) = buttons();
+    // It is at its beginning already.
+    finger_at(&mut ui, TouchPhase::Down, 50, 50, 0);
+    finger_at(&mut ui, TouchPhase::Moved, 50, 150, 50);
+    finger_at(&mut ui, TouchPhase::Up, 50, 150, 50);
+    tap(&mut ui, 50, 20);
+    assert_eq!(log(&ui), [Msg::Press(0)]);
+    // Nor in a window that somebody left meanwhile.
+    let (mut ui, mut now) = buttons();
+    swipe(&mut ui, &mut now);
+    finger(&mut ui, TouchPhase::Up, 50, 50);
+    ui.event(window::Event::Focused(false));
+    ui.event(window::Event::Focused(true));
+    ui.set_clock(now + Duration::from_millis(100));
+    ui.draw(&mut Scene::new());
+    assert_eq!(ui.layout_tree().offset, 100.0);
 }
 
 #[test]
@@ -187,4 +309,13 @@ fn a_finger_along_a_line_selects_its_text() {
     finger(&mut ui, TouchPhase::Moved, 290, 13);
     finger(&mut ui, TouchPhase::Up, 290, 13);
     assert_eq!(ui.app().state.selected_text(), "abcdefgh");
+    // What the system takes away is over, and the mouse goes on with none of it.
+    ui.set_clock(Instant::now() + Duration::from_secs(5));
+    finger(&mut ui, TouchPhase::Down, 2, 12);
+    finger(&mut ui, TouchPhase::Moved, 30, 13);
+    let selected = ui.app().state.selected_text().to_owned();
+    assert!(!selected.is_empty() && selected.len() < 8, "{selected}");
+    finger(&mut ui, TouchPhase::Cancelled, 0, 0);
+    super::move_to(&mut ui, 290, 13);
+    assert_eq!(ui.app().state.selected_text(), selected);
 }
