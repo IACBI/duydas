@@ -1,11 +1,11 @@
 //! Files that go with a message, and those of others.
 
 use super::*;
-use crate::app::conversation::Message as Say;
+use crate::app::conversation::{self, Message as Say};
 use crate::backend::{NoPicture, Private, Unattachable, Unsaved};
 use duydas_client::attached::Attached;
 use duydas_client::outbox::SendId;
-use duydas_core::MOST_FILES;
+use duydas_core::{Emoji, MOST_FILES};
 use duydas_proto::v1::File;
 use duydas_toolkit::Image;
 use std::path::PathBuf;
@@ -863,9 +863,13 @@ fn a_message_that_the_top_cuts_stays_where_it_is() {
         let (x, y) = react(&mut ui, id).expect("the button");
         let before = Some(y);
         assert!(before < Some(300), "{before:?}");
-        for _ in 0..2 {
+        let first = Emoji::all().next().expect("an emoji");
+        let first = conversation::emoji_name(&Localizer::new(UiLocale::SHIPPED[0]), first);
+        for is_open in [true, false] {
             // By the pointer: a key would bring the ring around it into view too.
             click(&mut ui, (x + 3, y + 1));
+            let shown = walk(&mut ui, |node| node.name == first);
+            assert_eq!(shown.is_some(), is_open);
             // Fractions of a pixel may be rounded otherwise.
             let after = react(&mut ui, id).map(|(_, y)| y);
             let is_same = after.zip(before).is_some_and(|(a, b)| a.abs_diff(b) <= 1);

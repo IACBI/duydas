@@ -558,6 +558,28 @@ fn the_keys_go_on_from_the_row_that_the_list_went_to() {
     assert_eq!(tree.focus(), Some(find(&tree, Role::ListItem, "row 21")));
 }
 
+/// The keys bring a row into view with the ring around it, also where a click began.
+#[test]
+fn the_keys_show_a_whole_row_after_a_click_too() {
+    fn view(rows: &[u32; 9]) -> Element<'_, Msg> {
+        let row = |_: &u32| crate::widgets::Space::new(100.0, 40.0).into();
+        let list = virtual_list(rows, |id| *id, row);
+        list.height(100.0).browsable(true).into()
+    }
+    let rows = std::array::from_fn(|i| i as u32);
+    let mut ui = super::ui_with(rows, view, |_, _| {}, (400, 300), 1.0);
+    ui.layout_tree();
+    super::click(&mut ui, 20, 10);
+    ui.layout_tree();
+    let start = ui.layout_tree().offset;
+    // The first one goes to the first row.
+    for _ in 0..3 {
+        key(&mut ui, Key::ArrowDown, false);
+    }
+    // The third row ends at 120, and the ring and a pixel are below it.
+    assert_eq!(ui.layout_tree().offset - start, 25.0);
+}
+
 /// It would begin again at its top otherwise, whenever the keys came to its end.
 #[test]
 fn the_keys_stop_at_the_end_of_a_last_row_that_is_taller_than_the_view() {

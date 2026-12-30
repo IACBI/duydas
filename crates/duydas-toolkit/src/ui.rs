@@ -99,7 +99,8 @@ struct Core<M> {
     hits: Vec<Hit>,
     orders: HashMap<Id, u32>,
     reveal: Option<Id>,
-    /// The focus went on by a key, and not by a press that the pointer may still be at.
+    /// What was last asked for was so by a key, and not by a press that the pointer may still be at. It
+    /// is kept from then on: other input may come before the layout that shows it.
     is_focus_by_key: bool,
     /// A key, or a screen reader, was used since the last press of the pointer.
     is_key_last: bool,
@@ -400,6 +401,7 @@ impl<A: App> UserInterface<A> {
 
     /// Runs the app's update with a message, as a button or a [`Sender`] would.
     pub fn update(&mut self, message: A::Message) {
+        self.core.is_focus_by_key = self.core.is_key_last;
         self.with_app(|app, cx| app.update(message, cx));
     }
 
@@ -937,6 +939,7 @@ impl<A: App> UserInterface<A> {
             }
             Event::Access(Action::Reveal) => {
                 core.reveal = Some(id);
+                core.is_focus_by_key = true;
                 core.redraw = true;
             }
             _ => {}
@@ -1273,7 +1276,6 @@ impl<M> Core<M> {
             interaction.focused = Some(id);
             interaction.focus_visible = true;
             interaction.are_keys_last = true;
-            self.is_focus_by_key = self.is_key_last;
             // Whatever it is in scrolls to it with the next layout.
             self.reveal = Some(id);
             self.redraw = true;
@@ -1623,6 +1625,9 @@ impl<M> Core<M> {
             crate::Status::Ignored
         };
         self.redraw |= cx.redraw;
+        if status.is_captured() {
+            self.is_focus_by_key = self.is_key_last;
+        }
         // Its owner may be scrolled out of view, when it opens by a key or by assistive technology.
         // What the pointer pressed is in view, and stays where it is.
         if let Some((owner, _)) = self.interaction.popup

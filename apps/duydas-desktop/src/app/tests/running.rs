@@ -1524,7 +1524,9 @@ fn the_button_of_a_form_is_seen_whole() {
             let [(id, _)] = buttons(&tree, &name)[..] else {
                 panic!("{name}");
             };
-            let bounds = tree.get(id).expect("a node").bounds;
+            let node = tree.get(id).expect("a node");
+            assert!(!node.offscreen, "{locale:?} {wrong:?}");
+            let bounds = node.bounds;
             // Text with room around it: 23 + 2 * 12.
             assert!(
                 bounds.height >= 46 && bounds.y >= 0,

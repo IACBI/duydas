@@ -1861,11 +1861,14 @@ fn what_a_press_leads_to_moves_as_little_as_it_can() {
         );
         ui.layout_tree();
         click(&mut ui, 10, 8);
+        // Another key right after it changes nothing.
+        key(&mut ui, Key::Shift, true);
+        ui.layout_tree();
+        assert_eq!(ui.layout_tree().scroll, 0);
         if by_key {
             key(&mut ui, Key::Enter, false);
         } else {
             // Once more at the same place, where the focus has moved away meanwhile.
-            ui.layout_tree();
             click(&mut ui, 10, 8);
         }
         ui.layout_tree();
