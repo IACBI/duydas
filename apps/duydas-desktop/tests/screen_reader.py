@@ -262,8 +262,17 @@ def said():
 wait_for("who is in the call",
          lambda: "bora" in said() and len([one for one in said() if one.startswith("cem ")]) == 1)
 before = said()
+
+
+def is_below(button, other):
+    top, above = (Atspi.Component.get_extents(it, Atspi.CoordType.SCREEN).y for it in (button, other))
+    return top > above
+
+
 press(here()[0])
-buttons = once("the buttons for a call that is over", own_call, lambda found: len(found) == 2)
+# While the app joins there are two buttons too, side by side, which go away with the answer.
+buttons = once("the buttons for a call that is over", own_call,
+               lambda found: len(found) == 2 and is_below(found[1], found[0]))
 wait_for("why there is no call", lambda: len([one for one in said() if one not in before]) == 1)
 press(buttons[1])
 wait_for("nothing of that any more", lambda: not own_call() and len(here()) == 3

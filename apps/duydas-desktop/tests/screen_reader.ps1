@@ -101,8 +101,10 @@ function Said { All $window $C::Text | ForEach-Object { $_.Current.Name } }
 Await 'who is in the call' { @(Said) -contains 'bora' -and @(@(Said) -clike 'cem *').Count -eq 1 }
 $before = @(Said)
 Press @(Here)[0]
+# While the app joins there are two buttons too, side by side, which go away with the answer.
 Await 'why there is no call' {
-  @(OwnCall).Count -eq 2 -and @(@(Said) | Where-Object { $before -notcontains $_ }).Count -eq 1
+  $tops = @(OwnCall | ForEach-Object { $_.Current.BoundingRectangle.Top })
+  $tops.Count -eq 2 -and $tops[1] -gt $tops[0] -and @(@(Said) | Where-Object { $before -notcontains $_ }).Count -eq 1
 }
 Press @(OwnCall)[1]
 Await 'nothing of that any more' { @(OwnCall).Count -eq 0 -and @(Here).Count -eq 3 -and @(Said).Count -eq $before.Count }
