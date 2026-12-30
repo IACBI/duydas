@@ -12,7 +12,7 @@ use duydas_proto::requests::{Channel, Invite, Me, Member};
 use duydas_toolkit::editor::{Action, Content};
 use duydas_toolkit::widgets::{
     Button, ButtonStyle, ContainerStyle, button, checkbox, column, container, horizontal_rule,
-    pick_list, row, scrollable, text, text_input, virtual_list,
+    pick_list, row, scrollable, text, text_input, virtual_list, wrap,
 };
 use duydas_toolkit::{Alignment, Element, Length, Padding, Theme, Weight};
 use duydas_ui::tokens::{radius, space, text as type_scale};
@@ -44,6 +44,10 @@ const ACCOUNTS: [u32; 5] = [1, 5, 10, 25, 100];
 const DAYS: [u32; 5] = [1, 7, 30, 90, 365];
 
 const FORM_WIDTH: f32 = 480.0;
+
+/// How wide a list of people and the like is at most: in a wider one the button in a row would be far
+/// away from what it is about.
+const LIST_WIDTH: f32 = 800.0;
 
 #[derive(Debug, Clone)]
 pub(crate) enum Message {
@@ -1131,14 +1135,30 @@ impl Pages {
         let close = button(text(l.tr(back)))
             .style(ButtonStyle::Secondary)
             .on_press(AppMessage::Conversation(conversation::Message::Close))
-            .padding(space::SM);
+            .padding(Padding::symmetric(space::SM, space::MD));
         // There the button that leads back to the search has them.
         let close = if self.page == Page::Found {
             Element::from(close)
         } else {
             self.with_keys(close, Keys::Close)
         };
-        vec![Element::from(title).key("title"), close.key("close")]
+        let is_in_roles = matches!(self.page, Page::RolePeople(_) | Page::RoleForm(_));
+        let roles = is_in_roles.then(|| {
+            let back = Some(Message::Open(Page::Roles));
+            let back = act(l.tr(Key::RolesBack), ButtonStyle::Secondary, back);
+            Element::from(back).key("back")
+        });
+        let found = (self.page == Page::Found).then(|| {
+            let back = Some(Message::Search(SearchMessage::Back));
+            let back = act(l.tr(Key::SearchBack), ButtonStyle::Secondary, back);
+            self.with_keys(back, Keys::Close)
+        });
+        let first = roles.or(found);
+        let buttons = wrap(first.into_iter().chain([close.key("close")])).spacing(space::SM);
+        vec![
+            Element::from(title).key("title"),
+            Element::from(buttons).key("buttons"),
+        ]
     }
 
     /// The page with the settings, which are the app's.
@@ -1185,8 +1205,11 @@ impl Pages {
                     Page::Found => self.found_page(l, theme),
                     _ => self.roles_page(l, theme),
                 });
-                return column(parts)
+                let parts = column(parts)
                     .spacing(space::MD)
+                    .width(Length::Fill)
+                    .height(Length::Fill);
+                return container(container(parts).max_width(LIST_WIDTH))
                     .padding(space::XL)
                     .width(Length::Fill)
                     .height(Length::Fill)
@@ -1198,8 +1221,8 @@ impl Pages {
             Page::SecondStep => self.step_page(l, theme),
         };
         parts.extend(page);
-        let parts = column(parts)
-            .spacing(space::MD)
+        let parts = column(parts).spacing(space::MD).width(Length::Fill);
+        let parts = container(container(parts).max_width(LIST_WIDTH))
             .padding(space::XL)
             .width(Length::Fill);
         let page = scrollable(parts).width(Length::Fill).height(Length::Fill);
@@ -1328,7 +1351,7 @@ impl Pages {
                 Message::AddPerson,
             );
             let add = (!self.is_waiting).then_some(Message::AddPerson);
-            let add = act(l.tr(Key::PersonAdd), ButtonStyle::Primary, add);
+            let add = beside_field(l.tr(Key::PersonAdd), add);
             let line = row([field, Element::from(add).key("add")])
                 .spacing(space::SM)
                 .align_items(Alignment::Center);
@@ -1444,13 +1467,15 @@ impl Pages {
         // It gets the keys, so the question is what a screen reader says next.
         .label(l.tr_args(Key::CancelAsked, &args!(question = question.as_str())));
         let mut buttons: Vec<Element<'a, AppMessage>> = Vec::new();
-        for (verb, message) in choices {
-            let style = if buttons.is_empty() {
-                ButtonStyle::Primary
-            } else {
-                ButtonStyle::Secondary
+        let choices: Vec<_> = choices.into_iter().collect();
+        for (verb, message) in &choices {
+            let style = match verb {
+                // None of several is the one to take.
+                _ if choices.len() > 1 => ButtonStyle::Secondary,
+                Key::BanLift => ButtonStyle::Primary,
+                _ => ButtonStyle::Danger,
             };
-            let go = act(l.tr(verb), style, free(message));
+            let go = act(l.tr(*verb), style, free(message.clone()));
             buttons.push(Element::from(go).key(verb.id()));
         }
         buttons.push(self.with_keys(keep, Keys::Keep).key("keep"));
@@ -1633,7 +1658,9 @@ impl Pages {
                 Key::InviteRemove,
                 Message::RemoveInvite(invite.id),
             ));
-        } else {
+        }
+        let mut lines = vec![in_line(lines)];
+        if self.asked != Some(invite.id) {
             let ask = (!self.is_waiting).then_some(Message::Ask(invite.id));
             let label = l.tr_args(Key::InviteRemoveLabel, &args!(invite = into.as_str()));
             let remove = act(l.tr(Key::InviteRemove), ButtonStyle::Text, ask).label(label);
@@ -1681,12 +1708,31 @@ pub(super) fn manage(message: Message) -> AppMessage {
     AppMessage::Conversation(conversation::Message::Manage(message))
 }
 
+/// The button that goes with a field, as tall as that is.
+fn beside_field<'a>(said: String, message: Option<Message>) -> Button<'a, AppMessage> {
+    act(said, ButtonStyle::Primary, message).padding(space::MD)
+}
+
+/// The text in a card, in line with the words of the buttons below it, which have no edge.
+fn in_line<'a>(lines: Vec<Element<'a, AppMessage>>) -> Element<'a, AppMessage> {
+    let lines = column(lines).spacing(space::XS).width(Length::Fill);
+    container(lines)
+        .padding(Padding::symmetric(0.0, space::SM))
+        .width(Length::Fill)
+        .into()
+}
+
 /// A button, or one that does nothing now.
 fn act<'a>(said: String, style: ButtonStyle, message: Option<Message>) -> Button<'a, AppMessage> {
+    let beside = if style == ButtonStyle::Text {
+        space::SM
+    } else {
+        space::MD
+    };
     button(text(said))
         .style(style)
         .on_press_maybe(message.map(manage))
-        .padding(space::SM)
+        .padding(Padding::symmetric(space::SM, beside))
 }
 
 fn quiet<'a>(said: String, theme: Theme) -> Element<'a, AppMessage> {

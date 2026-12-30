@@ -14,7 +14,7 @@ use duydas_ui::tokens::{space, text as type_scale};
 use super::super::Message as AppMessage;
 use super::{Keys, List, Message, Outcome, Page, Pages, act, card, failed, manage, quiet};
 use crate::app::conversation::files::gist_of;
-use crate::app::icons;
+use crate::app::{icons, initial};
 use crate::backend::{Command, Manage, Managed, Unmanaged};
 
 /// Makes the button as high as what is easy to hit, and no higher.
@@ -433,6 +433,9 @@ impl Pages {
             return vec![quiet(l.tr(Key::ManageNotAllowed), theme).key("not-allowed")];
         }
         let mut parts = vec![quiet(l.tr(Key::BansHint), theme).key("about")];
+        if self.moderation.has_more_bans && matches!(self.moderation.bans, List::Here(_)) {
+            parts.push(quiet(l.tr(Key::BansMore), theme).key("more"));
+        }
         parts.extend(self.outcome(l, theme));
         parts.push(match &self.moderation.bans {
             List::Loading => quiet(l.tr(Key::ListLoading), theme).key("loading"),
@@ -452,9 +455,6 @@ impl Pages {
                 Element::from(list).key("bans")
             }
         });
-        if self.moderation.has_more_bans && matches!(self.moderation.bans, List::Here(_)) {
-            parts.push(quiet(l.tr(Key::BansMore), theme).key("more"));
-        }
         parts
     }
 
@@ -486,7 +486,8 @@ impl Pages {
             let ask = (!self.is_waiting).then_some(Message::Ask(id));
             let lift = act(l.tr(Key::BanLift), ButtonStyle::Text, ask);
             let lift = lift.label(named(Key::BanLiftLabel));
-            row([who.into(), self.with_keys(lift, Keys::Ask(id))])
+            let disc = initial::initial(l, theme, &ban.name, initial::MEDIUM, false);
+            row([disc, who.into(), self.with_keys(lift, Keys::Ask(id))])
                 .spacing(space::SM)
                 .align_items(Alignment::Center)
                 .into()

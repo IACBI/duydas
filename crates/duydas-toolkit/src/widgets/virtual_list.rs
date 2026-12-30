@@ -905,6 +905,7 @@ impl<'a, T, M: Clone> Widget<M> for VirtualList<'a, T, M> {
         // spare, its top goes to the view's top, which is the same pixel however it rounds.
         let mut revealed = false;
         let scale = cx.scale();
+        let ring = cx.room_for_ring();
         let mut found = cx.reveal().and_then(|target| {
             laid.iter()
                 .find_map(|(&i, (_, node))| node.find(target).map(|rect| (i, rect)))
@@ -925,11 +926,9 @@ impl<'a, T, M: Clone> Widget<M> for VirtualList<'a, T, M> {
         if let Some((i, rect)) = found {
             let state = cx.state::<State>();
             let height = f64::from(rect.height);
-            let spare = if rect.height + 2.0 / scale <= size.height {
-                1.0 / scale
-            } else {
-                0.0
-            };
+            let fits = |spare: &f32| rect.height + 2.0 * spare <= size.height;
+            let spares = [1.0 / scale + ring, 1.0 / scale];
+            let spare = spares.into_iter().find(fits).unwrap_or(0.0);
             let top = state.row_top(i) + f64::from(rect.y);
             let above = top - f64::from(spare) < offset;
             let below = top + height + f64::from(spare) > offset + viewport;

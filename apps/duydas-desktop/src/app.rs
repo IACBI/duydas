@@ -230,6 +230,15 @@ fn ways(l: &Localizer) -> Vec<Way> {
     Shown::ALL.map(way).into()
 }
 
+/// What stands above the content of a screen in the middle of the window.
+#[derive(Clone, Copy)]
+enum Head {
+    Welcome,
+    /// The same, but small: the button of a form is to be in sight.
+    Form,
+    Says(Key),
+}
+
 impl App {
     /// `l10n` is for the language that is kept, or else for that of the system. `keys` are those to
     /// talk with.
@@ -718,6 +727,7 @@ impl App {
         let own_call = self.own_call(conversation).map(|call| {
             let call = scrollable(call).width(Length::Fill).height(Length::Shrink);
             let call = container(call).width(Length::Fill).max_height(TALLEST_CALL);
+            let call = column([horizontal_rule().into(), call.into()]).width(Length::Fill);
             Element::from(call).key("call")
         });
         let own_call = own_call.into_iter();
@@ -810,7 +820,7 @@ impl App {
         let sign_out = button(text(l.tr(Key::SignOut)))
             .style(ButtonStyle::Secondary)
             .on_press(Message::SignOut)
-            .padding(space::SM);
+            .padding(Padding::symmetric(space::SM, space::MD));
         let mut account = vec![
             text(self.signed_in_as(&conversation.account))
                 .color(self.theme.text_muted)
@@ -830,8 +840,7 @@ impl App {
     /// The call that the user is in. It is there on each screen: their microphone may be on.
     fn own_call<'a>(&'a self, conversation: &'a Conversation) -> Option<Element<'a, Message>> {
         let call = conversation.own_call(&self.l10n, self.theme)?;
-        let call = column([horizontal_rule().into(), call]).width(Length::Fill);
-        Some(Element::from(call).key("call"))
+        Some(call.key("call"))
     }
 
     fn leaving<'a>(&'a self, conversation: &'a Conversation) -> Element<'a, Message> {
@@ -843,11 +852,11 @@ impl App {
                 .padding(space::MD)
         };
         let buttons = row([
-            act(Key::Cancel, ButtonStyle::Primary, Message::Stay)
+            act(Key::Cancel, ButtonStyle::Secondary, Message::Stay)
                 .focus(0)
                 .catch_focus(true)
                 .into(),
-            act(Key::SignOutAnyway, ButtonStyle::Secondary, Message::SignOut).into(),
+            act(Key::SignOutAnyway, ButtonStyle::Danger, Message::SignOut).into(),
         ])
         .spacing(space::SM);
         let lost = self.would_be_lost(conversation).into_iter();
@@ -861,24 +870,36 @@ impl App {
     }
 
     /// A screen in the middle of the window, which scrolls if the window is too small.
-    fn middle<'a>(&'a self, content: Element<'a, Message>) -> Element<'a, Message> {
+    fn middle<'a>(&'a self, head: Head, content: Element<'a, Message>) -> Element<'a, Message> {
         let l = &self.l10n;
+        let (heading, logo) = match head {
+            Head::Welcome => (Key::WelcomeHeading, 96.0),
+            Head::Form => (Key::WelcomeHeading, 64.0),
+            Head::Says(key) => (key, 96.0),
+        };
+        let tagline = matches!(head, Head::Welcome)
+            .then(|| text(l.tr(Key::AppTagline)).size(type_scale::TITLE).into());
         let languages = container(self.languages()).max_width(SIDEBAR_WIDTH);
-        let content = column([
-            logo::logo(self.kept.logo, self.theme, 96.0)
-                .moves(true)
-                .into(),
-            text(l.tr(Key::WelcomeHeading))
-                .size(type_scale::DISPLAY)
-                .heading(1)
-                .weight(Weight::Semibold)
-                .into(),
-            text(l.tr(Key::AppTagline)).size(type_scale::TITLE).into(),
-            content.key("content"),
-            languages.into(),
-        ])
-        .spacing(space::LG)
-        .padding(space::XL)
+        let logo = logo::logo(self.kept.logo, self.theme, logo).moves(true);
+        let heading = text(l.tr(heading))
+            .size(type_scale::DISPLAY)
+            .heading(1)
+            .weight(Weight::Semibold);
+        let is_form = matches!(head, Head::Form);
+        let content = column(
+            [
+                Element::from(logo).key("logo"),
+                Element::from(heading).key("heading"),
+            ]
+            .into_iter()
+            .chain(tagline)
+            .chain([
+                content.key("content"),
+                Element::from(languages).key("languages"),
+            ]),
+        )
+        .spacing(if is_form { space::MD } else { space::LG })
+        .padding(if is_form { space::LG } else { space::XL })
         .width(Length::Fill)
         .align_items(Alignment::Center);
         let color = self.kept.logo.tint.color(self.theme.dark);
@@ -1010,13 +1031,15 @@ impl toolkit::App for App {
 
     fn view(&self) -> Element<'_, Message> {
         match &self.screen {
-            Screen::Opening => self.middle(self.caption(Key::Opening).into()),
-            Screen::SigningOut => self.middle(self.caption(Key::SigningOut).into()),
-            Screen::AlreadyOpen => self.middle(self.already_open()),
-            Screen::SignIn(form) => self.middle(form.view(&self.l10n, &self.theme)),
+            Screen::Opening => self.middle(Head::Welcome, text(self.l10n.tr(Key::Opening)).into()),
+            Screen::SigningOut => self.middle(Head::Says(Key::SigningOut), column([]).into()),
+            Screen::AlreadyOpen => self.middle(Head::Welcome, self.already_open()),
+            Screen::SignIn(form) => self.middle(Head::Form, form.view(&self.l10n, &self.theme)),
             Screen::Leaving(conversation) => {
-                let question = self.middle(self.leaving(conversation)).key("question");
+                let question = self.middle(Head::Says(Key::SignOut), self.leaving(conversation));
+                let question = question.key("question");
                 let own_call = self.own_call(conversation).into_iter();
+                let own_call = own_call.flat_map(|call| [horizontal_rule().into(), call]);
                 column([question].into_iter().chain(own_call)).into()
             }
             Screen::Conversation(conversation) => row([

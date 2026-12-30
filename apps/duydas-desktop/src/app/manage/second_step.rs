@@ -440,8 +440,13 @@ impl Pages {
         key: Key,
         message: StepMessage,
     ) -> Element<'a, AppMessage> {
+        let style = if matches!(message, StepMessage::TurnOff) {
+            ButtonStyle::Danger
+        } else {
+            ButtonStyle::Primary
+        };
         let message = (!self.is_waiting).then_some(Message::Step(message));
-        Element::from(act(l.tr(key), ButtonStyle::Primary, message)).key("go")
+        Element::from(act(l.tr(key), style, message)).key("go")
     }
 }
 

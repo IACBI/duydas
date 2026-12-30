@@ -51,7 +51,7 @@ message-not-sent = Not sent
 # Above the start of a message that the server refused, and two buttons. The message may be for
 # another channel than the one on the screen.
 refused-too-long = The server does not take this message, because it is too long:
-refused-not-allowed = This message was not sent, because you may not write in its channel:
+refused-not-allowed = This message was not sent, because you don't have permission to write in its channel:
 refused-other = The server did not take this message:
 # Buttons below that.
 message-retry = Send again
@@ -61,11 +61,11 @@ message-too-long = This message is too long. Shorten it, or send it in parts.
 # The connection to the server. "online" is only said by screen readers, once it is there.
 connecting = Connecting to the server…
 online = Connected
-offline-unreachable = No connection to the server. { app-name } keeps trying, and sends what you write as soon as there is one.
-offline-refused = The server cannot do anything for you at the moment. { app-name } keeps trying.
+offline-unreachable = There is no connection to the server. { app-name } is trying to reconnect. What you write will be sent once the connection is back.
+offline-refused = The server can't serve you at the moment. { app-name } keeps trying.
 offline-not-trusted = This server can't prove that it is the one it says it is. { app-name } sends nothing to it, and keeps trying.
 offline-not-duydas = There is no { app-name } server at this address at the moment. { app-name } keeps trying.
-offline-replaced = Your session is in use somewhere else, so nothing new comes here. Close { app-name } there, and start it again here.
+offline-replaced = Your session is open somewhere else, so no new messages arrive here. Close { app-name } there, then restart it here.
 
 # Button on each message that the user may delete, and what a screen reader calls it. Both have to
 # begin with the same words.
@@ -76,7 +76,7 @@ message-delete-label = Delete: { $start }
 # Below the message, after a click on that button.
 message-delete-ask = Delete this message for everyone in the channel?
 # Said by screen readers once it is gone.
-message-deleted = The message is deleted.
+message-deleted = The message was deleted.
 message-delete-not-allowed = You cannot delete this message. Whoever wrote it may do as much here as you.
 # A button on a message, which the user answers with what they write next. The second one is what
 # screen readers say.
@@ -90,7 +90,7 @@ message-reply-label = Reply: { $start }
 #   $start (String) - the beginning of the other one
 answers = In reply to { $author }: { $start }
 answers-older = In reply to an older message
-answers-deleted = In reply to a message that is deleted
+answers-deleted = In reply to a deleted message
 # Buttons beside these: one goes to the message that is answered, the other has an older one come, of
 # which "answers" then shows the beginning. The second one of each is what screen readers say, and has
 # to begin with the same words.
@@ -167,7 +167,7 @@ files-attached =
 # Why something that was chosen does not go with the message.
 # Variables:
 #   $name (String) - its name
-attach-not-a-file = { $name } is not a file. Folders cannot be sent.
+attach-not-a-file = “{ $name }” is not a file. Folders can't be sent.
 attach-unreadable = { $name } cannot be read.
 # Variables:
 #   $name (String) - the file's name
@@ -217,7 +217,7 @@ file-not-saved-other = The server did not send this file.
 #   $size (String) - how large all of them are
 files-uploading = Sending files: { $done } of { $size }
 # Above a message that was not sent, like the ones above.
-refused-no-files = This message was not sent, because you may not send files on this server:
+refused-no-files = This message was not sent, because you don't have permission to send files on this server:
 refused-file-gone = This message was not sent, because one of its files was changed, moved or deleted:
 refused-file-too-long = This message was not sent, because one of its files is larger than the server takes:
 refused-no-room = This message was not sent, because the server has no room for its files:

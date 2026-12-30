@@ -99,6 +99,11 @@ struct Core<M> {
     hits: Vec<Hit>,
     orders: HashMap<Id, u32>,
     reveal: Option<Id>,
+    /// What was last asked for was so by a key, and not by a press that the pointer may still be at. It
+    /// is kept from then on: other input may come before the layout that shows it.
+    is_focus_by_key: bool,
+    /// A key, or a screen reader, was used since the last press of the pointer.
+    is_key_last: bool,
     /// The button that last took focus because it was asked to, and which time that was.
     focus_taken: Option<(Id, u64)>,
     /// The button whose press started the capture.
@@ -176,6 +181,8 @@ impl<A: App> UserInterface<A> {
                 hits: Vec::new(),
                 orders: HashMap::new(),
                 reveal: None,
+                is_focus_by_key: false,
+                is_key_last: false,
                 focus_taken: None,
                 capture_button: None,
                 capture_kind: None,
@@ -394,6 +401,7 @@ impl<A: App> UserInterface<A> {
 
     /// Runs the app's update with a message, as a button or a [`Sender`] would.
     pub fn update(&mut self, message: A::Message) {
+        self.core.is_focus_by_key = self.core.is_key_last;
         self.with_app(|app, cx| app.update(message, cx));
     }
 
@@ -511,8 +519,8 @@ impl<A: App> UserInterface<A> {
         if let Some((popup, node)) = &laid.popup {
             popup.widget().draw(&mut cx, node);
         }
-        if let Some((of, says)) = cx.tip.take() {
-            draw_tip(&mut cx, of, &says, core.size);
+        if let Some((of, says, below)) = cx.tip.take() {
+            draw_tip(&mut cx, of, &says, below, core.size);
         }
         core.ime_area = cx.ime_area;
         let glide = core.glide.as_ref().and_then(Glide::next);
@@ -639,13 +647,22 @@ impl<A: App> UserInterface<A> {
         match event {
             // A press stops it: what someone presses is to stay where they see it. As these are the
             // ways to open a pop-up, nothing scrolls below one either.
-            window::Event::PointerButton { pressed: true, .. } => self.core.glide = None,
+            window::Event::PointerButton { pressed: true, .. } => {
+                self.core.glide = None;
+                self.core.is_key_last = false;
+            }
             // It was turned at a place that is somewhere else by now.
             window::Event::Resized { .. } | window::Event::ScaleFactorChanged { .. } => {
                 self.core.glide = None;
             }
-            window::Event::Key(key) if key.pressed => self.end_glide(),
-            window::Event::Access(access::Event::Action(..)) => self.end_glide(),
+            window::Event::Key(key) if key.pressed => {
+                self.end_glide();
+                self.core.is_key_last = true;
+            }
+            window::Event::Access(access::Event::Action(..)) => {
+                self.end_glide();
+                self.core.is_key_last = true;
+            }
             _ => {}
         }
         match event {
@@ -922,6 +939,7 @@ impl<A: App> UserInterface<A> {
             }
             Event::Access(Action::Reveal) => {
                 core.reveal = Some(id);
+                core.is_focus_by_key = true;
                 core.redraw = true;
             }
             _ => {}
@@ -1210,6 +1228,7 @@ impl<M> Core<M> {
             text: &mut self.text,
             scale: self.scale,
             reveal: self.reveal.take(),
+            is_focus_by_key: self.is_focus_by_key,
             focused: self.interaction.focused,
             resizing,
             relayout: false,
@@ -1359,6 +1378,7 @@ impl<M> Core<M> {
             text: &mut self.text,
             scale,
             reveal: None,
+            is_focus_by_key: false,
             focused: None,
             resizing,
             relayout: false,
@@ -1519,6 +1539,7 @@ impl<M> Core<M> {
         self.interaction.focused = Some(id);
         self.interaction.focus_visible = true;
         self.interaction.are_keys_last = true;
+        self.is_focus_by_key = true;
         self.reveal = Some(id);
         self.redraw = true;
     }
@@ -1604,6 +1625,9 @@ impl<M> Core<M> {
             crate::Status::Ignored
         };
         self.redraw |= cx.redraw;
+        if status.is_captured() {
+            self.is_focus_by_key = self.is_key_last;
+        }
         // Its owner may be scrolled out of view, when it opens by a key or by assistive technology.
         // What the pointer pressed is in view, and stays where it is.
         if let Some((owner, _)) = self.interaction.popup
@@ -1621,9 +1645,15 @@ impl<M> Core<M> {
 const TIP_GAP: f32 = 6.0;
 const TIP_PADDING: (f32, f32) = (8.0, 4.0);
 
-/// Writes what `of` is, above it, or below it where there is no room above. It is over everything
-/// else, and takes no input.
-fn draw_tip(cx: &mut DrawCx<'_>, of: IRect, says: &str, (width, height): (u32, u32)) {
+/// Writes what `of` is, above it, or below it where there is no room above, or the other way round.
+/// It is over everything else, and takes no input.
+fn draw_tip(
+    cx: &mut DrawCx<'_>,
+    of: IRect,
+    says: &str,
+    is_below: bool,
+    (width, height): (u32, u32),
+) {
     let scale = cx.scale;
     let (width, height) = (width as f32 / scale, height as f32 / scale);
     let style = crate::TextStyle {
@@ -1648,8 +1678,13 @@ fn draw_tip(cx: &mut DrawCx<'_>, of: IRect, says: &str, (width, height): (u32, u
     let last = (width - TIP_GAP - size.width).max(TIP_GAP);
     let x = (middle - size.width / 2.0).clamp(TIP_GAP, last);
     let above = logical(of.y0) - TIP_GAP - size.height;
-    let below = (logical(of.y1) + TIP_GAP).min(height - size.height);
-    let y = if above >= 0.0 { above } else { below };
+    let below = logical(of.y1) + TIP_GAP;
+    let last = height - size.height;
+    let y = if above < 0.0 || is_below && below <= last {
+        below.min(last)
+    } else {
+        above
+    };
     let bounds = crate::Rect::new(x, y, size.width, size.height);
     let theme = *cx.theme;
     // The colors of the window the other way round, so that it is seen on whatever is below it.

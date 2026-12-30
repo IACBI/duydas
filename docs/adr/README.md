@@ -130,3 +130,4 @@ Each ADR records one decision: context, decision, consequences. Copy [`template.
 | [0124](0124-ears-behind-signing-in.md) | Ears behind signing in | Accepted |
 | [0125](0125-a-disc-for-each-person.md) | A disc for each person | Accepted |
 | [0126](0126-smooth-scrolling.md) | Smooth scrolling and soft colors | Accepted |
+| [0127](0127-every-screen-looked-at.md) | Every screen looked at | Accepted |

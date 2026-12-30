@@ -1,8 +1,8 @@
 call-join = Görüşmeye katıl
 call-joining = #{ $channel } görüşmesine bağlanılıyor…
 call-in = #{ $channel } görüşmesindesiniz
-call-mute = Sesimi kapat
-call-unmute = Sesimi aç
+call-mute = Mikrofonu kapat
+call-unmute = Mikrofonu aç
 call-leave = Ayrıl
 call-muted-now = Mikrofonunuz kapalı.
 call-heard-now = Mikrofonunuz açık.

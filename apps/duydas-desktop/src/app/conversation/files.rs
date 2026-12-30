@@ -28,7 +28,7 @@ const DOUBLE_CLICK: Duration = Duration::from_millis(500);
 
 /// The chosen files scroll beyond this height, so that the messages and the composer keep their room
 /// in a small window.
-const CHOSEN_MAX_HEIGHT: f32 = 96.0;
+const CHOSEN_MAX_HEIGHT: f32 = 120.0;
 
 /// So many characters of the name of a chosen file are there, half of them of its end, which tells
 /// what it is. With more, there is no room for its button in a small window.
@@ -36,6 +36,9 @@ const CHOSEN_NAME: usize = 24;
 
 /// Wide characters go on in another line beyond this, also so that the button has room.
 const CHOSEN_NAME_WIDTH: f32 = 240.0;
+
+/// How wide the line with a file is at most.
+const FILE_WIDTH: f32 = 480.0;
 
 /// A message waits so long for files that are still looked at. They go with the next one then.
 const LONGEST_LOOK: Duration = Duration::from_secs(10);
@@ -413,6 +416,8 @@ impl Conversation {
         };
         let line = [named(&file.name, said, color), button.into()];
         let line = row(line).spacing(space::SM).align_items(Alignment::Center);
+        // In a wide window the button would be far away from the name.
+        let line = container(line).width(Length::Fill).max_width(FILE_WIDTH);
         // The same without a picture, so that the line stays the same one when that comes.
         let all = [line.into()].into_iter().chain(self.picture_of(file));
         column(all).spacing(space::XS).into()
@@ -427,6 +432,13 @@ impl Conversation {
     ) -> Option<Element<'a, AppMessage>> {
         let files = message.files.iter();
         listed(files.map(|file| named(&file.name, size(l, file.bytes), theme.text_muted)))
+    }
+
+    /// Files that were chosen, or cannot be, are above the composer.
+    pub(super) fn has_chosen(&self) -> bool {
+        let chosen = self.shown.and_then(|id| self.files.chosen.get(&id));
+        let not = self.files.not_chosen.as_ref().map(|(id, _)| *id);
+        chosen.is_some_and(|it| !it.is_empty()) || (not.is_some() && not == self.shown)
     }
 
     /// Beside the composer: what is chosen, and what cannot be.
@@ -468,7 +480,8 @@ impl Conversation {
         // First why something is missing there, where it is in view.
         let all: Vec<_> = not.into_iter().chain(chosen).collect();
         (!all.is_empty()).then(|| {
-            let all = scrollable(column(all).spacing(space::XS)).width(Length::Fill);
+            let all = scrollable(column(all).spacing(space::XS));
+            let all = all.width(Length::Fill).height(Length::Shrink);
             let all = container(all).max_height(CHOSEN_MAX_HEIGHT);
             Element::from(all).key("files")
         })

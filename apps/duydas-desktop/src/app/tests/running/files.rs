@@ -1,11 +1,11 @@
 //! Files that go with a message, and those of others.
 
 use super::*;
-use crate::app::conversation::Message as Say;
+use crate::app::conversation::{self, Message as Say};
 use crate::backend::{NoPicture, Private, Unattachable, Unsaved};
 use duydas_client::attached::Attached;
 use duydas_client::outbox::SendId;
-use duydas_core::MOST_FILES;
+use duydas_core::{Emoji, MOST_FILES};
 use duydas_proto::v1::File;
 use duydas_toolkit::Image;
 use std::path::PathBuf;
@@ -855,21 +855,42 @@ fn a_message_that_the_top_cuts_stays_where_it_is() {
                 &duydas_i18n::args!(start = start.as_str()),
             );
             let node = walk(ui, |node| node.role == Role::Button && node.name == name)?;
-            (!node.offscreen).then_some(node.bounds.y)
+            (!node.offscreen).then_some((node.bounds.x, node.bounds.y))
         };
         let id = (1..100)
             .find(|id| react(&mut ui, *id).is_some())
             .expect("one");
-        let before = react(&mut ui, id);
+        let (x, y) = react(&mut ui, id).expect("the button");
+        let before = Some(y);
         assert!(before < Some(300), "{before:?}");
-        for _ in 0..2 {
-            say_to(&mut ui, Say::Choose(id));
+        let first = Emoji::all().next().expect("an emoji");
+        let first = conversation::emoji_name(&Localizer::new(UiLocale::SHIPPED[0]), first);
+        for is_open in [true, false] {
+            // By the pointer: a key would bring the ring around it into view too.
+            click(&mut ui, (x + 3, y + 1));
+            let shown = walk(&mut ui, |node| node.name == first);
+            assert_eq!(shown.is_some(), is_open);
             // Fractions of a pixel may be rounded otherwise.
-            let after = react(&mut ui, id);
+            let after = react(&mut ui, id).map(|(_, y)| y);
             let is_same = after.zip(before).is_some_and(|(a, b)| a.abs_diff(b) <= 1);
             assert!(is_same, "{step}: {id} {before:?} {after:?}");
         }
     }
+}
+
+/// In the smallest window, with as much above and in the composer as there can be.
+#[test]
+fn the_messages_keep_room_beside_many_files_and_lines() {
+    let (mut ui, _commands) = start(UiLocale::SHIPPED[0], SIZES[1], 1.0);
+    let many: Vec<_> = (1..30).map(|n| chosen(n, "a longer name.txt", 9)).collect();
+    hear(
+        &mut ui,
+        attached(3, &many, &[("folder", Unattachable::NotAFile)]),
+    );
+    type_text(&mut ui, &"line\n".repeat(20));
+    let list = walk(&mut ui, |node| node.role == Role::List).expect("the messages");
+    assert!(list.bounds.height >= 60, "{:?}", list.bounds);
+    assert!(is_in_view(&mut ui, &words(Key::ComposerHint)));
 }
 
 #[test]

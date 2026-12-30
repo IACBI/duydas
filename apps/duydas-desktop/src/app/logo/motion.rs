@@ -399,8 +399,7 @@ impl Motion {
             _ => 0.0,
         };
         let end = 1.0 - (1.0 - least) * curled * much;
-        let one = |i: usize| {
-            let part = end * i as f32 / PIECES as f32;
+        let one = |part: f32| {
             let mut wide = width;
             if self.movement == Movement::Wave {
                 for other in [0.0, 0.5] {
@@ -412,7 +411,12 @@ impl Motion {
             (path.at(part), wide)
         };
         if end > 0.002 {
-            let places: Vec<_> = (0..=PIECES).map(one).collect();
+            // Also where the path turns, or its corners would be cut off while it moves.
+            let even = (0..=PIECES).map(|i| end * i as f32 / PIECES as f32);
+            let turns = path.along.iter().map(|it| it / path.length());
+            let mut parts: Vec<_> = even.chain(turns.filter(|it| *it < end)).collect();
+            parts.sort_by(f32::total_cmp);
+            let places: Vec<_> = parts.into_iter().map(one).collect();
             sketch.line(&places, is_cut);
         }
         if self.movement == Movement::Drops {
@@ -494,6 +498,25 @@ mod tests {
             assert!(apart < 40.0, "{flow}: {apart}");
         }
         assert!(apart(&fold, &line) > 1000.0);
+    }
+
+    /// Its corners are as round while it moves as when it rests.
+    #[test]
+    fn a_groove_that_moves_has_the_shape_that_it_rests_in() {
+        // It has rolled out again by then, and is all there.
+        let unrolled = 0.9 * Movement::Curl.period();
+        for (flow, face) in [(0.0, &FACE), (1.0, &LINE_FACE)] {
+            let motion = Motion {
+                flow,
+                movement: Movement::Curl,
+                clock: unrolled,
+                much: 1.0,
+                ..Motion::default()
+            };
+            let face = face.pixels(SIDE).expect("paths");
+            let apart = apart(&pixels(&motion), &face);
+            assert!(apart < 15.0, "{flow}: {apart}");
+        }
     }
 
     /// The change goes along the groove from its mouth, and is not everywhere at once.

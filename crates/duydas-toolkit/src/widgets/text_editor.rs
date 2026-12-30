@@ -512,9 +512,9 @@ impl<M: Clone> Widget<M> for TextEditor<'_, M> {
         let (border, width) = if focused {
             (theme.focus, 2.0)
         } else if cx.is_hovered(node) {
-            (mix(theme.border, theme.text, 0.3), 1.0)
+            (mix(theme.outline, theme.text, 0.3), 1.0)
         } else {
-            (theme.border, 1.0)
+            (theme.outline, 1.0)
         };
         cx.stroke(bounds, RADIUS, width, border);
         let [text_node, rest @ ..] = node.children() else {
