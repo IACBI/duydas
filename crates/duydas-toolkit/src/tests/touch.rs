@@ -246,7 +246,11 @@ fn what_came_under_the_finger_meanwhile_is_not_pressed() {
     finger(&mut ui, TouchPhase::Down, 50, 20);
     ui.update(Msg::Add);
     finger(&mut ui, TouchPhase::Up, 50, 20);
+    // Nor by the next one, as long as nobody has seen it.
+    finger(&mut ui, TouchPhase::Down, 50, 20);
+    finger(&mut ui, TouchPhase::Up, 50, 20);
     assert_eq!(log(&ui), [Msg::Add]);
+    ui.draw(&mut Scene::new());
     tap(&mut ui, 50, 20);
     assert_eq!(log(&ui).last(), Some(&Msg::Press(0)));
 }

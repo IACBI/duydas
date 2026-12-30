@@ -72,6 +72,12 @@ struct Hit {
     heir: Option<Id>,
 }
 
+/// The topmost of them there that the pointer can be on.
+fn hovered_in(hits: &[Hit], (x, y): (i32, i32)) -> Option<Id> {
+    let is_it = |h: &&Hit| h.interest.hover && contains(&h.rect, x, y);
+    hits.iter().rev().find(is_it).map(|h| h.id)
+}
+
 /// The toolkit without a window: it takes the window layer's events and draws into a scene.
 /// [`run`](crate::run) drives one in a window; tests and benchmarks drive it directly.
 ///
@@ -153,6 +159,8 @@ struct Core<M> {
     route: glide::Route,
     /// The finger on the screen, and what it scrolls.
     touch: Option<(Touch, Glide)>,
+    /// What the pointer can be on, as it was drawn last.
+    drawn: Vec<Hit>,
     /// The row under the pointer that was drawn last, with its buttons.
     row_drawn: Option<Id>,
     /// Assistive technology wants to know what is on screen.
@@ -215,6 +223,7 @@ impl<A: App> UserInterface<A> {
                 glide: None,
                 route: glide::Route::default(),
                 touch: None,
+                drawn: Vec::new(),
                 row_drawn: None,
                 access: false,
                 tree: None,
@@ -533,6 +542,10 @@ impl<A: App> UserInterface<A> {
         core.row_drawn = core.interaction.hovered_within;
         let glide = core.glide.as_ref().and_then(Glide::next);
         core.next_frame = cx.next_frame.into_iter().chain(glide).min();
+        let mut drawn = std::mem::take(&mut core.drawn);
+        drawn.clear();
+        drawn.extend_from_slice(core.above());
+        core.drawn = drawn;
         if core.access {
             let (tree, aliases) = core.access_tree(&root, &laid);
             (core.tree, core.aliases) = (Some(tree), aliases);
@@ -653,7 +666,8 @@ impl<A: App> UserInterface<A> {
             if self.core.interaction.capture.is_none() {
                 let has_stopped = self.core.glide.take().is_some();
                 self.core.is_key_last = false;
-                let touch = Touch::new(at, self.core.hovered_at(at), has_stopped, time);
+                let on = hovered_in(&self.core.drawn, at);
+                let touch = Touch::new(at, on, has_stopped, time);
                 let scrolls = Glide::new(0.0, at, self.core.now());
                 self.core.touch = Some((touch, scrolls));
             }
@@ -769,7 +783,7 @@ impl<A: App> UserInterface<A> {
         self.refresh();
         self.pointer_to(touch.start);
         let core = &self.core;
-        let on = core.hovered_at(touch.start);
+        let on = hovered_in(core.above(), touch.start);
         if on != touch.on {
             self.event(window::Event::PointerLeft);
             return false;
@@ -810,7 +824,10 @@ impl<A: App> UserInterface<A> {
                 let glide = self.core.glide.take();
                 self.core.glide = glide.filter(|it| !it.is_after_finger());
             }
+            // What was under the finger goes.
+            window::Event::Wheel { .. } => self.cancel_touch(),
             window::Event::Key(key) if key.pressed => {
+                self.cancel_touch();
                 self.end_glide();
                 self.core.is_key_last = true;
             }
@@ -1625,12 +1642,6 @@ impl<M> Core<M> {
         }
     }
 
-    fn hovered_at(&self, (x, y): (i32, i32)) -> Option<Id> {
-        let mut above = self.above().iter().rev();
-        let hovered = above.find(|h| h.interest.hover && contains(&h.rect, x, y));
-        hovered.map(|h| h.id)
-    }
-
     /// Hover and cursor from the last layout's hit list.
     fn update_hover(&mut self) {
         // Nothing holds it any more, for whatever reason.
@@ -1649,7 +1660,7 @@ impl<M> Core<M> {
         let (hovered, cursor) = match self.pointer {
             Some((x, y)) => {
                 let under = |h: &&Hit| contains(&h.rect, x, y);
-                let hovered = self.hovered_at((x, y));
+                let hovered = hovered_in(self.above(), (x, y));
                 let cursor = match self.interaction.capture {
                     Some(capture) => self.hits.iter().find(|h| h.id == capture),
                     None => self

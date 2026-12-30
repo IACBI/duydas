@@ -25,7 +25,7 @@ A button counts as seen once it was drawn. What a finger presses is what was the
 
 **After any other touch nothing is under the pointer,** so no button looks as if it were still pressed.
 
-**The mouse comes first.** A finger does nothing while a button of the mouse holds something, and a press of the mouse ends what the finger does.
+**The mouse comes first.** A finger does nothing while a button of the mouse holds something, and a press of the mouse, its wheel or a key ends what the finger does.
 
 **How fast a finger was goes by the time the system gives its events,** not by when the app gets to them.
 

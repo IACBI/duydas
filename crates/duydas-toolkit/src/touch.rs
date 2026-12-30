@@ -67,10 +67,13 @@ impl Touch {
         self.path.retain(|(at, _)| now.wrapping_sub(*at) <= RECENT);
         self.path.push((now, to.1));
         match self.doing {
-            Doing::Waiting { .. } => {
+            Doing::Waiting { has_stopped } => {
                 let across = (to.0 - self.start.0) as f32 / scale;
                 let down = (to.1 - self.start.1) as f32 / scale;
                 if across.hypot(down) < SLOP {
+                    Move::Nothing
+                } else if has_stopped && across.abs() > down.abs() {
+                    self.doing = Doing::Nothing;
                     Move::Nothing
                 } else if across.abs() > down.abs() {
                     self.doing = Doing::Dragging;
@@ -125,6 +128,12 @@ mod tests {
         let mut touch = Touch::new((100, 100), None, false, 0);
         assert_eq!(touch.moved((120, 110), 2.0, 0), Move::BeginDrag);
         assert_eq!(touch.moved((120, 180), 2.0, 0), Move::Drag);
+        // One that stopped something may only scroll it on.
+        let mut touch = Touch::new((100, 100), None, true, 0);
+        assert_eq!(touch.moved((120, 110), 2.0, 0), Move::Nothing);
+        assert_eq!(touch.doing, Doing::Nothing);
+        let mut touch = Touch::new((100, 100), None, true, 0);
+        assert_eq!(touch.moved((100, 120), 2.0, 0), Move::Scroll(10.0));
     }
 
     #[test]

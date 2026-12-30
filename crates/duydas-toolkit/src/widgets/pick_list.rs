@@ -818,12 +818,14 @@ impl<M> Widget<M> for Menu<'_, M> {
                 Status::Captured
             }
             Event::Wheel { .. } => {
-                let (dx, dy) = cx.wheel();
+                let dy = cx.wheel().1;
                 let menu = cx.state::<MenuState>(node);
-                let offset = menu.offset - dy;
-                menu.scroll_to(offset);
+                let before = menu.offset;
+                menu.scroll_to(before - dy);
+                let used = before - menu.offset;
+                cx.consume_wheel(0.0, used);
                 // The menu takes the whole turn: nothing under it scrolls.
-                cx.consume_wheel(dx, dy);
+                cx.drop_wheel();
                 cx.request_redraw();
                 Status::Captured
             }
