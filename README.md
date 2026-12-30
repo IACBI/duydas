@@ -138,7 +138,7 @@ Masaüstü uygulamasında:
 - Kendi mesajlarınızı silebilirsiniz. Rolü izin verenler başkalarının mesajlarını da silebilir, kişileri çıkarabilir ya da yasaklayabilir ve kimin ne yaptığını gösteren kaydı okuyabilir ([ADR 0093](docs/adr/0093-moderation-in-the-app.md)).
 - Doğrulama uygulamasıyla iki adımlı giriş: uygulama anahtarı QR koddan okur, telefon elinizde olmadığında kurtarma kodları işe yarar ([ADR 0095](docs/adr/0095-two-step-sign-in-in-the-app.md), [ADR 0096](docs/adr/0096-the-key-as-a-qr-code.md)). Parolanızı değiştirdiğinizde diğer bütün cihazlarınızın oturumu kapanır ([ADR 0097](docs/adr/0097-changing-the-password-in-the-app.md)).
 - Hızlı açılış, az bellek: Windows 11'de ilk kare, Aralık 2026'da uygulama başlatıldıktan 28 ms sonra ekrana geldi (sakin bir bilgisayarda 11 çalıştırmanın ortancası). Uygulama 7,0 MB özel bellek kullanıyor, çalıştırılabilir dosyası 1,9 MB ([ölçümler](docs/performance.md)).
-- Sade bir ana ekran: solda kanallarınız, sağda yazan kişiye göre gruplanan mesajlar; bütün ayarlar ayrı bir sayfada ([ADR 0121](docs/adr/0121-a-calmer-main-screen.md)).
+- Yalın bir ana ekran: solda kanallarınız, sağda yazan kişiye göre gruplanan mesajlar; bütün ayarlar ayrı bir sayfada ([ADR 0121](docs/adr/0121-a-calmer-main-screen.md)).
 - Sistem ayarını izleyen açık ve koyu renkler; ayarı uygulama açıkken değiştirseniz de uyum sağlıyor.
 - İngilizce, Türkçe ve Japonca arayüz. Uygulama, sistem ayarlarınızdaki dillerden desteklenen ilkiyle açılır; eşleşme yoksa İngilizce açılır. Ayarlardan dili değiştirdiğinizde arayüz hemen güncellenir, seçiminiz sonraki açılışta da geçerli olur.
 - Kendi Fluent sözdizimi ayrıştırıcımız ve elle yazılmış CLDR kurallarıyla dile uygun sayılar, tarihler ve Türkçe büyük harf dönüşümü (`istanbul` → `İSTANBUL`).
