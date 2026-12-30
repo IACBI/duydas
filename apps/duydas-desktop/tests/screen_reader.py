@@ -282,7 +282,7 @@ wait_for("the first channel again", lambda: last_message().endswith("genel 60"))
 
 
 # A message that is not among the last ones, found by its words. Then a new channel, someone in it, and an
-# invite into it and one more. The first button of each page brings the messages back.
+# invite into it and one more. The first button of each page leads back to where it came from.
 def write(value):
     field = one(Atspi.Role.ENTRY)
     check(f"{value} written", Atspi.EditableText.set_text_contents(field, value))
@@ -315,7 +315,7 @@ wait_for("the message among those around it",
          and all(len([row for row in rows() if row.endswith(end)]) == 1
                  for end in ("genel 7", "genel 8")))
 check("the ways back and into the channel", len(here()) == 3 and "#genel" in here()[2].get_name())
-press(here()[1])
+press(here()[0])
 wait_for("what was found, once more", lambda: len(rows()) == 1 and len(here()) == 3)
 check("what was looked for still there", text_of(one(Atspi.Role.ENTRY)) == "genel 7")
 check("a new channel wanted", Atspi.Action.do_action(new_channel, 0))

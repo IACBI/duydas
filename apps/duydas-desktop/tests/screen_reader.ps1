@@ -112,7 +112,7 @@ Await 'nothing of that any more' { @(OwnCall).Count -eq 0 -and @(Here).Count -eq
 Await 'the first channel again' { Ends 'genel 60' }
 
 # A message that is not among the last ones, found by its words. Then a new channel, someone in it, and an
-# invite into it and one more. The first button of each page brings the messages back.
+# invite into it and one more. The first button of each page leads back to where it came from.
 function Write-Field($text) {
   $field = One $C::Edit
   (Pattern $field ([System.Windows.Automation.ValuePattern])).SetValue($text)
@@ -136,7 +136,7 @@ Await 'the message among those around it' {
 }
 Check 'the ways back and into the channel' `
   (@(Here).Count -eq 3 -and @(Here)[2].Current.Name.Contains('#genel'))
-Press @(Here)[1]
+Press @(Here)[0]
 Await 'what was found, once more' { @(Messages).Count -eq 1 -and @(Here).Count -eq 3 }
 Check 'what was looked for still there' `
   ((Pattern (One $C::Edit) ([System.Windows.Automation.ValuePattern])).Current.Value -ceq 'genel 7')
