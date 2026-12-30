@@ -71,12 +71,14 @@ impl Shared {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The value of a question. None if the portal does not know.
+    /// The value of a question. None if the portal does not know. There is one desktop for all windows,
+    /// so what it says of motion is kept for all of them.
     fn told(&self, question: usize, value: Option<u32>) {
-        match question {
-            0 => self.heard(value.and_then(scheme)),
-            1 => REDUCED.store(value == Some(1), Ordering::Relaxed),
-            _ => NO_ANIMATIONS.store(value == Some(0), Ordering::Relaxed),
+        match (question, value) {
+            (0, value) => self.heard(value.and_then(scheme)),
+            (_, None) => {}
+            (1, Some(value)) => REDUCED.store(value == 1, Ordering::Relaxed),
+            (_, Some(value)) => NO_ANIMATIONS.store(value == 0, Ordering::Relaxed),
         }
     }
 
@@ -197,43 +199,51 @@ fn watch(shared: &Shared, connect: impl FnOnce() -> io::Result<UnixStream>) -> i
         let body = Body::default().str(namespace).str(key);
         bus.call(SETTINGS, method, &body)
     };
-    let mut question = 0;
-    let mut asked = Some(ask(&mut bus, method, question)?);
-    let mut changed_since = [false; QUESTIONS.len()];
+    let mut has_asked_all = false;
+    let mut asked = vec![(ask(&mut bus, method, 0)?, 0)];
     loop {
         let message = bus.receive()?;
         if message.is_signal(SETTINGS.interface, "SettingChanged") {
             if let Some((question, value)) = changed(&message) {
-                changed_since[question] = true;
+                // An answer that is on its way may be from before the change.
+                for it in &mut asked {
+                    if it.1 == question {
+                        it.1 = ANSWERED;
+                    }
+                }
                 shared.told(question, Some(value));
             }
             continue;
         }
-        if message.reply_to.is_none() || message.reply_to != asked {
+        let is_it = |it: &(_, usize)| message.reply_to == Some(it.0);
+        let Some(index) = asked.iter().position(is_it) else {
             continue;
-        }
-        let is_answer = message.kind == dbus::METHOD_RETURN;
-        if !is_answer && method == "ReadOne" && message.error.as_deref() == Some(UNKNOWN_METHOD) {
-            // Portals before version 2 only have this one.
-            method = "Read";
-            asked = Some(ask(&mut bus, method, question)?);
-            continue;
-        }
-        // No portal yet, or one without the setting: a change is still heard.
-        let body = message.body("v").filter(|_| is_answer);
-        let value = body.and_then(|mut body| body.variant_u32());
-        // An answer may be from before a change.
-        if !changed_since[question] {
-            shared.told(question, value);
-        }
-        question += 1;
-        asked = match question < QUESTIONS.len() {
-            true => Some(ask(&mut bus, method, question)?),
-            false => None,
         };
+        let (_, question) = asked.swap_remove(index);
+        let is_answer = message.kind == dbus::METHOD_RETURN;
+        if question != ANSWERED {
+            if !is_answer && method == "ReadOne" && message.error.as_deref() == Some(UNKNOWN_METHOD)
+            {
+                // Portals before version 2 only have this one.
+                method = "Read";
+                asked.push((ask(&mut bus, method, question)?, question));
+                continue;
+            }
+            // No portal yet, or one without the setting: a change is still heard.
+            let body = message.body("v").filter(|_| is_answer);
+            shared.told(question, body.and_then(|mut body| body.variant_u32()));
+        }
+        // The rest once it is known how this portal is asked.
+        if !std::mem::replace(&mut has_asked_all, true) {
+            for question in 1..QUESTIONS.len() {
+                asked.push((ask(&mut bus, method, question)?, question));
+            }
+        }
     }
 }
 
+/// In place of a question whose answer is known already.
+const ANSWERED: usize = usize::MAX;
 const UNKNOWN_METHOD: &str = "org.freedesktop.DBus.Error.UnknownMethod";
 
 /// The question that the signal is about, if any, and its new value.
@@ -389,14 +399,19 @@ pub(super) mod tests {
             }
         };
         let [reduced, none] = [&REDUCED, &NO_ANIMATIONS].map(|it| || it.load(Ordering::Relaxed));
-        for (question, value) in QUESTIONS.into_iter().zip([1, 1, 0]) {
+        // An old one, which wraps each value once more.
+        let call = portal.serve();
+        portal.answer(&call, Err(UNKNOWN_METHOD)).expect("answered");
+        let values = [("u", 1), ("u", 1), ("b", 0)];
+        for (question, (kind, value)) in QUESTIONS.into_iter().zip(values) {
             let call = portal.serve();
+            assert_eq!(call.member.as_deref(), Some("Read"));
             let mut asked = call.body("ss").expect("two names");
-            assert_eq!(
-                (asked.str(), asked.str()),
-                (Some(question.0), Some(question.1))
-            );
-            let answer = Body::default().variant(1, value);
+            let asked = (asked.str(), asked.str());
+            assert_eq!(asked, (Some(question.0), Some(question.1)));
+            let answer = Body::default().and("v", |w| {
+                w.variant("v", |w| w.variant(kind, |w| w.u32(value)));
+            });
             portal.answer(&call, Ok(&answer)).expect("answered");
         }
         until(&|| reduced() && none());

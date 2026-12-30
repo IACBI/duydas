@@ -215,11 +215,11 @@ fn line(pieces: impl Iterator<Item = [(Point, f32); 2]>, side: usize) -> Vec<u8>
         let length = dx * dx + dy * dy;
         let reach = r0.max(r1) + 1.0;
         let range = |a: f32, b: f32| {
-            let first = (a.min(b) - reach).max(0.0) as usize;
-            first
-                ..((a.max(b) + reach).max(0.0) as usize)
-                    .saturating_add(1)
-                    .min(side)
+            let end = ((a.max(b) + reach).max(0.0) as usize)
+                .saturating_add(1)
+                .min(side);
+            // It may be outside altogether.
+            ((a.min(b) - reach).max(0.0) as usize).min(end)..end
         };
         // Without a branch, so that several pixels are computed at once.
         let columns = range(x0, x1);
@@ -508,6 +508,23 @@ mod tests {
         assert_eq!(sketch.covered, [0; 6400]);
         sketch.line(&[((4.0, 4.0), 2.0)], false);
         assert!((area(&sketch.covered) - std::f32::consts::PI * 100.0).abs() < 10.0);
+    }
+
+    #[test]
+    fn what_is_outside_or_no_number_draws_nothing_there() {
+        let line = |places: &[((f32, f32), f32)], units| {
+            let pixels = Sketch::pixels(16, units, |it| it.line(places, false));
+            pixels.iter().map(|it| u32::from(*it)).sum::<u32>()
+        };
+        for far in [-40.0, 40.0, 1e30, f32::INFINITY] {
+            assert_eq!(line(&[((far, 8.0), 2.0)], 16.0), 0, "{far}");
+            assert_eq!(line(&[((8.0, far), 2.0)], 16.0), 0, "{far}");
+        }
+        assert!(line(&[((-40.0, 8.0), 2.0), ((40.0, 8.0), 2.0)], 16.0) > 0);
+        for units in [0.0, -1.0, f32::NAN] {
+            line(&[((8.0, 8.0), 2.0), ((9.0, f32::NAN), -4.0)], units);
+        }
+        assert_eq!(line(&[], 16.0), 0);
     }
 
     #[test]

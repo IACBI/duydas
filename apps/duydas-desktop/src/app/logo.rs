@@ -78,9 +78,9 @@ pub(crate) struct Look {
     pub(crate) movement: Option<Movement>,
 }
 
-/// How long after one frame the next one is wanted while it goes from one shape to the other.
-const FLOW_FRAME: Duration = Duration::from_millis(16);
-/// The same for a movement, which goes less than a pixel in that time.
+/// How long after one frame the next one is wanted while much of it changes.
+const FAST_FRAME: Duration = Duration::from_millis(16);
+/// The same while its outline goes about a pixel in that time, or less.
 const FRAME: Duration = Duration::from_millis(33);
 /// After a pause it goes on where it was.
 const LONGEST_STEP: f32 = 0.05;
@@ -126,20 +126,25 @@ impl<M> Widget<M> for Logo {
     }
 
     fn draw(&self, cx: &mut DrawCx<'_>, node: &Node) {
+        if !cx.is_in_view(node) {
+            return;
+        }
         let color = self.look.tint.color(self.is_on_dark);
         let is_hovered = cx.is_hovered(node);
         let other = match self.look.shape {
             Shape::Fold => Shape::Line,
             Shape::Line => Shape::Fold,
         };
+        let may_move = cx.may_move();
         let wish = Wish {
-            shape: if is_hovered && cx.may_move() {
+            shape: if is_hovered && may_move {
                 other
             } else {
                 self.look.shape
             },
             movement: self.look.movement,
-            moves: cx.may_move() && (self.moves || is_hovered),
+            moves: may_move && (self.moves || is_hovered),
+            may_flow: may_move,
         };
         let kept = cx.state::<Cell<State>>(node);
         let mut state = kept.map(Cell::get).unwrap_or_default();
@@ -170,8 +175,8 @@ impl<M> Widget<M> for Logo {
             });
         }
         if rests.is_none() {
-            let is_flowing = state.motion.is_flowing();
-            cx.draw_again_in(if is_flowing { FLOW_FRAME } else { FRAME });
+            let is_fast = state.motion.is_fast();
+            cx.draw_again_in(if is_fast { FAST_FRAME } else { FRAME });
         }
     }
 }

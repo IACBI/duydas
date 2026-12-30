@@ -485,10 +485,20 @@ impl DrawCx<'_> {
         self.interaction.window_focused && self.interaction.motion_welcome
     }
 
+    /// Whether any of a widget can be seen: a viewport may have scrolled it away. Then what moves in it
+    /// needs no frames, and it is drawn when it comes back.
+    pub fn is_in_view(&self, node: &Node) -> bool {
+        let bounds = snap_rect(node.bounds(), self.scale).translate(0, -self.translate);
+        !bounds.intersect(&self.clip).is_empty()
+    }
+
     /// Asks for another frame after this time, for something that moves. Another may ask for an earlier
     /// one, and a frame comes at any event too, so what moves goes by [`now`](Self::now).
     pub fn draw_again_in(&mut self, wait: Duration) {
-        let at = self.now + wait;
+        // One that is too far away for the clock never comes.
+        let Some(at) = self.now.checked_add(wait) else {
+            return;
+        };
         self.next_frame = Some(self.next_frame.map_or(at, |it| it.min(at)));
     }
 

@@ -6,10 +6,35 @@
 //! - Linux: the desktop's settings portal, which the window listens to, and
 //!   `/sys/class/power_supply`.
 
-/// Whether things may move by themselves now. It may change at any time, and asking is cheap, but not for
-/// each frame.
+use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+/// For so long an answer holds, but for what the portal tells by itself.
+const KNOWN_FOR: Duration = Duration::from_secs(10);
+
+/// Whether things may move by themselves now. It may be asked for each frame. The answer can be ten
+/// seconds old, as most systems have to be asked for it.
 pub fn is_welcome() -> bool {
-    !platform::is_reduced() && !platform::is_on_battery()
+    static KNOWN: Mutex<Option<(Instant, bool)>> = Mutex::new(None);
+    let mut known = KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
+    let is_unwelcome = match *known {
+        Some((asked, answer)) if asked.elapsed() < KNOWN_FOR => answer,
+        _ => {
+            let answer = platform::is_unwelcome() || platform::is_on_battery();
+            *known = Some((Instant::now(), answer));
+            answer
+        }
+    };
+    drop(known);
+    !is_unwelcome && !is_told()
+}
+
+/// Whether the desktop has told that the user wants less motion.
+fn is_told() -> bool {
+    #[cfg(target_os = "linux")]
+    return platform::is_reduced();
+    #[cfg(not(target_os = "linux"))]
+    false
 }
 
 #[cfg(windows)]
@@ -42,7 +67,7 @@ mod platform {
         fn GetSystemPowerStatus(status: *mut PowerStatus) -> i32;
     }
 
-    pub(super) fn is_reduced() -> bool {
+    pub(super) fn is_unwelcome() -> bool {
         let mut is_animated = 1_i32;
         // SAFETY: this action writes a BOOL to the data, which is a live i32, and changes nothing.
         let done = unsafe {
@@ -89,7 +114,7 @@ mod platform {
         safe fn IOPSGetTimeRemainingEstimate() -> f64;
     }
 
-    pub(super) fn is_reduced() -> bool {
+    pub(super) fn is_unwelcome() -> bool {
         NSWorkspace::shared().reduces_motion()
     }
 
@@ -114,6 +139,11 @@ mod platform {
 
     pub(super) fn is_reduced() -> bool {
         REDUCED.load(Ordering::Relaxed) || NO_ANIMATIONS.load(Ordering::Relaxed)
+    }
+
+    /// The portal tells of it by itself.
+    pub(super) fn is_unwelcome() -> bool {
+        false
     }
 
     pub(super) fn is_on_battery() -> bool {
@@ -163,12 +193,22 @@ mod platform {
     }
 }
 
+#[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+mod platform {
+    pub(super) fn is_unwelcome() -> bool {
+        false
+    }
+
+    pub(super) fn is_on_battery() -> bool {
+        false
+    }
+}
+
 #[cfg(test)]
 mod tests {
     /// What the answer is depends on the computer.
     #[test]
     fn every_system_answers() {
-        let answers = [super::is_welcome(), super::is_welcome()];
-        assert_eq!(answers[0], answers[1]);
+        let _ = super::is_welcome();
     }
 }

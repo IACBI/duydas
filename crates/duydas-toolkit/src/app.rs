@@ -4,7 +4,6 @@ use std::collections::VecDeque;
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
 
 use duydas_render::{Canvas, Color, Renderer, Scene};
 use duydas_sys::motion;
@@ -320,8 +319,6 @@ impl std::error::Error for Error {}
 /// Messages handled per wake before the window gets a frame in: a flood from another thread
 /// cannot starve input and drawing.
 const BATCH: usize = 256;
-/// For so long what the system said of motion holds.
-const MOTION_KNOWN_FOR: Duration = Duration::from_secs(10);
 
 /// Opens a window and runs the app until it exits; returns the app.
 ///
@@ -346,7 +343,6 @@ pub fn run<A: App + 'static>(settings: Settings, app: A) -> Result<A, Error> {
         renderer: Renderer::new(),
         canvas: None,
         scene: Scene::new(),
-        asked_motion: None,
         shown: false,
         presented: false,
         announced: false,
@@ -398,8 +394,6 @@ struct Runner<A: App> {
     renderer: Renderer,
     canvas: Option<Canvas>,
     scene: Scene,
-    /// When the system was last asked whether things may move.
-    asked_motion: Option<Instant>,
     shown: bool,
     /// A frame reached the window.
     presented: bool,
@@ -439,20 +433,11 @@ impl<A: App> Runner<A> {
             self.wake_if_more(cx);
             return;
         };
-        // It does not tell on every system, and need not be asked while nothing is drawn.
-        if self
-            .asked_motion
-            .is_none_or(|it| it.elapsed() > MOTION_KNOWN_FOR)
-        {
-            self.asked_motion = Some(Instant::now());
-            self.ui.set_motion_welcome(motion::is_welcome());
-        }
+        self.ui.set_motion_welcome(motion::is_welcome());
         self.ui.draw(&mut self.scene);
         self.alarm.set(self.ui.next_frame(), || {
             let proxy = cx.proxy();
-            Box::new(move || {
-                proxy.wake();
-            })
+            Box::new(move || proxy.wake())
         });
         let background = self.ui.background();
         self.renderer.render(&mut self.scene, canvas, background);

@@ -41,6 +41,26 @@ fn the_logo_moves_until_there_is_a_connection_and_then_only_for_the_pointer() {
     comes_to_rest(&mut ui);
 }
 
+/// A window that is small scrolls, and the logo may be above what is seen of it.
+#[test]
+fn the_logo_needs_no_frames_while_it_is_out_of_view() {
+    let (mut ui, _commands) = open(UiLocale::SHIPPED[0], (480, 320), 1.0);
+    hear(&mut ui, Event::SignedOut(None));
+    assert!(moves(&mut ui));
+    ui.event(WindowEvent::PointerMoved { x: 240, y: 160 });
+    let mut wheel = |dy| {
+        ui.event(WindowEvent::Wheel {
+            dx: 0.0,
+            dy,
+            x: 240,
+            y: 160,
+        });
+        moves(&mut ui)
+    };
+    assert!(!wheel(-10.0), "above the window");
+    assert!(wheel(10.0), "there again");
+}
+
 #[test]
 fn how_the_logo_looks_is_kept() {
     let (mut ui, commands) = at(Page::Settings);

@@ -7,6 +7,8 @@ use std::time::{Duration, Instant};
 /// Waiting for a condition ends up to 16 ms late on Windows, which would be seen in what moves. The last
 /// part is slept, which is exact there, and cannot be ended early.
 const SLEPT: Duration = Duration::from_millis(50);
+/// The loop may have too much to do to be woken.
+const AGAIN: Duration = Duration::from_millis(100);
 
 #[derive(Debug, Default)]
 struct State {
@@ -25,7 +27,7 @@ impl Shared {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn run(&self, wake: &dyn Fn()) {
+    fn run(&self, wake: &dyn Fn() -> bool) {
         let mut state = self.lock();
         while !state.is_over {
             let left = state
@@ -39,8 +41,12 @@ impl Shared {
                 Some(Duration::ZERO) => {
                     state.at = None;
                     drop(state);
-                    wake();
-                    self.lock()
+                    let is_heard = wake();
+                    let mut state = self.lock();
+                    if !is_heard && state.at.is_none() {
+                        state.at = Some(Instant::now() + AGAIN);
+                    }
+                    state
                 }
                 Some(left) if left <= SLEPT => {
                     drop(state);
@@ -56,16 +62,22 @@ impl Shared {
     }
 }
 
-/// One time at which to wake. Its thread begins with the first one, and only waits while there is none.
+/// One time at which to wake. Its thread begins with the first one, only waits while there is none, and
+/// ends within [`SLEPT`] after this is gone.
 #[derive(Debug, Default)]
 pub(crate) struct Alarm {
     shared: Option<Arc<Shared>>,
 }
 
 impl Alarm {
-    /// Wakes with `wake` at this time, in place of the one before. With none there is nothing to wake
-    /// for. The first `wake` is the one that is kept.
-    pub(crate) fn set(&mut self, at: Option<Instant>, wake: impl FnOnce() -> Box<dyn Fn() + Send>) {
+    /// Wakes with `wake` at this time, in place of the one before, or up to [`SLEPT`] later if that one was
+    /// as near. With none there is nothing to wake for. The first `wake` is the one that is kept, and says
+    /// whether anybody heard it.
+    pub(crate) fn set(
+        &mut self,
+        at: Option<Instant>,
+        wake: impl FnOnce() -> Box<dyn Fn() -> bool + Send>,
+    ) {
         if self.shared.is_none() && at.is_some() {
             let shared = Arc::new(Shared::default());
             let (its, wake) = (Arc::clone(&shared), wake());
@@ -104,14 +116,12 @@ mod tests {
     fn ringing() -> (
         Alarm,
         mpsc::Receiver<Instant>,
-        impl Fn() -> Box<dyn Fn() + Send>,
+        impl Fn() -> Box<dyn Fn() -> bool + Send>,
     ) {
         let (tell, heard) = mpsc::channel();
         let wake = move || {
             let tell = tell.clone();
-            Box::new(move || {
-                let _ = tell.send(Instant::now());
-            }) as Box<dyn Fn() + Send>
+            Box::new(move || tell.send(Instant::now()).is_ok()) as Box<dyn Fn() -> bool + Send>
         };
         (Alarm::default(), heard, wake)
     }
@@ -140,6 +150,24 @@ mod tests {
         alarm.set(None, &wake);
         let none = heard.recv_timeout(Duration::from_millis(300));
         assert_eq!(none, Err(mpsc::RecvTimeoutError::Timeout));
+    }
+
+    #[test]
+    fn it_wakes_again_if_nobody_heard() {
+        let (tell, heard) = mpsc::channel();
+        let mut alarm = Alarm::default();
+        alarm.set(Some(Instant::now()), || {
+            let calls = std::cell::Cell::new(0);
+            Box::new(move || {
+                calls.set(calls.get() + 1);
+                let _ = tell.send(calls.get());
+                calls.get() == 2
+            })
+        });
+        let calls = [(); 2].map(|()| heard.recv_timeout(LONG).expect("a wake"));
+        assert_eq!(calls, [1, 2]);
+        let more = heard.recv_timeout(AGAIN * 3);
+        assert_eq!(more, Err(mpsc::RecvTimeoutError::Timeout));
     }
 
     #[test]

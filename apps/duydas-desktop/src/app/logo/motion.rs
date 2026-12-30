@@ -280,6 +280,8 @@ pub(crate) struct Wish {
     pub(crate) movement: Option<Movement>,
     /// Otherwise it comes to rest.
     pub(crate) moves: bool,
+    /// Otherwise it has its shape at once.
+    pub(crate) may_flow: bool,
 }
 
 impl Motion {
@@ -289,6 +291,9 @@ impl Motion {
         if !std::mem::replace(&mut self.has_begun, true) {
             self.flow = goal;
             self.movement = wish.movement.unwrap_or_default();
+        }
+        if !wish.may_flow {
+            (self.flow, self.speed) = (goal, 0.0);
         }
         let is_away = self.flow != goal;
         let next = wish.movement.unwrap_or_else(|| self.next(is_away));
@@ -316,18 +321,28 @@ impl Motion {
             };
             self.speed += (want - self.speed) * (seconds / 0.22).min(1.0);
             self.flow = (self.flow + self.speed * seconds).clamp(0.0, 1.0);
-            if self.flow == goal {
+            // At either end, as it may have turned round just before the other one.
+            if !self.is_flowing() {
                 self.speed = 0.0;
             }
         }
         if self.much > 0.0 {
             self.clock += seconds;
         }
+        // One that stays goes on for ever, and a large number has no room for small steps.
+        if wish.movement.is_some() {
+            self.clock %= self.movement.period();
+        }
     }
 
     /// It is on its way from one shape to the other.
     pub(crate) fn is_flowing(&self) -> bool {
         self.flow > 0.0 && self.flow < 1.0
+    }
+
+    /// So much of it changes that it takes more frames to look smooth.
+    pub(crate) fn is_fast(&self) -> bool {
+        self.is_flowing() || (self.movement == Movement::Curl && self.much > 0.0)
     }
 
     /// The movement that is to follow, once this one went on for long enough and has come round.
@@ -462,6 +477,7 @@ mod tests {
             shape,
             movement,
             moves,
+            may_flow: true,
         }
     }
 
@@ -530,6 +546,34 @@ mod tests {
     }
 
     #[test]
+    fn it_has_its_shape_at_once_if_nothing_may_move() {
+        let mut motion = Motion::default();
+        motion.step(wish(Shape::Fold, None, false), FRAME);
+        for _ in 0..60 {
+            motion.step(wish(Shape::Line, None, false), FRAME);
+        }
+        assert!(motion.is_flowing());
+        for shape in [Shape::Fold, Shape::Line] {
+            let still = Wish {
+                may_flow: false,
+                ..wish(shape, None, false)
+            };
+            motion.step(still, 0.0);
+            assert_eq!(motion.rests(), Some(shape));
+        }
+    }
+
+    /// The numbers get no room for small steps once they are large.
+    #[test]
+    fn a_movement_that_stays_goes_on_for_ever() {
+        let mut motion = Motion::default();
+        for _ in 0..200_000 {
+            motion.step(wish(Shape::Fold, Some(Movement::Wave), true), 0.05);
+        }
+        assert!(motion.clock <= Movement::Wave.period(), "{motion:?}");
+    }
+
+    #[test]
     fn only_a_movement_that_nobody_chose_changes() {
         let mut seen = Vec::new();
         let mut motion = Motion::default();
@@ -570,6 +614,9 @@ mod tests {
                 let (mut before, mut most) = (rest.clone(), 0.0f32);
                 for _ in 0..(6.0 / FRAME) as u32 {
                     motion.step(wish(shape, Some(movement), true), FRAME);
+                    if !motion.is_fast() {
+                        motion.step(wish(shape, Some(movement), true), FRAME);
+                    }
                     let now = pixels(&motion);
                     let moved = apart(&before, &now);
                     assert!(moved < 130.0, "{shape:?} {movement:?}: {moved}");
