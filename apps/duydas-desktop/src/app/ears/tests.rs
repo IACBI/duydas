@@ -1,3 +1,10 @@
+use duydas_render::Scene;
+use duydas_sys::window::{Event as WindowEvent, Key, KeyEvent, Modifiers};
+use duydas_text::font::Font;
+use duydas_text::testing::boxes;
+use duydas_toolkit::widgets::{button, text};
+use duydas_toolkit::{App, AppCx, Fonts, UserInterface};
+
 use super::*;
 
 const SIZE: Size = Size {
@@ -117,6 +124,61 @@ fn none_is_thrown_round_by_any_step_that_there_can_be() {
 }
 
 #[test]
+fn a_long_pause_throws_none_round() {
+    let mut crowd = crowd();
+    crowd.step(1.0, Some(Point::new(600.0, 300.0)));
+    // They could turn round at this speed in a sixth of a second, and are slowed down before that.
+    let fastest = crowd
+        .ears
+        .iter()
+        .map(|it| it.speed.abs())
+        .fold(0.0, f32::max);
+    assert!((5.0..40.0).contains(&fastest), "{fastest}");
+}
+
+/// A button with the ears behind it, and how often something was typed.
+struct Around(u64);
+
+impl App for Around {
+    type Message = ();
+
+    fn update(&mut self, (): (), _cx: &mut AppCx<'_, ()>) {
+        self.0 += 1;
+    }
+
+    fn view(&self) -> Element<'_, ()> {
+        let content = button(text("a")).on_press(());
+        ears(content, Color::WHITE, self.0).into()
+    }
+}
+
+/// Until the next frame.
+fn wait(ui: &mut UserInterface<Around>) -> Duration {
+    ui.draw(&mut Scene::new());
+    let next = ui.next_frame().expect("it looks again");
+    next.saturating_duration_since(Instant::now())
+}
+
+#[test]
+fn they_only_look_now_and_then_until_something_is_typed() {
+    let font = Font::from_data(boxes(), 0).expect("the box font parses");
+    let fonts = Fonts::new(vec![font], Vec::new());
+    let mut ui = UserInterface::new(Around(0), fonts, (900, 600), 1.0);
+    ui.event(WindowEvent::Key(KeyEvent {
+        key: Key::Tab,
+        scancode: 0,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::default(),
+    }));
+    assert!(wait(&mut ui) > FRAME);
+    ui.update(());
+    // The step after that is one that has something to do.
+    std::thread::sleep(FRAME);
+    assert!(wait(&mut ui) <= FRAME);
+}
+
+#[test]
 fn those_that_nobody_sees_do_nothing() {
     let mut crowd = crowd();
     let view = Rect::new(0.0, 200.0, 1100.0, 300.0);
@@ -141,7 +203,7 @@ fn those_that_nobody_sees_do_nothing() {
 fn a_sound_is_heard_to_its_end_in_a_window_that_became_smaller() {
     let mut crowd = crowd();
     crowd.hear(Point::new(1100.0, 0.0));
-    crowd.fill(Size::new(300.0, 300.0));
+    crowd.fill(Size::new(1000.0, 300.0));
     crowd.pause = f32::INFINITY;
     let mut heeds: f32 = 0.0;
     while !crowd.sounds.is_empty() {
@@ -164,6 +226,12 @@ fn a_larger_window_keeps_those_that_were_there() {
     assert!(crowd.ears.len() > before.len());
     for (i, ear) in before.iter().enumerate() {
         assert_eq!(crowd.ears[i / columns * crowd.columns + i % columns], *ear);
+    }
+    for (i, ear) in crowd.ears.iter().enumerate() {
+        let (row, column) = (i / crowd.columns, i % crowd.columns);
+        if column >= columns {
+            assert_eq!(*ear, Ear::new(row, column));
+        }
     }
     crowd.fill(Size::new(0.0, 0.0));
     crowd.fill(SIZE);

@@ -2,6 +2,7 @@
 
 use std::time::{Duration, Instant};
 
+use duydas_render::{Canvas, Color, Renderer};
 use duydas_toolkit as toolkit;
 use duydas_toolkit::UserInterface;
 use duydas_toolkit::widgets::{column, container, scrollable, text};
@@ -96,6 +97,15 @@ fn the_logo_needs_no_frames_while_it_is_out_of_view() {
     assert!(moves(Some(wheel(10.0))), "there again");
 }
 
+fn pixels(ui: &mut Ui) -> Vec<u32> {
+    let mut scene = Scene::new();
+    ui.draw(&mut scene);
+    let (width, height) = SIZES[0];
+    let mut canvas = Canvas::new(width, height, Color::BLACK).expect("a size");
+    Renderer::new().render(&mut scene, &mut canvas, ui.background());
+    canvas.pixels().to_vec()
+}
+
 /// How far from now the next frame is wanted.
 fn wait(ui: &mut Ui) -> Option<Duration> {
     draw(ui);
@@ -111,13 +121,20 @@ fn signing_in_needs_no_frames_while_the_user_is_elsewhere() {
     assert!(wait(&mut ui).is_some());
     ui.event(WindowEvent::Focused(false));
     comes_to_rest(&mut ui);
-    let mut scenes = [Scene::new(), Scene::new()];
-    for scene in &mut scenes {
-        ui.event(WindowEvent::PointerMoved { x: 40, y: 200 });
-        ui.draw(scene);
-        assert_eq!(ui.next_frame(), None);
+    let still = pixels(&mut ui);
+    ui.event(WindowEvent::PointerMoved { x: 40, y: 200 });
+    assert!(still == pixels(&mut ui), "not for the pointer either");
+    assert_eq!(ui.next_frame(), None);
+    // Those that had turned to the pointer have turned back.
+    ui.event(WindowEvent::Focused(true));
+    for _ in 0..10 {
+        std::thread::sleep(Duration::from_millis(30));
+        draw(&mut ui);
     }
-    assert!(format!("{:?}", scenes[0]) == format!("{:?}", scenes[1]));
+    assert!(still != pixels(&mut ui));
+    ui.event(WindowEvent::Focused(false));
+    comes_to_rest(&mut ui);
+    assert!(still == pixels(&mut ui), "as before");
     ui.event(WindowEvent::Focused(true));
     assert!(wait(&mut ui).is_some());
 }
