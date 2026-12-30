@@ -109,6 +109,18 @@ pub(crate) enum Page {
     Found,
 }
 
+impl Page {
+    /// The page that leads to it, for which there is a button beside it.
+    pub(crate) fn section(self) -> Self {
+        match self {
+            Self::RolePeople(_) | Self::RoleForm(_) => Self::Roles,
+            Self::Password | Self::SecondStep => Self::Settings,
+            Self::Found => Self::Search,
+            other => other,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Copied {
     Address,
@@ -186,6 +198,8 @@ enum Keys {
     Channel(u64),
     /// The first button below the list.
     Buttons,
+    /// The button that opens the settings.
+    Settings,
     /// The button that brings the messages back.
     Close,
     Field,
@@ -367,7 +381,17 @@ impl Pages {
     /// There is no composer to take the keys: they go to the first channel, if there is one. It is
     /// that one also when another comes before it later, as the user may be typing by then.
     pub(super) fn send_keys_to_channels(&mut self, first: Option<u64>) {
-        self.send_keys(first.map_or(Keys::Buttons, Keys::Channel));
+        // Before it is known who the user is, no page about the server is offered.
+        let otherwise = if self.me.is_some() {
+            Keys::Buttons
+        } else {
+            Keys::Settings
+        };
+        self.send_keys(first.map_or(otherwise, Keys::Channel));
+    }
+
+    pub(super) fn settings_focus(&self) -> Option<u64> {
+        self.focus(Keys::Settings)
     }
 
     /// For the button of this channel in the list.
@@ -1000,13 +1024,17 @@ impl Pages {
 
     /// Back to the settings, if the page was opened from there.
     pub(super) fn go_back(&mut self) -> bool {
-        let is_from_settings = matches!(self.page, Page::Password | Page::SecondStep);
+        let is_from_settings = self.leads_to_settings();
         if is_from_settings {
             self.close();
             self.page = Page::Settings;
             self.send_keys_to_start();
         }
         is_from_settings
+    }
+
+    fn leads_to_settings(&self) -> bool {
+        matches!(self.page, Page::Password | Page::SecondStep)
     }
 
     /// The buttons that open the pages about the user's own account, once it is known.
@@ -1029,7 +1057,7 @@ impl Pages {
         let mut open = |is_offered: bool, key, page| {
             is_offered.then(|| {
                 let mut open = button(text(l.tr(key)).width(Length::Fill))
-                    .style(if self.page == page {
+                    .style(if self.page.section() == page {
                         ButtonStyle::RowOpen
                     } else {
                         ButtonStyle::Row
@@ -1083,7 +1111,12 @@ impl Pages {
             .heading(1)
             .weight(Weight::Semibold)
             .width(Length::Fill);
-        let close = button(text(l.tr(Key::PageClose)))
+        let back = if self.leads_to_settings() {
+            Key::PageCloseToSettings
+        } else {
+            Key::PageClose
+        };
+        let close = button(text(l.tr(back)))
             .style(ButtonStyle::Secondary)
             .on_press(AppMessage::Conversation(conversation::Message::Close))
             .padding(space::SM);

@@ -272,14 +272,72 @@ fn want_out(ui: &mut Ui) {
 /// The button is there, so that is where they come back to.
 #[test]
 fn whoever_stays_is_in_the_settings_again() {
-    let (mut ui, _commands) = in_call();
+    let (mut ui, commands) = in_call();
     let waiting = pending(3, "bekleyen", State::Waiting);
     hear(&mut ui, Event::Pending(vec![waiting]));
+    commands.try_iter().count();
     push(&mut ui, &words(Key::SettingsTitle));
     push(&mut ui, &words(Key::SignOut));
+    // The call goes on, and what is done about it does not take the keys from the question.
+    push(&mut ui, &words(Key::CallMute));
+    assert!(matches!(commands.try_recv(), Ok(Command::Mute(true))));
+    let broken = News::Devices {
+        microphone: false,
+        speakers: true,
+    };
+    hear(&mut ui, Event::Call(broken));
+    push(&mut ui, &words(Key::CallReconnect));
+    assert!(joined(&commands).is_some());
     push(&mut ui, &words(Key::Cancel));
     assert!(has_button(&mut ui, &words(Key::SignOut)));
     assert_eq!(focused(&mut ui), words(Key::PageClose));
+    push(&mut ui, &words(Key::PageClose));
+    type_text(&mut ui, "a");
+    assert_eq!(conversation(&ui).draft().text(), "a");
+}
+
+/// All that can be wrong with a call at once, in the smallest window, and a session that is not kept.
+#[test]
+fn a_call_leaves_room_for_the_channels_and_the_settings() {
+    for locale in UiLocale::selectable() {
+        let l = Localizer::new(locale);
+        let (mut ui, _commands) = open(locale, SIZES[1], 1.0);
+        let account = Account {
+            is_kept: false,
+            ..account()
+        };
+        hear(&mut ui, Event::SignedIn(account));
+        let long = "ç".repeat(100);
+        hear(&mut ui, Event::Channels(vec![channel_of(3, &long)]));
+        hear(&mut ui, has_calls(25));
+        permit(&mut ui, Permissions::CONNECT);
+        ui.update(Message::Talk(Talks::Held(Some(Held::F(8)))));
+        push(&mut ui, &l.tr(Key::CallJoin));
+        is(&mut ui, At::In { channel_id: 3 });
+        let broken = News::Devices {
+            microphone: false,
+            speakers: false,
+        };
+        hear(&mut ui, Event::Call(broken));
+        hear(&mut ui, Event::Call(News::NoKey(NoKey::Unsupported)));
+        assert!(is_in_view(&mut ui, &l.tr(Key::SettingsTitle)), "{locale:?}");
+        let mut seen = Vec::new();
+        for _ in 0..20 {
+            press(&mut ui, KeyName::Tab, false);
+            let name = focused(&mut ui);
+            assert!(is_in_view(&mut ui, &name), "{locale:?}: {name}");
+            seen.push(name);
+        }
+        for key in [
+            Key::CallMute,
+            Key::CallLeave,
+            Key::CallReconnect,
+            Key::SettingsTitle,
+        ] {
+            assert!(seen.contains(&l.tr(key)), "{locale:?}: {key:?} in {seen:?}");
+        }
+        assert!(seen.contains(&format!("#{long}")));
+    }
 }
 
 fn point(ui: &mut Ui, (x, y): (i32, i32), pressed: bool) {

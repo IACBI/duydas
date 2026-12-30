@@ -1260,64 +1260,209 @@ fn a_channel_that_was_left_from_another_one_is_forgotten() {
     assert_eq!(conversation(&ui).shown, None);
 }
 
-/// Of the messages from the first on: who wrote each, when, and what it answers. Tells which ones have
-/// no name above them, while all of them are called after whoever wrote them.
-fn below_one_name(messages: &[(u64, u64, u64)]) -> Vec<bool> {
-    let (mut ui, _commands) = start(UiLocale::SHIPPED[0], (1100, 1600), 1.0);
-    let of = |(at, &(author_id, minutes, reply_to)): (usize, &(u64, u64, u64))| HistoryMessage {
+/// A message by its number, who wrote it, when in minutes, and what it answers.
+fn said_by(sequence: u64, author_id: u64, minutes: u64, reply_to: u64) -> HistoryMessage {
+    HistoryMessage {
         author_id,
         author_name: format!("ğ{author_id}"),
         created_at_ms: minutes * 60_000,
         reply_to,
-        ..written(at as u64 + 1)
-    };
+        ..written(sequence)
+    }
+}
+
+/// The rows of the messages from the top on, with what each is called and how tall it is.
+fn message_rows(ui: &mut Ui) -> Vec<(String, u32)> {
+    let mut rows = Vec::new();
+    walk(ui, |node| {
+        if node.role == Role::ListItem {
+            rows.push((node.bounds.y, node.name.clone(), node.bounds.height));
+        }
+        false
+    });
+    rows.sort();
+    let rows = rows
+        .into_iter()
+        .filter(|(_, name, _)| name.contains("text "));
+    rows.map(|(_, name, height)| (name, height)).collect()
+}
+
+/// Which rows of messages have no name above them, by how tall they are.
+fn have_no_name(ui: &mut Ui) -> Vec<bool> {
+    // Between the two, for one line on the box font.
+    let rows = message_rows(ui).into_iter();
+    rows.map(|(_, height)| height < 54).collect()
+}
+
+/// The same of these messages, which are shown then. All of them are called after whoever wrote them
+/// and when.
+fn below_a_name(ui: &mut Ui, messages: &[HistoryMessage]) -> Vec<bool> {
     let shown = Event::Shown {
         channel_id: 3,
         older: None,
-        messages: messages.iter().enumerate().map(of).collect(),
+        messages: messages.to_vec(),
     };
-    hear(&mut ui, shown);
-    let tree = tree(&mut ui);
-    let mut rows = Vec::new();
-    let mut ids = vec![NodeId::WINDOW];
-    while let Some(id) = ids.pop() {
-        let node = tree.get(id).expect("a node");
-        if node.role == Role::ListItem && node.name.contains("text ") {
-            rows.push((node.bounds.y, node.bounds.height, node.name.clone()));
-        }
-        ids.extend(tree.children(id));
-    }
-    rows.sort();
+    hear(ui, shown);
+    let rows = message_rows(ui);
     assert_eq!(rows.len(), messages.len());
-    for ((_, _, name), (author_id, ..)) in rows.iter().zip(messages) {
-        assert!(name.starts_with(&format!("ğ{author_id} ")), "{name}");
+    for ((name, _), message) in rows.iter().zip(messages) {
+        assert!(name.starts_with(&message.author_name), "{name}");
+        let minute = message.created_at_ms / 60_000 % 60;
+        // Some zones are not whole hours off.
+        let says = |minute: u64| name.contains(&format!(":{:02}", minute % 60));
+        assert!(
+            [0, 15, 30, 45].iter().any(|off| says(minute + off)),
+            "{name}"
+        );
     }
-    let tallest = rows.iter().map(|row| row.1).max().expect("a row");
-    // The line with the name is what makes the difference.
-    rows.iter().map(|row| row.1 + 12 < tallest).collect()
+    have_no_name(ui)
 }
 
 #[test]
 fn what_one_person_writes_in_a_row_stands_below_one_name() {
-    let day = 24 * 60;
-    let messages = [
-        (1, day, 0),
-        (1, day + 1, 0),
-        (1, day + 5, 0),
+    let (mut ui, _commands) = start(UiLocale::SHIPPED[0], (1100, 1600), 1.0);
+    let noon = 24 * 60 + 12 * 60;
+    let all = |all: &[(u64, u64, u64)]| {
+        let of = |(at, &(author, minutes, reply_to)): (usize, &(u64, u64, u64))| {
+            said_by(at as u64 + 1, author, minutes, reply_to)
+        };
+        all.iter().enumerate().map(of).collect::<Vec<_>>()
+    };
+    let messages = all(&[
+        (1, noon, 0),
+        (1, noon + 1, 0),
+        (1, noon + 5, 0),
         // Someone else, and the first one again.
-        (2, day + 5, 0),
-        (1, day + 5, 0),
+        (2, noon + 5, 0),
+        (1, noon + 5, 0),
         // Not soon enough.
-        (1, day + 10, 0),
-        (1, day + 11, 0),
-        // Another day.
-        (1, 2 * day + 11, 0),
-    ];
-    let expected = [false, true, true, false, false, false, true, false];
-    assert_eq!(below_one_name(&messages), expected);
-    // An answer says whose it is, and is taller by what it answers. What comes after it goes on.
-    let answer = [(1, day, 0), (1, day, 1), (1, day, 0)];
-    assert_eq!(below_one_name(&answer), [true, false, true]);
+        (1, noon + 10, 0),
+        (1, noon + 11, 0),
+        // The server's clock was set back.
+        (1, noon - 19, 0),
+        (1, noon - 18, 0),
+    ]);
+    let expected = [false, true, true, false, false, false, true, false, true];
+    assert_eq!(below_a_name(&mut ui, &messages), expected);
+    // An answer says whose it is, and what comes after it goes on.
+    let answer = all(&[(1, noon, 0), (1, noon, 1), (1, noon, 0)]);
+    assert_eq!(below_a_name(&mut ui, &answer), [false, false, true]);
+    // A minute later it is another day, once in 24 hours wherever this runs.
+    let quarters = (0..96).map(|quarter| noon + quarter * 15);
+    let across = quarters.filter(|&at| {
+        let two = all(&[(1, at - 1, 0), (1, at, 0)]);
+        below_a_name(&mut ui, &two) == [false, false]
+    });
+    assert_eq!(across.count(), 1);
+}
+
+/// What was above a message goes away, or comes, and it is told anew whose it is.
+#[test]
+fn a_message_has_its_name_again_when_the_one_above_it_goes() {
+    let (mut ui, _commands) = start(UiLocale::SHIPPED[0], (1100, 1600), 1.0);
+    let noon = 36 * 60;
+    let of = |sequence| said_by(sequence, 1, noon, 0);
+    assert_eq!(
+        below_a_name(&mut ui, &[of(4), of(5), of(6)]),
+        [false, true, true]
+    );
+    let gone = Event::Deleted {
+        channel_id: 3,
+        sequence: 4,
+    };
+    hear(&mut ui, gone);
+    assert_eq!(have_no_name(&mut ui), [false, true]);
+    let shown = Event::Shown {
+        channel_id: 3,
+        older: Some(5),
+        messages: vec![of(5), of(6)],
+    };
+    hear(&mut ui, shown);
+    let older = Event::Older {
+        channel_id: 3,
+        messages: vec![of(3)],
+        older: None,
+    };
+    hear(&mut ui, older);
+    assert_eq!(have_no_name(&mut ui), [false, true, true]);
+}
+
+/// The messages that are here already come before it is known who the user is.
+#[test]
+fn what_waits_goes_on_from_the_users_own_message() {
+    let (mut ui, _commands) = start(UiLocale::SHIPPED[0], (1100, 1600), 1.0);
+    let named = below_a_name(&mut ui, &[said_by(1, 1, 36 * 60, 0)]);
+    assert_eq!(named, [false]);
+    let waiting = |content| pending(3, content, State::Waiting);
+    hear(
+        &mut ui,
+        Event::Pending(vec![waiting("text a"), waiting("text ab")]),
+    );
+    assert_eq!(have_no_name(&mut ui), [false, false, true]);
+    permit(&mut ui, Permissions::empty());
+    assert_eq!(have_no_name(&mut ui), [false, true, true]);
+    // Below somebody else's it has a name of its own.
+    let shown = Event::Shown {
+        channel_id: 3,
+        older: None,
+        messages: vec![said_by(1, 2, 36 * 60, 0)],
+    };
+    hear(&mut ui, shown);
+    assert_eq!(have_no_name(&mut ui), [false, false, true]);
+}
+
+/// Before the server told who the user is, there is nothing else that could take the keys.
+#[test]
+fn the_keys_are_somewhere_also_without_any_channel_or_connection() {
+    let (mut ui, _commands) = open(UiLocale::SHIPPED[0], SIZES[0], 1.0);
+    hear(&mut ui, Event::SignedIn(account()));
+    hear(&mut ui, Event::Channels(Vec::new()));
+    push(&mut ui, &words(Key::SettingsTitle));
+    assert_eq!(focused(&mut ui), words(Key::PageClose));
+    push(&mut ui, &words(Key::PageClose));
+    assert_eq!(focused(&mut ui), words(Key::SettingsTitle));
+    // They stay there when more is known.
+    permit(&mut ui, ALL);
+    assert_eq!(focused(&mut ui), words(Key::SettingsTitle));
+}
+
+/// The settings get longer once there is a connection. Enter is not to sign out anyone who does not
+/// see the button any more.
+#[test]
+fn the_button_that_signs_out_stays_in_view_with_the_keys() {
+    let (mut ui, _commands) = open(UiLocale::SHIPPED[0], SIZES[1], 1.0);
+    hear(&mut ui, Event::SignedIn(account()));
+    push(&mut ui, &words(Key::SettingsTitle));
+    let sign_out = words(Key::SignOut);
+    while focused(&mut ui) != sign_out {
+        press(&mut ui, KeyName::Tab, false);
+    }
+    assert!(is_in_view(&mut ui, &sign_out));
+    let online = Event::Online {
+        longest: 100,
+        longest_file: 0,
+        user_id: 1,
+        most_in_call: 25,
+    };
+    hear(&mut ui, online);
+    permit(&mut ui, ALL);
+    assert_eq!(focused(&mut ui), sign_out);
+    assert!(is_in_view(&mut ui, &sign_out));
+}
+
+/// The button beside the pages that is marked is the one that led to the page.
+#[test]
+fn pages_belong_to_the_button_that_leads_to_them() {
+    for (page, section) in [
+        (Page::Password, Page::Settings),
+        (Page::SecondStep, Page::Settings),
+        (Page::RoleForm(None), Page::Roles),
+        (Page::RolePeople(5), Page::Roles),
+        (Page::Found, Page::Search),
+        (Page::Bans, Page::Bans),
+    ] {
+        assert_eq!(page.section(), section);
+    }
 }
 
 /// Those pages are opened from the settings.
@@ -1327,7 +1472,7 @@ fn the_pages_about_the_account_lead_back_to_the_settings() {
         let (mut ui, _commands) = at(Page::Settings);
         open_page(&mut ui, page);
         ui.take_announcements();
-        push(&mut ui, &words(Key::PageClose));
+        push(&mut ui, &words(Key::PageCloseToSettings));
         assert_eq!(ui.take_announcements(), [words(Key::SettingsTitle)]);
         assert_eq!(focused(&mut ui), words(Key::PageClose));
         push(&mut ui, &words(Key::PageClose));

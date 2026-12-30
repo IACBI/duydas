@@ -219,7 +219,11 @@ impl<M> Widget<M> for Container<'_, M> {
         let text_color = self.style.text_color.unwrap_or_else(|| cx.text_color());
         cx.with_background(background, |cx| {
             cx.with_text_color(text_color, |cx| {
-                let is_seen = self.style.attended.is_none() || is_attended;
+                // One without that look changes nothing for what is in it.
+                let is_seen = match self.style.attended {
+                    Some(_) => is_attended,
+                    None => cx.sees_quiet,
+                };
                 cx.with_quiet(is_seen, |cx| {
                     if self.clip {
                         cx.with_clip(bounds, |cx| cx.draw_child(&self.content, child));

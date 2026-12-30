@@ -1,12 +1,12 @@
 //! Vertical scrolling.
 
-use crate::Element;
 use crate::access::AccessCx;
 use crate::event::{Event, Key, PointerButton, Status};
 use crate::geometry::{Rect, Size};
 use crate::layout::{Interest, Length, Limits, Node, Sizing};
 use crate::theme::mix;
 use crate::widget::{DrawCx, EventCx, LayoutCx, OverlayCx, Widget};
+use crate::{Element, Id};
 
 /// The scrollbar's column, reserved only while the content overflows.
 const GUTTER: f32 = 10.0;
@@ -53,6 +53,8 @@ struct State {
     width: f32,
     /// The tallest the scrollable could be then.
     height: f32,
+    /// What had the focus and was in view, and its top in the content.
+    focused: Option<(Id, f32)>,
     /// Whether `overflowed` at `width` was found with the bar's column given back, when the
     /// bar might not be needed; false after a resize kept the bar without asking.
     checked: bool,
@@ -179,7 +181,16 @@ impl<M> Widget<M> for Scrollable<'_, M> {
         // Revealed with a physical pixel to spare for each layer between scrolled by a fraction
         // of one, so the target is in view as drawn, not only as laid out.
         let scale = cx.scale();
-        let reveal = cx.reveal().and_then(|target| {
+        // What came or grew above whatever has the focus is not to push it out of view: a key would
+        // press it all the same.
+        let focused = cx.focused();
+        let before = cx.state::<State>().focused;
+        let focused = focused.and_then(|id| Some((id, child.find(id)?)));
+        let is_pushed = |(id, rect): &(Id, Rect)| {
+            before.is_some_and(|(before, top)| before == *id && top != rect.y)
+        };
+        let pushed = focused.filter(is_pushed).map(|(id, _)| id);
+        let reveal = cx.reveal().or(pushed).and_then(|target| {
             let (rect, levels) = child.find_scrolled(target, scale, size.height)?;
             // Only while the spare fits: past that it could push the target itself out.
             let spare = levels as f32 / scale;
@@ -210,6 +221,10 @@ impl<M> Widget<M> for Scrollable<'_, M> {
         }
         let offset = state.offset.clamp(0.0, state.max_offset());
         state.offset = offset;
+        let is_seen = |(_, rect): &(Id, Rect)| {
+            rect.y >= offset - 1.0 && rect.bottom() <= offset + size.height + 1.0
+        };
+        state.focused = focused.filter(is_seen).map(|(id, rect)| (id, rect.y));
         let viewport = Rect::new(0.0, 0.0, (size.width - gutter).max(0.0), size.height);
         Node::with_children(size, vec![child])
             .clip(viewport)

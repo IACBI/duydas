@@ -302,6 +302,7 @@ Await 'the emoji under it' { (Emoji).Count -eq 1 }
 
 # The microphone, the speakers, when the others hear the user, what notifications show, and the
 # language.
+$old = $send.Current.Name, $edit.Current.Name
 Press $settings
 Await 'five lists to choose from' { (All $window $C::ComboBox).Count -eq 5 }
 $combos = All $window $C::ComboBox
@@ -336,7 +337,16 @@ Await 'the button in the new language' { (All $window $C::Button)[-1].Current.Na
 Check 'the other list in the new language' `
   ((Pattern $notices ([System.Windows.Automation.ValuePattern])).Current.Value -cne $shown)
 
-(Pattern $signOut ([System.Windows.Automation.InvokePattern])).Invoke()
+# The messages, which were not on the screen when it changed.
+Press @(Here)[0]
+Await 'the messages in the new language' {
+  $field = One $C::Edit
+  $field.Current.Name.Contains('#genel') -and $field.Current.Name -cne $old[1]
+}
+Check 'the button that sends in the new language' (@(Here)[-1].Current.Name -cne $old[0])
+Press $settings
+Await 'the settings once more' { (All $window $C::ComboBox).Count -eq 5 }
+Press @(Here)[-1]
 Await 'the form again' { (All $window $C::Edit).Count -eq 3 }
 Check 'nothing left in the form' `
   ((Pattern (All $window $C::Edit)[0] ([System.Windows.Automation.ValuePattern])).Current.Value -ceq '')

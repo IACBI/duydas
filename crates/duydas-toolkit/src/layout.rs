@@ -222,8 +222,10 @@ pub struct Interest {
     pub in_row: bool,
     /// The text in it is part of what the row is called all the same.
     pub names_row: bool,
-    /// The keys are on that row.
+    /// The list last had the keys on that row.
     pub(crate) in_current_row: bool,
+    /// They are there now.
+    pub(crate) row_keys: RowKeys,
     /// It takes the focus of what goes away inside it.
     pub(crate) inherits_focus: bool,
     /// It takes the focus of what goes away anywhere, if nothing around that does.
@@ -234,6 +236,19 @@ pub struct Interest {
     pub secret: bool,
     /// The cursor to show over it.
     pub cursor: Option<Cursor>,
+}
+
+/// What of a [browsable list](crate::widgets::VirtualList::browsable) has the keyboard, for its
+/// current row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum RowKeys {
+    /// Nothing.
+    #[default]
+    Away,
+    /// The list, which goes from row to row.
+    OnList,
+    /// Something in the row.
+    Inside,
 }
 
 impl Interest {
@@ -305,10 +320,13 @@ impl Node {
         self
     }
 
-    /// Tab stops at all in it that can have the focus.
-    pub(crate) fn let_tab_in(&mut self) {
+    /// It is the current row: Tab stops at all in it that can have the focus.
+    pub(crate) fn be_current_row(&mut self, keys: RowKeys) {
         self.interest.in_current_row = true;
-        self.children.iter_mut().for_each(Self::let_tab_in);
+        self.interest.row_keys = keys;
+        for child in &mut self.children {
+            child.be_current_row(keys);
+        }
     }
 
     /// The node with its children clipped to `rect`, relative to the node.

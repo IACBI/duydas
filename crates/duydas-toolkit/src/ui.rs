@@ -93,6 +93,8 @@ struct Core<M> {
     /// The size and scale of the last layout, to tell a layout during a resize.
     laid_out: Option<((u32, u32), f32)>,
     pointer: Option<(i32, i32)>,
+    /// It is outside the window, but a widget still holds it captured.
+    has_pointer_left: bool,
     hits: Vec<Hit>,
     orders: HashMap<Id, u32>,
     reveal: Option<Id>,
@@ -163,6 +165,7 @@ impl<A: App> UserInterface<A> {
                 scale: valid_scale(scale),
                 laid_out: None,
                 pointer: None,
+                has_pointer_left: false,
                 hits: Vec::new(),
                 orders: HashMap::new(),
                 reveal: None,
@@ -551,6 +554,7 @@ impl<A: App> UserInterface<A> {
             }
             window::Event::PointerMoved { x, y } => {
                 self.core.pointer = Some((x, y));
+                self.core.has_pointer_left = false;
                 let position = self.core.logical(x, y);
                 let event = Event::PointerMoved { position };
                 if self.core.interaction.capture.is_some() {
@@ -565,6 +569,9 @@ impl<A: App> UserInterface<A> {
                 if self.core.interaction.capture.is_none() {
                     self.core.pointer = None;
                     self.core.update_hover();
+                } else {
+                    // Whoever drags still needs to know where it is.
+                    self.core.has_pointer_left = true;
                 }
             }
             window::Event::PointerButton {
@@ -574,6 +581,7 @@ impl<A: App> UserInterface<A> {
                 y,
             } => {
                 self.core.pointer = Some((x, y));
+                self.core.has_pointer_left = false;
                 let position = self.core.logical(x, y);
                 if let Some(capture) = self.core.interaction.capture {
                     // While a press holds the pointer, other buttons do nothing.
@@ -975,6 +983,10 @@ impl<A: App> UserInterface<A> {
             self.core.interaction.capture = None;
             self.core.capture_button = None;
             self.core.redraw = true;
+            if std::mem::take(&mut self.core.has_pointer_left) {
+                self.core.pointer = None;
+                self.core.update_hover();
+            }
         } else if self.core.interaction.popup.is_some() {
             let root = self.app.view();
             self.core.views += 1;

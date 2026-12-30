@@ -178,6 +178,9 @@ impl Pages {
             return;
         }
         self.code_field_changes(is_on);
+        if is_on && matches!(self.outcome, Some(Outcome::StepOff)) {
+            self.outcome = None;
+        }
         if !is_on {
             // They went with it.
             self.step.codes = Vec::new();

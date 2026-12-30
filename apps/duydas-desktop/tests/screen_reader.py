@@ -481,6 +481,7 @@ wait_for("the emoji under it", lambda: len(emoji()) == 1)
 
 # The microphone, the speakers, when the others hear the user, what notifications show, and the
 # language.
+old = (send.get_name(), entry.get_name())
 press(settings)
 microphone, speakers, talk, notices, combo = once(
     "five lists to choose from", lists, lambda found: len(found) == 5)
@@ -522,6 +523,14 @@ check("the menu closed again", Atspi.Action.do_action(combo, 0))
 settle()
 check("heard as renamed", heard_from(Atspi.Role.BUTTON, "object:property-change:accessible-name"))
 
-check("signed out", Atspi.Action.do_action(sign_out, 0))
+# The messages, which were not on the screen when it changed.
+press(here()[0])
+wait_for("the messages in the new language",
+         lambda: "#genel" in one(Atspi.Role.ENTRY).get_name()
+         and one(Atspi.Role.ENTRY).get_name() != old[1])
+check("the button that sends in the new language", here()[-1].get_name() != old[0])
+press(settings)
+wait_for("the settings once more", lambda: len(lists()) == 5)
+press(here()[-1])
 wait_for("the form again", lambda: len(form()) == 3)
 check("nothing left in the form", text_of(form()[0]) == "")

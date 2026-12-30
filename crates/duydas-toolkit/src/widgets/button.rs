@@ -9,7 +9,7 @@ use crate::Element;
 use crate::access::{AccessCx, label};
 use crate::event::{Event, Key, PointerButton, Status};
 use crate::geometry::{Padding, Rect, Size};
-use crate::layout::{Interest, Length, Limits, Node, Sizing};
+use crate::layout::{Interest, Length, Limits, Node, RowKeys, Sizing};
 use crate::theme::mix;
 use crate::widget::{DrawCx, EventCx, LayoutCx, OverlayCx, Widget};
 
@@ -223,6 +223,7 @@ impl<M: Clone> Widget<M> for Button<'_, M> {
             in_row: self.in_row,
             names_row: self.names_row,
             in_current_row: false,
+            row_keys: RowKeys::Away,
             inherits_focus: false,
             catches_focus: enabled && self.catches_focus,
             ime: false,
@@ -239,7 +240,7 @@ impl<M: Clone> Widget<M> for Button<'_, M> {
             cx.is_captured(node) && cx.state::<State>(node).is_some_and(|s| s.pressed.over);
         let hovered = cx.is_hovered(node);
         let is_used = hovered || pressed || cx.shows_focus(node);
-        if self.style == ButtonStyle::Quiet && !is_used && !cx.sees_quiet {
+        if self.style == ButtonStyle::Quiet && !is_used && !cx.is_focused(node) && !cx.sees_quiet {
             return;
         }
         let (fill, text) = match self.style {

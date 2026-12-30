@@ -14,7 +14,7 @@ use crate::event::{Event, Key, PointerButton, Status};
 use crate::geometry::{Padding, Rect, Size};
 use crate::heights::Heights;
 use crate::id::{Id, key_of};
-use crate::layout::{Interest, Length, Limits, Node, Sizing};
+use crate::layout::{Interest, Length, Limits, Node, RowKeys, Sizing};
 use crate::theme::mix;
 use crate::widget::{DrawCx, EventCx, LayoutCx, OverlayCx, Widget};
 
@@ -1056,7 +1056,14 @@ impl<'a, T, M: Clone> Widget<M> for VirtualList<'a, T, M> {
         }
         let browsed = state.browsed(metrics).filter(|_| self.browsable);
         if let Some(row) = browsed.and_then(|browsed| items.iter().position(|&i| i == browsed)) {
-            nodes[row].let_tab_in();
+            let is_inside = focused.is_some_and(|focused| nodes[row].find(focused).is_some());
+            nodes[row].be_current_row(if is_inside {
+                RowKeys::Inside
+            } else if focused == Some(cx.id()) {
+                RowKeys::OnList
+            } else {
+                RowKeys::Away
+            });
         }
         cx.store.unvisit(&dropped);
         // A shrinking list is as wide as its widest row.
@@ -1339,7 +1346,8 @@ impl<T, M: Clone> VirtualList<'_, T, M> {
             base.offset
         };
         self.scroll(cx, node, base, offset, Some(toward));
-        cx.request_redraw();
+        // Also after a click into the list: from now on they have to see where they are.
+        cx.focus(node);
         true
     }
 

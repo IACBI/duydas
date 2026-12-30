@@ -750,6 +750,9 @@ impl Conversation {
             Event::Picture(file_id, picture) => self.hear_picture(file_id, picture),
             Event::Me(me) => {
                 self.pages.know(me);
+                // Only now it is known whether the last message is the user's own.
+                self.drop_pending_rows();
+                self.add_pending_rows();
                 self.know_rights();
             }
             Event::Managed(what @ Manage::React { .. }, answer) => self.reacted(what, answer),
@@ -835,10 +838,11 @@ impl Conversation {
         written.goes_on = message.reply_to == 0
             && self.rows.last().is_some_and(|row| match row {
                 Row::Written(Written { message: above, .. }) => {
-                    let apart = message.created_at_ms.saturating_sub(above.created_at_ms);
+                    // The server's clock may have been set back.
+                    let apart = message.created_at_ms.checked_sub(above.created_at_ms);
                     (above.author_id, &above.author_name)
                         == (message.author_id, &message.author_name)
-                        && apart < TOGETHER_MS
+                        && apart.is_some_and(|apart| apart < TOGETHER_MS)
                 }
                 Row::Day { .. } | Row::Pending(_) => false,
             });
@@ -1044,12 +1048,23 @@ impl Conversation {
         self.pages.page == Page::Settings
     }
 
+    /// Whether they are, or one of the pages that they lead to.
+    pub(crate) fn is_in_settings(&self) -> bool {
+        self.pages.page.section() == Page::Settings
+    }
+
+    /// For the button that opens them.
+    pub(crate) fn settings_focus(&self) -> Option<u64> {
+        self.pages.settings_focus()
+    }
+
     pub(crate) fn settings<'a>(
         &self,
         l: &Localizer,
         theme: Theme,
         settings: Element<'a, AppMessage>,
     ) -> Element<'a, AppMessage> {
+        self.begin_pictures();
         self.pages.settings(l, theme, settings)
     }
 
@@ -1210,10 +1225,12 @@ impl Conversation {
     }
 
     fn history<'a>(&'a self, l: &'a Localizer, theme: Theme) -> Element<'a, AppMessage> {
-        let first_pending = self.rows.iter().find_map(|row| match row {
+        // They are at the end, and there may be very many others.
+        let pending = self.rows.iter().rev().map_while(|row| match row {
             Row::Pending(message) => Some(message.send_id),
             Row::Day { .. } | Row::Written(_) => None,
         });
+        let first_pending = pending.last();
         let list = virtual_list(&self.rows, Row::key, move |row| {
             self.builds_row(row);
             let quiet = |said| text(said).size(type_scale::CAPTION).color(theme.text_muted);
@@ -1375,14 +1392,16 @@ impl Conversation {
         let button = match (self.answered(sequence), from) {
             (Answered::Here(message), _) => {
                 let label = labelled(l, Key::AnsweredGoToLabel, message);
-                let button = in_row(l.tr(Key::AnsweredGoTo)).label(label);
+                let button = in_row(l.tr(Key::AnsweredGoTo));
+                let button = button.style(ButtonStyle::Text).label(label);
                 Some(button.on_press(AppMessage::Conversation(Message::GoTo(sequence))))
             }
             (Answered::Older(looked_up @ (None | Some(LookedUp::Asked))), Some(from)) => {
                 let label = labelled(l, Key::AnsweredShowLabel, from);
                 let look_up = Message::LookUp(from.sequence, sequence);
                 let look_up = looked_up.is_none().then_some(look_up);
-                let button = in_row(l.tr(Key::AnsweredShow)).label(label);
+                let button = in_row(l.tr(Key::AnsweredShow));
+                let button = button.style(ButtonStyle::Text).label(label);
                 Some(button.on_press_maybe(look_up.map(AppMessage::Conversation)))
             }
             _ => None,

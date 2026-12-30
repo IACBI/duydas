@@ -12,7 +12,7 @@ use duydas_text::testing::boxes;
 
 use crate::widgets::{
     ButtonStyle, ContainerStyle, Space, button, column, container, picture, row, scrollable,
-    squares, text, vertical_rule, wrap,
+    squares, text, vertical_rule, virtual_list, wrap,
 };
 use crate::*;
 
@@ -277,49 +277,183 @@ fn a_chosen_button_has_the_accent_around_it_and_in_its_text() {
     assert!(!inside.contains(&shown(theme.primary)));
 }
 
-/// Which pixels of the first row there are, after the pointer went to `at`.
-fn quiet_row(at: Option<(i32, i32)>) -> Vec<u32> {
-    let view = |_: &()| {
-        let quiet = button(label("####"))
-            .style(ButtonStyle::Quiet)
-            .on_press(Msg::Add);
-        let style = ContainerStyle {
-            attended: Some(Theme::DARK.surface),
-            ..ContainerStyle::default()
-        };
-        let line = row([Space::new(100.0, 20.0).into(), quiet.into()]);
-        let line = container(line).style(style).width(Length::Fill);
-        column([line.into(), Space::new(Length::Fill, 100.0).into()]).into()
-    };
-    let mut ui = ui((), view);
-    if let Some((x, y)) = at {
-        ui.event(window::Event::PointerMoved { x, y });
+/// A row with a button that is seen only while someone turns to the row.
+fn quiet_row<'a>(is_nested: bool) -> Element<'a, Msg> {
+    let quiet = button(label("####"))
+        .style(ButtonStyle::Quiet)
+        .in_row(true)
+        .on_press(Msg::Add);
+    let mut quiet = Element::from(quiet);
+    if is_nested {
+        quiet = container(quiet).into();
     }
+    let style = ContainerStyle {
+        attended: Some(Theme::DARK.surface),
+        ..ContainerStyle::default()
+    };
+    let line = row([Space::new(100.0, 20.0).into(), quiet]);
+    container(line).style(style).width(Length::Fill).into()
+}
+
+/// What is drawn of a [`quiet_row`] whose top is there: its fill, and its button in either color.
+#[derive(Debug, PartialEq)]
+enum Seen {
+    Nothing,
+    Row,
+    RowAndButton,
+    Button,
+    /// The pointer is on it, or it has the focus and shows it.
+    ButtonInUse,
+}
+
+fn seen<S>(ui: &mut UserInterface<Harness<S>>, top: u32) -> Seen {
+    let shown = |color: Color| u32::from_be_bytes([0, color.r, color.g, color.b]);
+    let theme = Theme::DARK;
     let mut scene = Scene::new();
     ui.draw(&mut scene);
-    let background = Theme::DARK.background;
-    let mut canvas = Canvas::new(400, 300, background).expect("canvas");
-    Renderer::new().render(&mut scene, &mut canvas, background);
-    let height = ui.layout_tree().children()[0].size().height as u32;
-    let pixels = (0..height).flat_map(|y| (0..400).map(move |x| (x, y)));
-    pixels.filter_map(|(x, y)| canvas.pixel(x, y)).collect()
+    let mut canvas = Canvas::new(400, 300, theme.background).expect("canvas");
+    Renderer::new().render(&mut scene, &mut canvas, theme.background);
+    let pixels = (top..top + 40).flat_map(|y| (0..400).map(move |x| (x, y)));
+    let pixels: Vec<u32> = pixels.filter_map(|(x, y)| canvas.pixel(x, y)).collect();
+    let has = |color| pixels.contains(&shown(color));
+    match (
+        has(theme.surface),
+        has(theme.text_muted),
+        has(theme.primary),
+    ) {
+        (_, _, true) => Seen::ButtonInUse,
+        (true, true, false) => Seen::RowAndButton,
+        (true, false, false) => Seen::Row,
+        (false, false, false) => Seen::Nothing,
+        (false, true, false) => Seen::Button,
+    }
 }
 
 #[test]
-fn quiet_buttons_are_seen_once_the_pointer_is_in_their_row() {
-    let shown = |color: Color| u32::from_be_bytes([0, color.r, color.g, color.b]);
-    let theme = Theme::DARK;
-    let away = quiet_row(None);
-    assert!(away.iter().all(|&pixel| pixel == shown(theme.background)));
-    let below = quiet_row(Some((50, 100)));
-    assert_eq!(below, away);
-    let within = quiet_row(Some((50, 10)));
-    assert!(within.contains(&shown(theme.surface)));
-    assert!(within.contains(&shown(theme.text_muted)));
-    // Over the button too, which cares about the pointer itself.
-    let over = quiet_row(Some((120, 10)));
-    assert!(over.contains(&shown(theme.surface)));
-    assert!(over.contains(&shown(theme.primary)));
+fn quiet_buttons_are_seen_while_the_pointer_is_in_their_row() {
+    for is_nested in [false, true] {
+        let mut ui = ui(is_nested, |is_nested| {
+            column([quiet_row(*is_nested), quiet_row(*is_nested)]).into()
+        });
+        assert_eq!(
+            (seen(&mut ui, 0), seen(&mut ui, 40)),
+            (Seen::Nothing, Seen::Nothing)
+        );
+        move_to(&mut ui, 50, 10);
+        assert_eq!(
+            (seen(&mut ui, 0), seen(&mut ui, 40)),
+            (Seen::RowAndButton, Seen::Nothing)
+        );
+        // Over the button too, which cares about the pointer itself.
+        move_to(&mut ui, 120, 10);
+        assert_eq!(seen(&mut ui, 0), Seen::ButtonInUse);
+        move_to(&mut ui, 50, 50);
+        assert_eq!(
+            (seen(&mut ui, 0), seen(&mut ui, 40)),
+            (Seen::Nothing, Seen::RowAndButton)
+        );
+        move_to(&mut ui, 50, 200);
+        assert_eq!(
+            (seen(&mut ui, 0), seen(&mut ui, 40)),
+            (Seen::Nothing, Seen::Nothing)
+        );
+        move_to(&mut ui, 50, 10);
+        ui.event(window::Event::PointerLeft);
+        assert_eq!(seen(&mut ui, 0), Seen::Nothing);
+    }
+}
+
+/// The system takes the pointer away while a button holds it, after it left the window.
+#[test]
+fn a_pointer_that_left_during_a_press_is_in_no_row() {
+    let mut ui = ui((), |_| quiet_row(false));
+    move_to(&mut ui, 120, 10);
+    button_event(&mut ui, true, 120, 10);
+    ui.event(window::Event::PointerLeft);
+    ui.event(window::Event::PointerCaptureLost);
+    // It has the focus since the press, and Enter would press it.
+    assert_eq!(seen(&mut ui, 0), Seen::Button);
+}
+
+/// Two rows to go through with the arrow keys, and a button after them.
+fn quiet_list() -> UserInterface<Harness<[u32; 2]>> {
+    ui([1, 2], |rows| {
+        let list = virtual_list(rows, |row| *row, |_| quiet_row(false));
+        let list = list.height(80.0).estimate(40.0).browsable(true);
+        let after = button(label("ab")).on_press(Msg::Send);
+        column([list.into(), after.into()]).into()
+    })
+}
+
+#[test]
+fn quiet_buttons_are_seen_while_the_keys_are_in_their_row() {
+    let mut ui = quiet_list();
+    let both = |ui: &mut _| (seen(ui, 0), seen(ui, 40));
+    assert_eq!(both(&mut ui), (Seen::Nothing, Seen::Nothing));
+    key(&mut ui, Key::Tab, false);
+    key(&mut ui, Key::Home, false);
+    assert_eq!(both(&mut ui), (Seen::RowAndButton, Seen::Nothing));
+    key(&mut ui, Key::ArrowDown, false);
+    assert_eq!(both(&mut ui), (Seen::Nothing, Seen::RowAndButton));
+    key(&mut ui, Key::Tab, false);
+    assert_eq!(both(&mut ui), (Seen::Nothing, Seen::ButtonInUse));
+    // To what comes after the list, and back.
+    key(&mut ui, Key::Tab, false);
+    assert_eq!(both(&mut ui), (Seen::Nothing, Seen::Nothing));
+    key(&mut ui, Key::Tab, true);
+    assert_eq!(both(&mut ui), (Seen::Nothing, Seen::ButtonInUse));
+}
+
+/// The pointer gives the keys to something without saying where they are, until one is pressed.
+#[test]
+fn keys_after_a_click_into_a_list_show_where_they_are() {
+    let mut ui = quiet_list();
+    let both = |ui: &mut _| (seen(ui, 0), seen(ui, 40));
+    click(&mut ui, 50, 10);
+    ui.event(window::Event::PointerLeft);
+    assert_eq!(both(&mut ui), (Seen::Nothing, Seen::Nothing));
+    key(&mut ui, Key::Home, false);
+    assert_eq!(both(&mut ui), (Seen::RowAndButton, Seen::Nothing));
+    key(&mut ui, Key::ArrowDown, false);
+    assert_eq!(both(&mut ui), (Seen::Nothing, Seen::RowAndButton));
+    // Enter would press the button that was clicked.
+    click(&mut ui, 120, 10);
+    ui.event(window::Event::PointerLeft);
+    assert_eq!(both(&mut ui), (Seen::RowAndButton, Seen::Nothing));
+}
+
+/// Something comes above a button that has the focus. Enter would press it unseen.
+#[test]
+fn what_has_the_focus_is_not_pushed_out_of_view() {
+    let view = |above: &f32| {
+        let parts = [
+            Space::new(10.0, *above).into(),
+            button(label("ab")).on_press(Msg::Add).into(),
+            Space::new(10.0, 400.0).into(),
+        ];
+        scrollable(column(parts)).height(100.0).into()
+    };
+    let grow: fn(&mut f32, &Msg) = |above, message| {
+        if *message == Msg::Send {
+            *above += 200.0;
+        }
+    };
+    let offset = |ui: &mut UserInterface<Harness<f32>>| ui.layout_tree().offset;
+    let mut ui = ui_with(20.0, view, grow, (400, 300), 1.0);
+    ui.update(Msg::Send);
+    assert_eq!(offset(&mut ui), 0.0, "nothing has the focus");
+    let mut ui = ui_with(20.0, view, grow, (400, 300), 1.0);
+    key(&mut ui, Key::Tab, false);
+    ui.draw(&mut Scene::new());
+    ui.update(Msg::Send);
+    // Its lower edge is at 20 + 200 + 40.
+    assert_eq!(offset(&mut ui), 160.0);
+    // Whoever scrolls away from it wants to see something else, also when more comes.
+    wheel(&mut ui, 50, 50, -10.0);
+    let away = offset(&mut ui);
+    assert!(away > 260.0);
+    ui.update(Msg::Send);
+    assert_eq!(offset(&mut ui), away);
 }
 
 #[test]

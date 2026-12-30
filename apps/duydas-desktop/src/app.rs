@@ -33,6 +33,8 @@ mod sign_in;
 
 const SIDEBAR_WIDTH: f32 = 260.0;
 const SETTINGS_WIDTH: f32 = 480.0;
+/// The panel with the user's own call scrolls beyond this. Half of the smallest window.
+const TALLEST_CALL: f32 = 240.0;
 /// In characters. With the number of messages below it, that is about what Windows takes.
 const LONGEST_NOTICE: usize = 150;
 const LONGEST_NAME_IN_NOTICE: usize = 32;
@@ -698,7 +700,13 @@ impl App {
             .padding(space::MD)
             .width(Length::Fill);
         let rows = scrollable(rows).width(Length::Fill).height(Length::Fill);
-        let own_call = self.own_call(conversation).into_iter();
+        // With all that can be wrong with it, it is not to take the room of the rest.
+        let own_call = self.own_call(conversation).map(|call| {
+            let call = scrollable(call).width(Length::Fill).height(Length::Shrink);
+            let call = container(call).width(Length::Fill).max_height(TALLEST_CALL);
+            Element::from(call).key("call")
+        });
+        let own_call = own_call.into_iter();
         let parts = [Element::from(rows).key("rows")]
             .into_iter()
             .chain(own_call)
@@ -718,14 +726,17 @@ impl App {
             .weight(Weight::Semibold)
             .width(Length::Fill);
         let open = manage::Message::Open(manage::Page::Settings);
-        let settings = button(text(l.tr(Key::SettingsTitle)))
-            .style(if conversation.has_settings() {
+        let mut settings = button(text(l.tr(Key::SettingsTitle)))
+            .style(if conversation.is_in_settings() {
                 ButtonStyle::RowOpen
             } else {
                 ButtonStyle::Row
             })
             .on_press(manage::manage(open))
             .padding(Padding::symmetric(space::SM, space::MD));
+        if let Some(revision) = conversation.settings_focus() {
+            settings = settings.focus(revision);
+        }
         let line = row([name.into(), settings.into()])
             .spacing(space::SM)
             .align_items(Alignment::Center)

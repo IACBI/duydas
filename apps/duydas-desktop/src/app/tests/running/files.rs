@@ -734,6 +734,10 @@ fn nobody_waits_for_pictures_that_are_not_shown() {
     assert_eq!(wanted(&mut ui, &commands), none);
     say_to(&mut ui, Say::Close);
     assert_eq!(wanted(&mut ui, &commands), one);
+    open_page(&mut ui, Page::Settings);
+    assert_eq!(wanted(&mut ui, &commands), none);
+    say_to(&mut ui, Say::Close);
+    assert_eq!(wanted(&mut ui, &commands), one);
     // Another channel, of which nothing is here yet.
     ui.update(to(4));
     assert_eq!(wanted(&mut ui, &commands), none);

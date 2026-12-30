@@ -11,7 +11,7 @@ use crate::access::AccessCx;
 use crate::event::{Event, Status};
 use crate::geometry::{Point, Rect, snap, snap_rect, to_render};
 use crate::id::{Id, key_of};
-use crate::layout::{Limits, Node, Sizing};
+use crate::layout::{Limits, Node, RowKeys, Sizing};
 use crate::store::Store;
 use crate::text::{Paragraph, TextStyle, TextSystem};
 use crate::theme::Theme;
@@ -397,9 +397,15 @@ impl DrawCx<'_> {
     /// Whether the pointer is in the widget, or the keyboard has got to the row of a list that it is.
     pub(crate) fn is_attended(&self, node: &Node) -> bool {
         let interaction = self.interaction;
-        let has_keys =
-            node.interest.in_current_row && interaction.focus_visible && interaction.window_focused;
-        has_keys || (node.id.is_some() && interaction.hovered_within == node.id)
+        let has_keys = match node.interest.row_keys {
+            RowKeys::Away => false,
+            // A click into the list goes to no row.
+            RowKeys::OnList => interaction.focus_visible,
+            // Enter would press it, whoever gave it the keys.
+            RowKeys::Inside => true,
+        };
+        (has_keys && interaction.window_focused)
+            || (node.id.is_some() && interaction.hovered_within == node.id)
     }
 
     /// Runs `f` with [quiet buttons](crate::widgets::ButtonStyle::Quiet) seen or not.

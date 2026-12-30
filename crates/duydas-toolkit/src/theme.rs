@@ -48,7 +48,7 @@ impl Theme {
         selection: Color::hex(0x5c482c),
         border: Color::hex(0x2e323d),
         focus: Color::hex(0x7fb2ff),
-        scrollbar: Color::hex(0x4a4f5c),
+        scrollbar: Color::hex(0x686e7d),
         danger: Color::hex(0xe5636b),
     };
 
@@ -65,7 +65,7 @@ impl Theme {
         selection: Color::hex(0xe6cfa8),
         border: Color::hex(0xd8d3cb),
         focus: Color::hex(0x1d5fd1),
-        scrollbar: Color::hex(0xb9b4ac),
+        scrollbar: Color::hex(0x87827a),
         danger: Color::hex(0xb3262f),
     };
 }
@@ -123,6 +123,11 @@ mod tests {
                     "{theme:?}"
                 );
                 assert!(contrast_ratio(theme.danger, background) >= 4.5, "{theme:?}");
+                // Non-text contrast (WCAG 1.4.11).
+                assert!(
+                    contrast_ratio(theme.scrollbar, background) >= 3.0,
+                    "{theme:?}"
+                );
             }
             assert!(contrast_ratio(theme.primary, theme.background) >= 4.5);
             assert!(contrast_ratio(theme.primary, theme.panel) >= 4.5);
@@ -131,7 +136,7 @@ mod tests {
                 contrast_ratio(theme.text, theme.selection) >= 4.5,
                 "{theme:?}"
             );
-            // Non-text contrast (WCAG 1.4.11): focus rings need 3:1.
+            // Focus rings need 3:1 too.
             assert!(contrast_ratio(theme.focus, theme.background) >= 3.0);
             assert!(contrast_ratio(theme.focus, theme.panel) >= 3.0);
             assert!(contrast_ratio(theme.focus, theme.surface) >= 3.0);

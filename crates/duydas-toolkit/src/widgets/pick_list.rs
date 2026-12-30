@@ -13,7 +13,7 @@ use crate::access::{AccessCx, label};
 use crate::event::{Event, Key, KeyEvent, PointerButton, Status};
 use crate::geometry::{Padding, Point, Rect, Size, snap, snap_rect};
 use crate::id::key_of;
-use crate::layout::{Interest, Length, Limits, Node, Sizing};
+use crate::layout::{Interest, Length, Limits, Node, RowKeys, Sizing};
 use crate::text::TextStyle;
 use crate::widget::{DrawCx, EventCx, LayoutCx, OverlayCx, Widget};
 
@@ -191,6 +191,7 @@ where
             in_row: false,
             names_row: false,
             in_current_row: false,
+            row_keys: RowKeys::Away,
             inherits_focus: false,
             catches_focus: false,
             ime: false,

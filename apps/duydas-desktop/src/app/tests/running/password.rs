@@ -83,7 +83,7 @@ fn it_is_changed_in_every_language_and_size() {
                 answer(&mut ui, wanted, Ok(Managed::Done));
                 assert_eq!(ui.take_announcements(), [l.tr(Key::PasswordChanged)]);
                 assert!(is_in_view(&mut ui, &l.tr(Key::PasswordChanged)));
-                assert_eq!(focused(&mut ui), l.tr(Key::PageClose));
+                assert_eq!(focused(&mut ui), l.tr(Key::PageCloseToSettings));
                 assert!(!is_in_tree(&mut ui, &l.tr(Key::PasswordNew)));
                 // Whoever is asked whether they want to sign out comes back to it.
                 hear(
@@ -279,7 +279,7 @@ fn an_answer_that_comes_late_leaves_a_new_beginning_alone() {
         fill(&mut ui, "geheim", NEW, "111111");
         press(&mut ui, KeyName::Enter, false);
         let wanted = asked(&commands).remove(0);
-        push(&mut ui, &words(Key::PageClose));
+        push(&mut ui, &words(Key::PageCloseToSettings));
         open_page(&mut ui, Page::Password);
         type_text(&mut ui, "geh");
         ui.take_announcements();
@@ -332,7 +332,7 @@ fn the_answer_does_not_move_the_keys_on_another_page() {
         open_page(&mut ui, Page::SecondStep);
         press(&mut ui, KeyName::Tab, false);
         let before = focused(&mut ui);
-        assert!(before != words(Key::Password) && before != words(Key::PageClose));
+        assert!(before != words(Key::Password) && before != words(Key::PageCloseToSettings));
         answer(&mut ui, wanted, result);
         assert_eq!(focused(&mut ui), before);
     }
@@ -386,7 +386,7 @@ fn only_the_new_password_can_be_shown_and_nothing_stays() {
     push(&mut ui, &words(Key::PasswordShow));
 
     // Whoever comes to the page next finds neither.
-    push(&mut ui, &words(Key::PageClose));
+    push(&mut ui, &words(Key::PageCloseToSettings));
     open_page(&mut ui, Page::Password);
     assert!(in_tree(&mut ui, &words(Key::PasswordNew)).protected);
     press(&mut ui, KeyName::Enter, false);
@@ -429,7 +429,7 @@ fn whose_session_is_over_only_types_the_password() {
     press(&mut ui, KeyName::Enter, false);
     let wanted = asked(&commands).remove(0);
     answer(&mut ui, wanted, Err(Unmanaged::MayBeDone));
-    push(&mut ui, &words(Key::PageClose));
+    push(&mut ui, &words(Key::PageCloseToSettings));
     ui.take_announcements();
     hear(&mut ui, Event::SignedOut(Some(Problem::SessionOver)));
     let told = ui.take_announcements();
@@ -529,7 +529,7 @@ fn the_answer_is_told_on_another_page_too() {
         let (mut ui, commands) = at_password(false);
         fill(&mut ui, "geheim", NEW, "");
         press(&mut ui, KeyName::Enter, false);
-        push(&mut ui, &words(Key::PageClose));
+        push(&mut ui, &words(Key::PageCloseToSettings));
         let before = focused(&mut ui);
         ui.take_announcements();
         asked(&commands);

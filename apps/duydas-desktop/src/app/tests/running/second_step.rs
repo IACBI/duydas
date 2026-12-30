@@ -158,7 +158,7 @@ fn the_keyboard_is_enough_for_it() {
     press(&mut ui, KeyName::Enter, false);
     assert!(is_in_tree(&mut ui, "aaaa-1111"));
     push(&mut ui, &words(Key::SecondStepNoted));
-    assert_eq!(focused(&mut ui), words(Key::PageClose));
+    assert_eq!(focused(&mut ui), words(Key::PageCloseToSettings));
 
     open_page(&mut ui, Page::SecondStep);
     ui.take_announcements();
@@ -178,7 +178,7 @@ fn the_recovery_codes_stay_until_the_user_has_them() {
     type_text(&mut ui, "123456");
     press(&mut ui, KeyName::Enter, false);
     asked(&commands);
-    push(&mut ui, &words(Key::PageClose));
+    push(&mut ui, &words(Key::PageCloseToSettings));
     ui.take_announcements();
     answer(&mut ui, confirm("123456"), codes());
     assert_eq!(ui.take_announcements(), [words(Key::SecondStepCodesReady)]);
@@ -191,7 +191,7 @@ fn the_recovery_codes_stay_until_the_user_has_them() {
         // The server says it again.
         hear(&mut ui, me(true));
         assert!(is_in_tree(&mut ui, "aaaa-1111"));
-        push(&mut ui, &words(Key::PageClose));
+        push(&mut ui, &words(Key::PageCloseToSettings));
     }
     open_page(&mut ui, Page::SecondStep);
     step(&mut ui, StepMessage::Noted);
@@ -215,7 +215,7 @@ fn what_was_typed_and_the_key_go_with_the_page() {
 
     let (mut ui, commands) = with_key();
     type_text(&mut ui, "123456");
-    push(&mut ui, &words(Key::PageClose));
+    push(&mut ui, &words(Key::PageCloseToSettings));
     open_page(&mut ui, Page::SecondStep);
     assert!(!is_in_tree(&mut ui, SHOWN));
     let copy = Do::Copy(Copied::Key);
@@ -224,7 +224,7 @@ fn what_was_typed_and_the_key_go_with_the_page() {
     // One that comes after the page was left does not wait there.
     type_text(&mut ui, "geheim");
     press(&mut ui, KeyName::Enter, false);
-    push(&mut ui, &words(Key::PageClose));
+    push(&mut ui, &words(Key::PageCloseToSettings));
     ui.take_announcements();
     answer(&mut ui, begin("geheim"), key());
     assert!(ui.take_announcements().is_empty());
@@ -345,14 +345,14 @@ fn whoever_did_not_get_the_recovery_codes_is_told_until_there_are_others() {
     let (mut ui, commands) = with_key();
     type_text(&mut ui, "123456");
     press(&mut ui, KeyName::Enter, false);
-    push(&mut ui, &words(Key::PageClose));
+    push(&mut ui, &words(Key::PageCloseToSettings));
     answer(&mut ui, confirm("123456"), Err(Unmanaged::MayBeDone));
     assert!(is_in_tree(&mut ui, &lost));
     hear(&mut ui, me(true));
     for _ in 0..2 {
         open_page(&mut ui, Page::SecondStep);
         assert!(is_in_tree(&mut ui, &lost));
-        push(&mut ui, &words(Key::PageClose));
+        push(&mut ui, &words(Key::PageCloseToSettings));
         assert!(!is_in_tree(&mut ui, &lost));
     }
     open_page(&mut ui, Page::SecondStep);
@@ -385,7 +385,7 @@ fn a_refusal_that_comes_too_late_does_not_disturb() {
     let (mut ui, _commands) = with_key();
     type_text(&mut ui, "111111");
     press(&mut ui, KeyName::Enter, false);
-    push(&mut ui, &words(Key::PageClose));
+    push(&mut ui, &words(Key::PageCloseToSettings));
     open_page(&mut ui, Page::SecondStep);
     ui.take_announcements();
     answer(&mut ui, confirm("111111"), Err(Unmanaged::CodeWrong));
@@ -398,7 +398,7 @@ fn a_refusal_that_comes_too_late_does_not_disturb() {
     let (mut ui, _commands) = at_step(false);
     type_text(&mut ui, "geheim");
     press(&mut ui, KeyName::Enter, false);
-    push(&mut ui, &words(Key::PageClose));
+    push(&mut ui, &words(Key::PageCloseToSettings));
     let before = focused(&mut ui);
     answer(&mut ui, begin("geheim"), Err(Unmanaged::NotAllowed));
     assert_eq!(focused(&mut ui), before);
@@ -460,7 +460,7 @@ fn what_is_turned_off_on_another_device_is_off_here() {
         let (mut ui, _commands) = with_key();
         answer(&mut ui, confirm("123456"), codes());
         if !is_on_page {
-            push(&mut ui, &words(Key::PageClose));
+            push(&mut ui, &words(Key::PageCloseToSettings));
         }
         hear(&mut ui, me(true));
         ui.take_announcements();
@@ -470,7 +470,7 @@ fn what_is_turned_off_on_another_device_is_off_here() {
         assert!(!is_in_tree(&mut ui, &ready));
         if is_on_page {
             assert_eq!(ui.take_announcements(), [words(Key::SecondStepOff)]);
-            assert_eq!(focused(&mut ui), words(Key::PageClose));
+            assert_eq!(focused(&mut ui), words(Key::PageCloseToSettings));
         } else {
             assert!(ui.take_announcements().is_empty());
             open_page(&mut ui, Page::SecondStep);
@@ -480,12 +480,25 @@ fn what_is_turned_off_on_another_device_is_off_here() {
 
     // Nor does it say where the codes are if they came to another page.
     let (mut ui, _commands) = with_key();
-    push(&mut ui, &words(Key::PageClose));
+    push(&mut ui, &words(Key::PageCloseToSettings));
     answer(&mut ui, confirm("123456"), codes());
     let ready = words(Key::SecondStepCodesReady);
     assert!(is_in_tree(&mut ui, &ready));
     hear(&mut ui, me(false));
     assert!(!is_in_tree(&mut ui, &ready));
+
+    // The settings say what came of it only while it is so.
+    let (mut ui, commands) = at_step(true);
+    type_text(&mut ui, "geheim");
+    press(&mut ui, KeyName::Tab, false);
+    type_text(&mut ui, "123456");
+    press(&mut ui, KeyName::Enter, false);
+    push(&mut ui, &words(Key::PageCloseToSettings));
+    answer(&mut ui, asked(&commands).remove(0), Ok(Managed::Done));
+    let off = words(Key::SecondStepOff);
+    assert!(is_in_tree(&mut ui, &off));
+    hear(&mut ui, me(true));
+    assert!(!is_in_tree(&mut ui, &off));
 
     // Whoever was typing the code does not press a button with it.
     let (mut ui, commands) = at_step(true);
@@ -504,7 +517,7 @@ fn a_key_from_before_the_page_was_left_is_not_shown_in_it() {
     let (mut ui, commands) = at_step(false);
     type_text(&mut ui, "geheim");
     press(&mut ui, KeyName::Enter, false);
-    push(&mut ui, &words(Key::PageClose));
+    push(&mut ui, &words(Key::PageCloseToSettings));
     open_page(&mut ui, Page::SecondStep);
     ui.take_announcements();
     // Nothing is wrong while the answer is on its way.
