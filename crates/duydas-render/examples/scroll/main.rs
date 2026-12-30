@@ -882,6 +882,7 @@ fn main() {
                 min_size: None,
                 visible: false,
                 dark_title_bar: true,
+                icon: Vec::new(),
             },
             Windowed::new(args.scale, args.full),
         ) {
