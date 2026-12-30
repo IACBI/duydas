@@ -335,7 +335,9 @@ fn the_user_says_what_notices_show() {
     hear(&mut ui, arrived(3, 11, true));
     let title = "ğ2 size yanıt verdi (#genel)";
     assert_eq!(told(&mut ui), is(title, "text 11", 1));
-    let list = Localizer::new(UiLocale::TrTr).tr(Key::SettingsNotices);
+    let l = Localizer::new(UiLocale::TrTr);
+    push(&mut ui, &l.tr(Key::SettingsTitle));
+    let list = l.tr(Key::SettingsNotices);
     assert_eq!(
         in_tree(&mut ui, &list).value.as_deref(),
         Some("Adlar ve metinle")

@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use duydas_render::{Canvas, Renderer, Scene};
-use duydas_sys::access::Event as AccessEvent;
+use duydas_sys::access::{Event as AccessEvent, NodeId};
 use duydas_sys::window::{self, Key, KeyEvent, Modifiers, PointerButton};
 use duydas_text::font::Font;
 use duydas_text::testing::boxes;
@@ -275,6 +275,70 @@ fn a_chosen_button_has_the_accent_around_it_and_in_its_text() {
     assert_ne!(edge, Some(shown(theme.primary)));
     assert_ne!(edge, Some(shown(theme.surface)));
     assert!(!inside.contains(&shown(theme.primary)));
+}
+
+/// Which pixels of the first row there are, after the pointer went to `at`.
+fn quiet_row(at: Option<(i32, i32)>) -> Vec<u32> {
+    let view = |_: &()| {
+        let quiet = button(label("####"))
+            .style(ButtonStyle::Quiet)
+            .on_press(Msg::Add);
+        let style = ContainerStyle {
+            attended: Some(Theme::DARK.surface),
+            ..ContainerStyle::default()
+        };
+        let line = row([Space::new(100.0, 20.0).into(), quiet.into()]);
+        let line = container(line).style(style).width(Length::Fill);
+        column([line.into(), Space::new(Length::Fill, 100.0).into()]).into()
+    };
+    let mut ui = ui((), view);
+    if let Some((x, y)) = at {
+        ui.event(window::Event::PointerMoved { x, y });
+    }
+    let mut scene = Scene::new();
+    ui.draw(&mut scene);
+    let background = Theme::DARK.background;
+    let mut canvas = Canvas::new(400, 300, background).expect("canvas");
+    Renderer::new().render(&mut scene, &mut canvas, background);
+    let height = ui.layout_tree().children()[0].size().height as u32;
+    let pixels = (0..height).flat_map(|y| (0..400).map(move |x| (x, y)));
+    pixels.filter_map(|(x, y)| canvas.pixel(x, y)).collect()
+}
+
+#[test]
+fn quiet_buttons_are_seen_once_the_pointer_is_in_their_row() {
+    let shown = |color: Color| u32::from_be_bytes([0, color.r, color.g, color.b]);
+    let theme = Theme::DARK;
+    let away = quiet_row(None);
+    assert!(away.iter().all(|&pixel| pixel == shown(theme.background)));
+    let below = quiet_row(Some((50, 100)));
+    assert_eq!(below, away);
+    let within = quiet_row(Some((50, 10)));
+    assert!(within.contains(&shown(theme.surface)));
+    assert!(within.contains(&shown(theme.text_muted)));
+    // Over the button too, which cares about the pointer itself.
+    let over = quiet_row(Some((120, 10)));
+    assert!(over.contains(&shown(theme.surface)));
+    assert!(over.contains(&shown(theme.primary)));
+}
+
+#[test]
+fn unseen_text_takes_no_room_and_names_what_it_is_in() {
+    let view = |_: &()| {
+        let name = Element::from(text("Name").unseen());
+        button(column([name, label("ab")]))
+            .on_press(Msg::Add)
+            .padding(0.0)
+            .into()
+    };
+    let mut both = ui((), view);
+    let mut one = ui((), |_| button(label("ab")).padding(0.0).into());
+    assert_eq!(both.layout_tree().size(), one.layout_tree().size());
+    both.event(window::Event::Access(AccessEvent::Activated));
+    both.draw(&mut Scene::new());
+    let tree = both.take_access_tree().expect("a tree");
+    let ids = tree.children(NodeId::WINDOW);
+    assert_eq!(tree.get(ids[0]).expect("the button").name, "Name ab");
 }
 
 #[test]

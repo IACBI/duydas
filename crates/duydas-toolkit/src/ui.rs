@@ -481,6 +481,7 @@ impl<A: App> UserInterface<A> {
             origin: 0,
             translate: 0,
             background: theme.background.with_alpha(255),
+            sees_quiet: true,
             text_color: theme.text,
             ime_area: None,
         };
@@ -1264,6 +1265,15 @@ impl<M> Core<M> {
             // Nothing in it is there any more.
             _ => &self.hits[..self.popup_hits],
         };
+        let within = self.pointer.and_then(|(x, y)| {
+            let mut above = above.iter().rev();
+            above.find(|h| h.interest.hover_within && contains(&h.rect, x, y))
+        });
+        let within = within.map(|h| h.id);
+        if within != self.interaction.hovered_within {
+            self.interaction.hovered_within = within;
+            self.redraw = true;
+        }
         let (hovered, cursor) = match self.pointer {
             Some((x, y)) => {
                 let under = |h: &&Hit| contains(&h.rect, x, y);

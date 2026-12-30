@@ -48,6 +48,8 @@ fn at_step(is_on: bool) -> (Ui, Receiver<Command>) {
     let (mut ui, commands) = start(UiLocale::SHIPPED[0], SIZES[0], 1.0);
     hear(&mut ui, me(is_on));
     ui.take_announcements();
+    push(&mut ui, &words(Key::SettingsTitle));
+    ui.take_announcements();
     push(&mut ui, &words(Key::SecondStepHeading));
     assert_eq!(ui.take_announcements(), [words(Key::SecondStepHeading)]);
     (ui, commands)
@@ -74,6 +76,8 @@ fn it_is_turned_on_and_off_in_every_language_and_size() {
             let l = Localizer::new(locale);
             let (mut ui, commands) = start(locale, size, scale);
             hear(&mut ui, me(false));
+            push(&mut ui, &l.tr(Key::SettingsTitle));
+            ui.take_announcements();
             push(&mut ui, &l.tr(Key::SecondStepHeading));
             type_text(&mut ui, "geheim");
             push(&mut ui, &l.tr(Key::SecondStepBegin));
@@ -582,6 +586,7 @@ fn nothing_of_it_is_in_the_debug_output_or_outlasts_the_session() {
     hear(&mut ui, Event::SignedOut(None));
     hear(&mut ui, Event::SignedIn(account()));
     // An app that does not know the user yet cannot say whether it is on.
+    push(&mut ui, &words(Key::SettingsTitle));
     assert!(!has_button(&mut ui, &words(Key::SecondStepHeading)));
     hear(&mut ui, me(true));
     push(&mut ui, &words(Key::SecondStepHeading));

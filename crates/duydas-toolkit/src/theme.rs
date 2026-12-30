@@ -10,7 +10,9 @@ pub struct Theme {
     pub dark: bool,
     /// The window background.
     pub background: Color,
-    /// Panels and cards on the background.
+    /// What stands beside the content, such as a list of channels.
+    pub panel: Color,
+    /// Fields, cards and buttons, on the background or a panel.
     pub surface: Color,
     /// Text.
     pub text: Color,
@@ -36,8 +38,9 @@ impl Theme {
     /// Deep ink background with a warm amber accent.
     pub const DARK: Self = Self {
         dark: true,
-        background: Color::hex(0x12141a),
-        surface: Color::hex(0x1b1e26),
+        background: Color::hex(0x15171d),
+        panel: Color::hex(0x0f1116),
+        surface: Color::hex(0x1f222b),
         text: Color::hex(0xe8e6e3),
         text_muted: Color::hex(0xa9a59f),
         primary: Color::hex(0xf2a93b),
@@ -52,11 +55,12 @@ impl Theme {
     /// Warm paper background with a deep amber accent.
     pub const LIGHT: Self = Self {
         dark: false,
-        background: Color::hex(0xf7f5f2),
-        surface: Color::hex(0xeeebe6),
+        background: Color::hex(0xfbfaf8),
+        panel: Color::hex(0xf2efea),
+        surface: Color::hex(0xeae6df),
         text: Color::hex(0x1b1d22),
         text_muted: Color::hex(0x5c5e66),
-        primary: Color::hex(0x9a5b00),
+        primary: Color::hex(0x8f5400),
         on_primary: Color::hex(0xffffff),
         selection: Color::hex(0xe6cfa8),
         border: Color::hex(0xd8d3cb),
@@ -112,7 +116,7 @@ mod tests {
     #[test]
     fn text_meets_wcag_aa() {
         for theme in [Theme::DARK, Theme::LIGHT] {
-            for background in [theme.background, theme.surface] {
+            for background in [theme.background, theme.panel, theme.surface] {
                 assert!(contrast_ratio(theme.text, background) >= 4.5, "{theme:?}");
                 assert!(
                     contrast_ratio(theme.text_muted, background) >= 4.5,
@@ -121,6 +125,7 @@ mod tests {
                 assert!(contrast_ratio(theme.danger, background) >= 4.5, "{theme:?}");
             }
             assert!(contrast_ratio(theme.primary, theme.background) >= 4.5);
+            assert!(contrast_ratio(theme.primary, theme.panel) >= 4.5);
             assert!(contrast_ratio(theme.on_primary, theme.primary) >= 4.5);
             assert!(
                 contrast_ratio(theme.text, theme.selection) >= 4.5,
@@ -128,6 +133,7 @@ mod tests {
             );
             // Non-text contrast (WCAG 1.4.11): focus rings need 3:1.
             assert!(contrast_ratio(theme.focus, theme.background) >= 3.0);
+            assert!(contrast_ratio(theme.focus, theme.panel) >= 3.0);
             assert!(contrast_ratio(theme.focus, theme.surface) >= 3.0);
         }
     }

@@ -186,6 +186,7 @@ where
         }
         Node::with_children(size, vec![text]).interest(Interest {
             hover: true,
+            hover_within: false,
             focusable: true,
             in_row: false,
             names_row: false,

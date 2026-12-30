@@ -1259,3 +1259,79 @@ fn a_channel_that_was_left_from_another_one_is_forgotten() {
     press(&mut ui, KeyName::Enter, false);
     assert_eq!(conversation(&ui).shown, None);
 }
+
+/// Of the messages from the first on: who wrote each, when, and what it answers. Tells which ones have
+/// no name above them, while all of them are called after whoever wrote them.
+fn below_one_name(messages: &[(u64, u64, u64)]) -> Vec<bool> {
+    let (mut ui, _commands) = start(UiLocale::SHIPPED[0], (1100, 1600), 1.0);
+    let of = |(at, &(author_id, minutes, reply_to)): (usize, &(u64, u64, u64))| HistoryMessage {
+        author_id,
+        author_name: format!("ğ{author_id}"),
+        created_at_ms: minutes * 60_000,
+        reply_to,
+        ..written(at as u64 + 1)
+    };
+    let shown = Event::Shown {
+        channel_id: 3,
+        older: None,
+        messages: messages.iter().enumerate().map(of).collect(),
+    };
+    hear(&mut ui, shown);
+    let tree = tree(&mut ui);
+    let mut rows = Vec::new();
+    let mut ids = vec![NodeId::WINDOW];
+    while let Some(id) = ids.pop() {
+        let node = tree.get(id).expect("a node");
+        if node.role == Role::ListItem && node.name.contains("text ") {
+            rows.push((node.bounds.y, node.bounds.height, node.name.clone()));
+        }
+        ids.extend(tree.children(id));
+    }
+    rows.sort();
+    assert_eq!(rows.len(), messages.len());
+    for ((_, _, name), (author_id, ..)) in rows.iter().zip(messages) {
+        assert!(name.starts_with(&format!("ğ{author_id} ")), "{name}");
+    }
+    let tallest = rows.iter().map(|row| row.1).max().expect("a row");
+    // The line with the name is what makes the difference.
+    rows.iter().map(|row| row.1 + 12 < tallest).collect()
+}
+
+#[test]
+fn what_one_person_writes_in_a_row_stands_below_one_name() {
+    let day = 24 * 60;
+    let messages = [
+        (1, day, 0),
+        (1, day + 1, 0),
+        (1, day + 5, 0),
+        // Someone else, and the first one again.
+        (2, day + 5, 0),
+        (1, day + 5, 0),
+        // Not soon enough.
+        (1, day + 10, 0),
+        (1, day + 11, 0),
+        // Another day.
+        (1, 2 * day + 11, 0),
+    ];
+    let expected = [false, true, true, false, false, false, true, false];
+    assert_eq!(below_one_name(&messages), expected);
+    // An answer says whose it is, and is taller by what it answers. What comes after it goes on.
+    let answer = [(1, day, 0), (1, day, 1), (1, day, 0)];
+    assert_eq!(below_one_name(&answer), [true, false, true]);
+}
+
+/// Those pages are opened from the settings.
+#[test]
+fn the_pages_about_the_account_lead_back_to_the_settings() {
+    for page in [Page::Password, Page::SecondStep] {
+        let (mut ui, _commands) = at(Page::Settings);
+        open_page(&mut ui, page);
+        ui.take_announcements();
+        push(&mut ui, &words(Key::PageClose));
+        assert_eq!(ui.take_announcements(), [words(Key::SettingsTitle)]);
+        assert_eq!(focused(&mut ui), words(Key::PageClose));
+        push(&mut ui, &words(Key::PageClose));
+        type_text(&mut ui, "a");
+        assert_eq!(conversation(&ui).draft().text(), "a");
+    }
+}

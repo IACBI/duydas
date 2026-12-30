@@ -143,10 +143,12 @@ fn only_who_may_join_a_call_can() {
     let microphone = words(Key::SettingsMicrophone);
     permit(&mut ui, Permissions::CONNECT);
     assert!(!has_button(&mut ui, &join), "the server has none");
+    push(&mut ui, &words(Key::SettingsTitle));
     assert!(!is_in_tree(&mut ui, &microphone));
     hear(&mut ui, has_calls(2));
-    assert!(has_button(&mut ui, &join));
     assert!(is_in_tree(&mut ui, &microphone));
+    push(&mut ui, &words(Key::PageClose));
+    assert!(has_button(&mut ui, &join));
     permit(&mut ui, Permissions::SPEAK);
     assert!(!has_button(&mut ui, &join));
     permit(&mut ui, Permissions::CONNECT);
@@ -204,7 +206,7 @@ fn whoever_stays_goes_on_where_they_write() {
     // Nothing is shown now, and the list of channels is where they go on.
     hear(&mut ui, Event::Channels(vec![channel_of(9, "oyun")]));
     commands.try_iter().count();
-    push(&mut ui, &words(Key::SignOut));
+    want_out(&mut ui);
     push(&mut ui, &words(Key::CallReconnect));
     assert_eq!(joined(&commands), Some((9, Config::default())));
     push(&mut ui, &words(Key::Cancel));
@@ -232,7 +234,7 @@ fn whoever_is_about_to_leave_can_still_mute_themselves() {
     let (mut ui, commands) = in_call();
     let waiting = pending(3, "bekleyen", State::Waiting);
     hear(&mut ui, Event::Pending(vec![waiting]));
-    push(&mut ui, &words(Key::SignOut));
+    want_out(&mut ui);
     assert!(has_button(&mut ui, &words(Key::SignOutAnyway)));
     // The keys are on the question, and not on the microphone. And back they go to the messages.
     for draft in ["a", "aa"] {
@@ -240,16 +242,16 @@ fn whoever_is_about_to_leave_can_still_mute_themselves() {
         press(&mut ui, KeyName::Enter, false);
         type_text(&mut ui, "a");
         assert_eq!(conversation(&ui).draft().text(), draft);
-        push(&mut ui, &words(Key::SignOut));
+        want_out(&mut ui);
     }
     // From another page they go back to that page.
     press(&mut ui, KeyName::Enter, false);
     open_page(&mut ui, Page::Search);
-    push(&mut ui, &words(Key::SignOut));
+    want_out(&mut ui);
     assert_eq!(focused(&mut ui), words(Key::Cancel));
     press(&mut ui, KeyName::Enter, false);
     assert_eq!(focused(&mut ui), words(Key::SearchLabel));
-    push(&mut ui, &words(Key::SignOut));
+    want_out(&mut ui);
     assert_eq!(focused(&mut ui), words(Key::Cancel));
     commands.try_iter().count();
     push(&mut ui, &words(Key::CallMute));
@@ -259,6 +261,25 @@ fn whoever_is_about_to_leave_can_still_mute_themselves() {
     assert!(!has_button(&mut ui, &words(Key::CallUnmute)));
     assert!(has_button(&mut ui, &words(Key::SignOutAnyway)));
     assert_eq!(focused(&mut ui), words(Key::Cancel));
+}
+
+/// As if they had been asked on this page.
+fn want_out(ui: &mut Ui) {
+    ui.update(Message::SignOut);
+    draw(ui);
+}
+
+/// The button is there, so that is where they come back to.
+#[test]
+fn whoever_stays_is_in_the_settings_again() {
+    let (mut ui, _commands) = in_call();
+    let waiting = pending(3, "bekleyen", State::Waiting);
+    hear(&mut ui, Event::Pending(vec![waiting]));
+    push(&mut ui, &words(Key::SettingsTitle));
+    push(&mut ui, &words(Key::SignOut));
+    push(&mut ui, &words(Key::Cancel));
+    assert!(has_button(&mut ui, &words(Key::SignOut)));
+    assert_eq!(focused(&mut ui), words(Key::PageClose));
 }
 
 fn point(ui: &mut Ui, (x, y): (i32, i32), pressed: bool) {
@@ -770,7 +791,9 @@ fn the_user_chooses_their_devices() {
     });
     assert_eq!(kept.as_ref(), Some(&devices));
     assert_eq!(listed(&ui), [microphones, speakers.clone()]);
+    push(&mut ui, &words(Key::SettingsTitle));
     assert!(is_in_tree(&mut ui, &words(Key::SettingsMicrophone)));
+    push(&mut ui, &words(Key::PageClose));
     push(&mut ui, &words(Key::CallJoin));
     assert_eq!(joined(&commands), Some((3, devices.clone())));
     // A call goes on with others at once, unless they are the same.
@@ -860,7 +883,10 @@ fn the_user_chooses_a_key_to_talk() {
         hold(&words(Key::KeyScrollLock)),
     ];
     assert_eq!(ways_to_talk(&ui), (all.clone(), Some(always)));
+    push(&mut ui, &words(Key::SettingsTitle));
     assert!(is_in_tree(&mut ui, &words(Key::SettingsTalk)));
+    push(&mut ui, &words(Key::PageClose));
+    ui.take_announcements();
 
     choose(&mut ui, Talks::Held(Some(Held::F(8))));
     assert_eq!(ways_to_talk(&ui), (all, Some(hold("F8"))));

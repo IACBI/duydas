@@ -211,6 +211,9 @@ fn resolve(min: f32, max: f32, length: Length, content: f32) -> f32 {
 pub struct Interest {
     /// It looks different under the pointer, so hover changes redraw it.
     pub hover: bool,
+    /// It looks different while the pointer is anywhere in it, also over something that cares about
+    /// hover itself.
+    pub hover_within: bool,
     /// Tab and clicks can focus it.
     pub focusable: bool,
     /// Tab goes past it, unless the keys are on the row of a

@@ -14,7 +14,7 @@ use duydas_toolkit::widgets::{
     ButtonStyle, ContainerStyle, Jump, button, column, container, row, text, text_editor,
     virtual_list,
 };
-use duydas_toolkit::{Alignment, Element, Length, Theme, Weight};
+use duydas_toolkit::{Alignment, Element, Length, Padding, Theme, Weight};
 use duydas_ui::tokens::{radius, space, text as type_scale};
 
 use super::Message as AppMessage;
@@ -101,6 +101,9 @@ enum Status {
     Offline(Offline),
 }
 
+/// Messages of one person that are less than this apart stand below one name.
+const TOGETHER_MS: u64 = 5 * 60 * 1000;
+
 /// Year, month and day.
 type Day = (i32, u8, u8);
 
@@ -123,6 +126,8 @@ pub(crate) struct Written {
     pub(crate) message: HistoryMessage,
     /// When it was written, as a clock here showed it.
     time: Option<LocalTime>,
+    /// It goes on from the message above it, which says who wrote both.
+    goes_on: bool,
 }
 
 impl From<HistoryMessage> for Written {
@@ -130,6 +135,7 @@ impl From<HistoryMessage> for Written {
         Self {
             time: local_time(message.created_at_ms),
             message,
+            goes_on: false,
         }
     }
 }
@@ -237,6 +243,8 @@ pub(crate) struct Conversation {
     told: Vec<SendId>,
     /// Counts the changes to the rows.
     revision: u64,
+    /// The first of the user's messages that wait goes on from the message above it.
+    pending_goes_on: bool,
     /// Counts how often the list goes somewhere.
     jumps: u64,
     /// Counts how often the server had other logs than before.
@@ -281,6 +289,7 @@ impl Conversation {
             alerts: Vec::new(),
             told: Vec::new(),
             revision: 0,
+            pending_goes_on: false,
             jumps: 0,
             goes_to: None,
             wanted: None,
@@ -323,7 +332,9 @@ impl Conversation {
                 self.show(Some(channel_id))
             }
             Message::Close => {
-                self.close();
+                if !self.pages.go_back() {
+                    self.close();
+                }
                 None
             }
             Message::Manage(message) => {
@@ -811,7 +822,7 @@ impl Conversation {
 
     /// Adds a message at the end, and its date if it is the first of its day. Nobody knows that of
     /// the very first one while there may be older ones.
-    fn push_written(&mut self, written: Written) {
+    fn push_written(&mut self, mut written: Written) {
         let day = written.time.map(|time| (time.year, time.month, time.day));
         if let Some(day) = day.filter(|day| self.last_day != Some(*day)) {
             if self.last_day.is_some() || self.older.is_none() {
@@ -820,6 +831,17 @@ impl Conversation {
             }
             self.last_day = Some(day);
         }
+        let message = &written.message;
+        written.goes_on = message.reply_to == 0
+            && self.rows.last().is_some_and(|row| match row {
+                Row::Written(Written { message: above, .. }) => {
+                    let apart = message.created_at_ms.saturating_sub(above.created_at_ms);
+                    (above.author_id, &above.author_name)
+                        == (message.author_id, &message.author_name)
+                        && apart < TOGETHER_MS
+                }
+                Row::Day { .. } | Row::Pending(_) => false,
+            });
         self.rows.push(Row::Written(written));
     }
 
@@ -887,6 +909,11 @@ impl Conversation {
 
     fn add_pending_rows(&mut self) {
         let shown = self.shown;
+        // When it will have been written is not known. It is most likely now.
+        self.pending_goes_on = self.rows.last().is_some_and(|row| match row {
+            Row::Written(Written { message, .. }) => self.pages.is_me(message.author_id),
+            Row::Day { .. } | Row::Pending(_) => false,
+        });
         let here = self
             .pending
             .iter()
@@ -1008,6 +1035,24 @@ impl Conversation {
         self.pages.buttons(l)
     }
 
+    pub(crate) fn account_buttons<'a>(&self, l: &Localizer) -> Vec<Element<'a, AppMessage>> {
+        self.pages.account_buttons(l)
+    }
+
+    /// Whether the settings are in place of the messages.
+    pub(crate) fn has_settings(&self) -> bool {
+        self.pages.page == Page::Settings
+    }
+
+    pub(crate) fn settings<'a>(
+        &self,
+        l: &Localizer,
+        theme: Theme,
+        settings: Element<'a, AppMessage>,
+    ) -> Element<'a, AppMessage> {
+        self.pages.settings(l, theme, settings)
+    }
+
     /// The channels, one below the other.
     pub(crate) fn list<'a>(
         &'a self,
@@ -1016,16 +1061,17 @@ impl Conversation {
         loudness: &'a [Loudness],
     ) -> Element<'a, AppMessage> {
         let channels = self.channels.iter().map(|channel| {
-            let is_shown = self.shown == Some(channel.id);
+            let is_open = matches!(self.pages.page, Page::Messages | Page::People);
+            let is_shown = is_open && self.shown == Some(channel.id);
             let mut name = button(text(format!("#{}", channel.name)).width(Length::Fill))
                 .style(if is_shown {
-                    ButtonStyle::Primary
+                    ButtonStyle::RowOpen
                 } else {
-                    ButtonStyle::Text
+                    ButtonStyle::Row
                 })
                 .on_press(AppMessage::Conversation(Message::Show(channel.id)))
                 .width(Length::Fill)
-                .padding(space::SM);
+                .padding(Padding::symmetric(space::SM, space::MD));
             if let Some(revision) = self.pages.channel_focus(channel.id) {
                 name = name.focus(revision);
             }
@@ -1164,11 +1210,10 @@ impl Conversation {
     }
 
     fn history<'a>(&'a self, l: &'a Localizer, theme: Theme) -> Element<'a, AppMessage> {
-        let style = ContainerStyle {
-            background: Some(theme.surface),
-            radius: radius::SM,
-            ..ContainerStyle::default()
-        };
+        let first_pending = self.rows.iter().find_map(|row| match row {
+            Row::Pending(message) => Some(message.send_id),
+            Row::Day { .. } | Row::Written(_) => None,
+        });
         let list = virtual_list(&self.rows, Row::key, move |row| {
             self.builds_row(row);
             let quiet = |said| text(said).size(type_scale::CAPTION).color(theme.text_muted);
@@ -1200,13 +1245,21 @@ impl Conversation {
                     (self.account.name.clone(), &message.content, state)
                 }
             };
-            let head = quiet(author).weight(Weight::Semibold);
+            let goes_on = match row {
+                Row::Written(written) => written.goes_on,
+                Row::Pending(message) if message.reply_to != 0 => false,
+                Row::Pending(message) => {
+                    first_pending != Some(message.send_id) || self.pending_goes_on
+                }
+                Row::Day { .. } => false,
+            };
+            let head = text(author).size(type_scale::BODY).weight(Weight::Semibold);
             let time = match row {
                 Row::Written(Written { time, .. }) => *time,
                 Row::Day { .. } | Row::Pending(_) => None,
             };
             let time = time.and_then(|time| l.format_time(time.hour, time.minute));
-            let time = time.map(|time| quiet(time).into());
+            let time = time.map(quiet);
             let written = match row {
                 Row::Written(Written { message, .. }) => Some(message),
                 Row::Day { .. } | Row::Pending(_) => None,
@@ -1226,15 +1279,7 @@ impl Conversation {
             let react = react.map(|react| react.key("react"));
             let delete = offered.map(|message| self.pages.delete_button(l, message).key("delete"));
             // A long name takes more lines, and no room from the buttons.
-            let head = duydas_toolkit::widgets::row([head.into()].into_iter().chain(time))
-                .spacing(space::SM)
-                .align_items(Alignment::Center)
-                .width(Length::Fill);
-            let head = [head.into()].into_iter().chain(reply).chain(react);
-            let head = head.chain(delete);
-            let head = duydas_toolkit::widgets::row(head)
-                .spacing(space::SM)
-                .align_items(Alignment::Center);
+            let buttons = reply.into_iter().chain(react).chain(delete);
             let files = match row {
                 Row::Written(Written { message, .. }) => self.files_of(l, theme, message),
                 Row::Pending(message) => self.unsent_files(l, theme, message),
@@ -1251,20 +1296,52 @@ impl Conversation {
                 Row::Day { .. } => 0,
             };
             let quote = (reply_to != 0).then(|| self.quote(l, theme, written, reply_to));
-            let parts = [Element::from(head)].into_iter().chain(quote);
+            // What is said comes first in what the row is called, whoever sees it or not.
+            let (above, body) = if goes_on {
+                let told = [head.unseen().into()].into_iter();
+                let told = told
+                    .chain(time.map(|time| time.unseen().into()))
+                    .chain(body);
+                let told = column(told).width(Length::Fill);
+                let line = [told.into()].into_iter().chain(buttons);
+                let line = duydas_toolkit::widgets::row(line).spacing(space::SM);
+                (line.into(), None)
+            } else {
+                let head = [head.into()].into_iter().chain(time.map(Element::from));
+                let head = duydas_toolkit::widgets::row(head)
+                    .spacing(space::SM)
+                    .align_items(Alignment::Center)
+                    .width(Length::Fill);
+                let head = [head.into()].into_iter().chain(buttons);
+                let head = duydas_toolkit::widgets::row(head)
+                    .spacing(space::SM)
+                    .align_items(Alignment::Center);
+                (Element::from(head), body)
+            };
+            let parts = [above].into_iter().chain(quote);
             let parts = parts.chain(body).chain(files);
             let parts = parts.chain(state.map(Element::from));
             let reactions = written.and_then(|message| self.reactions(l, &theme, message));
             let choice = written.and_then(|message| self.choice(l, message));
             let parts = parts.chain(reactions).chain(choice).chain(question);
+            let style = ContainerStyle {
+                radius: radius::SM,
+                attended: Some(theme.surface),
+                ..ContainerStyle::default()
+            };
+            let above = if goes_on { space::XS } else { space::SM };
             container(column(parts))
-                .padding(space::SM)
+                .padding(Padding {
+                    top: above,
+                    bottom: space::XS,
+                    left: space::SM,
+                    right: space::SM,
+                })
                 .width(Length::Fill)
                 .style(style)
                 .into()
         })
-        .spacing(space::XS)
-        .estimate((type_scale::BODY + type_scale::CAPTION) * 1.5 + 2.0 * space::SM)
+        .estimate(2.0 * type_scale::BODY * 1.5 + space::SM + space::XS)
         .revision(self.revision)
         .follow_end(true)
         .jump(

@@ -11,7 +11,7 @@ use crate::event::{Event, Status};
 use crate::layout::{Length, Limits, Node, Sizing};
 use crate::text::{TextStyle, Weight};
 use crate::widget::{DrawCx, EventCx, LayoutCx, Widget};
-use crate::{Element, Point};
+use crate::{Element, Point, Size};
 
 /// A paragraph of text that wraps at the width it is given.
 #[derive(Debug, Clone)]
@@ -21,6 +21,7 @@ pub struct Text<'a> {
     color: Option<Color>,
     heading: Option<u8>,
     is_secret: bool,
+    is_unseen: bool,
     width: Length,
     height: Length,
 }
@@ -33,6 +34,7 @@ pub fn text<'a>(content: impl Into<Cow<'a, str>>) -> Text<'a> {
         color: None,
         heading: None,
         is_secret: false,
+        is_unseen: false,
         width: Length::Shrink,
         height: Length::Shrink,
     }
@@ -90,6 +92,14 @@ impl Text<'_> {
         self
     }
 
+    /// Takes no room and is not drawn, but assistive technology is told it, and what it is in is
+    /// called after it: for what everyone else sees from where the text stands.
+    #[must_use]
+    pub fn unseen(mut self) -> Self {
+        self.is_unseen = true;
+        self
+    }
+
     /// The width.
     #[must_use]
     pub fn width(mut self, width: impl Into<Length>) -> Self {
@@ -138,11 +148,12 @@ impl<M> Widget<M> for Text<'_> {
         if paragraph.width() != Some(final_width) {
             paragraph = laid(Some(final_width));
         }
+        let size = if self.is_unseen { Size::ZERO } else { size };
         Node::new(size).paragraph(paragraph)
     }
 
     fn draw(&self, cx: &mut DrawCx<'_>, node: &Node) {
-        if let Some(paragraph) = node.text() {
+        if let Some(paragraph) = node.text().filter(|_| !self.is_unseen) {
             let color = self.color.unwrap_or_else(|| cx.text_color());
             let bounds = node.bounds();
             let size = paragraph.size();

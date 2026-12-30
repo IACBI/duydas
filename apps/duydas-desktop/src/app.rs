@@ -14,8 +14,8 @@ use duydas_toolkit::widgets::{
     scrollable, text, vertical_rule,
 };
 use duydas_toolkit::{
-    self as toolkit, Alignment, AppCx, ColorScheme, Element, Length, Notice, Settings, Theme,
-    Weight,
+    self as toolkit, Alignment, AppCx, ColorScheme, Element, Length, Notice, Padding, Settings,
+    Theme, Weight,
 };
 use duydas_ui::tokens::{space, text as type_scale};
 
@@ -31,7 +31,8 @@ mod manage;
 mod notices;
 mod sign_in;
 
-const SIDEBAR_WIDTH: f32 = 280.0;
+const SIDEBAR_WIDTH: f32 = 260.0;
+const SETTINGS_WIDTH: f32 = 480.0;
 /// In characters. With the number of messages below it, that is about what Windows takes.
 const LONGEST_NOTICE: usize = 150;
 const LONGEST_NAME_IN_NOTICE: usize = 32;
@@ -680,52 +681,97 @@ impl App {
 
     fn sidebar<'a>(&'a self, conversation: &'a Conversation) -> Element<'a, Message> {
         let l = &self.l10n;
+        let heading = text(l.tr(Key::ChannelsHeading))
+            .size(type_scale::CAPTION)
+            .color(self.theme.text_muted)
+            .heading(2)
+            .weight(Weight::Semibold);
+        // In line with the names below it.
+        let heading = container(heading).padding(Padding::symmetric(space::XS, space::MD));
+        let channels = conversation.list(l, self.theme, &self.loudness);
+        let manage = conversation
+            .buttons(l)
+            .map(|buttons| [horizontal_rule().into(), buttons.key("manage")]);
+        let rows = [heading.into(), channels.key("channels")];
+        let rows = column(rows.into_iter().chain(manage.into_iter().flatten()))
+            .spacing(space::SM)
+            .padding(space::MD)
+            .width(Length::Fill);
+        let rows = scrollable(rows).width(Length::Fill).height(Length::Fill);
+        let own_call = self.own_call(conversation).into_iter();
+        let parts = [Element::from(rows).key("rows")]
+            .into_iter()
+            .chain(own_call)
+            .chain([horizontal_rule().into(), self.own_name(conversation)]);
+        container(column(parts).width(Length::Fill).height(Length::Fill))
+            .background(self.theme.panel)
+            .width(SIDEBAR_WIDTH)
+            .height(Length::Fill)
+            .into()
+    }
+
+    /// Who the user is here, and the way to the settings.
+    fn own_name<'a>(&self, conversation: &'a Conversation) -> Element<'a, Message> {
+        let l = &self.l10n;
         let account = &conversation.account;
+        let name = text(account.name.as_str())
+            .weight(Weight::Semibold)
+            .width(Length::Fill);
+        let open = manage::Message::Open(manage::Page::Settings);
+        let settings = button(text(l.tr(Key::SettingsTitle)))
+            .style(if conversation.has_settings() {
+                ButtonStyle::RowOpen
+            } else {
+                ButtonStyle::Row
+            })
+            .on_press(manage::manage(open))
+            .padding(Padding::symmetric(space::SM, space::MD));
+        let line = row([name.into(), settings.into()])
+            .spacing(space::SM)
+            .align_items(Alignment::Center)
+            .width(Length::Fill);
+        let not_kept = (!account.is_kept).then(|| self.caption(Key::SessionNotKept).into());
+        let all = [Element::from(line).key("line")]
+            .into_iter()
+            .chain(not_kept);
+        let all = column(all).spacing(space::XS).width(Length::Fill);
+        Element::from(all.padding(space::MD)).key("own-name")
+    }
+
+    /// What the user can choose for the app and their account.
+    fn choices<'a>(&'a self, conversation: &'a Conversation) -> Element<'a, Message> {
+        let l = &self.l10n;
+        let part = |key, rows: Vec<Element<'a, Message>>| {
+            let heading = text(l.tr(key)).heading(2).weight(Weight::Semibold);
+            let rows = [heading.into()].into_iter().chain(rows);
+            let rows = column(rows).spacing(space::SM).width(Length::Fill);
+            Element::from(rows).key(key.id())
+        };
+        let calls = conversation.has_calls();
+        let calls = calls.then(|| part(Key::SettingsCalls, self.devices().into()));
+        let general = vec![
+            self.caption(Key::SettingsNotices).into(),
+            self.notice_ways().into(),
+            self.caption(Key::SettingsLanguage).into(),
+            self.languages().into(),
+        ];
         let sign_out = button(text(l.tr(Key::SignOut)))
             .style(ButtonStyle::Secondary)
             .on_press(Message::SignOut)
             .padding(space::SM);
-        let manage = conversation.buttons(l).map(|buttons| buttons.key("manage"));
-        let not_kept = (!account.is_kept).then(|| self.caption(Key::SessionNotKept).into());
-        let channels = [
-            text(l.tr(Key::ChannelsHeading))
-                .size(type_scale::TITLE)
-                .heading(2)
-                .weight(Weight::Semibold)
+        let mut account = vec![
+            text(self.signed_in_as(&conversation.account))
+                .color(self.theme.text_muted)
                 .into(),
-            conversation
-                .list(l, self.theme, &self.loudness)
-                .key("channels"),
         ];
-        let rows = [
-            horizontal_rule().into(),
-            text(self.signed_in_as(account)).into(),
-            sign_out.into(),
-        ];
-        let devices = conversation.has_calls().then(|| self.devices());
-        let rows = (rows.into_iter())
-            .chain(devices.into_iter().flatten())
-            .chain([
-                self.caption(Key::SettingsNotices).into(),
-                self.notice_ways().into(),
-                self.caption(Key::SettingsLanguage).into(),
-                self.languages().into(),
-            ]);
-        let rows = channels.into_iter().chain(manage).chain(rows);
-        let rows = column(rows.chain(not_kept))
-            .spacing(space::SM)
-            .padding(space::XL)
-            .width(Length::Fill);
-        let rows = scrollable(rows).width(Length::Fill).height(Length::Fill);
-        let own_call = self.own_call(conversation).into_iter();
-        column(
-            [Element::from(rows).key("rows")]
-                .into_iter()
-                .chain(own_call),
-        )
-        .width(SIDEBAR_WIDTH)
-        .height(Length::Fill)
-        .into()
+        account.extend(conversation.account_buttons(l));
+        account.push(Element::from(sign_out).key("sign-out"));
+        let parts = calls.into_iter().chain([
+            part(Key::SettingsGeneral, general),
+            part(Key::SettingsAccount, account),
+        ]);
+        let parts = column(parts).spacing(space::XL).width(Length::Fill);
+        container(parts).max_width(SETTINGS_WIDTH).into()
     }
 
     /// The call that the user is in. It is there on each screen: their microphone may be on.
@@ -911,7 +957,11 @@ impl toolkit::App for App {
             Screen::Conversation(conversation) => row([
                 self.sidebar(conversation),
                 vertical_rule().into(),
-                conversation.view(&self.l10n, &self.theme),
+                if conversation.has_settings() {
+                    conversation.settings(&self.l10n, self.theme, self.choices(conversation))
+                } else {
+                    conversation.view(&self.l10n, &self.theme)
+                },
             ])
             .height(Length::Fill)
             .into(),

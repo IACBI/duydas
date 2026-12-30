@@ -1,4 +1,7 @@
 settings-title = 設定
+settings-calls = 通話
+settings-general = 全般
+settings-account = アカウント
 settings-language = 言語
 settings-notices = 通知
 notices-text = 名前と本文を表示

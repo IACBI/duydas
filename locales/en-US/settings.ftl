@@ -1,6 +1,11 @@
 ### Settings screen.
 
 settings-title = Settings
+# Headings of the parts of the screen: devices and talking in calls, notifications and language, and what
+# is about the user's own account, such as signing out.
+settings-calls = Calls
+settings-general = General
+settings-account = Account
 # Label for the language picker.
 settings-language = Language
 # Label of the list with the three ways after it, about what the system shows of new messages while the

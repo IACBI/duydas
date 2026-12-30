@@ -31,6 +31,8 @@ fn at_password(has_authenticator: bool) -> (Ui, Receiver<Command>) {
     let (mut ui, commands) = start(UiLocale::SHIPPED[0], SIZES[1], 1.0);
     hear(&mut ui, me(has_authenticator));
     ui.take_announcements();
+    push(&mut ui, &words(Key::SettingsTitle));
+    ui.take_announcements();
     push(&mut ui, &words(Key::PasswordChangeHeading));
     assert_eq!(ui.take_announcements(), [words(Key::PasswordChangeHeading)]);
     (ui, commands)
@@ -64,6 +66,8 @@ fn it_is_changed_in_every_language_and_size() {
                 let l = Localizer::new(locale);
                 let (mut ui, commands) = start(locale, size, scale);
                 hear(&mut ui, me(has_step));
+                push(&mut ui, &l.tr(Key::SettingsTitle));
+                ui.take_announcements();
                 push(&mut ui, &l.tr(Key::PasswordChangeHeading));
                 assert_eq!(is_in_tree(&mut ui, &l.tr(Key::Code)), has_step);
                 let go = in_tree(&mut ui, &l.tr(Key::PasswordChange));
@@ -86,11 +90,15 @@ fn it_is_changed_in_every_language_and_size() {
                     &mut ui,
                     Event::Pending(vec![pending(3, "a", State::Waiting)]),
                 );
+                push(&mut ui, &l.tr(Key::SettingsTitle));
+                ui.take_announcements();
                 push(&mut ui, &l.tr(Key::SignOut));
                 push(&mut ui, &l.tr(Key::Cancel));
                 assert_eq!(focused(&mut ui), l.tr(Key::PageClose));
                 // There may be another one, and nothing is left in the fields.
                 push(&mut ui, &l.tr(Key::PageClose));
+                push(&mut ui, &l.tr(Key::SettingsTitle));
+                ui.take_announcements();
                 push(&mut ui, &l.tr(Key::PasswordChangeHeading));
                 ui.take_announcements();
                 push(&mut ui, &l.tr(Key::PasswordChange));
@@ -188,6 +196,8 @@ fn what_the_server_refuses_can_be_corrected() {
             let l = Localizer::new(locale);
             let (mut ui, commands) = start(locale, SIZES[1], 1.0);
             hear(&mut ui, me(true));
+            push(&mut ui, &l.tr(Key::SettingsTitle));
+            ui.take_announcements();
             push(&mut ui, &l.tr(Key::PasswordChangeHeading));
             fill(&mut ui, "geheim", NEW, "111111");
             press(&mut ui, KeyName::Enter, false);
@@ -305,6 +315,7 @@ fn a_code_goes_with_its_field() {
 fn the_page_is_offered_once_the_user_is_known() {
     let (mut ui, _commands) = start(UiLocale::SHIPPED[0], SIZES[0], 1.0);
     let name = words(Key::PasswordChangeHeading);
+    push(&mut ui, &words(Key::SettingsTitle));
     assert!(!is_in_tree(&mut ui, &name));
     hear(&mut ui, me(false));
     assert!(is_in_tree(&mut ui, &name));
