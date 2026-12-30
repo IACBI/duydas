@@ -24,6 +24,7 @@ mod layout;
 mod store;
 mod text;
 mod theme;
+mod touch;
 mod ui;
 mod widget;
 pub mod widgets;

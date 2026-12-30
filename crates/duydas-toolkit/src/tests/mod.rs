@@ -22,6 +22,7 @@ mod editing;
 mod fonts;
 mod list;
 mod popup;
+mod touch;
 
 #[derive(Debug, Clone, PartialEq)]
 enum Msg {

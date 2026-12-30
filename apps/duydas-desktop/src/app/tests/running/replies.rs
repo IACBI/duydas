@@ -117,6 +117,58 @@ fn a_message_is_answered_in_every_language_and_size() {
     }
 }
 
+#[test]
+fn a_finger_on_a_message_shows_its_buttons_before_it_presses_them() {
+    let l = &english();
+    let (mut ui, _commands) = start(UiLocale::SHIPPED[0], SIZES[0], 1.0);
+    hear(&mut ui, shown(3, 1..80, false));
+    let (x, y) = middle(&mut ui, &reply_button(l, 77));
+    let to = of(l, Key::Replying, "ğ2", "text 77");
+    let mut tap = |x| {
+        for phase in [TouchPhase::Down, TouchPhase::Up] {
+            ui.event(WindowEvent::Touch {
+                phase,
+                x,
+                y,
+                time: 0,
+            });
+        }
+        draw(&mut ui);
+        is_in_tree(&mut ui, &to)
+    };
+    // Beside the button, and then on it.
+    assert!(!tap(x - 100));
+    assert!(tap(x));
+
+    let (mut ui, _commands) = start(UiLocale::SHIPPED[0], SIZES[0], 1.0);
+    hear(&mut ui, shown(3, 1..80, false));
+    let mut finger = |phase, y| {
+        ui.event(WindowEvent::Touch {
+            phase,
+            x,
+            y,
+            time: 0,
+        })
+    };
+    finger(TouchPhase::Down, y);
+    finger(TouchPhase::Up, y);
+    assert!(!is_in_tree(&mut ui, &to), "nobody saw it");
+    assert!(is_row_in_view(&mut ui, "text 79"));
+    let mut finger = |phase, y| {
+        ui.event(WindowEvent::Touch {
+            phase,
+            x,
+            y,
+            time: 0,
+        })
+    };
+    finger(TouchPhase::Down, y - 200);
+    finger(TouchPhase::Moved, y - 100);
+    finger(TouchPhase::Up, y);
+    draw(&mut ui);
+    assert!(!is_row_in_view(&mut ui, "text 79"), "it scrolls");
+}
+
 /// Whether a message that ends with this is in view. The buttons beside others may say the same.
 pub(super) fn is_row_in_view(ui: &mut Ui, content: &str) -> bool {
     let is_it = |node: &Node| node.role == Role::ListItem && node.name.ends_with(content);

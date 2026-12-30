@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use duydas_render::{IRect, Scene};
 use duydas_sys::access::{self, Action, NodeId, Tree};
-use duydas_sys::window::{self, Cursor, ImeEvent, Key, Modifiers, NextNotice, Notice};
+use duydas_sys::window::{self, Cursor, ImeEvent, Key, Modifiers, NextNotice, Notice, TouchPhase};
 use duydas_text::shaping::Language;
 
 use crate::access::{AccessCx, node_id, to_window};
@@ -19,6 +19,7 @@ use crate::keymap::Keymap;
 use crate::layout::{Interest, Limits, Node};
 use crate::store::Store;
 use crate::text::{TextStats, TextSystem};
+use crate::touch::{Doing, Move, Touch};
 use crate::widget::{
     DrawCx, Element, EventCx, Interaction, LayoutCx, OverlayCx, Requester, add_translation,
 };
@@ -69,6 +70,12 @@ struct Hit {
     kind: &'static str,
     /// What takes the focus if this has it and goes away.
     heir: Option<Id>,
+}
+
+/// The topmost of them there that the pointer can be on.
+fn hovered_in(hits: &[Hit], (x, y): (i32, i32)) -> Option<Id> {
+    let is_it = |h: &&Hit| h.interest.hover && contains(&h.rect, x, y);
+    hits.iter().rev().find(is_it).map(|h| h.id)
 }
 
 /// The toolkit without a window: it takes the window layer's events and draws into a scene.
@@ -150,6 +157,12 @@ struct Core<M> {
     /// What the wheel still has to scroll.
     glide: Option<Glide>,
     route: glide::Route,
+    /// The finger on the screen, and what it scrolls.
+    touch: Option<(Touch, Glide)>,
+    /// What the pointer can be on, as it was drawn last.
+    drawn: Vec<Hit>,
+    /// The row under the pointer that was drawn last, with its buttons.
+    row_drawn: Option<Id>,
     /// Assistive technology wants to know what is on screen.
     access: bool,
     /// What it has not been told yet.
@@ -209,6 +222,9 @@ impl<A: App> UserInterface<A> {
                 next_frame: None,
                 glide: None,
                 route: glide::Route::default(),
+                touch: None,
+                drawn: Vec::new(),
+                row_drawn: None,
                 access: false,
                 tree: None,
                 aliases: HashMap::new(),
@@ -523,8 +539,13 @@ impl<A: App> UserInterface<A> {
             draw_tip(&mut cx, of, &says, below, core.size);
         }
         core.ime_area = cx.ime_area;
+        core.row_drawn = core.interaction.hovered_within;
         let glide = core.glide.as_ref().and_then(Glide::next);
         core.next_frame = cx.next_frame.into_iter().chain(glide).min();
+        let mut drawn = std::mem::take(&mut core.drawn);
+        drawn.clear();
+        drawn.extend_from_slice(core.above());
+        core.drawn = drawn;
         if core.access {
             let (tree, aliases) = core.access_tree(&root, &laid);
             (core.tree, core.aliases) = (Some(tree), aliases);
@@ -550,6 +571,8 @@ impl<A: App> UserInterface<A> {
         };
         let part = if core.interaction.may_move() {
             glide.step(core.now())
+        } else if glide.is_after_finger() {
+            return;
         } else {
             glide.rest()
         };
@@ -561,7 +584,8 @@ impl<A: App> UserInterface<A> {
 
     /// Scrolls the rest of a wheel's notch, before something that goes by where everything is.
     fn end_glide(&mut self) {
-        if let Some(mut glide) = self.core.glide.take() {
+        let glide = self.core.glide.take();
+        if let Some(mut glide) = glide.filter(|it| !it.is_after_finger()) {
             let rest = glide.rest();
             self.wheel_on(&mut glide, rest);
         }
@@ -570,6 +594,7 @@ impl<A: App> UserInterface<A> {
     /// A notch, which begins at once.
     fn notch(&mut self, by: f32, at: (i32, i32)) {
         let before = self.core.glide.take();
+        let before = before.filter(|it| !it.is_after_finger());
         let now = self.core.now();
         let mut glide = Glide::new(by, at, now);
         let part = glide.step(now);
@@ -632,6 +657,141 @@ impl<A: App> UserInterface<A> {
         self.core.route.has_moved
     }
 
+    /// A finger scrolls what is under it, up or down. Without moving it presses, as a click does, and
+    /// along a line it drags, as the pointer does with its button held.
+    fn touch(&mut self, phase: TouchPhase, at: (i32, i32), time: u32) {
+        if phase == TouchPhase::Down {
+            self.cancel_touch();
+            // Someone holds something with the mouse.
+            if self.core.interaction.capture.is_none() {
+                let has_stopped = self.core.glide.take().is_some();
+                self.core.is_key_last = false;
+                let on = hovered_in(&self.core.drawn, at);
+                let touch = Touch::new(at, on, has_stopped, time);
+                let scrolls = Glide::new(0.0, at, self.core.now());
+                self.core.touch = Some((touch, scrolls));
+            }
+            return;
+        }
+        if phase == TouchPhase::Up && self.core.touch.as_ref().is_some_and(|it| it.0.at != at) {
+            self.touch(TouchPhase::Moved, at, time);
+        }
+        let Some((mut touch, mut scrolls)) = self.core.touch.take() else {
+            return;
+        };
+        match phase {
+            TouchPhase::Moved => {
+                self.finger_moves(&mut touch, &mut scrolls, at, time);
+                self.core.touch = Some((touch, scrolls));
+            }
+            TouchPhase::Up => match touch.doing {
+                Doing::Nothing | Doing::Waiting { has_stopped: true } => {}
+                Doing::Waiting { has_stopped: false } => {
+                    // The first press on a message shows its buttons, and presses none.
+                    if self.may_press(&touch) {
+                        self.finger_button(true, touch.start);
+                        self.finger_button(false, touch.start);
+                        if !self.is_beside_buttons() {
+                            // It would look as if it were still pressed, and say what it is for.
+                            self.event(window::Event::PointerLeft);
+                        }
+                    }
+                }
+                Doing::Dragging => {
+                    self.finger_button(false, touch.at);
+                    self.event(window::Event::PointerLeft);
+                }
+                Doing::Scrolling => {
+                    let speed = touch.speed(self.core.scale, time);
+                    let interaction = &self.core.interaction;
+                    // Where nothing may move, the next frame drops it.
+                    if speed != 0.0 && touch.has_moved && interaction.is_smooth {
+                        let now = self.core.now();
+                        let glide = Glide::after_finger(speed, touch.start, scrolls.who, now);
+                        self.core.glide = Some(glide);
+                        self.core.redraw = true;
+                    }
+                }
+            },
+            TouchPhase::Cancelled | TouchPhase::Down => {
+                if touch.doing == Doing::Dragging {
+                    self.cancel_capture();
+                    self.event(window::Event::PointerLeft);
+                }
+            }
+        }
+    }
+
+    fn finger_moves(&mut self, touch: &mut Touch, scrolls: &mut Glide, at: (i32, i32), time: u32) {
+        let was_waiting = matches!(touch.doing, Doing::Waiting { .. });
+        match touch.moved(at, self.core.scale, time) {
+            Move::Nothing => {}
+            Move::Scroll(by) if was_waiting => {
+                // Nothing is under a finger as it is under a pointer.
+                self.event(window::Event::PointerLeft);
+                touch.has_moved = self.wheel((0.0, by), touch.start);
+                scrolls.who = std::mem::take(&mut self.core.route.who);
+            }
+            Move::Scroll(by) => {
+                if by != 0.0 {
+                    touch.has_moved = self.wheel_on(scrolls, by);
+                }
+            }
+            Move::BeginDrag => {
+                if self.may_press(touch) {
+                    self.finger_button(true, touch.start);
+                    self.pointer_to(at);
+                } else {
+                    touch.doing = Doing::Nothing;
+                }
+            }
+            Move::Drag => self.pointer_to(at),
+        }
+    }
+
+    fn cancel_touch(&mut self) {
+        if let Some((touch, _)) = &self.core.touch {
+            self.touch(TouchPhase::Cancelled, touch.at, 0);
+        }
+    }
+
+    fn pointer_to(&mut self, (x, y): (i32, i32)) {
+        self.event(window::Event::PointerMoved { x, y });
+    }
+
+    fn finger_button(&mut self, pressed: bool, (x, y): (i32, i32)) {
+        self.event(window::Event::PointerButton {
+            button: window::PointerButton::Left,
+            pressed,
+            x,
+            y,
+        });
+    }
+
+    /// Whether the pointer is on a row that shows its buttons, and on nothing in it. What is behind the
+    /// row, such as the list it is in, does not count.
+    fn is_beside_buttons(&self) -> bool {
+        let place = |id| self.core.hits.iter().position(|hit| hit.id == id);
+        let interaction = &self.core.interaction;
+        let row = interaction.hovered_within.and_then(place);
+        row.is_some() && interaction.hovered.and_then(place) < row
+    }
+
+    /// Brings the pointer to where the finger began, to press there. Not if something else is there by
+    /// now, or a button that nobody has seen yet: that is only shown.
+    fn may_press(&mut self, touch: &Touch) -> bool {
+        self.refresh();
+        self.pointer_to(touch.start);
+        let core = &self.core;
+        let on = hovered_in(core.above(), touch.start);
+        if on != touch.on {
+            self.event(window::Event::PointerLeft);
+            return false;
+        }
+        let is_quiet = |id| core.hits.iter().any(|h| h.id == id && h.interest.is_quiet);
+        core.interaction.hovered_within == core.row_drawn || !on.is_some_and(is_quiet)
+    }
+
     /// Nobody is at the window until it says so: it may open behind another one.
     pub(crate) fn begin_unfocused(&mut self) {
         self.core.interaction.window_focused = false;
@@ -649,13 +809,25 @@ impl<A: App> UserInterface<A> {
             // ways to open a pop-up, nothing scrolls below one either.
             window::Event::PointerButton { pressed: true, .. } => {
                 self.core.glide = None;
+                // Someone has the mouse as well. The finger's own press does not come by here: it is
+                // put away while it presses.
+                self.cancel_touch();
                 self.core.is_key_last = false;
             }
             // It was turned at a place that is somewhere else by now.
             window::Event::Resized { .. } | window::Event::ScaleFactorChanged { .. } => {
                 self.core.glide = None;
+                self.cancel_touch();
             }
+            window::Event::Focused(false) => {
+                self.cancel_touch();
+                let glide = self.core.glide.take();
+                self.core.glide = glide.filter(|it| !it.is_after_finger());
+            }
+            // What was under the finger goes.
+            window::Event::Wheel { .. } => self.cancel_touch(),
             window::Event::Key(key) if key.pressed => {
+                self.cancel_touch();
                 self.end_glide();
                 self.core.is_key_last = true;
             }
@@ -785,6 +957,7 @@ impl<A: App> UserInterface<A> {
                 self.core.update_hover();
             }
             window::Event::PointerCaptureLost => self.cancel_capture(),
+            window::Event::Touch { phase, x, y, time } => self.touch(phase, (x, y), time),
             window::Event::Wheel { dx, dy, x, y } => {
                 if !dx.is_finite() || !dy.is_finite() {
                     return;
@@ -1007,8 +1180,9 @@ impl<A: App> UserInterface<A> {
         self.core.views += 1;
         let laid = self.core.layout(&root);
         let core = &mut self.core;
-        let inside = core
-            .pointer
+        // A finger scrolls without a pointer.
+        let at = core.route.at.or(core.pointer);
+        let inside = at
             .zip(core.popup_rect)
             .is_some_and(|((x, y), r)| contains(&r, x, y));
         let messages = match (&laid.popup, event) {
@@ -1458,21 +1632,24 @@ impl<M> Core<M> {
         self.clock.unwrap_or_else(Instant::now)
     }
 
+    /// What the pointer can be on. Under an open pop-up, nothing is hovered. One closed since the last
+    /// layout no longer hides anything, and its widgets are gone, though the hit list still holds them.
+    fn above(&self) -> &[Hit] {
+        match (self.interaction.popup, self.popup_rect) {
+            (Some(_), Some(_)) => &self.hits[self.popup_hits..],
+            // Nothing in it is there any more.
+            _ => &self.hits[..self.popup_hits],
+        }
+    }
+
     /// Hover and cursor from the last layout's hit list.
     fn update_hover(&mut self) {
         // Nothing holds it any more, for whatever reason.
         if self.interaction.capture.is_none() && std::mem::take(&mut self.has_pointer_left) {
             self.pointer = None;
         }
-        // Under an open pop-up, nothing is hovered. One closed since the last layout no longer
-        // hides anything, and its widgets are gone, though the hit list still holds them.
-        let above = match (self.interaction.popup, self.popup_rect) {
-            (Some(_), Some(_)) => &self.hits[self.popup_hits..],
-            // Nothing in it is there any more.
-            _ => &self.hits[..self.popup_hits],
-        };
         let within = self.pointer.and_then(|(x, y)| {
-            let mut above = above.iter().rev();
+            let mut above = self.above().iter().rev();
             above.find(|h| h.interest.hover_within && contains(&h.rect, x, y))
         });
         let within = within.map(|h| h.id);
@@ -1483,15 +1660,11 @@ impl<M> Core<M> {
         let (hovered, cursor) = match self.pointer {
             Some((x, y)) => {
                 let under = |h: &&Hit| contains(&h.rect, x, y);
-                let hovered = above
-                    .iter()
-                    .rev()
-                    .filter(under)
-                    .find(|h| h.interest.hover)
-                    .map(|h| h.id);
+                let hovered = hovered_in(self.above(), (x, y));
                 let cursor = match self.interaction.capture {
                     Some(capture) => self.hits.iter().find(|h| h.id == capture),
-                    None => above
+                    None => self
+                        .above()
                         .iter()
                         .rev()
                         .filter(under)

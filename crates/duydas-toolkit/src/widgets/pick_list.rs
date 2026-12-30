@@ -190,6 +190,7 @@ where
             focusable: true,
             in_row: false,
             names_row: false,
+            is_quiet: false,
             in_current_row: false,
             row_keys: RowKeys::Away,
             inherits_focus: false,
@@ -817,12 +818,13 @@ impl<M> Widget<M> for Menu<'_, M> {
                 Status::Captured
             }
             Event::Wheel { .. } => {
-                let (dx, dy) = cx.wheel();
+                let dy = cx.wheel().1;
                 let menu = cx.state::<MenuState>(node);
-                let offset = menu.offset - dy;
-                menu.scroll_to(offset);
-                // The menu takes the whole turn: nothing under it scrolls.
-                cx.consume_wheel(dx, dy);
+                let before = menu.offset;
+                menu.scroll_to(before - dy);
+                let used = before - menu.offset;
+                // Nothing under the menu gets what is left: it is above all of that.
+                cx.consume_wheel(0.0, used);
                 cx.request_redraw();
                 Status::Captured
             }

@@ -248,6 +248,7 @@ impl<M: Clone> Widget<M> for Button<'_, M> {
             hover_within: false,
             focusable: enabled,
             in_row: self.in_row,
+            is_quiet: self.style == ButtonStyle::Quiet,
             names_row: self.names_row,
             in_current_row: false,
             row_keys: RowKeys::Away,

@@ -27,7 +27,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use self::ffi::Handle;
 use super::{
     ColorScheme, Cursor, Error, Event, Frame, Handler, IconImage, ImeEvent, KeyEvent, Notice,
-    PointerButton, Rect, WindowOptions,
+    PointerButton, Rect, TouchPhase, WindowOptions,
 };
 use crate::access;
 
@@ -109,6 +109,8 @@ struct State {
     composing: Cell<bool>,
     high_surrogate: Cell<Option<u16>>,
     pointer_inside: Cell<bool>,
+    /// The finger that is told of, or 0.
+    finger: Cell<u16>,
     pointer: Cell<(i32, i32)>,
     /// Held mouse buttons, one bit per [`PointerButton`].
     buttons: Cell<u8>,
@@ -161,6 +163,7 @@ impl State {
             composing: Cell::new(false),
             high_surrogate: Cell::new(None),
             pointer_inside: Cell::new(false),
+            finger: Cell::new(0),
             pointer: Cell::new((0, 0)),
             buttons: Cell::new(0),
             redraw_deferred: Cell::new(false),
@@ -197,6 +200,7 @@ impl State {
         self.composing.set(false);
         self.high_surrogate.set(None);
         self.pointer_inside.set(false);
+        self.finger.set(0);
         self.pointer.set((0, 0));
         self.buttons.set(0);
         self.redraw_deferred.set(false);
@@ -228,6 +232,32 @@ impl State {
     /// What stands for the app beside its notifications. 0 is none of its own.
     fn small_icon(&self) -> Handle {
         self.icons.borrow().as_ref().map_or(0, icon::Icons::small)
+    }
+
+    /// What this message says of the finger that is told of, if it is about that one.
+    fn finger_phase(&self, msg: u32, wparam: usize) -> Option<TouchPhase> {
+        let id = loword(wparam);
+        // The first of several. Whoever was told of before is gone then, even if nobody said so.
+        let is_first = hiword(wparam) & ffi::POINTER_PRIMARY != 0;
+        let is_cancelled = hiword(wparam) & ffi::POINTER_CANCELED != 0;
+        match (msg, self.finger.get()) {
+            (ffi::WM_POINTERDOWN, finger) if finger == 0 || is_first => {
+                self.finger.set(id);
+                Some(TouchPhase::Down)
+            }
+            (ffi::WM_POINTERUPDATE, finger) if finger == id && !is_cancelled => {
+                Some(TouchPhase::Moved)
+            }
+            (ffi::WM_POINTERUPDATE | ffi::WM_POINTERUP, finger) if finger == id => {
+                self.finger.set(0);
+                Some(if is_cancelled {
+                    TouchPhase::Cancelled
+                } else {
+                    TouchPhase::Up
+                })
+            }
+            _ => None,
+        }
     }
 
     fn contains(&self, (x, y): (i32, i32)) -> bool {
@@ -926,6 +956,42 @@ fn handle(state: &State, hwnd: Handle, msg: u32, wparam: usize, lparam: isize) -
                 msg,
                 ffi::WM_XBUTTONDOWN | ffi::WM_XBUTTONUP
             )))
+        }
+        ffi::WM_POINTERDOWN | ffi::WM_POINTERUPDATE | ffi::WM_POINTERUP => {
+            let id = loword(wparam);
+            let mut info = ffi::PointerInfo::default();
+            // SAFETY: info is a live, writable POINTER_INFO.
+            unsafe { ffi::GetPointerInfo(u32::from(id), &raw mut info) };
+            if info.kind != ffi::PT_TOUCH {
+                // Windows makes mouse messages of a pen.
+                return None;
+            }
+            let (x, y) = point_from_lparam(lparam);
+            let mut point = ffi::Point { x, y };
+            // SAFETY: hwnd is our live window; point is a live, writable POINT.
+            unsafe { ffi::ScreenToClient(hwnd, &raw mut point) };
+            let phase = state.finger_phase(msg, wparam);
+            if let Some(phase) = phase {
+                let ffi::Point { x, y } = point;
+                let time = info.time;
+                state.push(Event::Touch { phase, x, y, time });
+            }
+            // Handled, also for other fingers: Windows would make a mouse of them.
+            Some(0)
+        }
+        ffi::WM_POINTERCAPTURECHANGED => {
+            let id = loword(wparam);
+            if id == 0 || state.finger.get() != id {
+                return None;
+            }
+            state.finger.set(0);
+            state.push(Event::Touch {
+                phase: TouchPhase::Cancelled,
+                x: 0,
+                y: 0,
+                time: 0,
+            });
+            Some(0)
         }
         ffi::WM_CAPTURECHANGED => {
             // Another window (or the system menu) took the mouse mid-drag: the releases will

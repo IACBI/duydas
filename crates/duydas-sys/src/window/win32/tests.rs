@@ -11,7 +11,7 @@ use super::{
 };
 use crate::window::{
     self, ColorScheme, Context, Error, Event, Frame, Handler, Key, Modifiers, Notice, Rect,
-    WindowOptions,
+    TouchPhase, WindowOptions,
 };
 
 const SW_MINIMIZE: i32 = 6;
@@ -1313,4 +1313,81 @@ fn the_real_taskbar_takes_notices() {
         notice::tests::IS_REAL.set(true);
         window::run(WindowOptions::default(), Shown).expect("run");
     }
+}
+
+#[derive(Default)]
+struct Fingers {
+    phases: Vec<Option<TouchPhase>>,
+    events: Vec<Event>,
+}
+
+impl Handler for Fingers {
+    fn event(&mut self, cx: &mut Context, event: Event) {
+        if self.phases.is_empty() && matches!(event, Event::Resized { .. }) {
+            let imp = cx.imp();
+            // Bits 0 to 15 are the finger's id, and the flags are above them.
+            let messages = [
+                (ffi::WM_POINTERUPDATE, 7),
+                (ffi::WM_POINTERDOWN, 7),
+                (ffi::WM_POINTERDOWN, 8),
+                (ffi::WM_POINTERUPDATE, 8),
+                (ffi::WM_POINTERUPDATE, 7),
+                (ffi::WM_POINTERUP, 8),
+                (ffi::WM_POINTERUP, 7),
+                (ffi::WM_POINTERDOWN, 9),
+                (ffi::WM_POINTERUP, 0x8000_0009),
+                (ffi::WM_POINTERDOWN, 9),
+                (ffi::WM_POINTERUPDATE, 0x8000_0009),
+                (ffi::WM_POINTERUPDATE, 9),
+                (ffi::WM_POINTERDOWN, 12),
+                (ffi::WM_POINTERDOWN, 0x2000_000A),
+                (ffi::WM_POINTERUP, 12),
+            ];
+            self.phases = messages
+                .map(|(msg, wparam)| imp.with_state(|state| state.finger_phase(msg, wparam)))
+                .to_vec();
+            imp.send(ffi::WM_POINTERCAPTURECHANGED, 9, 0);
+            imp.send(ffi::WM_POINTERCAPTURECHANGED, 10, 0);
+            imp.send(ffi::WM_POINTERCAPTURECHANGED, 10, 0);
+            // No such pointer is there, so it is no finger.
+            imp.send(ffi::WM_POINTERDOWN, 11, 0);
+            assert!(cx.proxy().wake());
+        } else if event == Event::Wake {
+            cx.exit();
+        } else if matches!(event, Event::Touch { .. }) {
+            self.events.push(event);
+        }
+    }
+}
+
+#[test]
+fn only_the_first_finger_is_told_of() {
+    use TouchPhase::{Cancelled, Down, Moved, Up};
+
+    let fingers = window::run(WindowOptions::default(), Fingers::default()).expect("run");
+    let (down, moved) = (Some(Down), Some(Moved));
+    assert_eq!(
+        fingers.phases,
+        [
+            None,
+            down,
+            None,
+            None,
+            moved,
+            None,
+            Some(Up),
+            down,
+            Some(Cancelled),
+            down,
+            Some(Cancelled),
+            None,
+            down,
+            down,
+            None
+        ]
+    );
+    let [Event::Touch { phase, .. }] = fingers.events[..] else {
+        panic!("{:?}", fingers.events);
+    };
+    assert_eq!(phase, Cancelled);
 }

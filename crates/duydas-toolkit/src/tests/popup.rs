@@ -397,6 +397,13 @@ fn the_wheel_outside_the_menu_closes_it_and_scrolls_nothing() {
     wheel(&mut ui, 300, 250, -1.0);
     assert_eq!(popup(&mut ui), None);
     assert_eq!(ui.layout_tree().scroll, 48);
+    // Over a menu that has nothing to scroll it does not get to the page either.
+    click(&mut ui, 10, 70);
+    let menu = popup(&mut ui).expect("the menu");
+    let (x, y) = (menu.x as i32 + 5, menu.y as i32 + 5);
+    wheel(&mut ui, x, y, -1.0);
+    assert!(popup(&mut ui).is_some());
+    assert_eq!(ui.layout_tree().scroll, 48);
 }
 
 #[test]
@@ -1006,4 +1013,61 @@ fn a_menu_opens_at_a_pick_list_that_is_scrolled_out_of_view() {
     plain(&mut ui, Key::Enter);
     assert_eq!(combo(&mut ui).1, Some(true));
     assert!(popup(&mut ui).is_some());
+}
+
+#[test]
+fn a_finger_scrolls_a_long_menu_and_picks_from_it() {
+    let mut ui = picker_ui(&ITEMS, None, standard, 1.0);
+    let finger = |ui: &mut UserInterface<Harness<Picker>>, phase, y| {
+        let (x, time) = (20, 0);
+        ui.event(window::Event::Touch { phase, x, y, time });
+    };
+    ui.draw(&mut Scene::new());
+    finger(&mut ui, window::TouchPhase::Down, 20);
+    finger(&mut ui, window::TouchPhase::Up, 20);
+    ui.draw(&mut Scene::new());
+    // As far as the wheel in the test above.
+    finger(&mut ui, window::TouchPhase::Down, 200);
+    finger(&mut ui, window::TouchPhase::Moved, 180);
+    finger(&mut ui, window::TouchPhase::Moved, 152);
+    finger(&mut ui, window::TouchPhase::Up, 152);
+    assert!(popup(&mut ui).is_some());
+    ui.draw(&mut Scene::new());
+    finger(&mut ui, window::TouchPhase::Down, 50);
+    finger(&mut ui, window::TouchPhase::Up, 50);
+    assert_eq!(log(&ui), [Msg::Pick("item 01")]);
+    assert_eq!(popup(&mut ui), None);
+}
+
+#[test]
+fn a_finger_picks_only_what_it_touched_and_what_does_not_scroll_goes_on_nowhere() {
+    let opened = || {
+        let mut ui = picker_ui(&ITEMS, None, standard, 1.0);
+        ui.be_smooth();
+        click(&mut ui, 10, 20);
+        ui.draw(&mut Scene::new());
+        ui
+    };
+    let finger = |ui: &mut UserInterface<Harness<Picker>>, phase, y, time| {
+        ui.event(window::Event::Touch {
+            phase,
+            x: 20,
+            y,
+            time,
+        });
+    };
+    // Another one comes under it with the wheel.
+    let mut ui = opened();
+    finger(&mut ui, window::TouchPhase::Down, 100, 0);
+    wheel(&mut ui, 20, 100, -3.0);
+    finger(&mut ui, window::TouchPhase::Up, 100, 50);
+    assert_eq!(log(&ui), []);
+    // The menu is at its beginning already.
+    let mut ui = opened();
+    finger(&mut ui, window::TouchPhase::Down, 60, 0);
+    finger(&mut ui, window::TouchPhase::Moved, 160, 50);
+    finger(&mut ui, window::TouchPhase::Up, 160, 50);
+    finger(&mut ui, window::TouchPhase::Down, 60, 100);
+    finger(&mut ui, window::TouchPhase::Up, 60, 100);
+    assert_eq!(log(&ui), [Msg::Pick("item 00")]);
 }

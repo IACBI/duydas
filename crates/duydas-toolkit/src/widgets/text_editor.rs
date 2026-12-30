@@ -492,6 +492,7 @@ impl<M: Clone> Widget<M> for TextEditor<'_, M> {
                 focusable: enabled,
                 in_row: false,
                 names_row: false,
+                is_quiet: false,
                 in_current_row: false,
                 row_keys: RowKeys::Away,
                 inherits_focus: false,

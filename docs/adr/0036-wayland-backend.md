@@ -121,7 +121,7 @@ The example's present benchmark says nothing here: presents in a tight loop soon
 - **Limitations:**
   - The window's own title bar shows no title: `duydas-sys` draws no text. Without `wp_viewporter` it has no resize margin.
   - The bar is drawn on its own, so it can be a frame ahead of the window's contents during a resize.
-  - The first seat only. No touch, tablet, drag and drop, primary selection or window icon.
+  - The first seat only. No tablet (touch came with ADR 0128), drag and drop, primary selection or window icon.
   - Copied text goes away with the window. A compositor that refuses a copy (an input serial it finds too old) does not say so.
   - A compositor whose socket has a full backlog blocks the connection attempt: the startup deadline begins after it.
   - Moving focus between two text fields mid-composition does not restart the input method: the toolkit sends the rest to the field where it began, as on the other platforms.
