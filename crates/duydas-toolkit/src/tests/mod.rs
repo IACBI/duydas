@@ -363,6 +363,22 @@ fn quiet_buttons_are_seen_while_the_pointer_is_in_their_row() {
     }
 }
 
+/// One that is in no row is always seen, as nothing would show it.
+#[test]
+fn a_row_hides_no_quiet_buttons_but_its_own() {
+    let mut ui = ui((), |_| {
+        let quiet = button(label("####"))
+            .style(ButtonStyle::Quiet)
+            .on_press(Msg::Add);
+        let alone = row([Space::new(100.0, 20.0).into(), quiet.into()]);
+        column([quiet_row(false), alone.into()]).into()
+    });
+    assert_eq!(
+        (seen(&mut ui, 0), seen(&mut ui, 40)),
+        (Seen::Nothing, Seen::Button)
+    );
+}
+
 /// The system takes the pointer away while a button holds it, after it left the window.
 #[test]
 fn a_pointer_that_left_during_a_press_is_in_no_row() {
@@ -437,6 +453,8 @@ fn keys_after_a_click_into_a_list_show_where_they_are() {
     ui.take_redraw();
     click(&mut ui, 50, 10);
     assert!(ui.take_redraw());
+    ui.event(window::Event::PointerLeft);
+    assert_eq!(both(&mut ui), (Seen::Nothing, Seen::Nothing));
     // Enter would press the button that was clicked.
     click(&mut ui, 120, 10);
     ui.event(window::Event::PointerLeft);
@@ -561,9 +579,9 @@ fn keys_that_a_button_does_not_use_scroll_what_it_is_in() {
     assert_eq!(log(&ui), [Msg::Add]);
 }
 
-/// The menu would come to be under a pointer that is held down, and be chosen from.
+/// The menu comes to be under a pointer that is held down.
 #[test]
-fn an_open_menu_does_not_move_with_its_owner() {
+fn nothing_is_chosen_from_a_menu_that_moved_under_the_pointer() {
     let view = |above: &f32| {
         let words: &[&'static str] = &["ab", "cd", "ef"];
         let list = pick_list(words, Some("ab"), Msg::Pick).size(16.0);

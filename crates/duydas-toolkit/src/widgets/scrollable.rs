@@ -200,9 +200,7 @@ impl<M> Widget<M> for Scrollable<'_, M> {
         // of one, so the target is in view as drawn, not only as laid out.
         let scale = cx.scale();
         // What has the focus stays in view when something comes above it, or when there is less room:
-        // a key would press it all the same. Not while a pop-up is open, which would move with it
-        // under the pointer.
-        let has_popup = cx.has_popup;
+        // a key would press it all the same.
         let focused = cx.focused();
         let focused = focused.and_then(|id| Some((id, child.find_unscrolled(id)?)));
         let is_seen = |(_, rect): &(Id, Rect), offset: f32| {
@@ -213,7 +211,7 @@ impl<M> Widget<M> for Scrollable<'_, M> {
         };
         let state = cx.state::<State>();
         let (kept, offset) = (state.kept, state.offset);
-        let is_lost = |it: &(Id, Rect)| !has_popup && kept == Some(it.0) && !is_seen(it, offset);
+        let is_lost = |it: &(Id, Rect)| kept == Some(it.0) && !is_seen(it, offset);
         let lost = focused.filter(is_lost).map(|(id, _)| id);
         let reveal = cx.reveal().or(lost).and_then(|target| {
             let (rect, levels) = child.find_scrolled(target, scale, size.height)?;
@@ -246,7 +244,7 @@ impl<M> Widget<M> for Scrollable<'_, M> {
         }
         let offset = state.offset.clamp(0.0, state.max_offset());
         state.offset = offset;
-        // Also if there is no room for it now, or a pop-up is in the way.
+        // Also if there is no room for it now.
         let is_kept = |it: &(Id, Rect)| kept == Some(it.0) || is_seen(it, offset);
         state.kept = focused.filter(is_kept).map(|(id, _)| id);
         let viewport = Rect::new(0.0, 0.0, (size.width - gutter).max(0.0), size.height);

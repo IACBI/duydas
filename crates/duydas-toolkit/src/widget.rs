@@ -195,8 +195,6 @@ pub struct LayoutCx<'a> {
     pub(crate) scale: f32,
     pub(crate) reveal: Option<Id>,
     pub(crate) focused: Option<Id>,
-    /// A pop-up is open, which stands beside its owner.
-    pub(crate) has_popup: bool,
     /// The window's size or scale changed since the last layout.
     pub(crate) resizing: bool,
     /// A widget settled for a cheaper layout during a resize and wants another pass once it

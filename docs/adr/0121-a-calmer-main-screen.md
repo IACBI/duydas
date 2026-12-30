@@ -17,7 +17,7 @@ Each phase put what it needed into the side panel: the channels, a button for ea
 
 **The buttons on a message are seen when someone turns to it:** while the pointer is anywhere in its row, or the keyboard is on it or on something in it. The row has a fill then. They keep their room, so nothing moves. This is for what can be done with any message. What belongs to one alone is always seen: the button that saves a file, and the one that leads to what is answered.
 
-**What has the keyboard stays in view.** If something comes above it, such as the settings for calls once there is a connection, or if there is less room, the page scrolls to it. Enter would press it unseen otherwise. Whoever scrolls away from it is left alone, and nothing moves by itself while a menu is open. Keys that a button has no use for, such as Home, scroll what it is in, so that text above the first button can be read without a pointer.
+**What has the keyboard stays in view.** If something comes above it, such as the settings for calls once there is a connection, or if there is less room, the page scrolls to it. Enter would press it unseen otherwise. Whoever scrolls away from it is left alone. A menu that comes to be under a pointer that stands still by this is not chosen from. Keys that a button has no use for, such as Home, scroll what it is in, so that text above the first button can be read without a pointer.
 
 **The call that the user is in takes no more than half of the smallest window,** and scrolls beyond that, whatever is wrong with it. The channels and the settings are always there.
 
