@@ -496,6 +496,26 @@ mod tests {
         assert!(apart(&fold, &line) > 1000.0);
     }
 
+    /// The change goes along the groove from its mouth, and is not everywhere at once.
+    #[test]
+    fn the_end_of_the_groove_changes_after_its_mouth() {
+        let half = Motion {
+            flow: 0.5,
+            ..Motion::default()
+        };
+        let [fold, line] = [&FACE, &LINE_FACE].map(|it| it.pixels(SIDE).expect("paths"));
+        let now = pixels(&half);
+        // Where the mouth of the fold is, and the end of both grooves.
+        let near = |face: &[u8], (left, top): (usize, usize)| {
+            let rows = (top..top + 12).map(|y| y * SIDE as usize + left);
+            rows.map(|at| apart(&now[at..at + 16], &face[at..at + 16]))
+                .sum::<f32>()
+        };
+        let (mouth, end) = ((18, 92), (50, 48));
+        assert!(near(&line, mouth) < near(&fold, mouth));
+        assert!(near(&fold, end) < near(&line, end));
+    }
+
     /// No frame of the change is far from the one before, and the groove is open all the way.
     #[test]
     fn one_shape_becomes_the_other_without_a_jump_or_a_gap() {

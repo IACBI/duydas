@@ -33,8 +33,19 @@ fn the_logo_moves_until_there_is_a_connection_and_then_only_for_the_pointer() {
     // It is at the top of the side panel, at its left.
     ui.event(WindowEvent::PointerMoved { x: 30, y: 26 });
     assert!(moves(&mut ui), "under the pointer");
+    // Its other shape is only for who is at the window.
+    let drawn = |ui: &mut Ui| {
+        let mut scene = Scene::new();
+        ui.draw(&mut scene);
+        format!("{scene:?}")
+    };
     ui.event(WindowEvent::Focused(false));
     comes_to_rest(&mut ui);
+    let with_pointer = drawn(&mut ui);
+    ui.event(WindowEvent::PointerLeft);
+    comes_to_rest(&mut ui);
+    assert!(with_pointer == drawn(&mut ui));
+    ui.event(WindowEvent::PointerMoved { x: 30, y: 26 });
     ui.event(WindowEvent::Focused(true));
     assert!(moves(&mut ui));
     ui.event(WindowEvent::PointerLeft);

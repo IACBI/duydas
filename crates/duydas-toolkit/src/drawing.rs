@@ -512,6 +512,16 @@ mod tests {
         assert_eq!(sketch.covered, [0; 6400]);
         sketch.line(&[((4.0, 4.0), 2.0)], false);
         assert!((area(&sketch.covered) - std::f32::consts::PI * 100.0).abs() < 10.0);
+
+        // One that is thinner than a pixel is paler, and not wider.
+        let thin = |width| {
+            let through = [((2.05, 4.05), width), ((6.05, 4.05), width)];
+            let pixels = Sketch::pixels(80, 8.0, |it| it.line(&through, false));
+            let pixels = pixels.expect("small enough");
+            f32::from(pixels[40 * 80 + 40]) / 255.0
+        };
+        assert!((thin(0.1) - 1.0).abs() < 0.01, "{}", thin(0.1));
+        assert!((thin(0.03) - 0.3).abs() < 0.01, "{}", thin(0.03));
     }
 
     #[test]
