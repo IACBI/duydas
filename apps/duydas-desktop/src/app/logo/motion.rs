@@ -290,10 +290,9 @@ impl Motion {
             self.flow = goal;
             self.movement = wish.movement.unwrap_or_default();
         }
-        let is_flowing = |it: &Self| it.flow > 0.0 && it.flow < 1.0;
         let is_away = self.flow != goal;
         let next = wish.movement.unwrap_or_else(|| self.next(is_away));
-        let is_calmed = !wish.moves || is_away || is_flowing(self) || next != self.movement;
+        let is_calmed = !wish.moves || is_away || self.is_flowing() || next != self.movement;
         let change = if is_calmed {
             -seconds / 0.4
         } else {
@@ -309,7 +308,7 @@ impl Motion {
                 .wrapping_mul(1_664_525)
                 .wrapping_add(1_013_904_223);
         }
-        if self.much == 0.0 || is_flowing(self) {
+        if self.much == 0.0 || self.is_flowing() {
             let want = if is_away {
                 (goal - self.flow).signum() / FLOW
             } else {
@@ -324,6 +323,11 @@ impl Motion {
         if self.much > 0.0 {
             self.clock += seconds;
         }
+    }
+
+    /// It is on its way from one shape to the other.
+    pub(crate) fn is_flowing(&self) -> bool {
+        self.flow > 0.0 && self.flow < 1.0
     }
 
     /// The movement that is to follow, once this one went on for long enough and has come round.

@@ -2741,4 +2741,7 @@ fn what_moves_gets_frames_only_while_the_user_is_at_the_window() {
     assert_eq!(next(None), (false, soon));
     assert_eq!(next(Some(window::Event::Focused(false))), (true, None));
     assert_eq!(next(Some(window::Event::Focused(true))), (true, soon));
+    ui.set_motion_welcome(false);
+    ui.draw(&mut Scene::new());
+    assert_eq!(ui.next_frame(), None);
 }

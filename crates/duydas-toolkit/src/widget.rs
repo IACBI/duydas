@@ -171,6 +171,7 @@ pub(crate) struct Interaction {
     pub(crate) composing: bool,
     /// Whether the window has keyboard focus.
     pub(crate) window_focused: bool,
+    pub(crate) motion_welcome: bool,
     /// The modifier keys held, as of the last key event.
     pub(crate) modifiers: crate::event::Modifiers,
     /// Whose conventions the keys of text editors follow.
@@ -478,9 +479,10 @@ impl DrawCx<'_> {
         self.now
     }
 
-    /// Whether something may move by itself: only while the user is at the window.
+    /// Whether something may move by itself: only while the user is at the window, has not asked the
+    /// system for less motion, and does not live on a battery.
     pub fn may_move(&self) -> bool {
-        self.interaction.window_focused
+        self.interaction.window_focused && self.interaction.motion_welcome
     }
 
     /// Asks for another frame after this time, for something that moves. Another may ask for an earlier

@@ -1,4 +1,4 @@
-//! The desktop's preference for light or dark, from its settings portal
+//! The desktop's preference for light or dark, and for less motion, from its settings portal
 //! (`org.freedesktop.portal.Settings`), on a thread of its own: the portal may take long to
 //! answer, or never do so.
 
@@ -6,12 +6,14 @@ use std::fmt;
 use std::io;
 use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use super::ColorScheme;
 use crate::dbus::{self, BUS, Body, Connection, Target};
+use crate::motion::{NO_ANIMATIONS, REDUCED};
 
 /// How long a window may wait for the preference before its first frame, counted from the
 /// question: long enough for a portal that runs, too short to notice.
@@ -24,6 +26,18 @@ const SETTINGS: Target<'static> = Target {
 };
 const NAMESPACE: &str = "org.freedesktop.appearance";
 const KEY: &str = "color-scheme";
+/// Since version 1.21 of the portal.
+const REDUCED_MOTION: &str = "reduced-motion";
+/// GNOME's own, for portals before that.
+const GNOME: &str = "org.gnome.desktop.interface";
+const ANIMATIONS: &str = "enable-animations";
+
+/// What is asked for, in this order: the window only waits for the first one.
+const QUESTIONS: [(&str, &str); 3] = [
+    (NAMESPACE, KEY),
+    (NAMESPACE, REDUCED_MOTION),
+    (GNOME, ANIMATIONS),
+];
 
 /// Follows the preference until dropped.
 pub(super) struct Watcher {
@@ -55,6 +69,15 @@ struct State {
 impl Shared {
     fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The value of a question. None if the portal does not know.
+    fn told(&self, question: usize, value: Option<u32>) {
+        match question {
+            0 => self.heard(value.and_then(scheme)),
+            1 => REDUCED.store(value == Some(1), Ordering::Relaxed),
+            _ => NO_ANIMATIONS.store(value == Some(0), Ordering::Relaxed),
+        }
     }
 
     fn heard(&self, scheme: Option<ColorScheme>) {
@@ -161,54 +184,64 @@ fn watch(shared: &Shared, connect: impl FnOnce() -> io::Result<UnixStream>) -> i
     }
     let mut bus = Connection::open(stream)?;
     // Listening first: no change is missed while the answer is on its way.
-    let rule = format!(
-        "type='signal',sender='{}',path='{}',interface='{}',member='SettingChanged',arg0='{NAMESPACE}'",
-        SETTINGS.name, SETTINGS.path, SETTINGS.interface
-    );
-    bus.notify(BUS, "AddMatch", &Body::default().str(&rule))?;
-    let question = Body::default().str(NAMESPACE).str(KEY);
-    let asked = bus.call(SETTINGS, "ReadOne", &question)?;
-    let mut asked_old = None;
-    let mut changed_since = false;
+    for namespace in [NAMESPACE, GNOME] {
+        let rule = format!(
+            "type='signal',sender='{}',path='{}',interface='{}',member='SettingChanged',arg0='{namespace}'",
+            SETTINGS.name, SETTINGS.path, SETTINGS.interface
+        );
+        bus.notify(BUS, "AddMatch", &Body::default().str(&rule))?;
+    }
+    let mut method = "ReadOne";
+    let ask = |bus: &mut Connection, method, question: usize| {
+        let (namespace, key) = QUESTIONS[question];
+        let body = Body::default().str(namespace).str(key);
+        bus.call(SETTINGS, method, &body)
+    };
+    let mut question = 0;
+    let mut asked = Some(ask(&mut bus, method, question)?);
+    let mut changed_since = [false; QUESTIONS.len()];
     loop {
         let message = bus.receive()?;
         if message.is_signal(SETTINGS.interface, "SettingChanged") {
-            if let Some(value) = changed(&message) {
-                changed_since = true;
-                shared.heard(scheme(value));
+            if let Some((question, value)) = changed(&message) {
+                changed_since[question] = true;
+                shared.told(question, Some(value));
             }
             continue;
         }
-        let Some(reply_to) = message.reply_to else {
-            continue;
-        };
-        let old = asked_old == Some(reply_to);
-        // An answer may be from before a change.
-        if (reply_to != asked && !old) || changed_since {
+        if message.reply_to.is_none() || message.reply_to != asked {
             continue;
         }
-        if message.kind == dbus::METHOD_RETURN {
-            let value = message.body("v").and_then(|mut body| body.variant_u32());
-            shared.heard(value.and_then(scheme));
-        } else if !old && message.error.as_deref() == Some(UNKNOWN_METHOD) {
+        let is_answer = message.kind == dbus::METHOD_RETURN;
+        if !is_answer && method == "ReadOne" && message.error.as_deref() == Some(UNKNOWN_METHOD) {
             // Portals before version 2 only have this one.
-            asked_old = Some(bus.call(SETTINGS, "Read", &question)?);
-        } else {
-            // No portal yet, or one without the setting: a change is still heard.
-            shared.heard(None);
+            method = "Read";
+            asked = Some(ask(&mut bus, method, question)?);
+            continue;
         }
+        // No portal yet, or one without the setting: a change is still heard.
+        let body = message.body("v").filter(|_| is_answer);
+        let value = body.and_then(|mut body| body.variant_u32());
+        // An answer may be from before a change.
+        if !changed_since[question] {
+            shared.told(question, value);
+        }
+        question += 1;
+        asked = match question < QUESTIONS.len() {
+            true => Some(ask(&mut bus, method, question)?),
+            false => None,
+        };
     }
 }
 
 const UNKNOWN_METHOD: &str = "org.freedesktop.DBus.Error.UnknownMethod";
 
-/// The new value, if the signal is about this setting.
-fn changed(message: &dbus::Message) -> Option<u32> {
+/// The question that the signal is about, if any, and its new value.
+fn changed(message: &dbus::Message) -> Option<(usize, u32)> {
     let mut body = message.body("ssv")?;
-    if (body.str()?, body.str()?) != (NAMESPACE, KEY) {
-        return None;
-    }
-    body.variant_u32()
+    let changed = (body.str()?, body.str()?);
+    let question = QUESTIONS.iter().position(|it| *it == changed)?;
+    Some((question, body.variant_u32()?))
 }
 
 fn scheme(value: u32) -> Option<ColorScheme> {
@@ -337,6 +370,40 @@ pub(super) mod tests {
         becomes(&watcher, &news, None);
         change(&mut portal, NAMESPACE, KEY, 2);
         becomes(&watcher, &news, Some(ColorScheme::Light));
+    }
+
+    /// The only test in which the portal says anything about motion: every window goes by the same.
+    #[test]
+    fn less_motion_is_heard_from_new_and_old_portals() {
+        let Some(bus) = Bus::start() else {
+            return;
+        };
+        let mut portal = bus.connect();
+        portal.own(SETTINGS.name);
+        let (watcher, _news) = watcher(&bus);
+        let until = |what: &dyn Fn() -> bool| {
+            let start = Instant::now();
+            while !what() {
+                assert!(start.elapsed() < LONG, "not heard");
+                thread::sleep(Duration::from_millis(1));
+            }
+        };
+        let [reduced, none] = [&REDUCED, &NO_ANIMATIONS].map(|it| || it.load(Ordering::Relaxed));
+        for (question, value) in QUESTIONS.into_iter().zip([1, 1, 0]) {
+            let call = portal.serve();
+            let mut asked = call.body("ss").expect("two names");
+            assert_eq!(
+                (asked.str(), asked.str()),
+                (Some(question.0), Some(question.1))
+            );
+            let answer = Body::default().variant(1, value);
+            portal.answer(&call, Ok(&answer)).expect("answered");
+        }
+        until(&|| reduced() && none());
+        assert_eq!(watcher.first(), Some(ColorScheme::Dark));
+        change(&mut portal, NAMESPACE, REDUCED_MOTION, 0);
+        change(&mut portal, GNOME, ANIMATIONS, 1);
+        until(&|| !reduced() && !none());
     }
 
     #[test]

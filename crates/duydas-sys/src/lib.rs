@@ -18,6 +18,7 @@ pub mod fonts;
 pub mod held;
 pub mod keychain;
 pub mod locale;
+pub mod motion;
 #[cfg(target_os = "macos")]
 mod objc;
 pub mod opus;

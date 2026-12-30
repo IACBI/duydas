@@ -161,6 +161,7 @@ impl<A: App> UserInterface<A> {
                 text: TextSystem::new(fonts),
                 interaction: Interaction {
                     window_focused: true,
+                    motion_welcome: true,
                     ..Interaction::default()
                 },
                 size,
@@ -510,6 +511,11 @@ impl<A: App> UserInterface<A> {
             let (tree, aliases) = core.access_tree(&root, &laid);
             (core.tree, core.aliases) = (Some(tree), aliases);
         }
+    }
+
+    /// Whether the system lets things move by themselves.
+    pub(crate) fn set_motion_welcome(&mut self, is_welcome: bool) {
+        self.core.interaction.motion_welcome = is_welcome;
     }
 
     /// Nobody is at the window until it says so: it may open behind another one.

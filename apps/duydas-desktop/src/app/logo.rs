@@ -78,8 +78,10 @@ pub(crate) struct Look {
     pub(crate) movement: Option<Movement>,
 }
 
-/// How long after one frame the next one is wanted.
-const FRAME: Duration = Duration::from_millis(16);
+/// How long after one frame the next one is wanted while it goes from one shape to the other.
+const FLOW_FRAME: Duration = Duration::from_millis(16);
+/// The same for a movement, which goes less than a pixel in that time.
+const FRAME: Duration = Duration::from_millis(33);
 /// After a pause it goes on where it was.
 const LONGEST_STEP: f32 = 0.05;
 
@@ -168,7 +170,8 @@ impl<M> Widget<M> for Logo {
             });
         }
         if rests.is_none() {
-            cx.draw_again_in(FRAME);
+            let is_flowing = state.motion.is_flowing();
+            cx.draw_again_in(if is_flowing { FLOW_FRAME } else { FRAME });
         }
     }
 }
