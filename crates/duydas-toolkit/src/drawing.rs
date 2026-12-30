@@ -196,6 +196,15 @@ fn arc(
     points.push(to);
 }
 
+/// The larger one. What `f32::max` does for what is no number costs more than all else in a line.
+fn most(a: f32, b: f32) -> f32 {
+    if a > b { a } else { b }
+}
+
+fn least(a: f32, b: f32) -> f32 {
+    if a < b { a } else { b }
+}
+
 /// How much of each pixel a line is over, for `side` pixels in each of `side` rows. Each piece has two
 /// ends, with half the line's width there.
 fn line(pieces: impl Iterator<Item = [(Point, f32); 2]>, side: usize) -> Vec<u8> {
@@ -212,21 +221,21 @@ fn line(pieces: impl Iterator<Item = [(Point, f32); 2]>, side: usize) -> Vec<u8>
                     .saturating_add(1)
                     .min(side)
         };
+        // Without a branch, so that several pixels are computed at once.
+        let columns = range(x0, x1);
+        let part = if length > 0.0 { 1.0 / length } else { 0.0 };
         for y in range(y0, y1) {
-            for x in range(x0, x1) {
-                let (px, py) = (x as f32 + 0.5 - x0, y as f32 + 0.5 - y0);
-                let along = if length > 0.0 {
-                    ((px * dx + py * dy) / length).clamp(0.0, 1.0)
-                } else {
-                    0.0
-                };
+            let py = y as f32 + 0.5 - y0;
+            let first = columns.start as f32 + 0.5 - x0;
+            let row = &mut depths[y * side..][columns.clone()];
+            for (i, deepest) in (0u16..).zip(row) {
+                let px = first + f32::from(i);
+                let along = least(most((px * dx + py * dy) * part, 0.0), 1.0);
                 let (ox, oy) = (px - along * dx, py - along * dy);
                 let half = r0 + (r1 - r0) * along;
                 // One that is thinner than a pixel covers no more of it than it is wide.
-                let depth = half - (ox * ox + oy * oy).sqrt();
-                let depth = depth.min(2.0 * half - 0.5);
-                let deepest = &mut depths[y * side + x];
-                *deepest = deepest.max(depth);
+                let depth = least(half - (ox * ox + oy * oy).sqrt(), 2.0 * half - 0.5);
+                *deepest = most(*deepest, depth);
             }
         }
     }

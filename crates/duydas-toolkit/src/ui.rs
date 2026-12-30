@@ -512,6 +512,11 @@ impl<A: App> UserInterface<A> {
         }
     }
 
+    /// Nobody is at the window until it says so: it may open behind another one.
+    pub(crate) fn begin_unfocused(&mut self) {
+        self.core.interaction.window_focused = false;
+    }
+
     /// When to [draw](Self::draw) again although nothing happened, if something moves.
     pub fn next_frame(&self) -> Option<Instant> {
         self.core.next_frame

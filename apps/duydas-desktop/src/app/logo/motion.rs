@@ -57,7 +57,7 @@ const LEAST: f32 = 8.0;
 /// How much later the end of the groove changes than its mouth, in parts of the whole change.
 const LATE: f32 = 1.15;
 /// Into so many pieces a groove is cut for what goes on in it.
-const PIECES: usize = 170;
+const PIECES: usize = 90;
 
 fn mix(a: f32, b: f32, f: f32) -> f32 {
     a + (b - a) * f
