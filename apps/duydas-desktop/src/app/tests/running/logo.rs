@@ -2,7 +2,11 @@
 
 use std::time::{Duration, Instant};
 
-use super::super::super::logo::{Look, Movement, Shape, Tint};
+use duydas_toolkit as toolkit;
+use duydas_toolkit::UserInterface;
+use duydas_toolkit::widgets::{column, container, scrollable, text};
+
+use super::super::super::logo::{Look, Movement, Shape, Tint, logo};
 use super::*;
 
 /// Draws until nothing moves any more.
@@ -52,24 +56,69 @@ fn the_logo_moves_until_there_is_a_connection_and_then_only_for_the_pointer() {
     comes_to_rest(&mut ui);
 }
 
-/// A window that is small scrolls, and the logo may be above what is seen of it.
+/// Nothing but the logo above something that is as high as the window.
+struct Alone;
+
+impl toolkit::App for Alone {
+    type Message = ();
+
+    fn update(&mut self, (): (), _cx: &mut toolkit::AppCx<'_, ()>) {}
+
+    fn view(&self) -> toolkit::Element<'_, ()> {
+        let logo = logo(Look::default(), toolkit::Theme::DARK, 96.0).moves(true);
+        scrollable(column([
+            logo.into(),
+            container(text("")).height(320.0).into(),
+        ]))
+        .into()
+    }
+}
+
 #[test]
 fn the_logo_needs_no_frames_while_it_is_out_of_view() {
-    let (mut ui, _commands) = open(UiLocale::SHIPPED[0], (480, 320), 1.0);
-    hear(&mut ui, Event::SignedOut(None));
-    assert!(moves(&mut ui));
-    ui.event(WindowEvent::PointerMoved { x: 240, y: 160 });
-    let mut wheel = |dy| {
-        ui.event(WindowEvent::Wheel {
-            dx: 0.0,
-            dy,
-            x: 240,
-            y: 160,
-        });
-        moves(&mut ui)
+    let font = Font::from_data(boxes(), 0).expect("the box font parses");
+    let fonts = Fonts::new(vec![font], Vec::new());
+    let mut ui = UserInterface::new(Alone, fonts, (480, 320), 1.0);
+    let mut moves = |event: Option<WindowEvent>| {
+        event.into_iter().for_each(|it| ui.event(it));
+        ui.draw(&mut Scene::new());
+        ui.next_frame().is_some()
     };
-    assert!(!wheel(-10.0), "above the window");
-    assert!(wheel(10.0), "there again");
+    assert!(moves(None));
+    let wheel = |dy| WindowEvent::Wheel {
+        dx: 0.0,
+        dy,
+        x: 240,
+        y: 160,
+    };
+    moves(Some(WindowEvent::PointerMoved { x: 240, y: 160 }));
+    assert!(!moves(Some(wheel(-10.0))), "above the window");
+    assert!(moves(Some(wheel(10.0))), "there again");
+}
+
+/// How far from now the next frame is wanted.
+fn wait(ui: &mut Ui) -> Option<Duration> {
+    draw(ui);
+    let next = ui.next_frame()?;
+    Some(next.saturating_duration_since(Instant::now()))
+}
+
+/// Nothing of the screen for signing in moves for someone who is somewhere else.
+#[test]
+fn signing_in_needs_no_frames_while_the_user_is_elsewhere() {
+    let (mut ui, _commands) = open(UiLocale::SHIPPED[0], SIZES[0], 1.0);
+    hear(&mut ui, Event::SignedOut(None));
+    assert!(wait(&mut ui).is_some());
+    ui.event(WindowEvent::Focused(false));
+    comes_to_rest(&mut ui);
+    let mut scenes = [Scene::new(), Scene::new()];
+    for scene in &mut scenes {
+        ui.event(WindowEvent::PointerMoved { x: 40, y: 200 });
+        ui.draw(scene);
+    }
+    assert!(format!("{:?}", scenes[0]) == format!("{:?}", scenes[1]));
+    ui.event(WindowEvent::Focused(true));
+    assert!(wait(&mut ui).is_some());
 }
 
 #[test]

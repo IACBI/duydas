@@ -341,6 +341,8 @@ pub struct DrawCx<'a> {
     /// physical pixels.
     pub(crate) tip: Option<(IRect, String)>,
     pub(crate) now: Instant,
+    /// The pointer in physical window pixels.
+    pub(crate) pointer: Option<(i32, i32)>,
     /// When the next frame is wanted.
     pub(crate) next_frame: Option<Instant>,
 }
@@ -474,6 +476,38 @@ impl DrawCx<'_> {
         }
     }
 
+    /// Draws something once that is to be shown in more than one place or frame, on a square of `side`
+    /// logical pixels.
+    pub fn make_stamp(&mut self, side: f32, draw: impl FnOnce(&mut Sketch<'_>)) -> Stamp {
+        let pixels = (side * self.scale).round() as u32;
+        let mask = self.text.drawings.sketch(pixels, side, draw);
+        Stamp(mask.map(std::sync::Arc::new))
+    }
+
+    /// Shows a stamp with its top left corner here.
+    pub fn stamp(&mut self, stamp: &Stamp, corner: Point, color: Color) {
+        if let Some(mask) = &stamp.0 {
+            let at = self.snap(Rect::new(corner.x, corner.y, 0.0, 0.0));
+            self.scene.draw_mask(mask, at.x0, at.y0, color);
+        }
+    }
+
+    /// The pointer in the coordinates of what is being drawn (scrolled content included), in logical
+    /// pixels, if it is in the part of it that is seen. A move alone is no reason for a frame.
+    pub fn pointer(&self) -> Option<Point> {
+        let (x, y) = self.pointer?;
+        let is_in = x >= self.clip.x0 && x < self.clip.x1 && y >= self.clip.y0 && y < self.clip.y1;
+        let y = i64::from(y) + i64::from(self.translate);
+        is_in.then(|| Point::new(x as f32 / self.scale, y as f32 / self.scale))
+    }
+
+    /// Where the widget with keyboard focus is, if it is this one or in it.
+    pub fn focused_in(&self, node: &Node) -> Option<Rect> {
+        let mut rect = node.find(self.interaction.focused?)?;
+        (rect.x, rect.y) = (rect.x + node.bounds().x, rect.y + node.bounds().y);
+        Some(rect)
+    }
+
     /// The time of this frame.
     pub fn now(&self) -> Instant {
         self.now
@@ -596,6 +630,10 @@ impl DrawCx<'_> {
         self.scene.pop_scroll_layer();
     }
 }
+
+/// What [`DrawCx::make_stamp`] drew.
+#[derive(Debug, Clone)]
+pub struct Stamp(Option<std::sync::Arc<duydas_render::Mask>>);
 
 /// A widget that asked for something done after the event, by id and type: a widget of another
 /// type in its slot by then gets nothing.

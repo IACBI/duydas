@@ -495,6 +495,7 @@ impl<A: App> UserInterface<A> {
             ime_area: None,
             tip: None,
             now: core.clock.unwrap_or_else(Instant::now),
+            pointer: core.pointer,
             next_frame: None,
         };
         root.widget().draw(&mut cx, &laid.node);

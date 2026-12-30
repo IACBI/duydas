@@ -28,6 +28,7 @@ pub struct Scrollable<'a, M> {
     width: Length,
     height: Length,
     focusable: bool,
+    fills: bool,
 }
 
 /// Scrolls `content`; fills the room it is given.
@@ -37,6 +38,7 @@ pub fn scrollable<'a, M>(content: impl Into<Element<'a, M>>) -> Scrollable<'a, M
         width: Length::Fill,
         height: Length::Fill,
         focusable: false,
+        fills: false,
     }
 }
 
@@ -99,6 +101,13 @@ impl<M> Scrollable<'_, M> {
     #[must_use]
     pub fn focusable(mut self, focusable: bool) -> Self {
         self.focusable = focusable;
+        self
+    }
+
+    /// Has the content be at least as high as the viewport.
+    #[must_use]
+    pub fn fills(mut self, fills: bool) -> Self {
+        self.fills = fills;
         self
     }
 }
@@ -167,7 +176,7 @@ impl<M> Widget<M> for Scrollable<'_, M> {
         let attempt = |cx: &mut LayoutCx<'_>, overflow: bool| {
             let gutter = if overflow { GUTTER } else { 0.0 };
             let content_limits = Limits::new(
-                Size::ZERO,
+                Size::new(0.0, if self.fills { max_height } else { 0.0 }),
                 Size::new((max_width - gutter).max(0.0), f32::INFINITY),
             );
             let child = cx.layout_child(id, &self.content, &content_limits);

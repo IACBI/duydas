@@ -2745,3 +2745,79 @@ fn what_moves_gets_frames_only_while_the_user_is_at_the_window() {
     ui.draw(&mut Scene::new());
     assert_eq!(ui.next_frame(), None);
 }
+
+/// What a [`Knowing`] was told when it was last drawn: its own place, the pointer, and what has the focus
+/// in it.
+type Told = Option<(Rect, Option<Point>, Option<Rect>)>;
+
+/// As high as it may be at least, around a button that is 40 from its top.
+struct Knowing<'a> {
+    button: Element<'a, Msg>,
+    told: &'a std::cell::Cell<Told>,
+    height: f32,
+}
+
+impl Widget<Msg> for Knowing<'_> {
+    fn layout(&self, cx: &mut LayoutCx<'_>, limits: &Limits) -> Node {
+        let id = cx.child_id(&self.button);
+        let mut button = cx.layout_child(id, &self.button, &limits.loose());
+        button.move_to(0.0, 40.0);
+        Node::with_children(limits.clamp(Size::new(100.0, self.height)), vec![button])
+    }
+
+    fn draw(&self, cx: &mut DrawCx<'_>, node: &Node) {
+        let told = (node.bounds(), cx.pointer(), cx.focused_in(node));
+        self.told.set(Some(told));
+        cx.draw_child(&self.button, &node.children()[0]);
+    }
+
+    fn event(&self, cx: &mut EventCx<'_, Msg>, node: &Node, event: &Event) -> Status {
+        cx.forward(std::slice::from_ref(&self.button), node.children(), event)
+    }
+}
+
+#[test]
+fn what_is_drawn_knows_the_pointer_and_the_focus_where_it_is_scrolled_to() {
+    type State = (std::cell::Cell<Told>, f32);
+    fn view((told, height): &State) -> Element<'_, Msg> {
+        let knowing = Knowing {
+            button: button(text("a")).on_press(Msg::Press(1)).into(),
+            told,
+            height: *height,
+        };
+        scrollable(Element::new(knowing)).fills(true).into()
+    }
+    for (height, scrolled) in [(20.0, 0.0), (900.0, 60.0)] {
+        let state = (std::cell::Cell::new(None), height);
+        let mut ui = ui_with(state, view, |_, _| {}, (800, 600), 2.0);
+        let mut told = |event| {
+            ui.event(event);
+            ui.draw(&mut Scene::new());
+            ui.app().state.0.get().expect("it was drawn")
+        };
+        let at = |x, y| window::Event::PointerMoved { x, y };
+        let (bounds, pointer, focus) = told(at(20, 100));
+        // The window is 300 high in its units.
+        assert_eq!(bounds.height, height.max(300.0));
+        assert_eq!((pointer, focus), (Some(Point::new(10.0, 50.0)), None));
+        let tab = window::Event::Key(KeyEvent {
+            key: Key::Tab,
+            scancode: 0,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::default(),
+        });
+        assert_eq!(told(tab).2.expect("the button").y, 40.0);
+        let wheel = window::Event::Wheel {
+            dx: 0.0,
+            dy: -1.0,
+            x: 20,
+            y: 100,
+        };
+        let (_, pointer, focus) = told(wheel);
+        let pointer = pointer.expect("it is in the window");
+        assert_eq!(pointer.y > 50.0, scrolled > 0.0, "{pointer:?}");
+        assert_eq!(focus.expect("the button").y, 40.0);
+        assert_eq!(told(at(20, 700)).1, None, "below the window");
+    }
+}

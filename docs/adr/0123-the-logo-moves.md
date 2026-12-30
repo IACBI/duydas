@@ -9,7 +9,7 @@ The first screen was a form on an empty background, and nothing showed that the 
 
 ## Decision
 
-**What moves is in the logo, and nowhere else.** On the first screen it is large and moves. At the top of the side panel it is small and still, but for while the app connects and while the pointer is on it. The background never moves: to draw a window of 1100 by 720 anew thirty times a second takes a quarter of a processor core, and one of 1920 by 1080 more than half.
+**What moves is in the logo, and nowhere else** (but for what ADR 0124 added). On the first screen it is large and moves. At the top of the side panel it is small and still, but for while the app connects and while the pointer is on it. The background never moves: to draw a window of 1100 by 720 anew thirty times a second takes a quarter of a processor core, and one of 1920 by 1080 more than half.
 
 **There are three movements.** Something passes through the groove and widens it, the groove rolls up and out again, or drops go into the ear. Every ten seconds or so the movement comes to rest and another one follows. The user can choose one that stays.
 

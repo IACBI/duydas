@@ -55,7 +55,7 @@ impl Tint {
     pub(crate) const ALL: [Self; 4] =
         [Self::Turquoise, Self::Amber, Self::Pomegranate, Self::Olive];
 
-    const fn color(self, is_on_dark: bool) -> Color {
+    pub(super) const fn color(self, is_on_dark: bool) -> Color {
         match (self, is_on_dark) {
             (Self::Turquoise, false) => ON_LIGHT,
             (Self::Turquoise, true) => ON_DARK,
