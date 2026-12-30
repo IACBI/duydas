@@ -252,6 +252,14 @@ pub(crate) enum RowKeys {
 }
 
 impl Interest {
+    /// That of what only looks different under the pointer.
+    pub fn hover() -> Self {
+        Self {
+            hover: true,
+            ..Self::default()
+        }
+    }
+
     fn is_empty(&self) -> bool {
         *self == Self::default()
     }

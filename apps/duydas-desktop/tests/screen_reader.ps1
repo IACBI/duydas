@@ -189,7 +189,7 @@ Await 'what was done' { @(Messages).Count -eq 1 -and @(Messages)[0].Contains('bo
 # The settings have a button for the messages, two for pages about the account, and the one that signs
 # out. A second step for signing in: the password, the key for the user's app, and the recovery codes.
 Press $settings
-Await 'the settings' { (All $window $C::ComboBox).Count -eq 5 -and @(Here).Count -eq 4 }
+Await 'the settings' { (All $window $C::ComboBox).Count -eq 8 -and @(Here).Count -eq 4 }
 Press @(Here)[2]
 Await 'the field for the password' { (All $window $C::Edit).Count -eq 1 -and (One $C::Edit).Current.IsPassword }
 (Pattern (One $C::Edit) ([System.Windows.Automation.ValuePattern])).SetValue($password)
@@ -203,7 +203,7 @@ Await 'it is on' { (All $window $C::Edit).Count -eq 2 }
 # Another password, which takes a code now. The page has the button for the messages, the one that
 # shows the new password, and the one that changes it. Closing a page brings the settings back.
 Press @(Here)[0]
-Await 'the settings again' { (All $window $C::ComboBox).Count -eq 5 -and @(Here).Count -eq 4 }
+Await 'the settings again' { (All $window $C::ComboBox).Count -eq 8 -and @(Here).Count -eq 4 }
 Press @(Here)[1]
 Await 'the fields for the passwords and a code' { (All $window $C::Edit).Count -eq 3 }
 $fields = All $window $C::Edit
@@ -216,7 +216,7 @@ $typed = $password, $new, '123456'
 Press @(Here)[2]
 Await 'the password changed' { (All $window $C::Edit).Count -eq 0 -and @(Here).Count -eq 1 }
 Press @(Here)[0]
-Await 'the settings after that' { (All $window $C::ComboBox).Count -eq 5 }
+Await 'the settings after that' { (All $window $C::ComboBox).Count -eq 8 }
 Press @(Here)[0]
 Await 'the messages again' { (One $C::Edit).Current.Name.Contains('#yeni') }
 Press $genel
@@ -302,17 +302,17 @@ Await 'the emoji for it' { (Emoji).Count -eq 12 }
 Turn (Emoji)[0]
 Await 'the emoji under it' { (Emoji).Count -eq 1 }
 
-# The microphone, the speakers, when the others hear the user, what notifications show, and the
-# language.
+# The microphone, the speakers, when the others hear the user, what notifications show, the language,
+# and the shape, the color and the movement of the logo.
 $old = $send.Current.Name, $edit.Current.Name
 Press $settings
-Await 'five lists to choose from' { (All $window $C::ComboBox).Count -eq 5 }
+Await 'eight lists to choose from' { (All $window $C::ComboBox).Count -eq 8 }
 $combos = All $window $C::ComboBox
 foreach ($e in $combos) {
   Check 'a name for each list' ($e.Current.Name.Length -gt 0)
   Check 'Duydas lists' ($e.Current.FrameworkId -ceq 'Duydas')
 }
-$microphone, $speakers, $talk, $notices, $combo = $combos
+$microphone, $speakers, $talk, $notices, $combo, $shape, $color, $movement = $combos
 Check 'a microphone chosen' `
   ((Pattern $microphone ([System.Windows.Automation.ValuePattern])).Current.Value.Length -gt 0)
 Check 'how to talk' `
@@ -320,6 +320,10 @@ Check 'how to talk' `
 $signOut = @(Here)[-1]
 $language = (Pattern $combo ([System.Windows.Automation.ValuePattern])).Current.Value
 $label = $signOut.Current.Name
+foreach ($e in $shape, $color, $movement) {
+  Check 'how the logo is' ((Pattern $e ([System.Windows.Automation.ValuePattern])).Current.Value.Length -gt 0)
+}
+$logo = (Pattern $movement ([System.Windows.Automation.ValuePattern])).Current.Value
 $shown = (Pattern $notices ([System.Windows.Automation.ValuePattern])).Current.Value
 Check 'what notifications show' ($shown.Length -gt 0)
 $expand = Pattern $combo ([System.Windows.Automation.ExpandCollapsePattern])
@@ -336,6 +340,8 @@ $picked = $other.Current.Name
 Await 'the menu closed' { $expand.Current.ExpandCollapseState -eq 'Collapsed' }
 Await 'the language changed' { (Pattern $combo ([System.Windows.Automation.ValuePattern])).Current.Value -ceq $picked }
 Await 'the button in the new language' { (All $window $C::Button)[-1].Current.Name -cne $label }
+Check 'the logo in the new language' `
+  ((Pattern $movement ([System.Windows.Automation.ValuePattern])).Current.Value -cne $logo)
 Check 'the other list in the new language' `
   ((Pattern $notices ([System.Windows.Automation.ValuePattern])).Current.Value -cne $shown)
 
@@ -347,7 +353,7 @@ Await 'the messages in the new language' {
 }
 Check 'the button that sends in the new language' (@(Here)[-1].Current.Name -cne $old[0])
 Press $settings
-Await 'the settings once more' { (All $window $C::ComboBox).Count -eq 5 }
+Await 'the settings once more' { (All $window $C::ComboBox).Count -eq 8 }
 Press @(Here)[-1]
 Await 'the form again' { (All $window $C::Edit).Count -eq 3 }
 Check 'nothing left in the form' `

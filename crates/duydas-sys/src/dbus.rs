@@ -805,11 +805,11 @@ impl<'a> Reader<'a> {
         str::from_utf8(bytes).ok()
     }
 
-    /// A number in a variant, or in a variant in a variant and so on.
+    /// A number in a variant, or in a variant in a variant and so on. True is 1.
     pub(crate) fn variant_u32(&mut self) -> Option<u32> {
         for _ in 0..MAX_NESTING {
             match self.signature()? {
-                "u" => return self.u32(),
+                "u" | "b" => return self.u32(),
                 "v" => {}
                 _ => return None,
             }

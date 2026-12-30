@@ -6,11 +6,13 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use duydas_render::{Canvas, Color, Renderer, Scene};
+use duydas_sys::motion;
 use duydas_sys::window::{
     self, ColorScheme, Context, Cursor, Frame, Handler, IconImage, NextNotice, Notice, Proxy,
     WindowOptions,
 };
 
+use crate::alarm::Alarm;
 use crate::drawing::Drawing;
 use crate::fonts::{Fonts, FontsError};
 use crate::theme::Theme;
@@ -320,7 +322,7 @@ const BATCH: usize = 256;
 
 /// Opens a window and runs the app until it exits; returns the app.
 ///
-/// The loop does nothing between events: no timers and no frames unless something changed.
+/// The loop does nothing between events: no frames unless something changed, or moves and asked for one.
 /// Frames present only the pixels that changed, plus whatever the system exposed.
 ///
 /// # Errors
@@ -332,6 +334,7 @@ pub fn run<A: App + 'static>(settings: Settings, app: A) -> Result<A, Error> {
     };
     let dark = app.theme().dark;
     let mut ui = UserInterface::new(app, fonts, (0, 0), 1.0);
+    ui.begin_unfocused();
     if let Some(language) = &settings.language {
         ui.set_language(language);
     }
@@ -352,6 +355,7 @@ pub fn run<A: App + 'static>(settings: Settings, app: A) -> Result<A, Error> {
         pending_wake: false,
         proxied: false,
         exiting: false,
+        alarm: Alarm::default(),
     };
     let icon = settings.icon.map(|(drawing, light, on_dark)| {
         let color = if dark { on_dark } else { light };
@@ -413,6 +417,8 @@ struct Runner<A: App> {
     proxied: bool,
     /// The window is closing: no more updates run.
     exiting: bool,
+    /// For the next frame of what moves.
+    alarm: Alarm,
 }
 
 impl<A: App> Runner<A> {
@@ -427,7 +433,12 @@ impl<A: App> Runner<A> {
             self.wake_if_more(cx);
             return;
         };
+        self.ui.set_motion_welcome(motion::is_welcome());
         self.ui.draw(&mut self.scene);
+        self.alarm.set(self.ui.next_frame(), || {
+            let proxy = cx.proxy();
+            Box::new(move || proxy.wake())
+        });
         let background = self.ui.background();
         self.renderer.render(&mut self.scene, canvas, background);
         if !self.shown {

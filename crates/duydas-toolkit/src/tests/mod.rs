@@ -2708,3 +2708,40 @@ fn an_app_tells_the_user_while_they_are_away() {
     ui.event(window::Event::Focused(true));
     assert_eq!(ui.app().heard, [Some(false), None, Some(true)]);
 }
+
+/// Asks for frames while it may move.
+struct Moving;
+
+impl Widget<Msg> for Moving {
+    fn layout(&self, _cx: &mut LayoutCx<'_>, _limits: &Limits) -> Node {
+        Node::new(Size::new(10.0, 10.0))
+    }
+
+    fn draw(&self, cx: &mut DrawCx<'_>, _node: &Node) {
+        if cx.may_move() {
+            cx.draw_again_in(Duration::from_millis(16));
+            cx.draw_again_in(Duration::from_millis(40));
+        }
+    }
+}
+
+#[test]
+fn what_moves_gets_frames_only_while_the_user_is_at_the_window() {
+    let mut ui = ui((), |_| Element::new(Moving));
+    let start = Instant::now();
+    ui.set_clock(start);
+    let mut next = |event: Option<window::Event>| {
+        event.into_iter().for_each(|it| ui.event(it));
+        let is_wanted = ui.take_redraw();
+        ui.draw(&mut Scene::new());
+        (is_wanted, ui.next_frame())
+    };
+    let soon = Some(start + Duration::from_millis(16));
+    assert_eq!(next(None), (true, soon));
+    assert_eq!(next(None), (false, soon));
+    assert_eq!(next(Some(window::Event::Focused(false))), (true, None));
+    assert_eq!(next(Some(window::Event::Focused(true))), (true, soon));
+    ui.set_motion_welcome(false);
+    ui.draw(&mut Scene::new());
+    assert_eq!(ui.next_frame(), None);
+}

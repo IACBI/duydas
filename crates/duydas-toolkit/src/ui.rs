@@ -139,6 +139,8 @@ struct Core<M> {
     popup_hits: usize,
     /// The time events see instead of the system's, in tests.
     clock: Option<Instant>,
+    /// When something that moves wants the next frame.
+    next_frame: Option<Instant>,
     /// Assistive technology wants to know what is on screen.
     access: bool,
     /// What it has not been told yet.
@@ -159,6 +161,7 @@ impl<A: App> UserInterface<A> {
                 text: TextSystem::new(fonts),
                 interaction: Interaction {
                     window_focused: true,
+                    motion_welcome: true,
                     ..Interaction::default()
                 },
                 size,
@@ -192,6 +195,7 @@ impl<A: App> UserInterface<A> {
                 popup_rect: None,
                 popup_hits: 0,
                 clock: None,
+                next_frame: None,
                 access: false,
                 tree: None,
                 aliases: HashMap::new(),
@@ -490,6 +494,8 @@ impl<A: App> UserInterface<A> {
             text_color: theme.text,
             ime_area: None,
             tip: None,
+            now: core.clock.unwrap_or_else(Instant::now),
+            next_frame: None,
         };
         root.widget().draw(&mut cx, &laid.node);
         // The pop-up goes above everything, outside every clip and scroll layer.
@@ -500,10 +506,26 @@ impl<A: App> UserInterface<A> {
             draw_tip(&mut cx, of, &says, core.size);
         }
         core.ime_area = cx.ime_area;
+        core.next_frame = cx.next_frame;
         if core.access {
             let (tree, aliases) = core.access_tree(&root, &laid);
             (core.tree, core.aliases) = (Some(tree), aliases);
         }
+    }
+
+    /// Whether the system lets things move by themselves.
+    pub(crate) fn set_motion_welcome(&mut self, is_welcome: bool) {
+        self.core.interaction.motion_welcome = is_welcome;
+    }
+
+    /// Nobody is at the window until it says so: it may open behind another one.
+    pub(crate) fn begin_unfocused(&mut self) {
+        self.core.interaction.window_focused = false;
+    }
+
+    /// When to [draw](Self::draw) again although nothing happened, if something moves.
+    pub fn next_frame(&self) -> Option<Instant> {
+        self.core.next_frame
     }
 
     /// Handles an event from the window layer. Redraws, exposure and closing are the caller's.

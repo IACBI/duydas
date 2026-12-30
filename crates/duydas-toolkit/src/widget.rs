@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 use duydas_render::{Color, IRect, Radii, Scene, ScrollLayer};
 
 use crate::access::AccessCx;
+use crate::drawing::Sketch;
 use crate::event::{Event, Status};
 use crate::geometry::{Point, Rect, snap, snap_rect, to_render};
 use crate::id::{Id, key_of};
@@ -170,6 +171,7 @@ pub(crate) struct Interaction {
     pub(crate) composing: bool,
     /// Whether the window has keyboard focus.
     pub(crate) window_focused: bool,
+    pub(crate) motion_welcome: bool,
     /// The modifier keys held, as of the last key event.
     pub(crate) modifiers: crate::event::Modifiers,
     /// Whose conventions the keys of text editors follow.
@@ -338,6 +340,9 @@ pub struct DrawCx<'a> {
     /// What the widget that the user is at says of itself, and where that is in the window, in
     /// physical pixels.
     pub(crate) tip: Option<(IRect, String)>,
+    pub(crate) now: Instant,
+    /// When the next frame is wanted.
+    pub(crate) next_frame: Option<Instant>,
 }
 
 impl DrawCx<'_> {
@@ -451,6 +456,50 @@ impl DrawCx<'_> {
         } else {
             interaction.focused == node.id
         }
+    }
+
+    /// Draws a shape that is another one in each frame into a square, `units` wide and high for `draw`.
+    pub fn sketch(
+        &mut self,
+        bounds: Rect,
+        units: f32,
+        color: Color,
+        draw: impl FnOnce(&mut Sketch<'_>),
+    ) {
+        let area = self.snap(bounds);
+        let side = (bounds.width * self.scale).round() as u32;
+        if let Some(mask) = self.text.drawings.sketch(side, units, draw) {
+            self.scene
+                .draw_mask(&std::sync::Arc::new(mask), area.x0, area.y0, color);
+        }
+    }
+
+    /// The time of this frame.
+    pub fn now(&self) -> Instant {
+        self.now
+    }
+
+    /// Whether something may move by itself: only while the user is at the window, has not asked the
+    /// system for less motion, and does not live on a battery.
+    pub fn may_move(&self) -> bool {
+        self.interaction.window_focused && self.interaction.motion_welcome
+    }
+
+    /// Whether any of a widget can be seen: a viewport may have scrolled it away. Then what moves in it
+    /// needs no frames, and it is drawn when it comes back.
+    pub fn is_in_view(&self, node: &Node) -> bool {
+        let bounds = snap_rect(node.bounds(), self.scale).translate(0, -self.translate);
+        !bounds.intersect(&self.clip).is_empty()
+    }
+
+    /// Asks for another frame after this time, for something that moves. Another may ask for an earlier
+    /// one, and a frame comes at any event too, so what moves goes by [`now`](Self::now).
+    pub fn draw_again_in(&mut self, wait: Duration) {
+        // One that is too far away for the clock never comes.
+        let Some(at) = self.now.checked_add(wait) else {
+            return;
+        };
+        self.next_frame = Some(self.next_frame.map_or(at, |it| it.min(at)));
     }
 
     /// Says over everything else what `rect` is about, if any of it is in view. There is one tip at a
