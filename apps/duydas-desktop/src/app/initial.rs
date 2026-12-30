@@ -41,16 +41,30 @@ fn of(name: &str) -> &'static Colors {
     &ALL[((hash ^ (hash >> 15)) >> 3) as usize % ALL.len()]
 }
 
-/// Spaces, and marks that say how text runs or breaks.
+/// Spaces, marks that say how text runs or breaks, and letters that only fill a place.
 fn is_unseen(c: char) -> bool {
     c.is_whitespace()
         || c.is_control()
-        || matches!(c, '\u{ad}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
+        || matches!(
+            c,
+            '\u{ad}'
+                | '\u{61c}'
+                | '\u{115f}'
+                | '\u{1160}'
+                | '\u{180e}'
+                | '\u{200b}'..='\u{200f}'
+                | '\u{202a}'..='\u{202e}'
+                | '\u{2060}'..='\u{206f}'
+                | '\u{2800}'
+                | '\u{3164}'
+                | '\u{feff}'
+                | '\u{ffa0}'
+        )
 }
 
 fn letter(l: &Localizer, name: &str) -> String {
     // Marks and what nobody sees come before some names.
-    let letters = name.trim_start_matches(|c: char| !c.is_alphanumeric());
+    let letters = name.trim_start_matches(|c: char| is_unseen(c) || !c.is_alphanumeric());
     let name = if letters.is_empty() {
         name.trim_start_matches(is_unseen)
     } else {
@@ -112,6 +126,8 @@ mod tests {
         assert_eq!(letter(&english, "\u{200f}\u{5d0}\u{5d1}"), "\u{5d0}");
         assert_eq!(letter(&english, "\u{1f98a}"), "\u{1f98a}");
         assert_eq!(letter(&english, "\u{200f}\u{1f98a}"), "\u{1f98a}");
+        assert_eq!(letter(&english, "\u{61c}\u{1f98a}"), "\u{1f98a}");
+        assert_eq!(letter(&english, "\u{3164}alice"), "A");
         assert_eq!(letter(&english, " \u{200b}"), "?");
         assert_eq!(letter(&english, ""), "?");
     }

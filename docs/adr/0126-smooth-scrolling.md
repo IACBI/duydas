@@ -31,7 +31,8 @@ A notch of the wheel moved everything by 48 px within one frame, so the eye lost
 
 ## Consequences
 
-- A notch costs about a dozen frames instead of one. In the measurements of `docs/performance.md`, without a window, most steps with their frame take 0.3 to 1 ms, and 1 in 100 up to 2 ms.
+- A notch costs about a dozen frames instead of one. In the runs of `docs/performance.md`, without a window, half of the steps took at most 0.34 to 0.96 ms with their frame, 99 of 100 at most 0.66 to 1.9 ms, and the slowest one 6.2 ms.
+- What scrolls is found by the place where the wheel was turned. If the app moves it from there within the fifth of a second that a notch lasts, the rest of the notch is lost, or goes to what is around it. A jump in one list also ends the scrolling of another one. Both are rare, and less than what was turned is missing.
 - Only a program that draws the frames asked for scrolls so. In tests without a window the wheel scrolls at once unless a test wants it otherwise.
 
 ## Testing

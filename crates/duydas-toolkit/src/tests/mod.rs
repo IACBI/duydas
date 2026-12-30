@@ -2927,6 +2927,8 @@ fn the_wheel_scrolls_at_once_where_nothing_may_move_and_for_a_touchpad() {
         48.0
     );
     assert_eq!(offset(|_| {}, -0.25), 12.0);
+    // Also with a notch still on its way, which comes first.
+    assert_eq!(offset(|ui| wheel(ui, 50, 50, -1.0), -0.25), 60.0);
     // Whoever holds something goes by where everything is.
     assert_eq!(offset(|ui| button_event(ui, true, 20, 50), -1.0), 48.0);
 }

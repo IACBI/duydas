@@ -567,7 +567,7 @@ impl<A: App> UserInterface<A> {
         let part = glide.step(now);
         let has_moved = self.wheel((0.0, part), at);
         glide.who = std::mem::take(&mut self.core.route.who);
-        if let Some(mut before) = before {
+        if let Some(mut before) = before.filter(|_| !self.core.route.has_jumped) {
             let is_same = before.who == glide.who;
             let is_shared = before.who.iter().any(|it| glide.who.contains(it));
             // Another inner list may have come under the pointer, and it is still one place.
@@ -1227,6 +1227,7 @@ impl<M> Core<M> {
             // Whoever asked for something is shown that, and not what is a bit beside it.
             self.glide = None;
             self.route.who.clear();
+            self.route.has_jumped = true;
         }
         self.laid_out = Some((self.size, self.scale));
         let mut next = 0;

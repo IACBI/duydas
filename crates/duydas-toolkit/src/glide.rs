@@ -6,6 +6,8 @@ use crate::Id;
 
 /// Between two frames.
 const FRAME: Duration = Duration::from_millis(16);
+/// What is due after less than this may be lost in how exactly a far offset is known.
+const SHORTEST: Duration = Duration::from_millis(1);
 /// After this time, a bit more than a third is left. Longer looks softer, and feels late.
 const REACH: f32 = 0.045;
 /// As little as this is not worth another frame, in logical pixels.
@@ -48,7 +50,11 @@ impl Glide {
 
     /// How far to scroll now, however long the last time is ago.
     pub(crate) fn step(&mut self, now: Instant) -> f32 {
-        let since = now.saturating_duration_since(self.last).as_secs_f32();
+        let since = now.saturating_duration_since(self.last);
+        if since < SHORTEST {
+            return 0.0;
+        }
+        let since = since.as_secs_f32();
         self.last = self.last.max(now);
         let left = self.left * (-since / REACH).exp();
         let left = if left.abs() < REST { 0.0 } else { left };
@@ -79,6 +85,8 @@ pub(crate) struct Route {
     pub(crate) is_new: bool,
     /// Something scrolled.
     pub(crate) has_moved: bool,
+    /// A list has just shown what it was asked for.
+    pub(crate) has_jumped: bool,
 }
 
 #[cfg(test)]
@@ -109,6 +117,9 @@ mod tests {
         let parts: f32 = (0..=60).step_by(10).map(|ms| often.step(after(ms))).sum();
         assert!((parts - once.step(after(60))).abs() < 1e-2);
         assert_eq!(often.step(start), 0.0, "a clock never goes back");
+        let soon = after(60) + Duration::from_micros(1);
+        assert_eq!(often.step(soon), 0.0, "too little to scroll");
+        assert!(often.step(after(76)) > 0.0, "it comes later");
     }
 
     #[test]

@@ -800,7 +800,10 @@ impl<'a, T, M: Clone> Widget<M> for VirtualList<'a, T, M> {
                                 state.current = self.browsable.then_some(key);
                                 Aim::Center(i)
                             }
-                            None => Self::resting_aim(state),
+                            None => {
+                                has_jumped = false;
+                                Self::resting_aim(state)
+                            }
                         },
                     };
                     // A parent laying the list out again in this pass sees the same jump.

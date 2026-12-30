@@ -177,6 +177,49 @@ fn a_jump_ends_what_the_wheel_has_left() {
     }
 }
 
+#[test]
+fn a_notch_after_a_jump_scrolls_no_more_than_itself() {
+    let turned = |notches: &[f32]| {
+        let mut ui = list_ui(chat(200, 20.0, false));
+        let mut now = Instant::now();
+        ui.set_clock(now);
+        ui.be_smooth();
+        ui.draw(&mut Scene::new());
+        for by in notches {
+            // Not drawn again between the jump and the wheel.
+            ui.update(Msg::Toggle("start"));
+            wheel(&mut ui, 50, 50, *by);
+        }
+        frames(&mut ui, &mut now);
+        (0..60)
+            .step_by(4)
+            .map(|y| row_at(&mut ui, y))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(turned(&[-3.0, -1.0]), turned(&[-1.0]));
+}
+
+#[test]
+fn a_jump_to_what_is_not_there_leaves_the_wheel_alone() {
+    let turned = |change| {
+        let mut ui = list_ui(chat(200, 20.0, false));
+        let mut now = Instant::now();
+        ui.set_clock(now);
+        ui.be_smooth();
+        ui.draw(&mut Scene::new());
+        wheel(&mut ui, 50, 50, -3.0);
+        ui.update(Msg::Toggle(change));
+        frames(&mut ui, &mut now);
+        (0..60)
+            .step_by(4)
+            .map(|y| row_at(&mut ui, y))
+            .collect::<Vec<_>>()
+    };
+    let all_of_it = turned("grow 1080");
+    assert_eq!(turned("grow 1080, jump nowhere"), all_of_it);
+    assert_ne!(turned("start"), all_of_it);
+}
+
 /// The id of the row a click at `y` presses, if any.
 fn row_at(ui: &mut UserInterface<Harness<Chat>>, y: i32) -> Option<u32> {
     let before = log(ui).len();
