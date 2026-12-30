@@ -8,6 +8,9 @@ use crate::theme::mix;
 use crate::widget::{DrawCx, EventCx, LayoutCx, OverlayCx, Widget};
 use crate::{Element, Id};
 
+/// How far the ring reaches around what has the focus.
+pub(super) const RING: f32 = 4.0;
+
 /// The scrollbar's column, reserved only while the content overflows.
 const GUTTER: f32 = 10.0;
 const THUMB: f32 = 6.0;
@@ -231,8 +234,9 @@ impl<M> Widget<M> for Scrollable<'_, M> {
         let lost = focused.filter(is_lost).map(|(id, _)| id);
         let reveal = cx.reveal().or(lost).and_then(|target| {
             let (rect, levels) = child.find_scrolled(target, scale, size.height)?;
-            // Only while the spare fits: past that it could push the target itself out.
-            let spare = levels as f32 / scale;
+            // Only while the spare fits: past that it could push the target itself out. The ring around
+            // what has the focus is to be in view too.
+            let spare = levels as f32 / scale + RING;
             let spare = if rect.height + 2.0 * spare <= size.height {
                 spare
             } else {

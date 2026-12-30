@@ -16,18 +16,18 @@ page-close = Back to the messages
 # The same on the pages that are opened from the settings, which it brings back.
 page-close-to-settings = Back to the settings
 # In place of the channel's messages when a user who may make channels is in none.
-no-channels-yet = You are not in any channel yet. You can make one.
+no-channels-yet = You are not in any channel yet. You can create one.
 
 # Label of the field for the name of a new channel.
-channel-name = Name of the channel
+channel-name = Channel name
 # Below that field.
-channel-new-hint = At first you are the only one in it. Then you can add people.
+channel-new-hint = At first you are the only one in the channel. You can add people afterwards.
 # Button that makes the channel.
 channel-create = Create channel
 # Once it is made. It opens by itself a moment later. Also said by screen readers.
 # Variables:
 #   $channel (String) - channel name without the leading #
-channel-made = #{ $channel } is made.
+channel-made = #{ $channel } was created.
 # When the name of a new channel is empty or too long.
 channel-name-wrong = A channel's name has 1 to 100 characters.
 
@@ -37,16 +37,16 @@ person-name = User name
 person-add = Add
 # Button next to each person in the list, and what a screen reader calls it. Both have to begin
 # with the same words.
-person-remove = Take out
+person-remove = Remove
 # Variables:
 #   $name (String) - their user name
-person-remove-label = Take out { $name }
+person-remove-label = Remove { $name }
 # The same button next to the user themselves.
 channel-leave = Leave
 # In place of that button, after a click on it.
 # Variables:
 #   $name (String) - their user name
-person-remove-ask = Take { $name } out of this channel?
+person-remove-ask = Remove { $name } from this channel?
 channel-leave-ask = Leave this channel? Only someone who is in it can add you again.
 # The same if nobody else is in it.
 channel-leave-last-ask = Leave this channel? Nobody else is in it, so only whoever runs the server could bring you back.
@@ -60,21 +60,21 @@ person-added = { $name } is in #{ $channel } now.
 person-removed = { $name } is not in #{ $channel } any more.
 
 # Text above the page of invites.
-invites-hint = An invite lets people make an account on this server.
+invites-hint = With an invite, people can create an account on this server.
 # Label of the choice of how many accounts can be made with it. The choices are numbers.
-invite-accounts = For how many people
+invite-accounts = How many people can use it
 # Label of the choice of how many days it can be used. The choices are numbers.
-invite-days = For how many days
+invite-days = How many days it is valid
 # Above the channels, each of which can be chosen.
-invite-channels = Channels they are in from the start
+invite-channels = Channels they join right away
 # Below them while none is chosen.
 invite-no-channel = Without a channel, they see nothing until someone adds them to one.
 # Button that makes the invite.
 invite-create = Create invite
 # Above the server's address and the code of the new invite, each with a button to copy it.
-invite-made = Send these two to the people you invite. The code is shown only this once.
+invite-made = Send the server address and the invite code to the people you invite. The code is shown only this once.
 # When it is made while the user is on another page. It has the words of the button for that page.
-invite-ready = The invite is made. Its code is under “Invites”.
+invite-ready = The invite was created. Its code is under “Invites”.
 copy = Copy
 # What a screen reader calls these buttons. They have to begin with the same word.
 copy-address = Copy server address
@@ -88,7 +88,7 @@ invite-done = Done
 # Above the invites that can still be used.
 invites-open = Open invites
 # In place of them.
-invites-none = There are none.
+invites-none = There are no open invites.
 # How many more accounts can be made with an invite, and until when.
 # Variables:
 #   $count (Number) - how many; use only for choosing the plural form
@@ -116,17 +116,17 @@ invite-more-channels =
 # In place of the channels if an invite has none.
 invite-into-none = No channel
 # Below an invite whose maker lost the permission to invite.
-invite-holds-not = It does not work, because whoever made it may not invite any more.
+invite-holds-not = This invite doesn't work, because whoever created it no longer has permission to invite.
 # Button next to each invite, and what a screen reader calls it. Both have to begin with the same
 # words.
-invite-remove = Take back
+invite-remove = Revoke
 # Variables:
 #   $invite (String) - its channels, e.g. "#general, #games"
-invite-remove-label = Take back: { $invite }
+invite-remove-label = Revoke: { $invite }
 # In place of that button, after a click on it.
-invite-remove-ask = Take this invite back? Whoever has it cannot use it then.
+invite-remove-ask = Revoke this invite? People who have it can no longer use it.
 # Once that is done. Also said by screen readers.
-invite-removed = The invite is taken back.
+invite-removed = The invite was revoked.
 
 # On the button that takes nothing away, for screen readers, which say it when the question comes. It
 # has to begin with the same word as the button, which is `cancel`.
@@ -137,17 +137,17 @@ cancel-asked = Cancel: { $question }
 # While a list is on its way.
 list-loading = Loading…
 # When it did not come. Below it is the button to try again.
-list-failed = This could not be loaded.
+list-failed = The list could not be loaded.
 # When something was not done, and why.
-manage-not-allowed = You may not do this any more.
+manage-not-allowed = You no longer have permission to do this.
 # When someone was not taken out of a channel.
 # Variables:
 #   $name (String) - their user name
-person-not-allowed = You can't take { $name } out. That needs the right to manage channels, and only works with people who may do less than you.
+person-not-allowed = You can't remove { $name }. You need permission to manage channels, and they must have fewer permissions than you.
 # When an invite was not made.
-invite-not-allowed = You may not invite any more, or you are not in one of these channels any more.
+invite-not-allowed = You no longer have permission to invite, or you are no longer in one of these channels.
 # When an invite was not taken back.
-invite-gone = This invite is not there any more.
+invite-gone = This invite no longer exists.
 # Variables:
 #   $name (String) - what the user typed as a user name
 person-unknown = Nobody here has the user name “{ $name }”.

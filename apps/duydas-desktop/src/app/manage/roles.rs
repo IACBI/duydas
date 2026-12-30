@@ -14,8 +14,10 @@ use duydas_toolkit::{Alignment, Element, Length, Theme, Weight};
 use duydas_ui::tokens::{space, text as type_scale};
 
 use super::super::Message as AppMessage;
+use super::super::initial;
 use super::{
-    FORM_WIDTH, Keys, List, Message, Outcome, Page, Pages, act, card, failed, line, quiet,
+    FORM_WIDTH, Keys, List, Message, Outcome, Page, Pages, act, beside_field, card, failed,
+    in_line, line, quiet,
 };
 use crate::backend::{Command, Manage, Managed, Unmanaged};
 
@@ -488,11 +490,6 @@ impl Pages {
         theme: Theme,
     ) -> Vec<Element<'a, AppMessage>> {
         let mut parts = Vec::new();
-        if self.page != Page::Roles {
-            let back = Some(Message::Open(Page::Roles));
-            let back = act(l.tr(Key::RolesBack), ButtonStyle::Secondary, back);
-            parts.push(Element::from(back).key("back"));
-        }
         if !self.may_see() {
             parts.push(quiet(l.tr(Key::ManageNotAllowed), theme).key("not-allowed"));
             return parts;
@@ -557,7 +554,12 @@ impl Pages {
             let ask = l.tr_args(Key::RoleRemoveAsk, &args!(role = name.as_str()));
             let remove = Message::Role(RoleMessage::Remove(id));
             lines.push(self.question(l, ask, Key::RoleRemove, remove));
-        } else {
+        }
+        if is_for_operator(role) {
+            lines.push(quiet(l.tr(Key::RoleOperatorOnly), theme));
+        }
+        let mut lines = vec![in_line(lines)];
+        if self.asked != Some(id) {
             let button = |shown, label, message| {
                 let label = l.tr_args(label, &args!(role = name.as_str()));
                 act(l.tr(shown), ButtonStyle::Text, message).label(label)
@@ -580,9 +582,6 @@ impl Pages {
             });
             let buttons = [people, change, remove].into_iter().flatten();
             lines.push(row(buttons).spacing(space::SM).into());
-        }
-        if is_for_operator(role) {
-            lines.push(quiet(l.tr(Key::RoleOperatorOnly), theme));
         }
         container(column(lines).spacing(space::XS).width(Length::Fill))
             .padding(space::SM)
@@ -612,12 +611,13 @@ impl Pages {
         }
         form.extend(self.outcome(l, theme));
         form.push(quiet(l.tr(Key::RoleAllows), theme).key("allows"));
-        for (grant, key) in GRANTS {
+        let grants = GRANTS.map(|(grant, key)| {
             let is_on = self.roles.allows.contains(grant);
             let allow = Message::Role(RoleMessage::Allow(grant));
             let allow = checkbox(l.tr(key), is_on).on_toggle_maybe(Some(super::manage(allow)));
-            form.push(Element::from(allow).key(grant.bits()));
-        }
+            Element::from(allow).key(grant.bits())
+        });
+        form.push(Element::from(column(grants).width(Length::Fill)).key("grants"));
         let verb = if id.is_some() {
             Key::RoleSave
         } else {
@@ -654,7 +654,7 @@ impl Pages {
                 Message::Role(RoleMessage::Give),
             );
             let give = (!self.is_waiting).then_some(Message::Role(RoleMessage::Give));
-            let give = act(l.tr(Key::RoleGive), ButtonStyle::Primary, give);
+            let give = beside_field(l.tr(Key::RoleGive), give);
             let line = row([field, Element::from(give).key("give")])
                 .spacing(space::SM)
                 .align_items(Alignment::Center);
@@ -716,8 +716,9 @@ impl Pages {
                 let take = act(l.tr(verb), ButtonStyle::Text, ask).label(label);
                 self.with_keys(take, Keys::Ask(id))
             });
+            let disc = initial::initial(l, theme, name, initial::MEDIUM, false);
             let name = text(name).size(type_scale::BODY).width(Length::Fill);
-            row([name.into()].into_iter().chain(take))
+            row([disc, name.into()].into_iter().chain(take))
                 .spacing(space::SM)
                 .align_items(Alignment::Center)
                 .into()

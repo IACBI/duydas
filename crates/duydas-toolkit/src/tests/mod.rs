@@ -598,6 +598,30 @@ fn a_tip_is_seen_only_while_someone_is_at_the_button() {
     assert_eq!(names, ["Send", "Reply"]);
 }
 
+/// What a button is about may stand right above it, and is to be read while the tip is there.
+#[test]
+fn a_tip_is_below_its_button_where_that_is_asked_for() {
+    let mut ui = ui((), |_| {
+        let send = |space| {
+            let send = button(Space::new(20.0, 20.0)).tip("Send").padding(0.0);
+            let send = send.tip_below().on_press(Msg::Send);
+            [Space::new(20.0, space).into(), send.into()]
+        };
+        column(send(100.0).into_iter().chain(send(160.0))).into()
+    });
+    let tip = rgb_of(Theme::DARK.text);
+    let mut seen = |y: i32| {
+        ui.event(window::Event::PointerMoved { x: 10, y });
+        let parts = [(y - 50, y - 10), (y + 10, y + 50)];
+        parts.map(|(y0, y1)| {
+            colors_in(&mut ui, IRect::new(0, y0, 100, y1.min(300))).contains_key(&tip)
+        })
+    };
+    assert_eq!(seen(110), [false, true]);
+    // The window ends there.
+    assert_eq!(seen(290), [true, false]);
+}
+
 /// Its text is inside it, whichever way that runs.
 #[test]
 fn a_tip_has_its_text_in_it() {
@@ -671,14 +695,14 @@ fn what_has_the_focus_is_not_pushed_out_of_view() {
     key(&mut ui, Key::Tab, false);
     ui.draw(&mut Scene::new());
     ui.update(Msg::Send);
-    // Its lower edge is at 20 + 200 + 40.
-    assert_eq!(offset(&mut ui), 160.0);
+    // Its lower edge is at 20 + 200 + 40, and the ring around it takes 4 more.
+    assert_eq!(offset(&mut ui), 164.0);
     // Nor if there is less room for it.
     ui.event(window::Event::Resized {
         width: 400,
         height: 60,
     });
-    assert_eq!(offset(&mut ui), 200.0);
+    assert_eq!(offset(&mut ui), 204.0);
     // Whoever scrolls away from it wants to see something else, also when more comes before that is
     // drawn.
     wheel(&mut ui, 50, 50, -10.0);
@@ -1466,8 +1490,9 @@ fn tab_brings_a_focused_widget_into_view() {
         key(&mut ui, Key::Tab, false);
     }
     let root = ui.layout_tree();
-    // The fifth button spans 200..240 in the content; the 100 px viewport must show it.
-    assert_eq!(root.scroll, 140);
+    // The fifth button spans 200..240 in the content; the 100 px viewport must show it, and
+    // the ring around it.
+    assert_eq!(root.scroll, 144);
     key(&mut ui, Key::Enter, false);
     assert_eq!(log(&ui), [Msg::Press(4)]);
 }
@@ -1828,10 +1853,10 @@ fn revealing_through_nested_scrollables_shows_the_target() {
         key(&mut ui, Key::Tab, false);
     }
     // The fifth button spans 160..200 in the inner content: the inner list scrolls by 140, and
-    // the outer one need not move, since the inner viewport is in view.
+    // by 4 for the ring. The outer one need not move, since the inner viewport is in view.
     let root = ui.layout_tree();
     let inner = &root.children()[0].children()[0];
-    assert_eq!((inner.scroll, root.scroll), (140, 0));
+    assert_eq!((inner.scroll, root.scroll), (144, 0));
     key(&mut ui, Key::Enter, false);
     assert_eq!(log(&ui), [Msg::Press(4)]);
 }
@@ -2575,12 +2600,12 @@ fn revealing_upward_through_nested_scrollables_moves_the_outer_one_too() {
         (root.children()[0].children()[0].scroll, root.scroll)
     };
     // The last button (360..400) at the inner list's bottom: its 20..60 shows through an
-    // outer list scrolled by 10.
-    assert_eq!(offsets(&mut ui), (340, 10));
+    // outer list scrolled by 10, and by 4 for the ring.
+    assert_eq!(offsets(&mut ui), (340, 14));
     key(&mut ui, Key::Tab, true);
     // The one before it (320..360) moves to the inner list's top, 0..40: the outer list must
-    // scroll back to show it.
-    assert_eq!(offsets(&mut ui), (320, 0));
+    // scroll back to show it, with 4 above it for the ring.
+    assert_eq!(offsets(&mut ui), (316, 0));
 }
 
 /// Looks like the system asks.

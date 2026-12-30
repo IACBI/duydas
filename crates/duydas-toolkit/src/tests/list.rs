@@ -1761,6 +1761,6 @@ fn tab_down_the_list_scrolls_the_least_that_shows_the_row() {
         key(&mut ui, Key::Tab, false);
     }
     let visible = ui.focused_visible().expect("a focused row");
-    // At the view's bottom, a pixel to spare.
-    assert_eq!((visible.y0, visible.y1), (279, 299), "{visible:?}");
+    // At the view's bottom, with a pixel to spare and 4 for the ring.
+    assert_eq!((visible.y0, visible.y1), (275, 295), "{visible:?}");
 }

@@ -12,7 +12,7 @@ use duydas_proto::requests::{Channel, HistoryMessage};
 use duydas_toolkit::editor::{Action, Content};
 use duydas_toolkit::widgets::{
     ButtonStyle, ContainerStyle, Jump, Space, button, column, container, row, text, text_editor,
-    virtual_list,
+    virtual_list, wrap,
 };
 use duydas_toolkit::{Alignment, Element, Length, Padding, Theme, Weight};
 use duydas_ui::tokens::{radius, space, text as type_scale};
@@ -35,7 +35,10 @@ pub(super) use reactions::name as emoji_name;
 
 /// Upper bound for the composer before it scrolls internally, so a large paste cannot squeeze
 /// the history pane away.
-const COMPOSER_MAX_HEIGHT: f32 = 240.0;
+const COMPOSER_MAX_HEIGHT: f32 = FIELD_HEIGHT + 9.0 * type_scale::BODY * 1.5;
+
+/// How tall a field with one line is, and with it the button beside it.
+pub(super) const FIELD_HEIGHT: f32 = type_scale::BODY * 1.5 + 2.0 * space::MD;
 
 /// The height of the buttons beside the title: with the same one for all, none moves when another
 /// comes or goes.
@@ -1141,6 +1144,7 @@ impl Conversation {
                 .width(Length::Fill);
             let open = manage::Message::Open(Page::People);
             let people = icons::alone(&icons::PEOPLE, l.tr(Key::PeopleOpen))
+                .width(BESIDE_TITLE)
                 .height(BESIDE_TITLE)
                 .style(ButtonStyle::Secondary)
                 .on_press(AppMessage::Conversation(Message::Manage(open)))
@@ -1186,7 +1190,14 @@ impl Conversation {
                 }
             } else if self.is_known || self.status == Status::Online {
                 // Without a connection, what is said about that is enough.
-                parts.push(quiet(l.tr(said)).into());
+                parts.push(text(l.tr(said)).into());
+                if said == Key::NoChannelsYet {
+                    let new = Message::Manage(manage::Message::Open(Page::NewChannel));
+                    let new = button(text(l.tr(Key::ChannelNew)))
+                        .on_press(AppMessage::Conversation(new))
+                        .padding(space::MD);
+                    parts.push(Element::from(new).key("new"));
+                }
             }
             parts.extend(self.refused(l, theme));
         } else {
@@ -1403,10 +1414,7 @@ impl Conversation {
         sequence: u64,
     ) -> Element<'a, AppMessage> {
         let said = self.say_answered(l, sequence, Key::Answers);
-        let said = text(said)
-            .size(type_scale::CAPTION)
-            .color(theme.text_muted)
-            .width(Length::Fill);
+        let said = text(said).size(type_scale::CAPTION).color(theme.text_muted);
         let button = match (self.answered(sequence), from) {
             (Answered::Here(message), _) => {
                 let label = labelled(l, Key::AnsweredGoToLabel, message);
@@ -1425,9 +1433,9 @@ impl Conversation {
             _ => None,
         };
         let button = button.map(Element::from);
-        row([said.into()].into_iter().chain(button))
-            .spacing(space::SM)
-            .align_items(Alignment::Center)
+        // Right after the text, however wide the window is, and below it where there is no room.
+        wrap([said.into()].into_iter().chain(button))
+            .spacing(space::XS)
             .into()
     }
 
@@ -1440,7 +1448,7 @@ impl Conversation {
         let cancel = button(text(l.tr(Key::Cancel)))
             .style(ButtonStyle::Secondary)
             .on_press(AppMessage::Conversation(Message::NoReply))
-            .padding(space::SM)
+            .padding(Padding::symmetric(space::SM, space::MD))
             .label(label);
         let line = row([said.into(), cancel.into()])
             .spacing(space::SM)
@@ -1482,7 +1490,7 @@ impl Conversation {
             button(text(l.tr(key)))
                 .style(ButtonStyle::Secondary)
                 .on_press(AppMessage::Conversation(act))
-                .padding(space::SM)
+                .padding(Padding::symmetric(space::SM, space::MD))
         };
         let retry = self
             .is_in(message.channel_id)
@@ -1513,6 +1521,7 @@ impl Conversation {
             .focus(self.visits);
         let send = icons::alone(&icons::SEND, l.tr(Key::ComposerSend))
             .on_press(AppMessage::Conversation(Message::Send))
+            .height(FIELD_HEIGHT)
             .padding(space::MD);
         // After the field, so that the messages stay one step before it for the keys.
         let attach = self.attach_button(l);

@@ -210,7 +210,7 @@ where
             theme.surface
         };
         cx.fill_rounded(bounds, RADIUS, fill);
-        let edge = if open { theme.primary } else { theme.border };
+        let edge = if open { theme.primary } else { theme.outline };
         cx.stroke(bounds, RADIUS, 1.0, edge);
         if cx.shows_focus(node) {
             cx.stroke(bounds.expand(3.0), RADIUS + 3.0, 2.0, theme.focus);
@@ -660,7 +660,7 @@ impl<M> Widget<M> for Menu<'_, M> {
         let theme = *cx.theme();
         let bounds = node.bounds();
         cx.fill_rounded(bounds, RADIUS, theme.surface);
-        cx.stroke(bounds, RADIUS, 1.0, theme.border);
+        cx.stroke(bounds, RADIUS, 1.0, theme.outline);
         let Some(&state) = cx.state::<MenuState>(node) else {
             return;
         };

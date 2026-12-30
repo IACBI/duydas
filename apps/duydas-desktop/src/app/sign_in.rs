@@ -9,7 +9,7 @@ use duydas_toolkit::editor::{Action, Content};
 use duydas_toolkit::widgets::{
     ButtonStyle, ContainerStyle, TextEditor, button, column, container, row, text, text_input,
 };
-use duydas_toolkit::{Alignment, Element, Length, Theme, Weight};
+use duydas_toolkit::{Alignment, Element, Length, Padding, Theme, Weight};
 use duydas_ui::tokens::{radius, space, text as type_scale};
 
 use super::Message as AppMessage;
@@ -445,7 +445,17 @@ impl Form {
         // is sent there sees why.
         let group = |field, name: &'static str, mut parts: Vec<Element<'a, AppMessage>>| {
             let wrong = self.wrong.filter(|wrong| wrong.field(self.is_new) == field);
-            parts.extend(wrong.map(|wrong| trouble(wrong).key("trouble")));
+            if matches!(wrong, Some(Wrong::Password(_))) {
+                // It says the same.
+                parts.truncate(2);
+            }
+            // Right below the field, and above the hint.
+            let at = if field == Field::Address {
+                parts.len()
+            } else {
+                2
+            };
+            parts.splice(at..at, wrong.map(|wrong| trouble(wrong).key("trouble")));
             let parts = column(parts).spacing(space::XS).width(Length::Fill);
             Element::from(container(parts).width(Length::Fill).whole(true)).key(name)
         };
@@ -540,8 +550,8 @@ impl Form {
             .align_items(Alignment::Center);
         // With a name they stay the same ones, and keep the focus, when a field comes above them.
         form.push(Element::from(buttons).key("buttons"));
-        container(column(form).spacing(space::LG).width(Length::Fill))
-            .padding(space::XL)
+        container(column(form).spacing(space::MD).width(Length::Fill))
+            .padding(Padding::symmetric(space::LG, space::XL))
             .width(Length::Fill)
             .max_width(WIDTH)
             .style(ContainerStyle {

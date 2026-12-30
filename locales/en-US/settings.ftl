@@ -11,7 +11,7 @@ settings-language = Language
 # Label of the list with the three ways after it, about what the system shows of new messages while the
 # user is not in the app's window.
 settings-notices = Notifications
-notices-text = With names and text
+notices-text = Names and message text
 # Only how many new messages there are, for whoever lets others see their screen.
 notices-count = Only how many
 notices-off = Off
@@ -32,7 +32,7 @@ device-chosen = The device you chose
 # while they hold a key (push-to-talk).
 # Variables:
 #   $key (String) - what the key is called, e.g. "F8"
-settings-talk = Talking
+settings-talk = Talking mode
 talk-always = Microphone stays on
 talk-hold = Push-to-talk: { $key }
 # If the user's system asks them for the key.

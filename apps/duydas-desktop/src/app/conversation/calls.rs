@@ -587,6 +587,7 @@ impl Conversation {
             let least = Space::new(0.0, BESIDE_TITLE - 2.0 * space::SM);
             let join = row([least.into(), join]).align_items(Alignment::Center);
             let join = acting(button(join), Message::JoinCall(channel_id));
+            let join = join.padding(Padding::symmetric(space::SM, space::MD));
             Element::from(join).key("join-call")
         })
     }
@@ -639,12 +640,9 @@ impl Conversation {
             let said = row([disc, said.into()])
                 .spacing(space::SM)
                 .align_items(Alignment::Center);
-            // Nobody else is heard.
-            if own.is_none() {
-                return Element::from(said).key(member.user_id);
-            }
-            // The user does not hear themselves. Their name is in line with the others.
-            if member.user_id == self.calls.user_id {
+            // Nobody else is heard, and the user does not hear themselves. The names stay where they are
+            // when that changes, and in line with each other.
+            if own.is_none() || member.user_id == self.calls.user_id {
                 let said = column([said.into()]).padding(space::XS);
                 return Element::from(said.width(Length::Fill)).key(member.user_id);
             }
@@ -726,8 +724,10 @@ impl Conversation {
                 (&icons::MICROPHONE, Key::CallMute)
             };
             // The user may press twice to join. That is not to open the microphone either.
-            let mute = acting(icons::alone(icon, l.tr(mute)), Message::Mute);
-            let leave = icons::alone(&icons::LEAVE_CALL, l.tr(Key::CallLeave));
+            // What the call is stands above the buttons.
+            let mute = icons::alone(icon, l.tr(mute)).tip_below();
+            let mute = acting(mute, Message::Mute);
+            let leave = icons::alone(&icons::LEAVE_CALL, l.tr(Key::CallLeave)).tip_below();
             let leave = acting(leave, Message::LeaveCall).style(ButtonStyle::Danger);
             let (mute, leave) = match (self.calls.takes_keys, is_muted) {
                 (false, _) => (mute, leave),
@@ -742,14 +742,15 @@ impl Conversation {
         }
         let parts = column(parts)
             .spacing(space::SM)
-            .padding(space::XL)
+            .padding(Padding::symmetric(space::LG, space::XL))
             .width(Length::Fill);
         Some(parts.into())
     }
 }
 
 fn act(said: String, message: Message) -> Button<'static, AppMessage> {
-    acting(button(text(said)), message)
+    let button = acting(button(text(said)), message);
+    button.padding(Padding::symmetric(space::SM, space::MD))
 }
 
 fn acting<'a>(button: Button<'a, AppMessage>, message: Message) -> Button<'a, AppMessage> {

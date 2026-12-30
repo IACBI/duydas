@@ -340,7 +340,7 @@ fn the_user_says_what_notices_show() {
     let list = l.tr(Key::SettingsNotices);
     assert_eq!(
         in_tree(&mut ui, &list).value.as_deref(),
-        Some("Adlar ve metinle")
+        Some("Adlar ve mesaj metni")
     );
 }
 

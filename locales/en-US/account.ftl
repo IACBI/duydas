@@ -5,7 +5,7 @@ opening = Opening…
 # Heading of the screen that a second window shows.
 already-open-heading = { app-name } is already open
 # Below that heading.
-already-open-body = Go to the window that is open. You can close this one.
+already-open-body = Switch to the window that is open. You can close this one.
 # Button that closes the window.
 close-window = Close
 # Label of the field for the server's address.
@@ -22,12 +22,12 @@ password-hide = Hide password
 # Below the field for a new password.
 # Variables:
 #   $count (Number) - the fewest characters
-password-hint = At least { $count } characters. Several words are easy to remember.
+password-hint = At least { $count } characters. A password made of several words is easy to remember.
 
 # Button in the sidebar, and the heading of the page for another password.
 password-change-heading = Change password
 # At the top of that page.
-password-change-about = All your other devices are signed out then. Sign in there with the new password.
+password-change-about = Changing it signs you out on all your other devices. Sign in there with the new password.
 password-old = Current password
 password-new = New password
 # Button that changes it.
@@ -35,9 +35,9 @@ password-change = Change
 # There is a field for the new one too, so it says which.
 password-old-wrong = The current password is wrong.
 # Once that is done. Also said by screen readers.
-password-changed = Your password is changed. All your other devices are signed out.
+password-changed = Your password was changed, and all your other devices were signed out.
 # When the server did not say whether it did.
-password-may-be-changed = The server gave no clear answer, so your password may be changed already. Should you be signed out, try the new one first.
+password-may-be-changed = The server gave no clear answer, so your password may have been changed already. If you are signed out, try the new one first.
 # When the server refused it, but the user has left the page or begun anew.
 password-not-changed = Your password was not changed.
 
@@ -45,7 +45,7 @@ password-not-changed = Your password was not changed.
 # Authenticator.
 code = Code
 # Below that field. Recovery codes are those that the user wrote down when they set it up.
-code-hint = Your authenticator app shows it. One of your recovery codes works too.
+code-hint = Enter the code that your authenticator app shows, or one of your recovery codes.
 # Label of the field for the code of an invite, when someone makes an account.
 invite-code = Invite code
 # Below that field.
@@ -88,7 +88,7 @@ password-missing = Enter your password.
 #   $count (Number) - the fewest characters
 password-too-short = The password needs at least { $count } characters.
 password-too-long = This password is too long.
-error-unauthorized = The user name or the password is wrong.
+error-unauthorized = The user name or password is wrong.
 error-name-taken = Someone already has this user name.
 error-banned = You are banned from this server.
 code-missing = Enter the code.
@@ -112,10 +112,10 @@ error-server-failed = The server has a problem. Try again later.
 error-not-duydas = There is no { app-name } server at this address.
 error-unreachable = The server can't be reached. Check the address and your connection.
 error-not-trusted = The server couldn't prove that it is the right one, so nothing was sent to it. Check the address, and the date and time of this computer.
-error-no-answer = The connection broke. Try again.
+error-no-answer = The connection was lost. Try again.
 # When someone makes an account, and the server did not say whether it did.
 error-may-have-account = The server may have created the account already. Try to sign in.
-error-store-closed = Your system didn't open its password store, so your last session can't be read. Try again, or sign in anew.
+error-store-closed = Your system's password store could not be opened, so your last session can't be read. Try again, or sign in.
 error-not-forgotten = You are signed out, but your system's password store may still have the session. Try again to delete it.
 error-system = Something that { app-name } needs is missing on this system.
 # After the server ended the session, such as because the password was changed on another device.

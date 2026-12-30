@@ -511,8 +511,8 @@ impl<A: App> UserInterface<A> {
         if let Some((popup, node)) = &laid.popup {
             popup.widget().draw(&mut cx, node);
         }
-        if let Some((of, says)) = cx.tip.take() {
-            draw_tip(&mut cx, of, &says, core.size);
+        if let Some((of, says, below)) = cx.tip.take() {
+            draw_tip(&mut cx, of, &says, below, core.size);
         }
         core.ime_area = cx.ime_area;
         let glide = core.glide.as_ref().and_then(Glide::next);
@@ -1621,9 +1621,15 @@ impl<M> Core<M> {
 const TIP_GAP: f32 = 6.0;
 const TIP_PADDING: (f32, f32) = (8.0, 4.0);
 
-/// Writes what `of` is, above it, or below it where there is no room above. It is over everything
-/// else, and takes no input.
-fn draw_tip(cx: &mut DrawCx<'_>, of: IRect, says: &str, (width, height): (u32, u32)) {
+/// Writes what `of` is, above it, or below it where there is no room above, or the other way round.
+/// It is over everything else, and takes no input.
+fn draw_tip(
+    cx: &mut DrawCx<'_>,
+    of: IRect,
+    says: &str,
+    is_below: bool,
+    (width, height): (u32, u32),
+) {
     let scale = cx.scale;
     let (width, height) = (width as f32 / scale, height as f32 / scale);
     let style = crate::TextStyle {
@@ -1648,8 +1654,13 @@ fn draw_tip(cx: &mut DrawCx<'_>, of: IRect, says: &str, (width, height): (u32, u
     let last = (width - TIP_GAP - size.width).max(TIP_GAP);
     let x = (middle - size.width / 2.0).clamp(TIP_GAP, last);
     let above = logical(of.y0) - TIP_GAP - size.height;
-    let below = (logical(of.y1) + TIP_GAP).min(height - size.height);
-    let y = if above >= 0.0 { above } else { below };
+    let below = logical(of.y1) + TIP_GAP;
+    let last = height - size.height;
+    let y = if above < 0.0 || is_below && below <= last {
+        below.min(last)
+    } else {
+        above
+    };
     let bounds = crate::Rect::new(x, y, size.width, size.height);
     let theme = *cx.theme;
     // The colors of the window the other way round, so that it is seen on whatever is below it.

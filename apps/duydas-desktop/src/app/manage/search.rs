@@ -10,12 +10,15 @@ use duydas_toolkit::editor::{Action, Content};
 use duydas_toolkit::widgets::{
     ButtonStyle, ContainerStyle, Jump, button, checkbox, column, container, row, text, virtual_list,
 };
-use duydas_toolkit::{Alignment, Element, Length, Theme, Weight};
+use duydas_toolkit::{Alignment, Element, Length, Padding, Theme, Weight};
 use duydas_ui::tokens::{space, text as type_scale};
 
 use super::super::Message as AppMessage;
 use super::moderation::{in_row, labelled, two_lines, when};
-use super::{Keys, List, Message, Outcome, Page, Pages, Place, act, card, failed, manage, quiet};
+use super::{
+    Keys, List, Message, Outcome, Page, Pages, Place, act, beside_field, card, failed, manage,
+    quiet,
+};
 use crate::app::conversation::{self, author, files::gist_of, one_line};
 use crate::backend::{Command, Manage, Managed, Private, Unmanaged};
 
@@ -500,11 +503,7 @@ impl Pages {
             |action| Message::Search(SearchMessage::Edit(action)),
             send(SearchMessage::Find),
         );
-        let find = act(
-            l.tr(Key::SearchFind),
-            ButtonStyle::Primary,
-            Some(send(SearchMessage::Find)),
-        );
+        let find = beside_field(l.tr(Key::SearchFind), Some(send(SearchMessage::Find)));
         let line = row([field, Element::from(find).key("find")])
             .spacing(space::SM)
             .align_items(Alignment::Center);
@@ -631,24 +630,14 @@ impl Pages {
             return Vec::new();
         };
         let (channel_id, sequence) = (around.channel_id, around.sequence);
-        let back = act(
-            l.tr(Key::SearchBack),
-            ButtonStyle::Secondary,
-            Some(Message::Search(SearchMessage::Back)),
-        );
         let channel = args!(channel = around.channel.as_str());
         let open = button(text(l.tr_args(Key::SearchOpenChannel, &channel)))
             .style(ButtonStyle::Secondary)
             .on_press(AppMessage::Conversation(conversation::Message::ShowAt(
                 channel_id, sequence,
             )))
-            .padding(space::SM);
-        let buttons = row([
-            self.with_keys(back, Keys::Close),
-            Element::from(open).key("open"),
-        ])
-        .spacing(space::SM);
-        let mut parts = vec![Element::from(buttons).key("back")];
+            .padding(Padding::symmetric(space::SM, space::MD));
+        let mut parts = vec![Element::from(row([open.into()])).key("open")];
         let messages = match &around.messages {
             List::Loading => {
                 parts.push(quiet(l.tr(Key::ListLoading), theme).key("loading"));

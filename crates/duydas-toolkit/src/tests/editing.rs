@@ -1787,8 +1787,8 @@ fn what_belongs_to_a_field_is_scrolled_into_view_with_it() {
         ui.layout_tree().scroll
     };
     // The groups are at 100..188 and at 288..376. Coming from above, the group ends where the view
-    // does, and coming from below it begins there.
-    assert_eq!(scrolled(false), 188 - 100);
-    assert_eq!(scrolled(false), 376 - 100);
-    assert_eq!(scrolled(true), 100);
+    // does, and coming from below it begins there, with 4 for the ring.
+    assert_eq!(scrolled(false), 188 - 100 + 4);
+    assert_eq!(scrolled(false), 376 - 100 + 4);
+    assert_eq!(scrolled(true), 100 - 4);
 }

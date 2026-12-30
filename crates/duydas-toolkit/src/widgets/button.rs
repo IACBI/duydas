@@ -52,6 +52,7 @@ pub struct Button<'a, M> {
     style: ButtonStyle,
     label: Option<Cow<'a, str>>,
     tip: Option<Cow<'a, str>>,
+    tip_below: bool,
     focus: Option<u64>,
     catches_focus: bool,
     in_row: bool,
@@ -70,6 +71,7 @@ pub fn button<'a, M>(content: impl Into<Element<'a, M>>) -> Button<'a, M> {
         style: ButtonStyle::Primary,
         label: None,
         tip: None,
+        tip_below: false,
         focus: None,
         catches_focus: false,
         in_row: false,
@@ -156,6 +158,14 @@ impl<'a, M> Button<'a, M> {
     #[must_use]
     pub fn tip(mut self, tip: impl Into<Cow<'a, str>>) -> Self {
         self.tip = Some(tip.into());
+        self
+    }
+
+    /// Shows the [`tip`](Self::tip) below the button, where there is room: for one that has what it is
+    /// about right above it.
+    #[must_use]
+    pub fn tip_below(mut self) -> Self {
+        self.tip_below = true;
         self
     }
 
@@ -334,12 +344,13 @@ impl<M: Clone> Widget<M> for Button<'_, M> {
         if let Some(tip) = &self.tip
             && (hovered || cx.shows_focus(node))
         {
-            cx.show_tip(bounds, tip, hovered);
+            cx.show_tip(bounds, tip, hovered, self.tip_below);
         }
-        let text = if enabled {
-            text
-        } else {
-            mix(text, theme.background, 0.45)
+        let text = match self.style {
+            _ if enabled => text,
+            // It may say what the app is doing meanwhile, so it can still be read.
+            ButtonStyle::Primary | ButtonStyle::Danger => theme.text,
+            _ => mix(text, theme.background, 0.45),
         };
         let [child] = node.children() else {
             return;
@@ -478,7 +489,7 @@ mod tests {
     use crate::theme::{Theme, contrast_ratio};
 
     #[test]
-    fn labels_keep_aa_contrast_in_every_enabled_state() {
+    fn labels_keep_aa_contrast_in_every_state() {
         for theme in [Theme::DARK, Theme::LIGHT] {
             let pairs = [
                 (theme.primary, theme.on_primary),
@@ -493,6 +504,10 @@ mod tests {
                     let ratio = contrast_ratio(label, away(fill, label, t));
                     assert!(ratio >= 4.5, "{state} {fill:?} {label:?}: {ratio:.2}");
                 }
+            }
+            for fill in [theme.primary, theme.danger] {
+                let ratio = contrast_ratio(theme.text, mix(fill, theme.background, 0.5));
+                assert!(ratio >= 4.5, "disabled {fill:?}: {ratio:.2}");
             }
         }
     }

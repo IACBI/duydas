@@ -104,7 +104,11 @@ mod platform {
         from_folder(
             &std::path::Path::new(&windows).join("Fonts"),
             ["segoeui.ttf", "seguisb.ttf"],
-            &[["YuGothM.ttc"; 2], ["seguisym.ttf"; 2], ["seguiemj.ttf"; 2]],
+            &[
+                ["YuGothM.ttc", "YuGothB.ttc"],
+                ["seguisym.ttf"; 2],
+                ["seguiemj.ttf"; 2],
+            ],
         )
     }
 }

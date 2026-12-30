@@ -349,7 +349,7 @@ pub struct DrawCx<'a> {
     pub(crate) ime_area: Option<duydas_sys::window::Rect>,
     /// What the widget that the user is at says of itself, and where that is in the window, in
     /// physical pixels.
-    pub(crate) tip: Option<(IRect, String)>,
+    pub(crate) tip: Option<(IRect, String, bool)>,
     pub(crate) now: Instant,
     /// The pointer in physical window pixels.
     pub(crate) pointer: Option<(i32, i32)>,
@@ -559,12 +559,12 @@ impl DrawCx<'_> {
 
     /// Says over everything else what `rect` is about, if any of it is in view. There is one tip at a
     /// time: where the pointer is or where the keyboard is, whichever was used last.
-    pub(crate) fn show_tip(&mut self, rect: Rect, says: &str, is_hovered: bool) {
+    pub(crate) fn show_tip(&mut self, rect: Rect, says: &str, is_hovered: bool, below: bool) {
         let of = snap_rect(rect, self.scale).translate(0, -self.translate);
         let of = of.intersect(&self.clip);
         let is_first = is_hovered != self.interaction.are_keys_last;
         if !of.is_empty() && (is_first || self.tip.is_none()) {
-            self.tip = Some((of, says.to_owned()));
+            self.tip = Some((of, says.to_owned(), below));
         }
     }
 

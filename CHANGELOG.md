@@ -189,6 +189,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - Small ears fill the window behind signing in, and turn to a sound that passes, to the pointer and to the field that is typed in (ADR 0124).
 - People have a disc with the first letter of their name beside their messages, in calls and in the list of a channel's people. Its color comes from the name (ADR 0125).
 - The wheel scrolls smoothly, and buttons change their color softly, unless the system is set to less motion or runs on a battery (ADR 0126).
+- Every screen was looked at in three languages, both themes and several window sizes. Fields and lists have an edge that can be seen, what takes something away is red when the app asks about it, the ring around what has the keys is never cut off, the buttons have clearer words, and the logo stays round while it moves (ADR 0127).
 - `duydas-voice` depends on `duydas-sys` now, for SRTP's cryptography (ADR 0050).
 - The desktop app runs on the in-house toolkit (ADR 0041) instead of Iced. On Windows 11 its first frame comes 28 ms after it starts (1.4 s or more before), it uses 6.5 MB of private memory (246 MB), and its executable is 1 MB (8 MB). The message history is no longer cut off at 200 messages.
 - No third-party crates are left (ADR 0021), and CI refuses any from a registry. Localization (own FTL parser and resolver, hand-written CLDR data for en, tr and ja), permission flags, system language detection, windows, rendering, text and widgets are all written in-house; `duydas-sys` is the only crate allowed `unsafe`.

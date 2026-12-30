@@ -1501,6 +1501,109 @@ fn the_button_that_signs_out_stays_in_view_with_the_keys() {
     assert!(is_in_view(&mut ui, &sign_out));
 }
 
+/// Without scrolling, in the window that the app opens at first: the button that sends a form.
+#[test]
+fn the_button_of_a_form_is_seen_whole() {
+    let last_wrong = [None, Some(Problem::Unauthorized), Some(Problem::CodeNeeded)];
+    for locale in UiLocale::selectable() {
+        let l = Localizer::new(locale);
+        for (is_new, wrong) in [
+            (false, last_wrong[0]),
+            (false, last_wrong[1]),
+            (false, last_wrong[2]),
+            (true, None),
+        ] {
+            let (mut ui, _commands) = open(locale, SIZES[0], 1.0);
+            hear(&mut ui, Event::SignedOut(wrong));
+            let mut name = l.tr(Key::SignIn);
+            if is_new {
+                push(&mut ui, &l.tr(Key::GoToSignUp));
+                name = l.tr(Key::SignUp);
+            }
+            let tree = tree(&mut ui);
+            let [(id, _)] = buttons(&tree, &name)[..] else {
+                panic!("{name}");
+            };
+            let bounds = tree.get(id).expect("a node").bounds;
+            // Text with room around it: 23 + 2 * 12.
+            assert!(bounds.height >= 46, "{locale:?} {wrong:?}: {bounds:?}");
+            let bottom = bounds.y + bounds.height.cast_signed();
+            assert!(
+                bottom <= SIZES[0].1.cast_signed(),
+                "{locale:?} {wrong:?}: {bounds:?}"
+            );
+        }
+    }
+}
+
+/// How many pixels of the window have the color of what cannot be put right.
+fn red(ui: &mut Ui) -> usize {
+    let danger = Theme::DARK.danger;
+    let danger = u32::from(danger.r) << 16 | u32::from(danger.g) << 8 | u32::from(danger.b);
+    let pixels = calls::picture(ui);
+    pixels
+        .iter()
+        .filter(|&&it| it & 0x00ff_ffff == danger)
+        .count()
+}
+
+/// The button that takes something away does not look like the one that sends a message.
+#[test]
+fn what_takes_something_away_is_red() {
+    let (mut ui, _commands) = at_with(Page::People, ALL);
+    answer(
+        &mut ui,
+        Manage::Members(3),
+        Ok(people(&[(1, "ada"), (2, "bora")])),
+    );
+    assert_eq!(red(&mut ui), 0);
+    push(&mut ui, &named(Key::PersonRemoveLabel, "bora"));
+    // Nothing is decided yet.
+    assert_eq!(red(&mut ui), 0);
+    push(&mut ui, &words(Key::PersonBan));
+    assert!(red(&mut ui) > 500);
+}
+
+/// Whoever is signing out is not welcomed.
+#[test]
+fn only_who_comes_is_welcomed() {
+    let welcome = words(Key::WelcomeHeading);
+    let (mut ui, _commands) = open(UiLocale::SHIPPED[0], SIZES[0], 1.0);
+    assert!(is_in_tree(&mut ui, &welcome));
+    let (mut ui, _commands) = start(UiLocale::SHIPPED[0], SIZES[0], 1.0);
+    let waits = pending(3, "text", State::Waiting);
+    hear(&mut ui, Event::Pending(vec![waits]));
+    ui.update(Message::SignOut);
+    assert!(is_in_tree(&mut ui, &words(Key::SignOutAnyway)));
+    assert!(!is_in_tree(&mut ui, &welcome));
+    ui.update(Message::SignOut);
+    assert!(is_in_tree(&mut ui, &words(Key::SigningOut)));
+    assert!(!is_in_tree(&mut ui, &welcome));
+}
+
+/// What says that a channel can be made has the button for it beside it.
+#[test]
+fn whoever_has_no_channel_can_make_one_right_there() {
+    let (mut ui, _commands) = open(UiLocale::SHIPPED[0], SIZES[0], 1.0);
+    hear(&mut ui, Event::SignedIn(account()));
+    hear(&mut ui, online());
+    hear(&mut ui, Event::Channels(Vec::new()));
+    let new = words(Key::ChannelNew);
+    let count = |ui: &mut Ui| buttons(&tree(ui), &new).len();
+    assert_eq!(count(&mut ui), 0);
+    permit(&mut ui, ALL);
+    assert_eq!(count(&mut ui), 2, "one beside the channels, and one here");
+    let tree = tree(&mut ui);
+    let bounds = |(id, _): (NodeId, bool)| tree.get(id).expect("a node").bounds;
+    let here = buttons(&tree, &new)
+        .into_iter()
+        .map(bounds)
+        .max_by_key(|it| it.x);
+    let here = here.expect("a button");
+    click(&mut ui, (here.x + 5, here.y + 5));
+    assert!(is_in_tree(&mut ui, &words(Key::ChannelNewHint)));
+}
+
 /// The button beside the pages that is marked is the one that led to the page.
 #[test]
 fn pages_belong_to_the_button_that_leads_to_them() {

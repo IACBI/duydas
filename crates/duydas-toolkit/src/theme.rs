@@ -26,6 +26,8 @@ pub struct Theme {
     pub selection: Color,
     /// Borders and rules.
     pub border: Color,
+    /// The outline of what is typed or chosen in, which has to be seen on every background.
+    pub outline: Color,
     /// The keyboard focus ring.
     pub focus: Color,
     /// Scrollbar thumbs.
@@ -47,6 +49,7 @@ impl Theme {
         on_primary: Color::hex(0x12141a),
         selection: Color::hex(0x5c482c),
         border: Color::hex(0x2e323d),
+        outline: Color::hex(0x686e7d),
         focus: Color::hex(0x7fb2ff),
         scrollbar: Color::hex(0x686e7d),
         danger: Color::hex(0xe5636b),
@@ -64,6 +67,7 @@ impl Theme {
         on_primary: Color::hex(0xffffff),
         selection: Color::hex(0xe6cfa8),
         border: Color::hex(0xd8d3cb),
+        outline: Color::hex(0x87827a),
         focus: Color::hex(0x1d5fd1),
         scrollbar: Color::hex(0x87827a),
         danger: Color::hex(0xb3262f),
@@ -124,10 +128,9 @@ mod tests {
                 );
                 assert!(contrast_ratio(theme.danger, background) >= 4.5, "{theme:?}");
                 // Non-text contrast (WCAG 1.4.11).
-                assert!(
-                    contrast_ratio(theme.scrollbar, background) >= 3.0,
-                    "{theme:?}"
-                );
+                for part in [theme.scrollbar, theme.outline] {
+                    assert!(contrast_ratio(part, background) >= 3.0, "{theme:?}");
+                }
             }
             assert!(contrast_ratio(theme.primary, theme.background) >= 4.5);
             assert!(contrast_ratio(theme.primary, theme.panel) >= 4.5);
