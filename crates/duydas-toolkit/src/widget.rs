@@ -899,11 +899,6 @@ impl<M> EventCx<'_, M> {
         self.wheel.1 -= dy;
     }
 
-    /// Leaves nothing for enclosing scrollables, although nothing moves for it.
-    pub(crate) fn drop_wheel(&mut self) {
-        self.wheel = (0.0, 0.0);
-    }
-
     /// Passes the event to the children: a targeted event to the child holding its target, a
     /// pointer event to the children under the pointer, topmost first, until one captures it.
     pub fn forward(

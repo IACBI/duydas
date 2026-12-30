@@ -397,6 +397,13 @@ fn the_wheel_outside_the_menu_closes_it_and_scrolls_nothing() {
     wheel(&mut ui, 300, 250, -1.0);
     assert_eq!(popup(&mut ui), None);
     assert_eq!(ui.layout_tree().scroll, 48);
+    // Over a menu that has nothing to scroll it does not get to the page either.
+    click(&mut ui, 10, 70);
+    let menu = popup(&mut ui).expect("the menu");
+    let (x, y) = (menu.x as i32 + 5, menu.y as i32 + 5);
+    wheel(&mut ui, x, y, -1.0);
+    assert!(popup(&mut ui).is_some());
+    assert_eq!(ui.layout_tree().scroll, 48);
 }
 
 #[test]

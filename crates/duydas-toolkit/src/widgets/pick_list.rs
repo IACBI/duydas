@@ -823,9 +823,8 @@ impl<M> Widget<M> for Menu<'_, M> {
                 let before = menu.offset;
                 menu.scroll_to(before - dy);
                 let used = before - menu.offset;
+                // Nothing under the menu gets what is left: it is above all of that.
                 cx.consume_wheel(0.0, used);
-                // The menu takes the whole turn: nothing under it scrolls.
-                cx.drop_wheel();
                 cx.request_redraw();
                 Status::Captured
             }
