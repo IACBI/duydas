@@ -407,6 +407,28 @@ fn a_pointer_that_left_during_a_press_is_in_no_row() {
     assert_eq!(seen(&mut ui, 0), Seen::Nothing);
 }
 
+/// Without one, a field is hardly to be told from what it is on.
+#[test]
+fn fields_and_lists_have_an_edge() {
+    let mut ui = ui(crate::editor::Content::new(), |content| {
+        let words: &[&'static str] = &["ab", "cd"];
+        let field = crate::widgets::text_input(content).on_action(|a| Msg::Edit(0, a));
+        let list = pick_list(words, Some("ab"), Msg::Pick);
+        let parts = [field.width(100.0).into(), list.width(100.0).into()];
+        column(parts).spacing(10.0).into()
+    });
+    let mut scene = Scene::new();
+    ui.draw(&mut scene);
+    let theme = Theme::DARK;
+    let mut canvas = Canvas::new(400, 300, theme.background).expect("canvas");
+    Renderer::new().render(&mut scene, &mut canvas, theme.background);
+    let edge = theme.outline;
+    let edge = u32::from_be_bytes([0, edge.r, edge.g, edge.b]);
+    // One at the top and one at the bottom of each.
+    let rows = (0..300).filter(|y| canvas.pixel(50, *y) == Some(edge));
+    assert_eq!(rows.count(), 4);
+}
+
 /// Two rows to go through with the arrow keys, and a button after them.
 fn quiet_list() -> UserInterface<Harness<[u32; 2]>> {
     ui([1, 2], |rows| {

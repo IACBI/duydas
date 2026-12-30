@@ -163,6 +163,44 @@ fn what_is_missing_or_wrong_is_said_before_anything_is_sent() {
     press(&mut ui, KeyName::Enter, false);
     assert_eq!(ui.take_announcements(), [words(Key::PasswordTooLong)]);
     assert!(asked(&commands).is_empty());
+    assert!(is_in_tree(&mut ui, &hint()));
+}
+
+fn hint() -> String {
+    let count = i64::try_from(duydas_core::SHORTEST_PASSWORD).expect("a small number");
+    let l = Localizer::new(UiLocale::SHIPPED[0]);
+    l.tr_args(Key::PasswordHint, &duydas_i18n::args!(count = count))
+}
+
+/// Unless what is wrong says the same.
+#[test]
+fn a_new_account_has_the_hint_beside_what_is_wrong() {
+    let long = "x".repeat(duydas_core::LONGEST_PASSWORD + 1);
+    let wrongs = [("x", false), (long.as_str(), true)];
+    for (password, has_hint) in wrongs {
+        let (mut ui, _commands) = open(UiLocale::SHIPPED[0], SIZES[0], 1.0);
+        hear(&mut ui, Event::SignedOut(None));
+        push(&mut ui, &words(Key::GoToSignUp));
+        assert!(is_in_tree(&mut ui, &hint()));
+        for (field, text) in [
+            (Field::Address, "https://chat.example"),
+            (Field::Name, "ada"),
+            (Field::Password, password),
+        ] {
+            let edit = sign_in::Message::Edit(field, insert(text));
+            ui.update(Message::SignIn(edit));
+        }
+        ui.take_announcements();
+        ui.update(Message::SignIn(sign_in::Message::Submit));
+        draw(&mut ui);
+        let wrong = if has_hint {
+            words(Key::PasswordTooLong)
+        } else {
+            too_short()
+        };
+        assert_eq!(ui.take_announcements(), [wrong]);
+        assert_eq!(is_in_tree(&mut ui, &hint()), has_hint);
+    }
 }
 
 /// The field and what is said below it, down to the last line.
