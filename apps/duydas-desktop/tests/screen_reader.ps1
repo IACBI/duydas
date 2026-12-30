@@ -62,19 +62,29 @@ Await 'the first channel, at its end' { Ends 'genel 60' }
 Check 'the author with the message' (@(Messages)[-1].StartsWith('bora'))
 
 function Press($button) { (Pattern $button ([System.Windows.Automation.InvokePattern])).Invoke() }
-Await 'eleven buttons beside the messages: two channels, eight pages, and to sign out' {
-  (All $window $C::Button).Count -gt 13
+Await 'nine buttons beside the messages: two channels, six pages, and the settings' {
+  (All $window $C::Button).Count -gt 11
 }
-$genel, $oyun, $search, $newChannel, $invites, $roles, $bans, $record, $change, $second, $signOut = All $window $C::Button | Select-Object -First 11
+$genel, $oyun, $search, $newChannel, $invites, $roles, $bans, $record, $settings = All $window $C::Button | Select-Object -First 9
 Check 'the channels by name' ($genel.Current.Name -ceq '#genel' -and $oyun.Current.Name -ceq '#oyun')
 (Pattern $oyun ([System.Windows.Automation.InvokePattern])).Invoke()
 Await 'the other channel' { Ends 'oyun 1' }
-# What is on the page, without what is beside it: that ends with the button that signs out.
+# What is on the page, without what is beside it: that ends with the button for the settings.
 function Here {
   $buttons = All $window $C::Button
   for ($i = 0; $i -lt $buttons.Count; $i++) {
-    if (Same $buttons[$i] $signOut) { return @($buttons | Select-Object -Skip ($i + 1)) }
+    if (Same $buttons[$i] $settings) { return @($buttons | Select-Object -Skip ($i + 1)) }
   }
+}
+# The buttons for the call that the user is in, between those for the pages and the one for the settings.
+function OwnCall {
+  $buttons = All $window $C::Button
+  $from = $to = -1
+  for ($i = 0; $i -lt $buttons.Count; $i++) {
+    if (Same $buttons[$i] $record) { $from = $i + 1 }
+    if (Same $buttons[$i] $settings) { $to = $i }
+  }
+  if ($from -gt 0 -and $to -gt $from) { $buttons[$from..($to - 1)] }
 }
 # The call of the channel, the people in it, to answer the message, react to it and delete it, and to send.
 # The question has two buttons where the one that deletes was.
@@ -92,10 +102,10 @@ Await 'who is in the call' { @(Said) -contains 'bora' -and @(@(Said) -clike 'cem
 $before = @(Said)
 Press @(Here)[0]
 Await 'why there is no call' {
-  @(Here).Count -eq 5 -and @(@(Said) | Where-Object { $before -notcontains $_ }).Count -eq 1
+  @(OwnCall).Count -eq 2 -and @(@(Said) | Where-Object { $before -notcontains $_ }).Count -eq 1
 }
-Press @(Here)[1]
-Await 'nothing of that any more' { @(Here).Count -eq 3 -and @(Said).Count -eq $before.Count }
+Press @(OwnCall)[1]
+Await 'nothing of that any more' { @(OwnCall).Count -eq 0 -and @(Here).Count -eq 3 -and @(Said).Count -eq $before.Count }
 (Pattern $genel ([System.Windows.Automation.InvokePattern])).Invoke()
 Await 'the first channel again' { Ends 'genel 60' }
 
@@ -174,8 +184,11 @@ Press $bans
 Await 'the page of who is banned' { (All $window $C::Edit).Count -eq 0 -and @(Here).Count -eq 1 }
 Press $record
 Await 'what was done' { @(Messages).Count -eq 1 -and @(Messages)[0].Contains('bora') -and @(Messages)[0].Contains('#oyun') }
-# A second step for signing in: the password, the key for the user's app, and the recovery codes.
-Press $second
+# The settings have a button for the messages, two for pages about the account, and the one that signs
+# out. A second step for signing in: the password, the key for the user's app, and the recovery codes.
+Press $settings
+Await 'the settings' { (All $window $C::ComboBox).Count -eq 5 -and @(Here).Count -eq 4 }
+Press @(Here)[2]
 Await 'the field for the password' { (All $window $C::Edit).Count -eq 1 -and (One $C::Edit).Current.IsPassword }
 (Pattern (One $C::Edit) ([System.Windows.Automation.ValuePattern])).SetValue($password)
 Press @(Here)[1]
@@ -186,8 +199,10 @@ Await 'the recovery codes' { (All $window $C::Edit).Count -eq 0 -and @(Here).Cou
 Press @(Here)[2]
 Await 'it is on' { (All $window $C::Edit).Count -eq 2 }
 # Another password, which takes a code now. The page has the button for the messages, the one that
-# shows the new password, and the one that changes it.
-Press $change
+# shows the new password, and the one that changes it. Closing a page brings the settings back.
+Press @(Here)[0]
+Await 'the settings again' { (All $window $C::ComboBox).Count -eq 5 -and @(Here).Count -eq 4 }
+Press @(Here)[1]
 Await 'the fields for the passwords and a code' { (All $window $C::Edit).Count -eq 3 }
 $fields = All $window $C::Edit
 Check 'two passwords' ($fields[0].Current.IsPassword -and $fields[1].Current.IsPassword)
@@ -198,6 +213,8 @@ $typed = $password, $new, '123456'
 }
 Press @(Here)[2]
 Await 'the password changed' { (All $window $C::Edit).Count -eq 0 -and @(Here).Count -eq 1 }
+Press @(Here)[0]
+Await 'the settings after that' { (All $window $C::ComboBox).Count -eq 5 }
 Press @(Here)[0]
 Await 'the messages again' { (One $C::Edit).Current.Name.Contains('#yeni') }
 Press $genel
@@ -225,18 +242,8 @@ Await 'what is answered above the composer' {
 $send = @(Here)[-1]
 
 $edit = One $C::Edit
-# The microphone, the speakers, when the others hear the user, what notifications show, and the
-# language.
-$combos = All $window $C::ComboBox
-Check 'five lists to choose from' `
-  ($combos.Count -eq 5 -and @($combos | Where-Object { $_.Current.Name.Length -eq 0 }).Count -eq 0)
-$microphone, $speakers, $talk, $notices, $combo = $combos
-Check 'a microphone chosen' `
-  ((Pattern $microphone ([System.Windows.Automation.ValuePattern])).Current.Value.Length -gt 0)
-Check 'how to talk' `
-  ((Pattern $talk ([System.Windows.Automation.ValuePattern])).Current.Value.Length -gt 0)
 $list = One $C::List
-foreach ($e in @($edit, $send, $combo, $list)) {
+foreach ($e in @($edit, $send, $list)) {
   Check "a name for $($e.Current.ControlType.ProgrammaticName)" ($e.Current.Name.Length -gt 0)
   Check "Duydas elements" ($e.Current.FrameworkId -ceq 'Duydas')
 }
@@ -293,8 +300,23 @@ Await 'the emoji for it' { (Emoji).Count -eq 12 }
 Turn (Emoji)[0]
 Await 'the emoji under it' { (Emoji).Count -eq 1 }
 
+# The microphone, the speakers, when the others hear the user, what notifications show, and the
+# language.
+Press $settings
+Await 'five lists to choose from' { (All $window $C::ComboBox).Count -eq 5 }
+$combos = All $window $C::ComboBox
+foreach ($e in $combos) {
+  Check 'a name for each list' ($e.Current.Name.Length -gt 0)
+  Check 'Duydas lists' ($e.Current.FrameworkId -ceq 'Duydas')
+}
+$microphone, $speakers, $talk, $notices, $combo = $combos
+Check 'a microphone chosen' `
+  ((Pattern $microphone ([System.Windows.Automation.ValuePattern])).Current.Value.Length -gt 0)
+Check 'how to talk' `
+  ((Pattern $talk ([System.Windows.Automation.ValuePattern])).Current.Value.Length -gt 0)
+$signOut = @(Here)[-1]
 $language = (Pattern $combo ([System.Windows.Automation.ValuePattern])).Current.Value
-$label = $send.Current.Name
+$label = $signOut.Current.Name
 $shown = (Pattern $notices ([System.Windows.Automation.ValuePattern])).Current.Value
 Check 'what notifications show' ($shown.Length -gt 0)
 $expand = Pattern $combo ([System.Windows.Automation.ExpandCollapsePattern])

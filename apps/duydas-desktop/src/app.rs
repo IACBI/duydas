@@ -735,7 +735,12 @@ impl App {
             .into_iter()
             .chain(not_kept);
         let all = column(all).spacing(space::XS).width(Length::Fill);
-        Element::from(all.padding(space::MD)).key("own-name")
+        // In line with the names of the channels.
+        let padding = Padding {
+            left: space::XL,
+            ..Padding::all(space::MD)
+        };
+        Element::from(all.padding(padding)).key("own-name")
     }
 
     /// What the user can choose for the app and their account.
