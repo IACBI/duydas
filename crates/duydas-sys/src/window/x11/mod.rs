@@ -39,8 +39,8 @@ use super::damage::union;
 use super::notices::Notices;
 use super::portal::Watcher;
 use super::{
-    Cursor, Error, Event, Frame, Handler, ImeEvent, Key, KeyEvent, Notice, PointerButton, Rect,
-    WindowOptions,
+    Cursor, Error, Event, Frame, Handler, IconImage, ImeEvent, Key, KeyEvent, Notice,
+    PointerButton, Rect, WindowOptions,
 };
 
 /// How long reading the clipboard waits for its owner, per reply.
@@ -93,6 +93,7 @@ struct WmAtoms {
     ping: Atom,
     net_wm_name: Atom,
     net_wm_pid: Atom,
+    net_wm_icon: Atom,
     client_machine: Atom,
     gtk_theme_variant: Atom,
     time: Atom,
@@ -401,6 +402,23 @@ struct WakeState {
     pending: bool,
 }
 
+/// The most pixels that the icon has in all its sizes: a request to the server has a limit, and with
+/// one that is too long it would end the connection.
+const MOST_ICON_PIXELS: usize = 1 << 15;
+
+/// The icon as `_NET_WM_ICON` has it: for each size its width, its height, and its pixels.
+fn icon_property(images: &[IconImage]) -> Vec<c_ulong> {
+    let mut out = Vec::new();
+    for image in images.iter().filter(|it| it.is_whole()) {
+        if out.len() + image.pixels.len() + 2 > MOST_ICON_PIXELS {
+            break;
+        }
+        out.extend([image.side; 2].map(c_ulong::from));
+        out.extend(image.pixels.iter().map(|&it| c_ulong::from(it)));
+    }
+    out
+}
+
 pub(crate) fn run<H: Handler + 'static>(options: &WindowOptions, handler: H) -> Result<H, Error> {
     if ACTIVE.with(|active| active.replace(true)) {
         return Err(Error::AlreadyRunning);
@@ -542,6 +560,7 @@ impl Inner {
             ping: conn.intern(c"_NET_WM_PING"),
             net_wm_name: conn.intern(c"_NET_WM_NAME"),
             net_wm_pid: conn.intern(c"_NET_WM_PID"),
+            net_wm_icon: conn.intern(c"_NET_WM_ICON"),
             client_machine: conn.intern(c"WM_CLIENT_MACHINE"),
             gtk_theme_variant: conn.intern(c"_GTK_THEME_VARIANT"),
             time: conn.intern(c"_DUYDAS_TIME"),
@@ -557,6 +576,10 @@ impl Inner {
             ffi::XA_CARDINAL,
             &[c_ulong::try_from(pid).unwrap_or(0)],
         );
+        let icon = icon_property(&options.icon);
+        if !icon.is_empty() {
+            conn.set_longs(window, wm.net_wm_icon, ffi::XA_CARDINAL, &icon);
+        }
         let mut host = [0_u8; 256];
         // SAFETY: the buffer's length is passed; gethostname NUL-terminates when it fits.
         if unsafe { ffi::gethostname(host.as_mut_ptr().cast(), host.len()) } == 0 {

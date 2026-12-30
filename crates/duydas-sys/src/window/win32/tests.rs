@@ -1218,7 +1218,7 @@ impl Handler for Hung {
         };
         hung(cx, Some(&notice("Can")));
         // Windows says that the taskbar is new after other changes too, with the icon still there.
-        assert!(notice::add(cx.imp.hwnd(), "Can"));
+        assert!(notice::add(cx.imp.hwnd(), "Can", 0));
         let change = ["change Can", "version 4"].map(str::to_owned);
         assert_eq!(notice::tests::told(), change);
         cx.notify(None);

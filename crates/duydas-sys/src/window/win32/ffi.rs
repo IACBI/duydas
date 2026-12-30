@@ -195,6 +195,11 @@ pub(super) const WM_CAPTURECHANGED: u32 = 0x0215;
 pub(super) const WM_IME_SETCONTEXT: u32 = 0x0281;
 pub(super) const WM_IME_NOTIFY: u32 = 0x0282;
 pub(super) const WM_MOUSELEAVE: u32 = 0x02A3;
+pub(super) const WM_SETICON: u32 = 0x0080;
+pub(super) const ICON_SMALL: usize = 0;
+pub(super) const ICON_BIG: usize = 1;
+pub(super) const SM_CXICON: i32 = 11;
+pub(super) const SM_CXSMICON: i32 = 49;
 pub(super) const WM_DPICHANGED: u32 = 0x02E0;
 pub(super) const WM_DROPFILES: u32 = 0x0233;
 pub(super) const WM_APP: u32 = 0x8000;
@@ -345,6 +350,17 @@ unsafe extern "system" {
     pub(super) fn EndPaint(hwnd: Handle, paint: *const PaintStruct) -> i32;
     pub(super) fn GetDC(hwnd: Handle) -> Handle;
     pub(super) fn ReleaseDC(hwnd: Handle, hdc: Handle) -> i32;
+    pub(super) fn CreateIconFromResourceEx(
+        bytes: *const u8,
+        length: u32,
+        is_icon: i32,
+        version: u32,
+        width: i32,
+        height: i32,
+        flags: u32,
+    ) -> Handle;
+    pub(super) fn DestroyIcon(icon: Handle) -> i32;
+    pub(super) fn GetSystemMetricsForDpi(index: i32, dpi: u32) -> i32;
     pub(super) fn LoadIconW(instance: Handle, name: *const u16) -> Handle;
     pub(super) fn IsIconic(hwnd: Handle) -> i32;
     pub(super) fn RegisterWindowMessageW(name: *const u16) -> u32;

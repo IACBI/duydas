@@ -19,7 +19,7 @@ use super::{Inner, button, click_time, keys, parse_dpi, scaled};
 use crate::window::notices;
 use crate::window::portal::tests::Desktop;
 use crate::window::{
-    self, ColorScheme, Context, Error, Event, Frame, Handler, Key, KeyEvent, Modifiers,
+    self, ColorScheme, Context, Error, Event, Frame, Handler, IconImage, Key, KeyEvent, Modifiers,
     PointerButton, Rect, WindowOptions,
 };
 
@@ -2912,4 +2912,44 @@ fn x11_a_key_is_seen_without_a_window() {
         assert_eq!(told.recv_timeout(LONG), Ok(Told::Held(false)), "{key}");
     }
     conn.close();
+}
+
+/// Looks at what the server has for the window.
+#[derive(Default)]
+struct WithIcon {
+    icon: Vec<c_ulong>,
+}
+
+impl Handler for WithIcon {
+    fn event(&mut self, cx: &mut Context, _event: Event) {
+        let inner = inner(cx);
+        let icon = inner.wm.net_wm_icon;
+        let found = inner.conn.get_property(inner.window, icon, false, 1 << 20);
+        // Xlib reads 32 bits as a signed number and widens them.
+        let longs = found.map(|it| it.longs).unwrap_or_default();
+        self.icon = longs.into_iter().map(|it| it & 0xffff_ffff).collect();
+        cx.exit();
+    }
+}
+
+#[test]
+fn x11_the_window_has_its_icon_in_all_sizes() {
+    let Some(_server) = x_server() else { return };
+    let image = |side: u32, pixel| IconImage {
+        side,
+        pixels: vec![pixel; (side * side) as usize],
+    };
+    let broken = IconImage {
+        side: 9,
+        pixels: vec![1],
+    };
+    let options = WindowOptions {
+        icon: vec![image(2, 0xff35_c4c0), broken, image(1, 7), image(4096, 0)],
+        ..WindowOptions::default()
+    };
+    let found = run(options, WithIcon::default()).expect("run");
+    let color = 0xff35_c4c0;
+    assert_eq!(found.icon, [2, 2, color, color, color, color, 1, 1, 7]);
+    let none = run(WindowOptions::default(), WithIcon::default()).expect("run");
+    assert!(none.icon.is_empty());
 }

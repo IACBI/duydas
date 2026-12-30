@@ -10,6 +10,7 @@ mod clipboard;
 mod drop;
 mod ffi;
 mod files;
+mod icon;
 mod ime;
 mod keys;
 mod notice;
@@ -25,8 +26,8 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use self::ffi::Handle;
 use super::{
-    ColorScheme, Cursor, Error, Event, Frame, Handler, ImeEvent, KeyEvent, Notice, PointerButton,
-    Rect, WindowOptions,
+    ColorScheme, Cursor, Error, Event, Frame, Handler, IconImage, ImeEvent, KeyEvent, Notice,
+    PointerButton, Rect, WindowOptions,
 };
 use crate::access;
 
@@ -128,6 +129,9 @@ struct State {
     notice: RefCell<Option<String>>,
     /// The icon for it is there.
     has_icon: Cell<bool>,
+    /// The app's icon as it was given, and as the window has it.
+    icon: RefCell<Vec<IconImage>>,
+    icons: RefCell<Option<icon::Icons>>,
     /// The message for a new taskbar, which has no icons yet. 0 is none.
     new_taskbar: Cell<u32>,
 }
@@ -168,6 +172,8 @@ impl State {
             choosing: RefCell::new(None),
             notice: RefCell::new(None),
             has_icon: Cell::new(false),
+            icon: RefCell::new(Vec::new()),
+            icons: RefCell::new(None),
             new_taskbar: Cell::new(0),
         }
     }
@@ -201,9 +207,27 @@ impl State {
         *self.choosing.borrow_mut() = None;
         *self.notice.borrow_mut() = None;
         self.has_icon.set(false);
+        self.icon.borrow_mut().clear();
+        *self.icons.borrow_mut() = None;
         if let Some(bridge) = self.access.borrow_mut().take() {
             bridge.close();
         }
+    }
+
+    /// Has the window show the app's icon, in the sizes for the display that it is on.
+    fn show_icon(&self, hwnd: Handle) {
+        let icon = self.icon.borrow();
+        if !icon.is_empty() {
+            let icons = icon::Icons::new(&icon, self.dpi.get());
+            icons.show(hwnd);
+            // The window has the new ones, so those before can go.
+            *self.icons.borrow_mut() = Some(icons);
+        }
+    }
+
+    /// What stands for the app beside its notifications. 0 is none of its own.
+    fn small_icon(&self) -> Handle {
+        self.icons.borrow().as_ref().map_or(0, icon::Icons::small)
     }
 
     fn contains(&self, (x, y): (i32, i32)) -> bool {
@@ -419,6 +443,8 @@ fn run_erased(
     if options.dark_title_bar {
         set_dark_title_bar(hwnd, true);
     }
+    state.icon.borrow_mut().clone_from(&options.icon);
+    state.show_icon(hwnd);
     state.size.set(client_size(hwnd));
     if state.exiting.get() {
         // Our window procedure panicked during creation.
@@ -953,6 +979,7 @@ fn handle(state: &State, hwnd: Handle, msg: u32, wparam: usize, lparam: isize) -
             state.push(Event::ScaleFactorChanged {
                 scale: state.scale(),
             });
+            state.show_icon(hwnd);
             // SAFETY: for WM_DPICHANGED, lparam points to the suggested window RECT.
             let suggested = unsafe { *(lparam as *const ffi::Rect) };
             // Resizing sends messages synchronously. Hold delivery until the new size is known,
@@ -1081,7 +1108,9 @@ fn handle(state: &State, hwnd: Handle, msg: u32, wparam: usize, lparam: isize) -
             // Windows says this after other changes too, with the icon still there. An icon that may be
             // there has to be known, or nobody would take it away.
             match title {
-                Some(title) if notice::add(hwnd, &title) => state.has_icon.set(true),
+                Some(title) if notice::add(hwnd, &title, state.small_icon()) => {
+                    state.has_icon.set(true)
+                }
                 None if state.has_icon.get() => state.has_icon.set(!notice::remove(hwnd)),
                 _ => {}
             }
@@ -1403,7 +1432,8 @@ impl Context {
         }
         // The icon is gone if the taskbar was started anew and did not say so yet.
         let is_shown = has_icon && notice::hide(self.hwnd) && notice::show(self.hwnd, notice);
-        if !is_shown && notice::add(self.hwnd, &notice.title) {
+        let icon = self.with_state(State::small_icon);
+        if !is_shown && notice::add(self.hwnd, &notice.title, icon) {
             self.with_state(|s| s.has_icon.set(true));
             notice::show(self.hwnd, notice);
         }

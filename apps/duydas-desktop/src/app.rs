@@ -28,6 +28,7 @@ use sign_in::Form;
 
 pub(crate) mod conversation;
 mod icons;
+mod logo;
 mod manage;
 mod notices;
 mod sign_in;
@@ -311,6 +312,7 @@ impl App {
         Settings {
             title: self.l10n.tr(Key::AppName),
             language: Some(self.l10n.ui_locale().tag().to_owned()),
+            icon: Some((&logo::FACE, logo::ON_LIGHT, logo::ON_DARK)),
             ..Settings::default()
         }
     }

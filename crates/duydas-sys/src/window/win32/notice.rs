@@ -124,10 +124,10 @@ fn field<const N: usize>(text: &str) -> [u16; N] {
     out
 }
 
-/// Puts the icon there, or tells whether that failed, such as while the taskbar does not run.
-pub(super) fn add(hwnd: Handle, title: &str) -> bool {
+/// Puts the icon there, which is `own` unless that is 0, or tells whether that failed, such as while the taskbar does not run.
+pub(super) fn add(hwnd: Handle, title: &str, own: Handle) -> bool {
     let mut data = NotifyIconDataW::new(hwnd, NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP);
-    data.icon = icon();
+    data.icon = if own == 0 { icon() } else { own };
     data.tip = field(title);
     // It may be there still, if Windows did not hear that it was to go.
     if !tell(NIM_ADD, &data) && !tell(NIM_MODIFY, &data) {

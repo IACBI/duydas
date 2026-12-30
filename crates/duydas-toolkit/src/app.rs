@@ -5,11 +5,13 @@ use std::fmt;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use duydas_render::{Canvas, Renderer, Scene};
+use duydas_render::{Canvas, Color, Renderer, Scene};
 use duydas_sys::window::{
-    self, ColorScheme, Context, Cursor, Frame, Handler, NextNotice, Notice, Proxy, WindowOptions,
+    self, ColorScheme, Context, Cursor, Frame, Handler, IconImage, NextNotice, Notice, Proxy,
+    WindowOptions,
 };
 
+use crate::drawing::Drawing;
 use crate::fonts::{Fonts, FontsError};
 use crate::theme::Theme;
 use crate::ui::UserInterface;
@@ -273,6 +275,9 @@ pub struct Settings {
     pub fonts: Option<Fonts>,
     /// The BCP 47 language of the text, for fonts' language-specific forms.
     pub language: Option<String>,
+    /// What stands for the app in the title bar and the taskbar, and its color in a light and in a dark
+    /// one. It is for the color scheme that the system has at the start.
+    pub icon: Option<(&'static Drawing, Color, Color)>,
 }
 
 impl Default for Settings {
@@ -283,6 +288,7 @@ impl Default for Settings {
             min_size: Some((640, 480)),
             fonts: None,
             language: None,
+            icon: None,
         }
     }
 }
@@ -347,17 +353,36 @@ pub fn run<A: App + 'static>(settings: Settings, app: A) -> Result<A, Error> {
         proxied: false,
         exiting: false,
     };
+    let icon = settings.icon.map(|(drawing, light, on_dark)| {
+        let color = if dark { on_dark } else { light };
+        icon_images(drawing, color)
+    });
+    let icon = icon.unwrap_or_default();
     let options = WindowOptions {
         title: settings.title,
         size: settings.size,
         min_size: settings.min_size,
         visible: false,
         dark_title_bar: dark,
+        icon,
     };
     let sender = runner.ui.sender();
     let result = window::run(options, runner);
     sender.close();
     Ok(result.map_err(Error::Window)?.ui.into_app())
+}
+
+/// The sides of the icon: what Windows wants from 100 to 200 %, and a large one.
+const ICON_SIDES: [u32; 8] = [16, 20, 24, 32, 40, 48, 64, 128];
+
+fn icon_images(drawing: &Drawing, color: Color) -> Vec<IconImage> {
+    let rgb = u32::from(color.r) << 16 | u32::from(color.g) << 8 | u32::from(color.b);
+    let image = |side| {
+        let pixels = drawing.pixels(side)?.into_iter();
+        let pixels = pixels.map(|alpha| u32::from(alpha) << 24 | rgb).collect();
+        Some(IconImage { side, pixels })
+    };
+    ICON_SIDES.into_iter().filter_map(image).collect()
 }
 
 struct Runner<A: App> {

@@ -76,6 +76,24 @@ mod imp;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod damage;
 
+/// A square picture for the window, such as in the taskbar.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IconImage {
+    /// How many pixels it has a side.
+    pub side: u32,
+    /// Its pixels as `0xAARRGGBB`, row by row from the top. The colors are not multiplied by alpha.
+    pub pixels: Vec<u32>,
+}
+
+impl IconImage {
+    /// Whether it has as many pixels as it says, and any.
+    #[cfg_attr(target_os = "macos", expect(dead_code))]
+    fn is_whole(&self) -> bool {
+        let count = u64::from(self.side) * u64::from(self.side);
+        self.side > 0 && self.pixels.len() as u64 == count
+    }
+}
+
 /// How the window starts.
 #[derive(Debug, Clone, PartialEq)]
 pub struct WindowOptions {
@@ -91,6 +109,9 @@ pub struct WindowOptions {
     pub visible: bool,
     /// Ask the OS for a dark title bar; see [`Context::set_dark_title_bar`].
     pub dark_title_bar: bool,
+    /// The same picture in the sizes that the system may want, for wherever it shows the window. With
+    /// none, or on macOS and Wayland, where that is up to how the app is installed, it has its own.
+    pub icon: Vec<IconImage>,
 }
 
 impl Default for WindowOptions {
@@ -101,6 +122,7 @@ impl Default for WindowOptions {
             min_size: Some((480, 360)),
             visible: false,
             dark_title_bar: false,
+            icon: Vec::new(),
         }
     }
 }
