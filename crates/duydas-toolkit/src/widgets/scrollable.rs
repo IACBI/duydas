@@ -206,7 +206,10 @@ impl<M> Widget<M> for Scrollable<'_, M> {
         let focused = cx.focused();
         let focused = focused.and_then(|id| Some((id, child.find_unscrolled(id)?)));
         let is_seen = |(_, rect): &(Id, Rect), offset: f32| {
-            rect.y >= offset - 1.0 && rect.bottom() <= offset + size.height + 1.0
+            let above = rect.y - offset;
+            let below = offset + size.height - rect.bottom();
+            // What is taller than the view fills it.
+            (above >= -1.0 && below >= -1.0) || (above <= 1.0 && below <= 1.0)
         };
         let state = cx.state::<State>();
         let (kept, offset) = (state.kept, state.offset);
@@ -243,9 +246,9 @@ impl<M> Widget<M> for Scrollable<'_, M> {
         }
         let offset = state.offset.clamp(0.0, state.max_offset());
         state.offset = offset;
-        if !has_popup {
-            state.kept = focused.filter(|it| is_seen(it, offset)).map(|(id, _)| id);
-        }
+        // Also if there is no room for it now, or a pop-up is in the way.
+        let is_kept = |it: &(Id, Rect)| kept == Some(it.0) || is_seen(it, offset);
+        state.kept = focused.filter(is_kept).map(|(id, _)| id);
         let viewport = Rect::new(0.0, 0.0, (size.width - gutter).max(0.0), size.height);
         Node::with_children(size, vec![child])
             .clip(viewport)

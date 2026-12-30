@@ -1315,6 +1315,8 @@ impl<T, M: Clone> VirtualList<'_, T, M> {
         let (to, toward) = match (key, current) {
             (Key::ArrowUp, _) if more_above => return false,
             (Key::ArrowDown, _) if more_below => return false,
+            // There is no row to go to, and this one is not to begin again.
+            (Key::ArrowDown | Key::PageDown, Some(i)) if tall && i == last => return false,
             (Key::Home, _) => (0, Toward::Start),
             (Key::End, _) => (last, Toward::End),
             // From no row in view: the last one up, the first one down.

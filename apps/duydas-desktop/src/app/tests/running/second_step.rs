@@ -456,6 +456,7 @@ fn a_change_on_another_device_is_seen() {
     let (mut ui, _commands) = at_step(false);
     type_text(&mut ui, "geheim");
     press(&mut ui, KeyName::Enter, false);
+    push(&mut ui, &words(Key::PageCloseToSettings));
     answer(&mut ui, begin("geheim"), Err(why));
     assert!(names(&mut ui).contains(&words(Key::SecondStepIsOn)));
     hear(&mut ui, me(false));

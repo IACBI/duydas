@@ -280,6 +280,8 @@ pub struct Node {
     pub(crate) whole: bool,
     /// How far the children are scrolled up, in logical pixels.
     pub(crate) offset: f32,
+    /// The children may be scrolled, also if they are not now.
+    pub(crate) scrolls: bool,
     /// The same in physical pixels, worked out from the snapped edges once the node's place is
     /// known (see `finish`).
     pub(crate) scroll: i32,
@@ -349,6 +351,7 @@ impl Node {
     /// drawn and hit-tested in whole physical pixels, and at the end of the content it lands
     /// exactly on the content's last row.
     pub fn scroll(mut self, offset: f32) -> Self {
+        self.scrolls = true;
         self.offset = if offset.is_finite() {
             offset.max(0.0)
         } else {
@@ -449,12 +452,12 @@ impl Node {
         })
     }
 
-    /// [`find`](Self::find), but not in anything that is cut off or scrolls by itself.
+    /// [`find`](Self::find), but not in anything that scrolls by itself.
     pub(crate) fn find_unscrolled(&self, id: Id) -> Option<Rect> {
         if self.id == Some(id) {
             return Some(Rect::from_size(self.size()));
         }
-        if self.clip.is_some() {
+        if self.scrolls {
             return None;
         }
         self.children.iter().find_map(|child| {

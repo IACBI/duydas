@@ -485,6 +485,35 @@ fn what_has_the_focus_is_not_pushed_out_of_view() {
     assert_eq!(offset(&mut ui), away);
 }
 
+/// The window is so small for a while that not even the button fits.
+#[test]
+fn what_has_the_focus_is_in_view_again_when_there_is_room() {
+    let view = |(): &()| {
+        let send = button(Space::new(20.0, 40.0))
+            .padding(0.0)
+            .on_press(Msg::Add);
+        let clipped = container(send).clip(true);
+        let parts = [
+            Space::new(10.0, 220.0).into(),
+            clipped.into(),
+            Space::new(10.0, 400.0).into(),
+        ];
+        scrollable(column(parts)).height(Length::Fill).into()
+    };
+    let mut ui = ui_with((), view, |_, _| {}, (400, 100), 1.0);
+    key(&mut ui, Key::Tab, false);
+    let before = ui.layout_tree().offset;
+    assert!((160.0..=220.0).contains(&before), "{before}");
+    let mut after = 0.0;
+    for height in [10, 100] {
+        ui.event(window::Event::Resized { width: 400, height });
+        after = ui.layout_tree().offset;
+        ui.update(Msg::Send);
+        assert_eq!(ui.layout_tree().offset, after);
+    }
+    assert!((160.0..=220.0).contains(&after), "{after}");
+}
+
 /// What the wheel does to a list inside does not move what is around it.
 #[test]
 fn scrolling_inside_does_not_move_the_outside_back_to_the_focus() {
@@ -545,19 +574,25 @@ fn an_open_menu_does_not_move_with_its_owner() {
         ];
         scrollable(column(parts)).height(300.0).into()
     };
-    let grow: fn(&mut f32, &Msg) = |above, message| {
-        if *message == Msg::Send {
-            *above += 300.0;
-        }
+    // So far that the menu goes above its owner, and so far that both are gone.
+    let grow: fn(&mut f32, &Msg) = |above, message| match message {
+        Msg::Send => *above += 100.0,
+        Msg::Add => *above += 300.0,
+        _ => {}
     };
-    let mut ui = ui_with(50.0, view, grow, (400, 300), 1.0);
-    move_to(&mut ui, 20, 70);
-    button_event(&mut ui, true, 20, 70);
-    ui.draw(&mut Scene::new());
-    ui.update(Msg::Send);
-    ui.draw(&mut Scene::new());
-    button_event(&mut ui, false, 20, 70);
-    assert_eq!(log(&ui), [Msg::Send]);
+    for message in [Msg::Send, Msg::Add] {
+        let mut ui = ui_with(50.0, view, grow, (400, 300), 1.0);
+        move_to(&mut ui, 20, 70);
+        button_event(&mut ui, true, 20, 70);
+        ui.draw(&mut Scene::new());
+        ui.update(message.clone());
+        ui.draw(&mut Scene::new());
+        button_event(&mut ui, false, 20, 70);
+        assert_eq!(log(&ui), std::slice::from_ref(&message));
+        // Without the menu, what has the keys is in view.
+        let is_moved = ui.layout_tree().offset > 50.0;
+        assert_eq!(is_moved, message == Msg::Add);
+    }
 }
 
 #[test]

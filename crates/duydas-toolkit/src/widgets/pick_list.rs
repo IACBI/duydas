@@ -778,7 +778,13 @@ impl<M> Widget<M> for Menu<'_, M> {
                         Self::drag(cx, node, grab);
                     }
                 } else {
-                    cx.state::<MenuState>(node).armed = true;
+                    let index = self.row_at(cx, node, &state);
+                    let menu = cx.state::<MenuState>(node);
+                    menu.armed = true;
+                    if index.is_some() {
+                        menu.highlight = index;
+                    }
+                    cx.request_redraw();
                 }
                 Status::Captured
             }
@@ -791,7 +797,11 @@ impl<M> Widget<M> for Menu<'_, M> {
                 if cx.is_captured(node) {
                     cx.release();
                     cx.state::<MenuState>(node).drag = None;
-                } else if armed && let Some(index) = self.row_at(cx, node, &state) {
+                } else if armed
+                    && let Some(index) = self.row_at(cx, node, &state)
+                    // Not one that came to be under a pointer that stood still.
+                    && state.highlight == Some(index)
+                {
                     // A release over an option picks it, also at the end of a drag from the pick
                     // list that opened the menu. What was under the menu is no part of a double
                     // click on the option.
