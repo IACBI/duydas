@@ -16,7 +16,7 @@ use duydas_ui::tokens::{space, text as type_scale};
 
 use super::super::Message as AppMessage;
 use super::{Alert, BESIDE_TITLE, Conversation, Message, Status, one_line};
-use crate::app::icons;
+use crate::app::{icons, initial};
 use crate::backend::Command;
 use crate::settings::Volumes;
 
@@ -635,6 +635,10 @@ impl Conversation {
             let color = if speaks { theme.text } else { theme.text_muted };
             let said = text(said).size(type_scale::CAPTION).color(color);
             let said = said.width(Length::Fill);
+            let disc = initial::initial(l, theme, &member.name, initial::SMALL, speaks);
+            let said = row([disc, said.into()])
+                .spacing(space::SM)
+                .align_items(Alignment::Center);
             // Nobody else is heard.
             if own.is_none() {
                 return Element::from(said).key(member.user_id);

@@ -38,6 +38,7 @@ pub use duydas_sys::access::{
 };
 pub use duydas_sys::window::{ColorScheme, Notice};
 pub use duydas_text::layout::{Align, LineHeight};
+pub use duydas_text::next_grapheme_boundary;
 pub use event::{Event, ImeEvent, Key, KeyEvent, Modifiers, PointerButton, Status};
 pub use fonts::{Fonts, FontsError};
 pub use geometry::{Padding, Point, Rect, Size};

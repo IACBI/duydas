@@ -828,6 +828,24 @@ fn unseen_text_takes_no_room_and_names_what_it_is_in() {
 }
 
 #[test]
+fn untold_text_has_its_room_and_names_nothing() {
+    let view = |_: &()| {
+        let mark = Element::from(text("N").untold());
+        let press = button(row([mark, label("ab")])).on_press(Msg::Add);
+        column([press.into(), text("c").untold().into()]).into()
+    };
+    let mut ui = ui((), view);
+    let root = ui.layout_tree();
+    assert!(root.children()[1].size().width > 0.0);
+    ui.event(window::Event::Access(AccessEvent::Activated));
+    ui.draw(&mut Scene::new());
+    let tree = ui.take_access_tree().expect("a tree");
+    let ids = tree.children(NodeId::WINDOW);
+    assert_eq!(ids.len(), 1);
+    assert_eq!(tree.get(ids[0]).expect("the button").name, "ab");
+}
+
+#[test]
 fn text_beside_a_button_wraps_at_the_width_it_really_gets() {
     // 30 narrow characters (240 px) beside a button: the text must not be measured against the
     // whole row and then squeezed.

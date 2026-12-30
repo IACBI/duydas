@@ -294,6 +294,8 @@ pub struct Node {
     /// known (see `finish`).
     pub(crate) scroll: i32,
     pub(crate) paragraph: Option<Arc<Paragraph>>,
+    /// Nothing is called after that text.
+    pub(crate) is_untold: bool,
     pub(crate) order: Range<u32>,
     /// The type of the widget that laid it out.
     pub(crate) kind: &'static str,

@@ -29,6 +29,7 @@ use sign_in::Form;
 pub(crate) mod conversation;
 mod ears;
 mod icons;
+mod initial;
 pub(crate) mod logo;
 mod manage;
 mod notices;
@@ -767,7 +768,8 @@ impl App {
         if let Some(revision) = conversation.settings_focus() {
             settings = settings.focus(revision);
         }
-        let line = row([name.into(), settings.into()])
+        let disc = initial::initial(l, self.theme, &account.name, initial::MEDIUM, false);
+        let line = row([disc, name.into(), settings.into()])
             .spacing(space::SM)
             .align_items(Alignment::Center)
             .width(Length::Fill);
