@@ -216,6 +216,8 @@ pub struct LayoutCx<'a> {
     pub(crate) focus: Option<Id>,
     /// The last one of [`request_focus_once`](Self::request_focus_once).
     pub(crate) focus_taken: &'a mut Option<(Id, u64)>,
+    /// A list went to another place because it was asked to.
+    pub(crate) has_jumped: bool,
 }
 
 impl LayoutCx<'_> {
@@ -679,6 +681,7 @@ pub struct EventCx<'a, M> {
     pub(crate) target: Option<u32>,
     /// Wheel movement still to scroll, in logical pixels.
     pub(crate) wheel: (f32, f32),
+    pub(crate) route: &'a mut crate::glide::Route,
     pub(crate) redraw: bool,
     /// When the event is handled.
     pub(crate) now: Instant,
@@ -870,8 +873,18 @@ impl<M> EventCx<'_, M> {
         self.wheel
     }
 
+    /// Whether the wheel may scroll this widget, which has to ask before its children do. The later parts
+    /// of a notch scroll only what the first one came to.
+    pub fn takes_wheel(&mut self, node: &Node) -> bool {
+        if self.route.is_new {
+            self.route.who.push(node.id());
+        }
+        self.route.who.contains(&node.id())
+    }
+
     /// Takes scrolled movement off what is left for enclosing scrollables.
     pub fn consume_wheel(&mut self, dx: f32, dy: f32) {
+        self.route.has_moved |= (dx, dy) != (0.0, 0.0);
         self.wheel.0 -= dx;
         self.wheel.1 -= dy;
     }

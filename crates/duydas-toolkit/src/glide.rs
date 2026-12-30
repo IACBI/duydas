@@ -2,6 +2,8 @@
 
 use std::time::{Duration, Instant};
 
+use crate::Id;
+
 /// Between two frames.
 const FRAME: Duration = Duration::from_millis(16);
 /// After this time, a bit more than a third is left. Longer looks softer, and feels late.
@@ -10,26 +12,32 @@ const REACH: f32 = 0.045;
 const REST: f32 = 0.5;
 
 /// Quick at first, as it answers to a hand, and then slower and slower.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Glide {
     /// Still to scroll, in logical pixels: positive toward the start.
     left: f32,
-    /// Where the pointer was at the last notch, in physical window pixels.
+    /// Where the pointer was at the notch, in physical window pixels.
     pub(crate) at: (i32, i32),
+    /// What it scrolls, the innermost last: whatever comes under that place later stays as it is.
+    pub(crate) who: Vec<Id>,
     last: Instant,
 }
 
 impl Glide {
-    /// A notch `more` far, with what is left of `before`. One the other way takes its place at once.
-    pub(crate) fn after(before: Option<Self>, more: f32, at: (i32, i32), now: Instant) -> Self {
-        // The first part comes with the notch itself.
-        let last = before.map_or_else(|| now.checked_sub(FRAME).unwrap_or(now), |it| it.last);
-        let left = before.map_or(0.0, |it| it.left);
-        let left = if left * more < 0.0 { 0.0 } else { left };
+    /// A notch that is `left` long. Its first part is due at once.
+    pub(crate) fn new(left: f32, at: (i32, i32), now: Instant) -> Self {
         Self {
-            left: left + more,
+            left,
             at,
-            last,
+            who: Vec::new(),
+            last: now.checked_sub(FRAME).unwrap_or(now),
+        }
+    }
+
+    /// Goes on with what an earlier notch has left. One the other way takes its place.
+    pub(crate) fn add(&mut self, before: &Self) {
+        if self.left * before.left > 0.0 {
+            self.left += before.left;
         }
     }
 
@@ -45,16 +53,27 @@ impl Glide {
     }
 
     /// All that is left, at once.
-    pub(crate) fn rest(self) -> f32 {
-        self.left
+    pub(crate) fn rest(&mut self) -> f32 {
+        std::mem::take(&mut self.left)
     }
 
     /// When to go on, if there is anything left.
     pub(crate) fn next(&self) -> Option<Instant> {
-        (self.left != 0.0)
-            .then(|| self.last.checked_add(FRAME))
-            .flatten()
+        let next = self.last.checked_add(FRAME);
+        next.filter(|_| self.left != 0.0)
     }
+}
+
+/// Where the wheel's event goes that is being handled.
+#[derive(Debug, Default)]
+pub(crate) struct Route {
+    /// The pointer for this event, wherever it is by now.
+    pub(crate) at: Option<(i32, i32)>,
+    /// What may scroll, or what could have, if it is `new`.
+    pub(crate) who: Vec<Id>,
+    pub(crate) is_new: bool,
+    /// Something scrolled.
+    pub(crate) has_moved: bool,
 }
 
 #[cfg(test)]
@@ -62,9 +81,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn it_scrolls_as_far_as_the_notches_and_ever_slower() {
+    fn it_scrolls_as_far_as_the_notch_and_ever_slower() {
         let start = Instant::now();
-        let mut glide = Glide::after(None, -48.0, (0, 0), start);
+        let mut glide = Glide::new(-48.0, (0, 0), start);
         let mut parts = vec![glide.step(start)];
         while let Some(at) = glide.next() {
             parts.push(glide.step(at));
@@ -80,21 +99,23 @@ mod tests {
     fn it_goes_by_the_time_and_not_by_the_frames() {
         let start = Instant::now();
         let after = |ms| start + Duration::from_millis(ms);
-        let (mut often, mut once) = [Glide::after(None, 480.0, (0, 0), start); 2].into();
+        let mut often = Glide::new(480.0, (0, 0), start);
+        let mut once = often.clone();
         let parts: f32 = (0..=60).step_by(10).map(|ms| often.step(after(ms))).sum();
         assert!((parts - once.step(after(60))).abs() < 1e-2);
         assert_eq!(often.step(start), 0.0, "a clock never goes back");
     }
 
     #[test]
-    fn another_notch_goes_on_from_there_and_one_back_turns_at_once() {
+    fn a_notch_adds_what_is_left_and_one_back_does_not() {
         let start = Instant::now();
-        let mut glide = Glide::after(None, 48.0, (0, 0), start);
-        let done = glide.step(start);
-        let on = Glide::after(Some(glide), 48.0, (1, 2), start);
+        let mut first = Glide::new(48.0, (0, 0), start);
+        let done = first.step(start);
+        let mut on = Glide::new(48.0, (0, 0), start);
+        on.add(&first);
         assert!((on.rest() - (96.0 - done)).abs() < 1e-3);
-        assert_eq!(on.at, (1, 2));
-        let back = Glide::after(Some(glide), -48.0, (0, 0), start);
-        assert_eq!(back.rest(), -48.0);
+        let mut back = Glide::new(-48.0, (0, 0), start);
+        back.add(&first);
+        assert_eq!((back.rest(), back.rest()), (-48.0, 0.0));
     }
 }

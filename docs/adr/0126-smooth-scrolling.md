@@ -9,15 +9,17 @@ A notch of the wheel moved everything by 48 px within one frame, so the eye lost
 
 ## Decision
 
-**A whole notch is spread over about a dozen frames.** The first part comes with the notch itself, as it answers to a hand, and each frame scrolls a part of what is left. It goes by the time that has passed, not by the number of frames, so it takes as long on a slow computer. The sum is what it was before. More notches add up, and one the other way takes the place of what is left.
+**A whole notch is spread over about a dozen frames.** The first part is scrolled at once, as it answers to a hand, and each frame scrolls a part of what is left. It goes by the time that has passed, not by the number of frames, so it takes as long on a slow computer. The sum is what it was before. More notches add up, and one the other way takes the place of what is left.
 
-**The toolkit does it once for everything that scrolls,** by sending the wheel's event in parts. Lists and pages do not know about it, and what is left at the end of an inner one still goes to what is around it.
+**The toolkit does it once for everything that scrolls,** by sending the wheel's event in parts. Lists and pages only ask whether a part is for them.
+
+**A notch belongs to what it was turned at.** What is left at the end of an inner list still goes to what is around it, but never to something else that comes under the pointer meanwhile, or that the pointer has moved to.
 
 **Parts of a notch scroll at once.** They come from touchpads and fine wheels, which are smooth as they are.
 
-**What someone does comes first.** A press stops the scrolling, so what is pressed stays where it was seen. A key, or a request of a screen reader, comes after all that is left has been scrolled.
+**What someone does comes first.** A press stops the scrolling, so what is pressed stays where it was seen. A key, or a request of a screen reader, comes after all that is left has been scrolled. A list that is asked to show a certain message shows that, and what is left is dropped. While someone holds something, such as a scroll bar, the wheel scrolls at once.
 
-**The fill of a button takes 120 ms** to change when the pointer comes or goes. A press shows at once.
+**The fill of a button takes 120 ms** to change when the pointer comes or goes. A press shows at once, and so does a change of the theme: a label could not be read on the way from one color to the other.
 
 **The rules of ADR 0123 hold:** nothing moves by itself in a window without the focus, on a battery, or where the system asks for less motion. There the wheel scrolls at once, as before.
 
@@ -29,10 +31,10 @@ A notch of the wheel moved everything by 48 px within one frame, so the eye lost
 
 ## Consequences
 
-- A notch costs about a dozen frames instead of one. By the measurements in `docs/performance.md` a step with its frame takes less than 1 ms.
+- A notch costs about a dozen frames instead of one. In the measurements of `docs/performance.md`, without a window, most steps with their frame take 0.3 to 1 ms, and 1 in 100 up to 2 ms.
 - Only a program that draws the frames asked for scrolls so. In tests without a window the wheel scrolls at once unless a test wants it otherwise.
 
 ## Testing
 
-- That the parts add up, get smaller, and go by the time, that a press stops them, that a key comes after them, and that nothing asks for frames at the end of a list.
-- That a button passes through colors in between, turns round halfway, and shows a press at once.
+- That the parts add up, get smaller, and go by the time, that a press or a jump ends them, that a key comes after them, that they stay with what they began with, and that nothing asks for frames at the end of a list.
+- That a button passes through colors in between, turns round halfway, and shows a press or another theme at once.

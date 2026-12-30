@@ -777,11 +777,13 @@ impl<'a, T, M: Clone> Widget<M> for VirtualList<'a, T, M> {
         if !follow_end {
             state.follow = false;
         }
+        let mut has_jumped = false;
         let aim = match self.aimed.get() {
             Some(aim) => aim,
             None => match self.jump {
                 Some((revision, Jump(target))) if state.jumped != Some(revision) => {
                     state.jumped = Some(revision);
+                    has_jumped = true;
                     let aim = match target {
                         Target::Start => {
                             state.follow = false;
@@ -808,6 +810,7 @@ impl<'a, T, M: Clone> Widget<M> for VirtualList<'a, T, M> {
                 _ => Self::resting_aim(state),
             },
         };
+        cx.has_jumped |= has_jumped;
         // Rows a rounding error taller than the list do not overflow it (see `overflows`).
         let rows_height = |state: &State| {
             let rows = f64::from(padding.vertical())
@@ -1144,6 +1147,7 @@ impl<'a, T, M: Clone> Widget<M> for VirtualList<'a, T, M> {
         };
         let rows = batch.rows.as_slice();
         let base = batch.bar;
+        let takes_wheel = matches!(event, Event::Wheel { .. }) && cx.takes_wheel(node);
         // Focus on the item around a row; focus on the row's own widget, a button say, goes to it.
         if let Event::Access(Action::Focus) = event
             && self.browsable
@@ -1192,7 +1196,7 @@ impl<'a, T, M: Clone> Widget<M> for VirtualList<'a, T, M> {
         {
             return Status::Captured;
         }
-        if let Event::Wheel { .. } = event {
+        if takes_wheel {
             let (_, dy) = cx.wheel();
             // Positive notches scroll toward the start: the offset shrinks.
             if dy != 0.0 {

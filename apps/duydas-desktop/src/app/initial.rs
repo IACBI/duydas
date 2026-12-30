@@ -22,14 +22,14 @@ const fn colors(dark: (u32, u32), light: (u32, u32)) -> Colors {
 }
 
 static ALL: [Colors; 8] = [
-    colors((0x5a3d0c, 0xf7cf8d), (0xfbe3b8, 0x6b4100)),
-    colors((0x5e1f2b, 0xf8b3bd), (0xfbd3d9, 0x84152a)),
-    colors((0x0f4a4d, 0x9be3e0), (0xc5ebe9, 0x0a5055)),
-    colors((0x424a12, 0xd9e08f), (0xe6ebb5, 0x474f0a)),
-    colors((0x1f3f6b, 0xb3d0fb), (0xd0e2fd, 0x1d4480)),
-    colors((0x43316e, 0xd3c3f9), (0xe3d9fc, 0x4a3391)),
-    colors((0x5a2753, 0xf1b8e6), (0xf8d5f1, 0x77246b)),
-    colors((0x3a4350, 0xcfd8e4), (0xdde3ea, 0x3a4654)),
+    colors((0x5a3d0c, 0xf7cf8d), (0xf2cd88, 0x5a3600)),
+    colors((0x5e1f2b, 0xf8b3bd), (0xf3b6bf, 0x7a1024)),
+    colors((0x0f4a4d, 0x9be3e0), (0xa3dbd8, 0x084549)),
+    colors((0x424a12, 0xd9e08f), (0xc6ce7c, 0x353c06)),
+    colors((0x1f3f6b, 0xb3d0fb), (0xb4cff6, 0x173a70)),
+    colors((0x43316e, 0xd3c3f9), (0xcfc0f6, 0x402a82)),
+    colors((0x5a2753, 0xf1b8e6), (0xedbbe4, 0x66195b)),
+    colors((0x3a4350, 0xcfd8e4), (0xc6cfda, 0x2f3a47)),
 ];
 
 /// The same ones for the same name, everywhere and after each start.
@@ -42,7 +42,13 @@ fn of(name: &str) -> &'static Colors {
 }
 
 fn letter(l: &Localizer, name: &str) -> String {
-    let name = name.trim_start();
+    // Marks and what nobody sees come before some names.
+    let letters = name.trim_start_matches(|c: char| !c.is_alphanumeric());
+    let name = if letters.is_empty() {
+        name.trim_start()
+    } else {
+        letters
+    };
     match &name[..next_grapheme_boundary(name, 0)] {
         // Nobody knows who that was.
         "" => "?".to_owned(),
@@ -96,6 +102,8 @@ mod tests {
         assert_eq!(letter(&turkish, "ismail"), "\u{130}");
         assert_eq!(letter(&english, "ismail"), "I");
         assert_eq!(letter(&english, " e\u{301}va"), "E\u{301}");
+        assert_eq!(letter(&english, "\u{200f}\u{5d0}\u{5d1}"), "\u{5d0}");
+        assert_eq!(letter(&english, "\u{1f98a}"), "\u{1f98a}");
         assert_eq!(letter(&english, ""), "?");
     }
 
@@ -105,7 +113,8 @@ mod tests {
             for ((disc, ink), theme) in colors.iter().zip([Theme::DARK, Theme::LIGHT]) {
                 assert!(contrast_ratio(*ink, *disc) >= 4.5, "{ink:?} on {disc:?}");
                 for behind in [theme.background, theme.panel, theme.surface] {
-                    assert_ne!(behind, *disc);
+                    let contrast = contrast_ratio(*disc, behind);
+                    assert!(contrast >= 1.2, "{disc:?} on {behind:?}: {contrast}");
                 }
             }
         }

@@ -2,6 +2,7 @@
 
 use duydas_core::permissions::Permissions;
 use duydas_proto::requests::{ChannelId, Invite, Me, Member};
+use duydas_render::{Canvas, Renderer};
 use duydas_sys::access::{Action as Asked, Tree};
 use duydas_sys::window::Event as WindowEvent;
 
@@ -1295,6 +1296,31 @@ fn have_no_name(ui: &mut Ui) -> Vec<bool> {
     rows.map(|(_, height)| height < 54).collect()
 }
 
+/// Which rows of messages have nothing where the disc of whoever wrote them would be.
+fn have_no_disc(ui: &mut Ui, (width, height): (u32, u32)) -> Vec<bool> {
+    let mut rows = Vec::new();
+    walk(ui, |node| {
+        if node.role == Role::ListItem && node.name.contains("text ") {
+            rows.push(node.bounds);
+        }
+        false
+    });
+    rows.sort_by_key(|it| it.y);
+    let behind = ui.background();
+    let mut canvas = Canvas::new(width, height, behind).expect("a canvas");
+    let mut scene = Scene::new();
+    ui.draw(&mut scene);
+    Renderer::new().render(&mut scene, &mut canvas, behind);
+    let at = |x: i32, y: i32| canvas.pixel(x as u32, y as u32);
+    let is_empty = |row: duydas_sys::window::Rect| {
+        let xs = row.x + 1..row.x + 8 + initial::LARGE as i32;
+        // One row begins where another ends.
+        let mut ys = row.y + 2..row.y + row.height as i32 - 2;
+        ys.all(|y| xs.clone().all(|x| at(x, y) == at(row.x + 1, row.y + 2)))
+    };
+    rows.into_iter().map(is_empty).collect()
+}
+
 /// The same of these messages, which are shown then. All of them are called after whoever wrote them
 /// and when.
 fn below_a_name(ui: &mut Ui, messages: &[HistoryMessage]) -> Vec<bool> {
@@ -1342,6 +1368,7 @@ fn what_one_person_writes_in_a_row_stands_below_one_name() {
     ]);
     let expected = [false, true, true, false, false, false, true, false, true];
     assert_eq!(below_a_name(&mut ui, &messages), expected);
+    assert_eq!(have_no_disc(&mut ui, (1100, 1600)), expected);
     // An answer says whose it is, and what comes after it goes on.
     let answer = all(&[(1, noon, 0), (1, noon, 1), (1, noon, 0)]);
     assert_eq!(below_a_name(&mut ui, &answer), [false, false, true]);
