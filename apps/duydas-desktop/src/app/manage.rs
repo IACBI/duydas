@@ -14,7 +14,7 @@ use duydas_toolkit::widgets::{
     Button, ButtonStyle, ContainerStyle, button, checkbox, column, container, horizontal_rule,
     pick_list, row, scrollable, text, text_input, virtual_list,
 };
-use duydas_toolkit::{Alignment, Element, Length, Theme, Weight};
+use duydas_toolkit::{Alignment, Element, Length, Padding, Theme, Weight};
 use duydas_ui::tokens::{radius, space, text as type_scale};
 
 use super::Message as AppMessage;
@@ -84,6 +84,8 @@ pub(crate) enum Message {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Page {
     Messages,
+    /// What the user can choose for the app and their account.
+    Settings,
     NewChannel,
     /// Those in the channel that is shown.
     People,
@@ -105,6 +107,18 @@ pub(crate) enum Page {
     Search,
     /// One that was found, among those around it.
     Found,
+}
+
+impl Page {
+    /// The page that leads to it, for which there is a button beside it.
+    pub(crate) fn section(self) -> Self {
+        match self {
+            Self::RolePeople(_) | Self::RoleForm(_) => Self::Roles,
+            Self::Password | Self::SecondStep => Self::Settings,
+            Self::Found => Self::Search,
+            other => other,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -184,6 +198,8 @@ enum Keys {
     Channel(u64),
     /// The first button below the list.
     Buttons,
+    /// The button that opens the settings.
+    Settings,
     /// The button that brings the messages back.
     Close,
     Field,
@@ -365,7 +381,17 @@ impl Pages {
     /// There is no composer to take the keys: they go to the first channel, if there is one. It is
     /// that one also when another comes before it later, as the user may be typing by then.
     pub(super) fn send_keys_to_channels(&mut self, first: Option<u64>) {
-        self.send_keys(first.map_or(Keys::Buttons, Keys::Channel));
+        // Before it is known who the user is, no page about the server is offered.
+        let otherwise = if self.me.is_some() {
+            Keys::Buttons
+        } else {
+            Keys::Settings
+        };
+        self.send_keys(first.map_or(otherwise, Keys::Channel));
+    }
+
+    pub(super) fn settings_focus(&self) -> Option<u64> {
+        self.focus(Keys::Settings)
     }
 
     /// For the button of this channel in the list.
@@ -416,7 +442,12 @@ impl Pages {
             Page::NewChannel | Page::SecondStep | Page::Search => true,
             Page::Password => !matches!(self.outcome, Some(Outcome::PasswordChanged)),
             Page::People => self.may(Permissions::MANAGE_CHANNELS),
-            Page::Messages | Page::Invites | Page::Bans | Page::Record | Page::Found => false,
+            Page::Messages
+            | Page::Settings
+            | Page::Invites
+            | Page::Bans
+            | Page::Record
+            | Page::Found => false,
             Page::Roles | Page::RolePeople(_) | Page::RoleForm(_) => self.has_field_for_roles(),
         }
     }
@@ -435,6 +466,7 @@ impl Pages {
             Page::Roles | Page::RolePeople(_) => self.has_in_roles(id),
             // The list is of a page that was closed. What is asked about messages is not in one.
             Page::Messages
+            | Page::Settings
             | Page::NewChannel
             | Page::Record
             | Page::RoleForm(_)
@@ -641,7 +673,11 @@ impl Pages {
     /// Has the list of the page come. The one that is there stays until then.
     fn load(&mut self, shown: Option<u64>) -> Option<Command> {
         match self.page {
-            Page::Messages | Page::NewChannel | Page::Password | Page::SecondStep => None,
+            Page::Messages
+            | Page::Settings
+            | Page::NewChannel
+            | Page::Password
+            | Page::SecondStep => None,
             Page::People => {
                 let channel_id = shown?;
                 let is_here = self.people.0 == shown && matches!(self.people.1, List::Here(_));
@@ -702,7 +738,7 @@ impl Pages {
         member.map(|member| member.name.clone())
     }
 
-    fn is_me(&self, user_id: u64) -> bool {
+    pub(super) fn is_me(&self, user_id: u64) -> bool {
         self.me.as_ref().is_some_and(|me| me.user_id == user_id)
     }
 
@@ -969,6 +1005,7 @@ impl Pages {
     pub(super) fn title(&self, l: &Localizer, channel: &str) -> Option<String> {
         match self.page {
             Page::Messages => None,
+            Page::Settings => Some(l.tr(Key::SettingsTitle)),
             Page::NewChannel => Some(l.tr(Key::ChannelNew)),
             Page::People => Some(l.tr_args(Key::PeopleHeading, &args!(channel = channel))),
             Page::Invites => Some(l.tr(Key::InvitesHeading)),
@@ -985,12 +1022,49 @@ impl Pages {
         }
     }
 
-    /// The buttons that open the pages about the whole server, and about the user's own account.
+    /// Back to the settings, if the page was opened from there.
+    pub(super) fn go_back(&mut self) -> bool {
+        let is_from_settings = self.leads_to_settings();
+        if is_from_settings {
+            self.close();
+            self.page = Page::Settings;
+            self.send_keys_to_start();
+        }
+        is_from_settings
+    }
+
+    fn leads_to_settings(&self) -> bool {
+        matches!(self.page, Page::Password | Page::SecondStep)
+    }
+
+    /// The buttons that open the pages about the user's own account, once it is known.
+    pub(super) fn account_buttons<'a>(&self, l: &Localizer) -> Vec<Element<'a, AppMessage>> {
+        let pages = [
+            (Key::PasswordChangeHeading, Page::Password),
+            (Key::SecondStepHeading, Page::SecondStep),
+        ];
+        let open = |(key, page): (Key, Page)| {
+            let open = act(l.tr(key), ButtonStyle::Secondary, Some(Message::Open(page)));
+            Element::from(open).key(key.id())
+        };
+        let pages = pages.into_iter().filter(|_| self.me.is_some());
+        pages.map(open).collect()
+    }
+
+    /// The buttons that open the pages about the whole server.
     pub(super) fn buttons(&self, l: &Localizer) -> Option<Element<'_, AppMessage>> {
         let mut focus = self.focus(Keys::Buttons);
         let mut open = |is_offered: bool, key, page| {
             is_offered.then(|| {
-                let mut open = act(l.tr(key), ButtonStyle::Secondary, Some(Message::Open(page)));
+                let mut open = button(text(l.tr(key)).width(Length::Fill))
+                    .style(if self.page.section() == page {
+                        ButtonStyle::RowOpen
+                    } else {
+                        ButtonStyle::Row
+                    })
+                    .on_press(manage(Message::Open(page)))
+                    .width(Length::Fill)
+                    .padding(Padding::symmetric(space::SM, space::MD));
                 if let Some(revision) = focus.take() {
                     open = open.focus(revision);
                 }
@@ -1024,31 +1098,25 @@ impl Pages {
                 Key::RecordHeading,
                 Page::Record,
             ),
-            open(
-                self.me.is_some(),
-                Key::PasswordChangeHeading,
-                Page::Password,
-            ),
-            open(self.me.is_some(), Key::SecondStepHeading, Page::SecondStep),
         ];
         let mut buttons = buttons.into_iter().flatten().peekable();
         buttons.peek()?;
-        Some(column(buttons).spacing(space::SM).into())
+        Some(column(buttons).width(Length::Fill).into())
     }
 
-    pub(super) fn view<'a>(
-        &'a self,
-        l: &'a Localizer,
-        theme: Theme,
-        place: Place<'a>,
-        channel: &str,
-    ) -> Element<'a, AppMessage> {
+    /// What the page is called, and the button that closes it.
+    fn top<'a>(&self, l: &Localizer, channel: &str) -> Vec<Element<'a, AppMessage>> {
         let title = text(self.title(l, channel).unwrap_or_default())
             .size(type_scale::TITLE)
             .heading(1)
             .weight(Weight::Semibold)
             .width(Length::Fill);
-        let close = button(text(l.tr(Key::PageClose)))
+        let back = if self.leads_to_settings() {
+            Key::PageCloseToSettings
+        } else {
+            Key::PageClose
+        };
+        let close = button(text(l.tr(back)))
             .style(ButtonStyle::Secondary)
             .on_press(AppMessage::Conversation(conversation::Message::Close))
             .padding(space::SM);
@@ -1058,9 +1126,38 @@ impl Pages {
         } else {
             self.with_keys(close, Keys::Close)
         };
-        let mut parts = vec![Element::from(title).key("title"), close.key("close")];
+        vec![Element::from(title).key("title"), close.key("close")]
+    }
+
+    /// The page with the settings, which are the app's.
+    pub(super) fn settings<'a>(
+        &self,
+        l: &Localizer,
+        theme: Theme,
+        settings: Element<'a, AppMessage>,
+    ) -> Element<'a, AppMessage> {
+        let mut parts = self.top(l, "");
+        // The answer to something that was done on another page may come only now.
+        parts.extend(self.outcome(l, theme));
+        parts.push(settings.key("settings"));
+        let parts = column(parts)
+            .spacing(space::MD)
+            .padding(space::XL)
+            .width(Length::Fill);
+        let page = scrollable(parts).width(Length::Fill).height(Length::Fill);
+        Element::from(page).key("settings")
+    }
+
+    pub(super) fn view<'a>(
+        &'a self,
+        l: &'a Localizer,
+        theme: Theme,
+        place: Place<'a>,
+        channel: &str,
+    ) -> Element<'a, AppMessage> {
+        let mut parts = self.top(l, channel);
         let page = match self.page {
-            Page::Messages | Page::NewChannel => self.channel_page(l, theme),
+            Page::Messages | Page::Settings | Page::NewChannel => self.channel_page(l, theme),
             // Their lists scroll by themselves.
             Page::People
             | Page::RolePeople(_)

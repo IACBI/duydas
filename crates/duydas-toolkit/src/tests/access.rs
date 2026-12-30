@@ -558,6 +558,33 @@ fn the_keys_go_on_from_the_row_that_the_list_went_to() {
     assert_eq!(tree.focus(), Some(find(&tree, Role::ListItem, "row 21")));
 }
 
+/// It would begin again at its top otherwise, whenever the keys came to its end.
+#[test]
+fn the_keys_stop_at_the_end_of_a_last_row_that_is_taller_than_the_view() {
+    fn view(heights: &[f32; 3]) -> Element<'_, Msg> {
+        let row = |height: &f32| crate::widgets::Space::new(10.0, *height).into();
+        let list = virtual_list(heights, |height| std::ptr::from_ref(height).addr(), row);
+        let list = list.height(100.0).browsable(true).label("History");
+        list.into()
+    }
+    for down in [Key::ArrowDown, Key::PageDown] {
+        let mut ui = super::ui_with([20.0, 20.0, 350.0], view, |_, _| {}, (400, 300), 1.0);
+        ui.event(window::Event::Access(AccessEvent::Activated));
+        let list = find(&tree(&mut ui), Role::List, "History");
+        ask(&mut ui, list, AccessAction::Focus);
+        key(&mut ui, Key::Home, false);
+        let start = ui.layout_tree().offset;
+        let mut before = start;
+        for _ in 0..20 {
+            key(&mut ui, down, false);
+            let offset = ui.layout_tree().offset;
+            assert!(offset >= before, "{down:?}: {offset} after {before}");
+            before = offset;
+        }
+        assert_eq!(before - start, 290.0);
+    }
+}
+
 /// The button is gone, but not the place that the user was at.
 #[test]
 fn the_list_takes_the_focus_of_what_goes_away_in_it() {

@@ -11,7 +11,7 @@ use crate::access::AccessCx;
 use crate::event::{Event, Status};
 use crate::geometry::{Point, Rect, snap, snap_rect, to_render};
 use crate::id::{Id, key_of};
-use crate::layout::{Limits, Node, Sizing};
+use crate::layout::{Limits, Node, RowKeys, Sizing};
 use crate::store::Store;
 use crate::text::{Paragraph, TextStyle, TextSystem};
 use crate::theme::Theme;
@@ -154,6 +154,8 @@ pub(crate) struct Clicked {
 pub(crate) struct Interaction {
     /// The topmost widget under the pointer that cares about hover.
     pub(crate) hovered: Option<Id>,
+    /// The innermost one under the pointer that cares about it being anywhere inside.
+    pub(crate) hovered_within: Option<Id>,
     /// The widget with keyboard focus.
     pub(crate) focused: Option<Id>,
     /// Whether focus came from the keyboard, so a focus ring should show.
@@ -324,6 +326,8 @@ pub struct DrawCx<'a> {
     pub(crate) translate: i32,
     pub(crate) background: Color,
     pub(crate) text_color: Color,
+    /// Quiet buttons are seen before anyone turns to them.
+    pub(crate) sees_quiet: bool,
     /// Where the input method's caret is, in physical window pixels, as the widget taking its
     /// text drew it.
     pub(crate) ime_area: Option<duydas_sys::window::Rect>,
@@ -388,6 +392,27 @@ impl DrawCx<'_> {
     /// Whether the widget is the topmost one under the pointer that cares about hover.
     pub fn is_hovered(&self, node: &Node) -> bool {
         self.interaction.hovered == node.id
+    }
+
+    /// Whether the pointer is in the widget, or the keyboard has got to the row of a list that it is.
+    pub(crate) fn is_attended(&self, node: &Node) -> bool {
+        let interaction = self.interaction;
+        let has_keys = match node.interest.row_keys {
+            RowKeys::Away => false,
+            // A click into the list goes to no row.
+            RowKeys::OnList => interaction.focus_visible,
+            // Enter would press it, whoever gave it the keys.
+            RowKeys::Inside => true,
+        };
+        (has_keys && interaction.window_focused)
+            || (node.id.is_some() && interaction.hovered_within == node.id)
+    }
+
+    /// Runs `f` with [quiet buttons](crate::widgets::ButtonStyle::Quiet) seen or not.
+    pub(crate) fn with_quiet(&mut self, is_seen: bool, f: impl FnOnce(&mut Self)) {
+        let saved = std::mem::replace(&mut self.sees_quiet, is_seen);
+        f(self);
+        self.sees_quiet = saved;
     }
 
     /// Whether the widget holds the pointer captured.

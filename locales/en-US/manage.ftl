@@ -13,6 +13,8 @@ people-open = People
 people-heading = People in #{ $channel }
 # Button on each of these pages that brings the messages back.
 page-close = Back to the messages
+# The same on the pages that are opened from the settings, which it brings back.
+page-close-to-settings = Back to the settings
 # In place of the channel's messages when a user who may make channels is in none.
 no-channels-yet = You are not in any channel yet. You can make one.
 

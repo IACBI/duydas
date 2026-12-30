@@ -124,3 +124,4 @@ Each ADR records one decision: context, decision, consequences. Copy [`template.
 | [0118](0118-push-to-talk.md) | Push-to-talk | Accepted |
 | [0119](0119-a-volume-for-each-person.md) | A volume for each person | Accepted |
 | [0120](0120-voice-without-udp.md) | Voice where UDP is blocked | Accepted |
+| [0121](0121-a-calmer-main-screen.md) | A calmer main screen | Accepted |

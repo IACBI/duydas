@@ -5,14 +5,14 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use duydas_render::{Canvas, Renderer, Scene};
-use duydas_sys::access::Event as AccessEvent;
+use duydas_sys::access::{Event as AccessEvent, NodeId};
 use duydas_sys::window::{self, Key, KeyEvent, Modifiers, PointerButton};
 use duydas_text::font::Font;
 use duydas_text::testing::boxes;
 
 use crate::widgets::{
-    ButtonStyle, ContainerStyle, Space, button, column, container, picture, row, scrollable,
-    squares, text, vertical_rule, wrap,
+    ButtonStyle, ContainerStyle, Space, button, column, container, pick_list, picture, row,
+    scrollable, squares, text, vertical_rule, virtual_list, wrap,
 };
 use crate::*;
 
@@ -275,6 +275,412 @@ fn a_chosen_button_has_the_accent_around_it_and_in_its_text() {
     assert_ne!(edge, Some(shown(theme.primary)));
     assert_ne!(edge, Some(shown(theme.surface)));
     assert!(!inside.contains(&shown(theme.primary)));
+}
+
+/// A row with a button that is seen only while someone turns to the row.
+fn quiet_row<'a>(is_nested: bool) -> Element<'a, Msg> {
+    let quiet = button(label("####"))
+        .style(ButtonStyle::Quiet)
+        .in_row(true)
+        .on_press(Msg::Add);
+    let mut quiet = Element::from(quiet);
+    if is_nested {
+        quiet = container(quiet).into();
+    }
+    let style = ContainerStyle {
+        attended: Some(Theme::DARK.surface),
+        ..ContainerStyle::default()
+    };
+    let line = row([Space::new(100.0, 20.0).into(), quiet]);
+    container(line).style(style).width(Length::Fill).into()
+}
+
+/// What is drawn of a [`quiet_row`] whose top is there: its fill, and its button in either color.
+#[derive(Debug, PartialEq)]
+enum Seen {
+    Nothing,
+    Row,
+    RowAndButton,
+    Button,
+    /// The pointer is on it, or it has the focus and shows it.
+    ButtonInUse,
+}
+
+fn seen<S>(ui: &mut UserInterface<Harness<S>>, top: u32) -> Seen {
+    let shown = |color: Color| u32::from_be_bytes([0, color.r, color.g, color.b]);
+    let theme = Theme::DARK;
+    let mut scene = Scene::new();
+    ui.draw(&mut scene);
+    let mut canvas = Canvas::new(400, 300, theme.background).expect("canvas");
+    Renderer::new().render(&mut scene, &mut canvas, theme.background);
+    let pixels = (top..top + 40).flat_map(|y| (0..400).map(move |x| (x, y)));
+    let pixels: Vec<u32> = pixels.filter_map(|(x, y)| canvas.pixel(x, y)).collect();
+    let has = |color| pixels.contains(&shown(color));
+    match (
+        has(theme.surface),
+        has(theme.text_muted),
+        has(theme.primary),
+    ) {
+        (_, _, true) => Seen::ButtonInUse,
+        (true, true, false) => Seen::RowAndButton,
+        (true, false, false) => Seen::Row,
+        (false, false, false) => Seen::Nothing,
+        (false, true, false) => Seen::Button,
+    }
+}
+
+#[test]
+fn quiet_buttons_are_seen_while_the_pointer_is_in_their_row() {
+    for is_nested in [false, true] {
+        let mut ui = ui(is_nested, |is_nested| {
+            column([quiet_row(*is_nested), quiet_row(*is_nested)]).into()
+        });
+        assert_eq!(
+            (seen(&mut ui, 0), seen(&mut ui, 40)),
+            (Seen::Nothing, Seen::Nothing)
+        );
+        move_to(&mut ui, 50, 10);
+        assert_eq!(
+            (seen(&mut ui, 0), seen(&mut ui, 40)),
+            (Seen::RowAndButton, Seen::Nothing)
+        );
+        // Over the button too, which cares about the pointer itself.
+        move_to(&mut ui, 120, 10);
+        assert_eq!(seen(&mut ui, 0), Seen::ButtonInUse);
+        move_to(&mut ui, 50, 50);
+        assert_eq!(
+            (seen(&mut ui, 0), seen(&mut ui, 40)),
+            (Seen::Nothing, Seen::RowAndButton)
+        );
+        move_to(&mut ui, 50, 200);
+        assert_eq!(
+            (seen(&mut ui, 0), seen(&mut ui, 40)),
+            (Seen::Nothing, Seen::Nothing)
+        );
+        move_to(&mut ui, 50, 10);
+        ui.event(window::Event::PointerLeft);
+        assert_eq!(seen(&mut ui, 0), Seen::Nothing);
+    }
+}
+
+/// One that is in no row is always seen, as nothing would show it.
+#[test]
+fn a_row_hides_no_quiet_buttons_but_its_own() {
+    let mut ui = ui((), |_| {
+        let quiet = button(label("####"))
+            .style(ButtonStyle::Quiet)
+            .on_press(Msg::Add);
+        let alone = row([Space::new(100.0, 20.0).into(), quiet.into()]);
+        column([quiet_row(false), alone.into()]).into()
+    });
+    assert_eq!(
+        (seen(&mut ui, 0), seen(&mut ui, 40)),
+        (Seen::Nothing, Seen::Button)
+    );
+}
+
+/// The system takes the pointer away while a button holds it, after it left the window.
+#[test]
+fn a_pointer_that_left_during_a_press_is_in_no_row() {
+    let mut ui = ui((), |_| quiet_row(false));
+    move_to(&mut ui, 120, 10);
+    button_event(&mut ui, true, 120, 10);
+    ui.event(window::Event::PointerLeft);
+    ui.event(window::Event::PointerCaptureLost);
+    // It has the focus since the press, and Enter would press it.
+    assert_eq!(seen(&mut ui, 0), Seen::Button);
+
+    // What held the pointer goes away first.
+    let view = |is_there: &bool| {
+        let row = is_there.then(|| quiet_row(false).key("first"));
+        column(row.into_iter().chain([quiet_row(false).key("next")])).into()
+    };
+    let go: fn(&mut bool, &Msg) = |is_there, _| *is_there = false;
+    let mut ui = ui_with(true, view, go, (400, 300), 1.0);
+    move_to(&mut ui, 120, 10);
+    button_event(&mut ui, true, 120, 10);
+    ui.event(window::Event::PointerLeft);
+    ui.update(Msg::Send);
+    assert_eq!(seen(&mut ui, 0), Seen::Nothing);
+    ui.event(window::Event::PointerCaptureLost);
+    assert_eq!(seen(&mut ui, 0), Seen::Nothing);
+}
+
+/// Two rows to go through with the arrow keys, and a button after them.
+fn quiet_list() -> UserInterface<Harness<[u32; 2]>> {
+    ui([1, 2], |rows| {
+        let list = virtual_list(rows, |row| *row, |_| quiet_row(false));
+        let list = list.height(80.0).estimate(40.0).browsable(true);
+        let after = button(label("ab")).on_press(Msg::Send);
+        column([list.into(), after.into()]).into()
+    })
+}
+
+#[test]
+fn quiet_buttons_are_seen_while_the_keys_are_in_their_row() {
+    let mut ui = quiet_list();
+    let both = |ui: &mut _| (seen(ui, 0), seen(ui, 40));
+    assert_eq!(both(&mut ui), (Seen::Nothing, Seen::Nothing));
+    key(&mut ui, Key::Tab, false);
+    key(&mut ui, Key::Home, false);
+    assert_eq!(both(&mut ui), (Seen::RowAndButton, Seen::Nothing));
+    key(&mut ui, Key::ArrowDown, false);
+    assert_eq!(both(&mut ui), (Seen::Nothing, Seen::RowAndButton));
+    key(&mut ui, Key::Tab, false);
+    assert_eq!(both(&mut ui), (Seen::Nothing, Seen::ButtonInUse));
+    // To what comes after the list, and back.
+    key(&mut ui, Key::Tab, false);
+    assert_eq!(both(&mut ui), (Seen::Nothing, Seen::Nothing));
+    key(&mut ui, Key::Tab, true);
+    assert_eq!(both(&mut ui), (Seen::Nothing, Seen::ButtonInUse));
+}
+
+/// The pointer gives the keys to something without saying where they are, until one is pressed.
+#[test]
+fn keys_after_a_click_into_a_list_show_where_they_are() {
+    let mut ui = quiet_list();
+    let both = |ui: &mut _| (seen(ui, 0), seen(ui, 40));
+    click(&mut ui, 50, 10);
+    ui.event(window::Event::PointerLeft);
+    assert_eq!(both(&mut ui), (Seen::Nothing, Seen::Nothing));
+    key(&mut ui, Key::Home, false);
+    assert_eq!(both(&mut ui), (Seen::RowAndButton, Seen::Nothing));
+    key(&mut ui, Key::ArrowDown, false);
+    assert_eq!(both(&mut ui), (Seen::Nothing, Seen::RowAndButton));
+    // Where the pointer clicks into the list again, none of that is left.
+    move_to(&mut ui, 50, 10);
+    ui.draw(&mut Scene::new());
+    ui.take_redraw();
+    click(&mut ui, 50, 10);
+    assert!(ui.take_redraw());
+    ui.event(window::Event::PointerLeft);
+    assert_eq!(both(&mut ui), (Seen::Nothing, Seen::Nothing));
+    // Enter would press the button that was clicked.
+    click(&mut ui, 120, 10);
+    ui.event(window::Event::PointerLeft);
+    assert_eq!(both(&mut ui), (Seen::RowAndButton, Seen::Nothing));
+}
+
+/// The arrow keys scroll in such a row, and show where they are as when they go to another.
+#[test]
+fn keys_in_a_row_that_is_taller_than_the_view_show_where_they_are() {
+    let mut ui = ui([1, 2], |rows| {
+        let list = virtual_list(
+            rows,
+            |row| *row,
+            |_| {
+                let parts = [Space::new(10.0, 40.0).into(), quiet_row(false)];
+                column(parts.into_iter().chain([Space::new(10.0, 300.0).into()])).into()
+            },
+        );
+        list.height(80.0).browsable(true).into()
+    });
+    key(&mut ui, Key::Tab, false);
+    key(&mut ui, Key::Home, false);
+    click(&mut ui, 50, 10);
+    ui.event(window::Event::PointerLeft);
+    assert_eq!(seen(&mut ui, 40), Seen::Nothing);
+    key(&mut ui, Key::ArrowDown, false);
+    assert_eq!(seen(&mut ui, 0), Seen::RowAndButton);
+}
+
+/// The row that the keys are on has a list of its own, which they are not in.
+#[test]
+fn a_list_in_a_row_has_its_own_current_row() {
+    let mut ui = ui([1, 2], |rows| {
+        let inner = |_: &u32| {
+            let list = virtual_list(rows, |row| *row, |_| quiet_row(false));
+            list.height(80.0).estimate(40.0).browsable(true).into()
+        };
+        let list = virtual_list(&rows[..1], |row| *row, inner);
+        list.height(200.0).browsable(true).into()
+    });
+    key(&mut ui, Key::Tab, false);
+    key(&mut ui, Key::Home, false);
+    assert_eq!(
+        (seen(&mut ui, 0), seen(&mut ui, 40)),
+        (Seen::Nothing, Seen::Nothing)
+    );
+}
+
+/// Something comes above a button that has the focus. Enter would press it unseen.
+#[test]
+fn what_has_the_focus_is_not_pushed_out_of_view() {
+    let view = |above: &f32| {
+        let parts = [
+            Space::new(10.0, *above).into(),
+            button(label("ab")).on_press(Msg::Add).into(),
+            Space::new(10.0, 400.0).into(),
+        ];
+        scrollable(column(parts)).height(100.0).into()
+    };
+    let grow: fn(&mut f32, &Msg) = |above, message| {
+        if *message == Msg::Send {
+            *above += 200.0;
+        }
+    };
+    let offset = |ui: &mut UserInterface<Harness<f32>>| ui.layout_tree().offset;
+    let mut ui = ui_with(20.0, view, grow, (400, 300), 1.0);
+    ui.update(Msg::Send);
+    assert_eq!(offset(&mut ui), 0.0, "nothing has the focus");
+    let mut ui = ui_with(20.0, view, grow, (400, 300), 1.0);
+    key(&mut ui, Key::Tab, false);
+    ui.draw(&mut Scene::new());
+    ui.update(Msg::Send);
+    // Its lower edge is at 20 + 200 + 40.
+    assert_eq!(offset(&mut ui), 160.0);
+    // Nor if there is less room for it.
+    ui.event(window::Event::Resized {
+        width: 400,
+        height: 60,
+    });
+    assert_eq!(offset(&mut ui), 200.0);
+    // Whoever scrolls away from it wants to see something else, also when more comes before that is
+    // drawn.
+    wheel(&mut ui, 50, 50, -10.0);
+    ui.update(Msg::Send);
+    let away = offset(&mut ui);
+    assert!(away > 500.0, "{away}");
+    ui.update(Msg::Send);
+    assert_eq!(offset(&mut ui), away);
+}
+
+/// The window is so small for a while that not even the button fits.
+#[test]
+fn what_has_the_focus_is_in_view_again_when_there_is_room() {
+    let view = |above: &f32| {
+        let send = button(Space::new(20.0, 40.0))
+            .padding(0.0)
+            .on_press(Msg::Add);
+        let clipped = container(send).clip(true);
+        let parts = [
+            Space::new(10.0, *above).into(),
+            clipped.into(),
+            Space::new(10.0, 400.0).into(),
+        ];
+        scrollable(column(parts)).height(Length::Fill).into()
+    };
+    let grow: fn(&mut f32, &Msg) = |above, message| {
+        if *message == Msg::Send {
+            *above += 200.0;
+        }
+    };
+    let mut ui = ui_with(220.0, view, grow, (400, 100), 1.0);
+    key(&mut ui, Key::Tab, false);
+    let before = ui.layout_tree().offset;
+    assert!((160.0..=220.0).contains(&before), "{before}");
+    let mut after = 0.0;
+    for height in [10, 100] {
+        ui.event(window::Event::Resized { width: 400, height });
+        after = ui.layout_tree().offset;
+        ui.update(Msg::Exit);
+        assert_eq!(ui.layout_tree().offset, after);
+    }
+    assert!((160.0..=220.0).contains(&after), "{after}");
+    // What cuts it off does not scroll, and moves with it.
+    ui.update(Msg::Send);
+    let after = ui.layout_tree().offset;
+    assert!((360.0..=420.0).contains(&after), "{after}");
+}
+
+/// What the wheel does to a list inside does not move what is around it.
+#[test]
+fn scrolling_inside_does_not_move_the_outside_back_to_the_focus() {
+    let view = |(): &()| {
+        let inside = column([
+            Space::new(10.0, 120.0).into(),
+            button(label("ab")).on_press(Msg::Add).into(),
+            Space::new(10.0, 1000.0).into(),
+        ]);
+        let inside = scrollable(inside).height(160.0);
+        scrollable(column([inside.into(), Space::new(10.0, 400.0).into()]))
+            .height(100.0)
+            .into()
+    };
+    let mut ui = ui((), view);
+    key(&mut ui, Key::Tab, false);
+    let before = ui.layout_tree().offset;
+    assert_eq!(before, 60.0);
+    for _ in 0..4 {
+        wheel(&mut ui, 50, 50, -1.0);
+        assert_eq!(ui.layout_tree().offset, before);
+    }
+}
+
+/// There is text above the first button that is longer than the view.
+#[test]
+fn keys_that_a_button_does_not_use_scroll_what_it_is_in() {
+    let view = |(): &()| {
+        let parts = [
+            Space::new(10.0, 300.0).into(),
+            button(label("ab")).on_press(Msg::Add).into(),
+        ];
+        scrollable(column(parts)).height(100.0).into()
+    };
+    let mut ui = ui((), view);
+    key(&mut ui, Key::Tab, false);
+    assert_eq!(ui.layout_tree().offset, 240.0);
+    key(&mut ui, Key::Home, false);
+    assert_eq!(ui.layout_tree().offset, 0.0);
+    key(&mut ui, Key::ArrowDown, false);
+    assert_eq!(ui.layout_tree().offset, 40.0);
+    key(&mut ui, Key::End, false);
+    assert_eq!(ui.layout_tree().offset, 240.0);
+    key(&mut ui, Key::Enter, false);
+    assert_eq!(log(&ui), [Msg::Add]);
+}
+
+/// The menu comes to be under a pointer that is held down.
+#[test]
+fn nothing_is_chosen_from_a_menu_that_moved_under_the_pointer() {
+    let view = |above: &f32| {
+        let words: &[&'static str] = &["ab", "cd", "ef"];
+        let list = pick_list(words, Some("ab"), Msg::Pick).size(16.0);
+        let parts = [
+            Space::new(10.0, *above).into(),
+            list.into(),
+            Space::new(10.0, 400.0).into(),
+        ];
+        scrollable(column(parts)).height(300.0).into()
+    };
+    // So far that the menu goes above its owner, and so far that both are gone.
+    let grow: fn(&mut f32, &Msg) = |above, message| match message {
+        Msg::Send => *above += 100.0,
+        Msg::Add => *above += 300.0,
+        _ => {}
+    };
+    for message in [Msg::Send, Msg::Add] {
+        let mut ui = ui_with(50.0, view, grow, (400, 300), 1.0);
+        move_to(&mut ui, 20, 70);
+        button_event(&mut ui, true, 20, 70);
+        ui.draw(&mut Scene::new());
+        ui.update(message.clone());
+        ui.draw(&mut Scene::new());
+        button_event(&mut ui, false, 20, 70);
+        assert_eq!(log(&ui), std::slice::from_ref(&message));
+        // Without the menu, what has the keys is in view.
+        let is_moved = ui.layout_tree().offset > 50.0;
+        assert_eq!(is_moved, message == Msg::Add);
+    }
+}
+
+#[test]
+fn unseen_text_takes_no_room_and_names_what_it_is_in() {
+    let view = |_: &()| {
+        let name = Element::from(text("Name").unseen());
+        button(column([name, label("ab")]))
+            .on_press(Msg::Add)
+            .padding(0.0)
+            .into()
+    };
+    let mut both = ui((), view);
+    let mut one = ui((), |_| button(label("ab")).padding(0.0).into());
+    assert_eq!(both.layout_tree().size(), one.layout_tree().size());
+    both.event(window::Event::Access(AccessEvent::Activated));
+    both.draw(&mut Scene::new());
+    let tree = both.take_access_tree().expect("a tree");
+    let ids = tree.children(NodeId::WINDOW);
+    assert_eq!(tree.get(ids[0]).expect("the button").name, "Name ab");
 }
 
 #[test]

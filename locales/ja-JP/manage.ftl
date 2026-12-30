@@ -3,6 +3,7 @@ invites-heading = 招待
 people-open = メンバー
 people-heading = #{ $channel } のメンバー
 page-close = メッセージに戻る
+page-close-to-settings = 設定に戻る
 no-channels-yet = まだどのチャンネルにも参加していません。チャンネルを作成できます。
 channel-name = チャンネル名
 channel-new-hint = 最初のメンバーはあなただけです。作成後にほかの人を追加できます。

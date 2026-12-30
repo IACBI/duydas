@@ -211,6 +211,9 @@ fn resolve(min: f32, max: f32, length: Length, content: f32) -> f32 {
 pub struct Interest {
     /// It looks different under the pointer, so hover changes redraw it.
     pub hover: bool,
+    /// It looks different while the pointer is anywhere in it, also over something that cares about
+    /// hover itself.
+    pub hover_within: bool,
     /// Tab and clicks can focus it.
     pub focusable: bool,
     /// Tab goes past it, unless the keys are on the row of a
@@ -219,8 +222,10 @@ pub struct Interest {
     pub in_row: bool,
     /// The text in it is part of what the row is called all the same.
     pub names_row: bool,
-    /// The keys are on that row.
+    /// The list last had the keys on that row.
     pub(crate) in_current_row: bool,
+    /// They are there now.
+    pub(crate) row_keys: RowKeys,
     /// It takes the focus of what goes away inside it.
     pub(crate) inherits_focus: bool,
     /// It takes the focus of what goes away anywhere, if nothing around that does.
@@ -231,6 +236,19 @@ pub struct Interest {
     pub secret: bool,
     /// The cursor to show over it.
     pub cursor: Option<Cursor>,
+}
+
+/// What of a [browsable list](crate::widgets::VirtualList::browsable) has the keyboard, for its
+/// current row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum RowKeys {
+    /// Nothing.
+    #[default]
+    Away,
+    /// The list, which goes from row to row.
+    OnList,
+    /// Something in the row.
+    Inside,
 }
 
 impl Interest {
@@ -262,6 +280,8 @@ pub struct Node {
     pub(crate) whole: bool,
     /// How far the children are scrolled up, in logical pixels.
     pub(crate) offset: f32,
+    /// The children may be scrolled, also if they are not now.
+    pub(crate) scrolls: bool,
     /// The same in physical pixels, worked out from the snapped edges once the node's place is
     /// known (see `finish`).
     pub(crate) scroll: i32,
@@ -302,10 +322,16 @@ impl Node {
         self
     }
 
-    /// Tab stops at all in it that can have the focus.
-    pub(crate) fn let_tab_in(&mut self) {
+    /// It is the current row: Tab stops at all in it that can have the focus.
+    pub(crate) fn be_current_row(&mut self, keys: RowKeys) {
         self.interest.in_current_row = true;
-        self.children.iter_mut().for_each(Self::let_tab_in);
+        self.interest.row_keys = keys;
+        // Another list in it says itself which of its rows is the one.
+        if !self.interest.inherits_focus {
+            for child in &mut self.children {
+                child.be_current_row(keys);
+            }
+        }
     }
 
     /// The node with its children clipped to `rect`, relative to the node.
@@ -325,6 +351,7 @@ impl Node {
     /// drawn and hit-tested in whole physical pixels, and at the end of the content it lands
     /// exactly on the content's last row.
     pub fn scroll(mut self, offset: f32) -> Self {
+        self.scrolls = true;
         self.offset = if offset.is_finite() {
             offset.max(0.0)
         } else {
@@ -422,6 +449,24 @@ impl Node {
             };
             let rounded = (self.offset * scale).fract() != 0.0;
             Some((rect, levels + u32::from(rounded)))
+        })
+    }
+
+    /// [`find`](Self::find), but not in anything that scrolls by itself.
+    pub(crate) fn find_unscrolled(&self, id: Id) -> Option<Rect> {
+        if self.id == Some(id) {
+            return Some(Rect::from_size(self.size()));
+        }
+        if self.scrolls {
+            return None;
+        }
+        self.children.iter().find_map(|child| {
+            let found = child.find_unscrolled(id)?;
+            Some(Rect {
+                x: found.x + child.bounds.x,
+                y: found.y + child.bounds.y,
+                ..found
+            })
         })
     }
 

@@ -31,6 +31,8 @@ fn at_password(has_authenticator: bool) -> (Ui, Receiver<Command>) {
     let (mut ui, commands) = start(UiLocale::SHIPPED[0], SIZES[1], 1.0);
     hear(&mut ui, me(has_authenticator));
     ui.take_announcements();
+    push(&mut ui, &words(Key::SettingsTitle));
+    ui.take_announcements();
     push(&mut ui, &words(Key::PasswordChangeHeading));
     assert_eq!(ui.take_announcements(), [words(Key::PasswordChangeHeading)]);
     (ui, commands)
@@ -64,6 +66,8 @@ fn it_is_changed_in_every_language_and_size() {
                 let l = Localizer::new(locale);
                 let (mut ui, commands) = start(locale, size, scale);
                 hear(&mut ui, me(has_step));
+                push(&mut ui, &l.tr(Key::SettingsTitle));
+                ui.take_announcements();
                 push(&mut ui, &l.tr(Key::PasswordChangeHeading));
                 assert_eq!(is_in_tree(&mut ui, &l.tr(Key::Code)), has_step);
                 let go = in_tree(&mut ui, &l.tr(Key::PasswordChange));
@@ -79,18 +83,22 @@ fn it_is_changed_in_every_language_and_size() {
                 answer(&mut ui, wanted, Ok(Managed::Done));
                 assert_eq!(ui.take_announcements(), [l.tr(Key::PasswordChanged)]);
                 assert!(is_in_view(&mut ui, &l.tr(Key::PasswordChanged)));
-                assert_eq!(focused(&mut ui), l.tr(Key::PageClose));
+                assert_eq!(focused(&mut ui), l.tr(Key::PageCloseToSettings));
                 assert!(!is_in_tree(&mut ui, &l.tr(Key::PasswordNew)));
                 // Whoever is asked whether they want to sign out comes back to it.
                 hear(
                     &mut ui,
                     Event::Pending(vec![pending(3, "a", State::Waiting)]),
                 );
+                push(&mut ui, &l.tr(Key::SettingsTitle));
+                ui.take_announcements();
                 push(&mut ui, &l.tr(Key::SignOut));
                 push(&mut ui, &l.tr(Key::Cancel));
                 assert_eq!(focused(&mut ui), l.tr(Key::PageClose));
                 // There may be another one, and nothing is left in the fields.
                 push(&mut ui, &l.tr(Key::PageClose));
+                push(&mut ui, &l.tr(Key::SettingsTitle));
+                ui.take_announcements();
                 push(&mut ui, &l.tr(Key::PasswordChangeHeading));
                 ui.take_announcements();
                 push(&mut ui, &l.tr(Key::PasswordChange));
@@ -188,6 +196,8 @@ fn what_the_server_refuses_can_be_corrected() {
             let l = Localizer::new(locale);
             let (mut ui, commands) = start(locale, SIZES[1], 1.0);
             hear(&mut ui, me(true));
+            push(&mut ui, &l.tr(Key::SettingsTitle));
+            ui.take_announcements();
             push(&mut ui, &l.tr(Key::PasswordChangeHeading));
             fill(&mut ui, "geheim", NEW, "111111");
             press(&mut ui, KeyName::Enter, false);
@@ -269,7 +279,7 @@ fn an_answer_that_comes_late_leaves_a_new_beginning_alone() {
         fill(&mut ui, "geheim", NEW, "111111");
         press(&mut ui, KeyName::Enter, false);
         let wanted = asked(&commands).remove(0);
-        push(&mut ui, &words(Key::PageClose));
+        push(&mut ui, &words(Key::PageCloseToSettings));
         open_page(&mut ui, Page::Password);
         type_text(&mut ui, "geh");
         ui.take_announcements();
@@ -305,6 +315,7 @@ fn a_code_goes_with_its_field() {
 fn the_page_is_offered_once_the_user_is_known() {
     let (mut ui, _commands) = start(UiLocale::SHIPPED[0], SIZES[0], 1.0);
     let name = words(Key::PasswordChangeHeading);
+    push(&mut ui, &words(Key::SettingsTitle));
     assert!(!is_in_tree(&mut ui, &name));
     hear(&mut ui, me(false));
     assert!(is_in_tree(&mut ui, &name));
@@ -321,7 +332,7 @@ fn the_answer_does_not_move_the_keys_on_another_page() {
         open_page(&mut ui, Page::SecondStep);
         press(&mut ui, KeyName::Tab, false);
         let before = focused(&mut ui);
-        assert!(before != words(Key::Password) && before != words(Key::PageClose));
+        assert!(before != words(Key::Password) && before != words(Key::PageCloseToSettings));
         answer(&mut ui, wanted, result);
         assert_eq!(focused(&mut ui), before);
     }
@@ -375,7 +386,7 @@ fn only_the_new_password_can_be_shown_and_nothing_stays() {
     push(&mut ui, &words(Key::PasswordShow));
 
     // Whoever comes to the page next finds neither.
-    push(&mut ui, &words(Key::PageClose));
+    push(&mut ui, &words(Key::PageCloseToSettings));
     open_page(&mut ui, Page::Password);
     assert!(in_tree(&mut ui, &words(Key::PasswordNew)).protected);
     press(&mut ui, KeyName::Enter, false);
@@ -418,7 +429,7 @@ fn whose_session_is_over_only_types_the_password() {
     press(&mut ui, KeyName::Enter, false);
     let wanted = asked(&commands).remove(0);
     answer(&mut ui, wanted, Err(Unmanaged::MayBeDone));
-    push(&mut ui, &words(Key::PageClose));
+    push(&mut ui, &words(Key::PageCloseToSettings));
     ui.take_announcements();
     hear(&mut ui, Event::SignedOut(Some(Problem::SessionOver)));
     let told = ui.take_announcements();
@@ -518,7 +529,7 @@ fn the_answer_is_told_on_another_page_too() {
         let (mut ui, commands) = at_password(false);
         fill(&mut ui, "geheim", NEW, "");
         press(&mut ui, KeyName::Enter, false);
-        push(&mut ui, &words(Key::PageClose));
+        push(&mut ui, &words(Key::PageCloseToSettings));
         let before = focused(&mut ui);
         ui.take_announcements();
         asked(&commands);

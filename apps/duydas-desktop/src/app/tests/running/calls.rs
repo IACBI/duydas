@@ -143,10 +143,12 @@ fn only_who_may_join_a_call_can() {
     let microphone = words(Key::SettingsMicrophone);
     permit(&mut ui, Permissions::CONNECT);
     assert!(!has_button(&mut ui, &join), "the server has none");
+    push(&mut ui, &words(Key::SettingsTitle));
     assert!(!is_in_tree(&mut ui, &microphone));
     hear(&mut ui, has_calls(2));
-    assert!(has_button(&mut ui, &join));
     assert!(is_in_tree(&mut ui, &microphone));
+    push(&mut ui, &words(Key::PageClose));
+    assert!(has_button(&mut ui, &join));
     permit(&mut ui, Permissions::SPEAK);
     assert!(!has_button(&mut ui, &join));
     permit(&mut ui, Permissions::CONNECT);
@@ -204,7 +206,7 @@ fn whoever_stays_goes_on_where_they_write() {
     // Nothing is shown now, and the list of channels is where they go on.
     hear(&mut ui, Event::Channels(vec![channel_of(9, "oyun")]));
     commands.try_iter().count();
-    push(&mut ui, &words(Key::SignOut));
+    want_out(&mut ui);
     push(&mut ui, &words(Key::CallReconnect));
     assert_eq!(joined(&commands), Some((9, Config::default())));
     push(&mut ui, &words(Key::Cancel));
@@ -232,7 +234,7 @@ fn whoever_is_about_to_leave_can_still_mute_themselves() {
     let (mut ui, commands) = in_call();
     let waiting = pending(3, "bekleyen", State::Waiting);
     hear(&mut ui, Event::Pending(vec![waiting]));
-    push(&mut ui, &words(Key::SignOut));
+    want_out(&mut ui);
     assert!(has_button(&mut ui, &words(Key::SignOutAnyway)));
     // The keys are on the question, and not on the microphone. And back they go to the messages.
     for draft in ["a", "aa"] {
@@ -240,16 +242,16 @@ fn whoever_is_about_to_leave_can_still_mute_themselves() {
         press(&mut ui, KeyName::Enter, false);
         type_text(&mut ui, "a");
         assert_eq!(conversation(&ui).draft().text(), draft);
-        push(&mut ui, &words(Key::SignOut));
+        want_out(&mut ui);
     }
     // From another page they go back to that page.
     press(&mut ui, KeyName::Enter, false);
     open_page(&mut ui, Page::Search);
-    push(&mut ui, &words(Key::SignOut));
+    want_out(&mut ui);
     assert_eq!(focused(&mut ui), words(Key::Cancel));
     press(&mut ui, KeyName::Enter, false);
     assert_eq!(focused(&mut ui), words(Key::SearchLabel));
-    push(&mut ui, &words(Key::SignOut));
+    want_out(&mut ui);
     assert_eq!(focused(&mut ui), words(Key::Cancel));
     commands.try_iter().count();
     push(&mut ui, &words(Key::CallMute));
@@ -259,6 +261,108 @@ fn whoever_is_about_to_leave_can_still_mute_themselves() {
     assert!(!has_button(&mut ui, &words(Key::CallUnmute)));
     assert!(has_button(&mut ui, &words(Key::SignOutAnyway)));
     assert_eq!(focused(&mut ui), words(Key::Cancel));
+}
+
+/// As if they had been asked on this page.
+fn want_out(ui: &mut Ui) {
+    ui.update(Message::SignOut);
+    draw(ui);
+}
+
+/// The button is there, so that is where they come back to.
+#[test]
+fn whoever_stays_is_in_the_settings_again() {
+    let (mut ui, commands) = in_call();
+    let waiting = pending(3, "bekleyen", State::Waiting);
+    hear(&mut ui, Event::Pending(vec![waiting]));
+    commands.try_iter().count();
+    push(&mut ui, &words(Key::SettingsTitle));
+    push(&mut ui, &words(Key::SignOut));
+    // The call goes on, and what is done about it does not take the keys from the question.
+    push(&mut ui, &words(Key::CallMute));
+    assert!(matches!(commands.try_recv(), Ok(Command::Mute(true))));
+    let broken = News::Devices {
+        microphone: false,
+        speakers: true,
+    };
+    hear(&mut ui, Event::Call(broken));
+    push(&mut ui, &words(Key::CallReconnect));
+    assert!(joined(&commands).is_some());
+    is(&mut ui, At::In { channel_id: 3 });
+    assert_eq!(focused(&mut ui), words(Key::Cancel));
+    press(&mut ui, KeyName::Enter, false);
+    assert!(
+        commands
+            .try_iter()
+            .all(|it| !matches!(it, Command::Mute(_)))
+    );
+    assert!(has_button(&mut ui, &words(Key::SignOut)));
+    assert_eq!(focused(&mut ui), words(Key::PageClose));
+    push(&mut ui, &words(Key::PageClose));
+    type_text(&mut ui, "a");
+    assert_eq!(conversation(&ui).draft().text(), "a");
+}
+
+/// All that can be wrong with a call at once, in the smallest window, and a session that is not kept.
+#[test]
+fn a_call_leaves_room_for_the_channels_and_the_settings() {
+    for locale in UiLocale::selectable() {
+        let l = Localizer::new(locale);
+        let (mut ui, _commands) = open(locale, SIZES[1], 1.0);
+        let account = Account {
+            is_kept: false,
+            ..account()
+        };
+        hear(&mut ui, Event::SignedIn(account));
+        let long = "ç".repeat(100);
+        hear(&mut ui, Event::Channels(vec![channel_of(3, &long)]));
+        hear(&mut ui, has_calls(25));
+        permit(&mut ui, Permissions::CONNECT);
+        ui.update(Message::Talk(Talks::Held(Some(Held::F(8)))));
+        push(&mut ui, &l.tr(Key::CallJoin));
+        is(&mut ui, At::In { channel_id: 3 });
+        let broken = News::Devices {
+            microphone: false,
+            speakers: false,
+        };
+        hear(&mut ui, Event::Call(broken));
+        hear(&mut ui, Event::Call(News::NoKey(NoKey::Unsupported)));
+        assert!(is_in_view(&mut ui, &l.tr(Key::SettingsTitle)), "{locale:?}");
+        let mut seen = Vec::new();
+        for _ in 0..20 {
+            press(&mut ui, KeyName::Tab, false);
+            // The page's heading is called the same as the button that leads to it.
+            let tree = tree(&mut ui);
+            let node = tree.focus().and_then(|id| tree.get(id)).expect("a focus");
+            assert!(!node.offscreen, "{locale:?}: {}", node.name);
+            seen.push(node.name.clone());
+        }
+        for key in [
+            Key::CallMute,
+            Key::CallLeave,
+            Key::CallReconnect,
+            Key::SettingsTitle,
+        ] {
+            assert!(seen.contains(&l.tr(key)), "{locale:?}: {key:?} in {seen:?}");
+        }
+        assert!(seen.contains(&format!("#{long}")));
+        // What is wrong is above the buttons, and can be read without a pointer.
+        let broken = l.tr(Key::CallMicrophoneBroken);
+        push_focus(&mut ui, &l.tr(Key::CallMute));
+        press(&mut ui, KeyName::Home, false);
+        assert!(is_in_view(&mut ui, &broken), "{locale:?}");
+    }
+}
+
+/// Goes on with Tab until this has the keys.
+fn push_focus(ui: &mut Ui, name: &str) {
+    for _ in 0..40 {
+        if focused(ui) == name {
+            return;
+        }
+        press(ui, KeyName::Tab, false);
+    }
+    panic!("{name} never has the keys");
 }
 
 fn point(ui: &mut Ui, (x, y): (i32, i32), pressed: bool) {
@@ -770,7 +874,9 @@ fn the_user_chooses_their_devices() {
     });
     assert_eq!(kept.as_ref(), Some(&devices));
     assert_eq!(listed(&ui), [microphones, speakers.clone()]);
+    push(&mut ui, &words(Key::SettingsTitle));
     assert!(is_in_tree(&mut ui, &words(Key::SettingsMicrophone)));
+    push(&mut ui, &words(Key::PageClose));
     push(&mut ui, &words(Key::CallJoin));
     assert_eq!(joined(&commands), Some((3, devices.clone())));
     // A call goes on with others at once, unless they are the same.
@@ -860,7 +966,10 @@ fn the_user_chooses_a_key_to_talk() {
         hold(&words(Key::KeyScrollLock)),
     ];
     assert_eq!(ways_to_talk(&ui), (all.clone(), Some(always)));
+    push(&mut ui, &words(Key::SettingsTitle));
     assert!(is_in_tree(&mut ui, &words(Key::SettingsTalk)));
+    push(&mut ui, &words(Key::PageClose));
+    ui.take_announcements();
 
     choose(&mut ui, Talks::Held(Some(Held::F(8))));
     assert_eq!(ways_to_talk(&ui), (all, Some(hold("F8"))));
@@ -1087,7 +1196,7 @@ fn a_key_that_is_not_here_stays_chosen() {
 }
 
 /// All that is drawn.
-fn picture(ui: &mut Ui) -> Vec<u32> {
+pub(super) fn picture(ui: &mut Ui) -> Vec<u32> {
     use duydas_render::{Canvas, Color, Renderer};
     let mut canvas = Canvas::new(SIZES[0].0, SIZES[0].1, Color::WHITE).expect("a canvas");
     let mut scene = Scene::new();

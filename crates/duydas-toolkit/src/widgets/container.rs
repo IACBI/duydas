@@ -6,7 +6,7 @@ use crate::Element;
 use crate::access::AccessCx;
 use crate::event::{Event, Status};
 use crate::geometry::{Padding, Size};
-use crate::layout::{Alignment, Length, Limits, Node, Sizing};
+use crate::layout::{Alignment, Interest, Length, Limits, Node, Sizing};
 use crate::widget::{DrawCx, EventCx, LayoutCx, OverlayCx, Widget};
 
 /// How a container looks.
@@ -20,6 +20,10 @@ pub struct ContainerStyle {
     pub radius: f32,
     /// The default text color inside.
     pub text_color: Option<Color>,
+    /// The fill while the pointer is in it, or the keys are on the row of a
+    /// [browsable list](super::VirtualList::browsable) that it is. Otherwise
+    /// [quiet buttons](super::ButtonStyle::Quiet) in it are not seen, and work all the same.
+    pub attended: Option<Color>,
 }
 
 /// A box around one child.
@@ -164,7 +168,12 @@ impl<M> Widget<M> for Container<'_, M> {
             self.padding.left + self.align_x.offset(inner.width, child.size().width),
             self.padding.top + self.align_y.offset(inner.height, child.size().height),
         );
-        let node = Node::with_children(size, vec![child]).whole(self.whole);
+        let node = Node::with_children(size, vec![child])
+            .whole(self.whole)
+            .interest(Interest {
+                hover_within: self.style.attended.is_some(),
+                ..Interest::default()
+            });
         if self.clip {
             let clip = crate::geometry::Rect::from_size(size);
             node.clip(clip)
@@ -175,7 +184,10 @@ impl<M> Widget<M> for Container<'_, M> {
 
     fn draw(&self, cx: &mut DrawCx<'_>, node: &Node) {
         let bounds = node.bounds();
-        if let Some(background) = self.style.background {
+        let is_attended = cx.is_attended(node);
+        let fill = self.style.attended.filter(|_| is_attended);
+        let fill = fill.or(self.style.background);
+        if let Some(background) = fill {
             if self.style.radius > 0.0 {
                 cx.fill_rounded(bounds, self.style.radius, background);
             } else {
@@ -199,7 +211,7 @@ impl<M> Widget<M> for Container<'_, M> {
             .map_or(0.0, |(_, width)| (width * scale).max(1.0));
         let edges = (self.style.radius * scale).max(border);
         let clear_of_edges = (self.padding.min() * scale).floor() >= edges;
-        let background = match self.style.background {
+        let background = match fill {
             Some(color) if clear_of_edges => color,
             None if clear_of_edges => cx.background(),
             _ => Color::TRANSPARENT,
@@ -207,11 +219,18 @@ impl<M> Widget<M> for Container<'_, M> {
         let text_color = self.style.text_color.unwrap_or_else(|| cx.text_color());
         cx.with_background(background, |cx| {
             cx.with_text_color(text_color, |cx| {
-                if self.clip {
-                    cx.with_clip(bounds, |cx| cx.draw_child(&self.content, child));
-                } else {
-                    cx.draw_child(&self.content, child);
-                }
+                // One without that look changes nothing for what is in it.
+                let is_seen = match self.style.attended {
+                    Some(_) => is_attended,
+                    None => cx.sees_quiet,
+                };
+                cx.with_quiet(is_seen, |cx| {
+                    if self.clip {
+                        cx.with_clip(bounds, |cx| cx.draw_child(&self.content, child));
+                    } else {
+                        cx.draw_child(&self.content, child);
+                    }
+                });
             });
         });
     }

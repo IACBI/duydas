@@ -93,6 +93,8 @@ struct Core<M> {
     /// The size and scale of the last layout, to tell a layout during a resize.
     laid_out: Option<((u32, u32), f32)>,
     pointer: Option<(i32, i32)>,
+    /// It is outside the window, but a widget still holds it captured.
+    has_pointer_left: bool,
     hits: Vec<Hit>,
     orders: HashMap<Id, u32>,
     reveal: Option<Id>,
@@ -163,6 +165,7 @@ impl<A: App> UserInterface<A> {
                 scale: valid_scale(scale),
                 laid_out: None,
                 pointer: None,
+                has_pointer_left: false,
                 hits: Vec::new(),
                 orders: HashMap::new(),
                 reveal: None,
@@ -481,6 +484,7 @@ impl<A: App> UserInterface<A> {
             origin: 0,
             translate: 0,
             background: theme.background.with_alpha(255),
+            sees_quiet: true,
             text_color: theme.text,
             ime_area: None,
         };
@@ -550,6 +554,7 @@ impl<A: App> UserInterface<A> {
             }
             window::Event::PointerMoved { x, y } => {
                 self.core.pointer = Some((x, y));
+                self.core.has_pointer_left = false;
                 let position = self.core.logical(x, y);
                 let event = Event::PointerMoved { position };
                 if self.core.interaction.capture.is_some() {
@@ -564,6 +569,9 @@ impl<A: App> UserInterface<A> {
                 if self.core.interaction.capture.is_none() {
                     self.core.pointer = None;
                     self.core.update_hover();
+                } else {
+                    // Whoever drags still needs to know where it is.
+                    self.core.has_pointer_left = true;
                 }
             }
             window::Event::PointerButton {
@@ -573,6 +581,7 @@ impl<A: App> UserInterface<A> {
                 y,
             } => {
                 self.core.pointer = Some((x, y));
+                self.core.has_pointer_left = false;
                 let position = self.core.logical(x, y);
                 if let Some(capture) = self.core.interaction.capture {
                     // While a press holds the pointer, other buttons do nothing.
@@ -874,7 +883,7 @@ impl<A: App> UserInterface<A> {
                 .rev()
                 .find(|hit| hit.interest.focusable && contains(&hit.rect, x, y))
                 .map(|hit| hit.id);
-            if core.interaction.focused != target {
+            if core.interaction.focused != target || core.interaction.focus_visible {
                 core.interaction.focused = target;
                 core.redraw = true;
             }
@@ -974,6 +983,7 @@ impl<A: App> UserInterface<A> {
             self.core.interaction.capture = None;
             self.core.capture_button = None;
             self.core.redraw = true;
+            self.core.update_hover();
         } else if self.core.interaction.popup.is_some() {
             let root = self.app.view();
             self.core.views += 1;
@@ -1257,6 +1267,10 @@ impl<M> Core<M> {
 
     /// Hover and cursor from the last layout's hit list.
     fn update_hover(&mut self) {
+        // Nothing holds it any more, for whatever reason.
+        if self.interaction.capture.is_none() && std::mem::take(&mut self.has_pointer_left) {
+            self.pointer = None;
+        }
         // Under an open pop-up, nothing is hovered. One closed since the last layout no longer
         // hides anything, and its widgets are gone, though the hit list still holds them.
         let above = match (self.interaction.popup, self.popup_rect) {
@@ -1264,6 +1278,15 @@ impl<M> Core<M> {
             // Nothing in it is there any more.
             _ => &self.hits[..self.popup_hits],
         };
+        let within = self.pointer.and_then(|(x, y)| {
+            let mut above = above.iter().rev();
+            above.find(|h| h.interest.hover_within && contains(&h.rect, x, y))
+        });
+        let within = within.map(|h| h.id);
+        if within != self.interaction.hovered_within {
+            self.interaction.hovered_within = within;
+            self.redraw = true;
+        }
         let (hovered, cursor) = match self.pointer {
             Some((x, y)) => {
                 let under = |h: &&Hit| contains(&h.rect, x, y);

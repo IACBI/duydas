@@ -8,8 +8,8 @@ use duydas_sys::window::Cursor;
 use crate::Element;
 use crate::access::{AccessCx, label};
 use crate::event::{Event, Key, PointerButton, Status};
-use crate::geometry::{Padding, Size};
-use crate::layout::{Interest, Length, Limits, Node, Sizing};
+use crate::geometry::{Padding, Rect, Size};
+use crate::layout::{Interest, Length, Limits, Node, RowKeys, Sizing};
 use crate::theme::mix;
 use crate::widget::{DrawCx, EventCx, LayoutCx, OverlayCx, Widget};
 
@@ -29,6 +29,11 @@ pub enum ButtonStyle {
     /// As [`Text`](Self::Text), and as quiet as a caption until hovered or focused: for something
     /// that each row of a long list has.
     Quiet,
+    /// One line of a list to go through, such as a channel: muted text, until hovered.
+    Row,
+    /// As [`Row`](Self::Row), for the line that is open now: with a fill, and a bar in the accent at
+    /// its start, as the fill alone is faint.
+    RowOpen,
 }
 
 /// A button that publishes a message when clicked, or when Enter or Space is pressed while it
@@ -83,6 +88,9 @@ struct Pressed {
 }
 
 const RADIUS: f32 = 6.0;
+/// The bar of [`ButtonStyle::RowOpen`], and how far it stays from the top and the bottom.
+const BAR: f32 = 3.0;
+const BAR_INSET: f32 = 8.0;
 
 impl<'a, M> Button<'a, M> {
     /// The message a press publishes; without one the button is disabled.
@@ -210,10 +218,12 @@ impl<M: Clone> Widget<M> for Button<'_, M> {
         }
         Node::with_children(size, vec![child]).interest(Interest {
             hover: enabled,
+            hover_within: false,
             focusable: enabled,
             in_row: self.in_row,
             names_row: self.names_row,
             in_current_row: false,
+            row_keys: RowKeys::Away,
             inherits_focus: false,
             catches_focus: enabled && self.catches_focus,
             ime: false,
@@ -229,15 +239,19 @@ impl<M: Clone> Widget<M> for Button<'_, M> {
         let pressed =
             cx.is_captured(node) && cx.state::<State>(node).is_some_and(|s| s.pressed.over);
         let hovered = cx.is_hovered(node);
+        let is_used = hovered || pressed || cx.shows_focus(node);
+        if self.style == ButtonStyle::Quiet && !is_used && !cx.is_focused(node) && !cx.sees_quiet {
+            return;
+        }
         let (fill, text) = match self.style {
             ButtonStyle::Primary => (Some(theme.primary), theme.on_primary),
             ButtonStyle::Secondary => (Some(theme.surface), theme.text),
             ButtonStyle::Chosen => (Some(theme.surface), theme.primary),
             ButtonStyle::Text => (None, theme.primary),
-            ButtonStyle::Quiet if hovered || pressed || cx.shows_focus(node) => {
-                (None, theme.primary)
-            }
-            ButtonStyle::Quiet => (None, theme.text_muted),
+            ButtonStyle::Quiet if is_used => (None, theme.primary),
+            ButtonStyle::RowOpen => (Some(theme.surface), theme.text),
+            ButtonStyle::Row if is_used => (None, theme.text),
+            ButtonStyle::Quiet | ButtonStyle::Row => (None, theme.text_muted),
         };
         // States move the fill away from the label, so the label keeps its contrast.
         let tint = |base: duydas_render::Color| {
@@ -269,7 +283,17 @@ impl<M: Clone> Widget<M> for Button<'_, M> {
                 };
                 cx.stroke(bounds, RADIUS, 2.0, edge);
             }
-            ButtonStyle::Primary | ButtonStyle::Text | ButtonStyle::Quiet => {}
+            ButtonStyle::RowOpen => {
+                let inset = BAR_INSET.min(bounds.height / 4.0);
+                let bar = Rect {
+                    y: bounds.y + inset,
+                    width: BAR,
+                    height: bounds.height - 2.0 * inset,
+                    ..bounds
+                };
+                cx.fill_rounded(bar, BAR / 2.0, theme.primary);
+            }
+            ButtonStyle::Primary | ButtonStyle::Text | ButtonStyle::Quiet | ButtonStyle::Row => {}
         }
         if cx.shows_focus(node) {
             cx.stroke(bounds.expand(3.0), RADIUS + 3.0, 2.0, theme.focus);
@@ -423,6 +447,8 @@ mod tests {
                 (theme.surface, theme.text),
                 // A chosen one, and a text button while hovered or pressed.
                 (theme.surface, theme.primary),
+                // A line of a list on a panel, before anything happens to it.
+                (theme.panel, theme.text_muted),
             ];
             for (fill, label) in pairs {
                 for (state, t) in [("hovered", 0.1), ("pressed", 0.2)] {

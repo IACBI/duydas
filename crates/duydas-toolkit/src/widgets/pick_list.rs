@@ -13,7 +13,7 @@ use crate::access::{AccessCx, label};
 use crate::event::{Event, Key, KeyEvent, PointerButton, Status};
 use crate::geometry::{Padding, Point, Rect, Size, snap, snap_rect};
 use crate::id::key_of;
-use crate::layout::{Interest, Length, Limits, Node, Sizing};
+use crate::layout::{Interest, Length, Limits, Node, RowKeys, Sizing};
 use crate::text::TextStyle;
 use crate::widget::{DrawCx, EventCx, LayoutCx, OverlayCx, Widget};
 
@@ -186,10 +186,12 @@ where
         }
         Node::with_children(size, vec![text]).interest(Interest {
             hover: true,
+            hover_within: false,
             focusable: true,
             in_row: false,
             names_row: false,
             in_current_row: false,
+            row_keys: RowKeys::Away,
             inherits_focus: false,
             catches_focus: false,
             ime: false,
@@ -776,7 +778,13 @@ impl<M> Widget<M> for Menu<'_, M> {
                         Self::drag(cx, node, grab);
                     }
                 } else {
-                    cx.state::<MenuState>(node).armed = true;
+                    let index = self.row_at(cx, node, &state);
+                    let menu = cx.state::<MenuState>(node);
+                    menu.armed = true;
+                    if index.is_some() {
+                        menu.highlight = index;
+                    }
+                    cx.request_redraw();
                 }
                 Status::Captured
             }
@@ -789,7 +797,11 @@ impl<M> Widget<M> for Menu<'_, M> {
                 if cx.is_captured(node) {
                     cx.release();
                     cx.state::<MenuState>(node).drag = None;
-                } else if armed && let Some(index) = self.row_at(cx, node, &state) {
+                } else if armed
+                    && let Some(index) = self.row_at(cx, node, &state)
+                    // Not one that came to be under a pointer that stood still.
+                    && state.highlight == Some(index)
+                {
                     // A release over an option picks it, also at the end of a drag from the pick
                     // list that opened the menu. What was under the menu is no part of a double
                     // click on the option.

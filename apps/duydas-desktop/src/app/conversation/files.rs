@@ -390,6 +390,7 @@ impl Conversation {
         };
         // It stays the same one whatever it does, and keeps the keys.
         let button = in_row(l.tr(key))
+            .style(ButtonStyle::Text)
             .label(l.tr_args(label, &args!(name = file.name.as_str())))
             .on_press(AppMessage::Conversation(message));
         let all = size(l, file.bytes);

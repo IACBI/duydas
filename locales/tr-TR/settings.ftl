@@ -1,4 +1,7 @@
 settings-title = Ayarlar
+settings-calls = Görüşmeler
+settings-general = Genel
+settings-account = Hesap
 settings-language = Dil
 settings-notices = Bildirimler
 notices-text = Adlar ve metinle

@@ -954,9 +954,13 @@ fn an_author_without_a_name_has_a_number() {
 fn the_language_changes_at_once_and_keeps_the_draft() {
     let (mut ui, _commands) = start(UiLocale::SHIPPED[0], SIZES[0], 1.0);
     type_text(&mut ui, "taslak");
-    // The lowest of what can be clicked in the sidebar.
-    let picker = find(&mut ui, Cursor::Pointer, (0..720).rev().map(|y| (60, y)));
-    click(&mut ui, picker);
+    ui.update(manage::manage(manage::Message::Open(
+        manage::Page::Settings,
+    )));
+    let label = say(Key::SettingsLanguage).expect("words");
+    let is_picker = |node: &Node| node.role == Role::ComboBox && node.name == label;
+    let place = walk(&mut ui, is_picker).expect("the list").bounds;
+    click(&mut ui, (place.x + 5, place.y + 5));
     press(&mut ui, KeyName::ArrowDown, false);
     press(&mut ui, KeyName::Enter, false);
     let app = ui.app();

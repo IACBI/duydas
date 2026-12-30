@@ -3,6 +3,7 @@ invites-heading = Davetler
 people-open = Kişiler
 people-heading = #{ $channel } kanalındaki kişiler
 page-close = Mesajlara dön
+page-close-to-settings = Ayarlara dön
 no-channels-yet = Henüz hiçbir kanalda değilsiniz. Bir kanal açabilirsiniz.
 channel-name = Kanalın adı
 channel-new-hint = Başlangıçta kanalda yalnız siz olursunuz. Sonra başkalarını ekleyebilirsiniz.

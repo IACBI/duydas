@@ -23,7 +23,7 @@ use crate::editor::{
 use crate::event::{Event, ImeEvent, Key, KeyEvent, PointerButton, Status};
 use crate::geometry::{Padding, Point, Rect, Size};
 use crate::keymap::{Command, Extent, Keymap, Motion, Scroll};
-use crate::layout::{Interest, Length, Limits, Node, Sizing};
+use crate::layout::{Interest, Length, Limits, Node, RowKeys, Sizing};
 use crate::text::{Paragraph, TextStyle};
 use crate::theme::mix;
 use crate::widget::{DOUBLE_CLICK, DOUBLE_CLICK_SLOP, DrawCx, EventCx, LayoutCx, Widget};
@@ -488,10 +488,12 @@ impl<M: Clone> Widget<M> for TextEditor<'_, M> {
             .scroll(offset)
             .interest(Interest {
                 hover: enabled,
+                hover_within: false,
                 focusable: enabled,
                 in_row: false,
                 names_row: false,
                 in_current_row: false,
+                row_keys: RowKeys::Away,
                 inherits_focus: false,
                 catches_focus: enabled && self.catches_focus,
                 ime: enabled && !self.content.is_secret(),
