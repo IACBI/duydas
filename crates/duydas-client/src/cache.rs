@@ -658,8 +658,14 @@ impl Cache {
         for (channel_id, timeline) in &mut self.timelines {
             if self.shown != Some(*channel_id) {
                 dropped |= timeline.trim(most);
-                // Dropping messages leaves their room.
-                timeline.messages.shrink_to(2 * timeline.messages.len());
+                // Dropping messages leaves their room. A new one is much faster than `shrink_to`,
+                // which took Windows most of a second for thousands of channels.
+                let messages = &mut timeline.messages;
+                if messages.capacity() > 2 * messages.len() {
+                    let mut fewer = VecDeque::with_capacity(messages.len());
+                    fewer.append(messages);
+                    *messages = fewer;
+                }
             }
         }
         dropped
