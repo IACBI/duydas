@@ -226,7 +226,7 @@ All notable changes to this project are documented here. The format follows [Kee
 ### Security
 
 - One address may have an eighth of the server's connections at most, so nobody can keep everybody else out. Behind a proxy, that has to limit them (ADR 0130).
-- A server cannot fill the app's memory with updates that come faster than they are written to the disk (ADR 0130).
+- A server cannot fill the app's memory with updates that come faster than they are written to the disk, nor with messages, calls or names that have more in them than there can be (ADR 0130).
 - A message of thousands of joiners does not keep the window from answering (ADR 0130).
 - The name of a file is shown without characters that make its ending look like another one (ADR 0130).
 - On macOS, programs that listen to the keyboard do not get what is typed into a password field, and dead keys work in it (ADR 0078).
