@@ -158,6 +158,11 @@ impl fmt::Debug for Timeline {
     }
 }
 
+fn text_of(message: &HistoryMessage) -> usize {
+    let names = message.files.iter().map(|file| file.name.len());
+    message.content.len() + names.sum::<usize>()
+}
+
 impl Timeline {
     /// The messages, the oldest first.
     pub fn messages(&self) -> impl DoubleEndedIterator<Item = &HistoryMessage> + ExactSizeIterator {
@@ -181,12 +186,7 @@ impl Timeline {
     fn too_many(&self, most: Most) -> usize {
         let mut text = 0;
         let fits = |message: &&HistoryMessage| {
-            text += message.content.len();
-            text += message
-                .files
-                .iter()
-                .map(|file| file.name.len())
-                .sum::<usize>();
+            text += text_of(message);
             text <= most.text
         };
         let last = self.messages.iter().rev().take(most.messages);
@@ -231,8 +231,8 @@ impl Timeline {
     }
 }
 
-/// What is kept of one channel.
-#[derive(Clone, Copy)]
+/// What is kept of one channel, or how much came for all.
+#[derive(Clone, Copy, Default)]
 struct Most {
     messages: usize,
     text: usize,
@@ -271,6 +271,8 @@ pub struct Cache {
     unsent: Vec<Unsent>,
     /// The channel that the user looks at.
     shown: Option<u64>,
+    /// What came since all channels were last trimmed.
+    came: Most,
     file: Option<Kept>,
 }
 
@@ -650,11 +652,14 @@ impl Cache {
 
     /// Says whether it dropped anything.
     fn trim(&mut self) -> bool {
+        self.came = Most::default();
         let most = self.most();
         let mut dropped = false;
         for (channel_id, timeline) in &mut self.timelines {
             if self.shown != Some(*channel_id) {
                 dropped |= timeline.trim(most);
+                // Dropping messages leaves their room.
+                timeline.messages.shrink_to(2 * timeline.messages.len());
             }
         }
         dropped
@@ -776,12 +781,19 @@ impl Cache {
             VERSION.clone_into(&mut timeline.left_out_by);
         }
         let messages = message.iter().map(kept).collect();
+        let text = message.as_ref().map_or(0, text_of);
         timeline.messages.extend(message);
         if let Some(most) = trims {
             timeline.trim(most);
         }
         let record = timeline.record(channel_id, false, messages);
         self.keep(&record, false);
+        // Many channels hold too much together before one of them is trimmed.
+        self.came.messages += 1;
+        self.came.text += text;
+        if self.came.messages >= OF_ALL || self.came.text >= TEXT {
+            self.trim();
+        }
     }
 
     /// Does what a record says.

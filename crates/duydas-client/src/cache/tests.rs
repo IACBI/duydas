@@ -383,6 +383,49 @@ fn reactions_from_before_a_gap_do_not_count() {
     }
 }
 
+/// A channel drops its old messages at every hundredth, which many channels never get to.
+#[test]
+fn many_short_channels_do_not_keep_everything() {
+    let kept = |cache: &Cache| {
+        let timelines = cache.timelines.values();
+        let of = |t: &Timeline| (t.messages.len(), t.messages.capacity());
+        timelines
+            .map(of)
+            .fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1))
+    };
+    let mut cache = Cache::in_memory();
+    for channel_id in 1..=5000 {
+        cache.apply(&resync(channel_id, 0));
+        for sequence in 1..IN_A_RECORD as u64 {
+            cache.apply(&event(channel_id, sequence));
+        }
+    }
+    let (messages, room) = kept(&cache);
+    assert!(messages <= 2 * OF_ALL, "{messages}");
+    assert!(room <= 6 * OF_ALL, "{room}");
+    // The one that somebody looks at stays whole, and so does the last one of each.
+    let mut cache = Cache::in_memory();
+    cache.apply(&resync(1, 0));
+    cache.apply(&resync(2, 0));
+    cache.show(Some(1));
+    let mut long = event(2, 1);
+    if let Update::Message { message, .. } = &mut long {
+        message.content = "x".repeat(TEXT);
+    }
+    cache.apply(&event(1, 1));
+    cache.apply(&event(1, 2));
+    cache.apply(&long);
+    cache.apply(&event(2, 2));
+    assert_eq!(sequences(&cache, 1), [1, 2]);
+    assert_eq!(sequences(&cache, 2), [1, 2]);
+    // Long texts are counted too: a second one of these is not kept beside the first.
+    if let Update::Message { sequence, .. } = &mut long {
+        *sequence = 3;
+    }
+    cache.apply(&long);
+    assert_eq!(sequences(&cache, 2), [3]);
+}
+
 /// Nobody can fill the memory by reacting to old messages. A page that was asked for before that may
 /// be too old then, and the next one is not.
 #[test]
