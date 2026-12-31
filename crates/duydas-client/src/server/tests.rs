@@ -204,6 +204,15 @@ fn messages_do_not_have_more_than_there_can_be() {
         assert_eq!(answers(&name), fits);
         let send_id = |m: &mut HistoryMessage| m.send_id = vec![1; 64 + more];
         assert_eq!(answers(&send_id), fits);
+        let reactions = |m: &mut HistoryMessage| {
+            let reaction = |number| Reaction {
+                emoji: format!("{number:03}"),
+                count: 1,
+                mine: false,
+            };
+            m.reactions = (0..100 + more).map(reaction).collect();
+        };
+        assert_eq!(answers(&reactions), fits);
     }
 }
 

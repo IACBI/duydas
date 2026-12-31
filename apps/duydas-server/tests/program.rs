@@ -949,7 +949,7 @@ fn clients_do_not_take_all_the_files_that_the_system_allows() {
     use std::net::TcpStream;
     use std::time::Duration;
 
-    let Some(config) = empty_database!("duydas_p_files") else {
+    let Some(config) = empty_database!("duydas_p_full") else {
         return;
     };
     // One address gets all of them only if it is a proxy's.

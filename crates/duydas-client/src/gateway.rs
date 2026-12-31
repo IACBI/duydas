@@ -32,6 +32,9 @@ mod tests;
 const POSITIONS: usize = 1000;
 /// The longest emoji under a message, in bytes. Longer ones than any there is would be something else.
 pub(crate) const LONGEST_EMOJI: usize = 64;
+/// The most different emojis under a message. The server has far fewer, and each change of one is
+/// told and written with all of them.
+pub(crate) const MOST_REACTIONS: usize = 100;
 /// The longest name of a user, in bytes, and by far.
 const LONGEST_NAME: usize = 1024;
 /// The longest send_id. Those of this client have 16 bytes.
@@ -41,7 +44,7 @@ const LONGEST_SEND_ID: usize = 64;
 const MOST_IN_CALL: usize = 1000;
 const MOST_IN_CALLS: usize = 10_000;
 /// A server that has more channels for one user than this makes no sense.
-const MOST_CHANNELS: usize = if cfg!(test) { 1500 } else { 100_000 };
+const MOST_CHANNELS: usize = if cfg!(test) { 1500 } else { 10_000 };
 
 /// How much may wait for the server. A server can have answers made without an end, such as to
 /// pings, and take only a little of them now and then.

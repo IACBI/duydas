@@ -20,7 +20,7 @@ use duydas_sys::crypto::{self, wipe};
 
 use crate::address::Address;
 use crate::attached::Attached;
-use crate::gateway::{self, LONGEST_EMOJI};
+use crate::gateway::{self, LONGEST_EMOJI, MOST_REACTIONS};
 use crate::secret::{Secret, append, wipe_text};
 use crate::session::VaultError;
 use crate::wire::{ConnectError, Interrupt, Wire};
@@ -305,7 +305,6 @@ impl Server {
             && messages.is_sorted_by(|a, b| a.sequence > b.sequence)
             // This is also what says that no message has the number 0.
             && messages.iter().all(can_be)
-            && messages.iter().all(|message| are_reactions(&message.reactions))
             && messages
                 .first()
                 .is_none_or(|first| before.is_none_or(|before| first.sequence < before))
@@ -788,13 +787,15 @@ fn refusal(answer: &Answer) -> Error {
 }
 
 fn can_be(m: &HistoryMessage) -> bool {
-    gateway::can_be(m.sequence, m.reply_to, &m.author_name, &m.send_id, &m.files)
+    are_reactions(&m.reactions)
+        && gateway::can_be(m.sequence, m.reply_to, &m.author_name, &m.send_id, &m.files)
 }
 
 /// The server gives each emoji once, in the order of their bytes, and only those that someone put
 /// there. The app finds them by the emoji.
 fn are_reactions(reactions: &[Reaction]) -> bool {
-    reactions.is_sorted_by(|a, b| a.emoji < b.emoji)
+    reactions.len() <= MOST_REACTIONS
+        && reactions.is_sorted_by(|a, b| a.emoji < b.emoji)
         && reactions
             .iter()
             .all(|r| (1..=LONGEST_EMOJI).contains(&r.emoji.len()) && r.count > 0)

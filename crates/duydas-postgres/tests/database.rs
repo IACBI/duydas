@@ -821,7 +821,7 @@ fn only_one_makes_each_change() {
 /// Whoever holds the lock is waited for, but not for ever.
 #[test]
 fn the_wait_for_another_program_has_a_limit() {
-    in_database!("duydas_m_wait", |open| {
+    in_database!("duydas_m_waits_for", |open| {
         let mut other = open(|_| {});
         let mut transaction = other.begin(Isolation::ReadCommitted).expect("one");
         // "duydas" in ASCII, which must stay the same in all versions.
