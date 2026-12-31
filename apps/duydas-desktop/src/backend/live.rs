@@ -346,7 +346,9 @@ impl Live {
                     if is_over {
                         said(&work, number, News::UploadsOver);
                     }
-                })?;
+                })
+                // The gateway's thread would go on for a session that nobody has.
+                .inspect_err(|_| gateway_stop.stop())?;
         }
         let mut live = Self {
             number,
