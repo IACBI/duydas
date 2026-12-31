@@ -5,6 +5,7 @@
 //! `Authorization: Bearer`. `GET /v1/voice` does with the ticket of a place in a call, whose voice then
 //! goes through it (ADR 0120). The other requests are in `web` (ADR 0071).
 
+use std::collections::HashMap;
 use std::fmt;
 use std::io;
 use std::mem;
@@ -127,6 +128,8 @@ pub enum Notice<'a> {
     /// A request from this machine says that it came through a proxy, but
     /// [`Rules::behind_proxy`] is off. All clients count as one address then.
     UnknownProxy,
+    /// One address has as many connections as it may, so another of its connections was refused.
+    CrowdedAddress(usize),
     /// The system did not let the server accept a connection, or wait on it.
     NotAccepted(&'a io::Error),
     /// Only so many clients can be connected at a time, as the system does not let the server have
@@ -137,6 +140,10 @@ pub enum Notice<'a> {
 /// Files that the server may have open besides the sockets of its clients, of the pool and those
 /// it listens on. It needs far fewer.
 const OWN_FILES: usize = 64;
+
+/// What part of the connections one address may have at once. A whole community can be behind one
+/// address, but none may keep everybody else out.
+const SHARE: usize = 8;
 
 type Tell = Box<dyn FnMut(Notice<'_>) + Send>;
 
@@ -190,6 +197,12 @@ pub fn server(
             tell(Notice::FewClients(options.connections));
         }
     }
+    // Those that come through a proxy all have its address. It has to count them itself.
+    let most_from_one = if rules.behind_proxy {
+        usize::MAX
+    } else {
+        options.connections.div_ceil(SHARE)
+    };
     let handle = Arc::new(OnceLock::new());
     let most_in_call = calls.as_ref().map_or(0, |calls| calls.most_in_call);
     let is_over = Arc::new(AtomicBool::new(false));
@@ -210,6 +223,7 @@ pub fn server(
         gateway: Gateway::new(log, rules.room.longest, most_in_call),
         voice: voice.transpose()?,
         web: Web::new(rules),
+        crowd: Crowd::new(most_from_one),
         pool,
         passwords,
         tls,
@@ -229,6 +243,7 @@ pub struct Site {
     gateway: Gateway<Id>,
     voice: Option<Voice>,
     web: Web<Id>,
+    crowd: Crowd,
     pool: Pool,
     passwords: Passwords,
     tls: Option<Arc<ServerConfig>>,
@@ -239,6 +254,39 @@ pub struct Site {
 impl fmt::Debug for Site {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Site").finish_non_exhaustive()
+    }
+}
+
+/// How many connections each address has.
+#[derive(Debug)]
+struct Crowd {
+    most: usize,
+    here: HashMap<Place, usize>,
+}
+
+impl Crowd {
+    fn new(most: usize) -> Self {
+        Self {
+            most,
+            here: HashMap::new(),
+        }
+    }
+
+    /// Whether another one may come. It is counted then.
+    fn enter(&mut self, place: Place) -> bool {
+        let here = self.here.entry(place).or_default();
+        let may = *here < self.most;
+        *here += usize::from(may);
+        may
+    }
+
+    fn leave(&mut self, place: Place) {
+        if let Some(here) = self.here.get_mut(&place) {
+            *here -= 1;
+            if *here == 0 {
+                self.here.remove(&place);
+            }
+        }
     }
 }
 
@@ -935,6 +983,11 @@ impl Service for Site {
             None => Stream::plain(),
             Some(config) => Stream::server(config, link.now(), HANDSHAKE_WITHIN).ok()?,
         };
+        let place = Place::new(peer.ip());
+        if !self.crowd.enter(place) {
+            (self.tell)(Notice::CrowdedAddress(self.crowd.most));
+            return None;
+        }
         let mut visitor = Visitor {
             stream,
             peer,
@@ -946,7 +999,7 @@ impl Service for Site {
             until: None,
             taking: None,
             left: false,
-            place: Place::new(peer.ip()),
+            place,
         };
         self.settle(&mut visitor, link);
         Some(visitor)
@@ -1096,6 +1149,7 @@ impl Service for Site {
 
     fn closed(&mut self, id: Id, mut visitor: Visitor, _why: Closed) {
         self.taken(&mut visitor);
+        self.crowd.leave(Place::new(visitor.peer.ip()));
         self.gateway.closed(id);
         self.follow(&mut Reach::None);
     }

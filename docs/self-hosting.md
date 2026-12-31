@@ -123,6 +123,7 @@ map $http_upgrade $duydas_connection {
     default upgrade;
     ''      '';
 }
+limit_conn_zone $binary_remote_addr zone=duydas:10m;
 
 server {
     listen 443 ssl;
@@ -132,6 +133,7 @@ server {
     ssl_certificate_key /etc/letsencrypt/live/chat.example.org/privkey.pem;
 
     location / {
+        limit_conn duydas 1000;
         proxy_pass http://127.0.0.1:8080;
         proxy_http_version 1.1;
         proxy_set_header Host $host;
@@ -145,6 +147,8 @@ server {
 ```
 
 **Nobody but the proxy may reach the server then.** Otherwise clients can make up where they come from, and the limits on wrong passwords for each address do not hold. If the server listens on an address that others can reach, a firewall or a network of its own has to see to that.
+
+The server lets one address have an eighth of its connections, so that nobody can keep everybody else out. Behind a proxy it cannot tell, as all connections have the proxy's address. That is why the proxy has a limit of its own above. Lower it if you do not expect hundreds of people behind one address.
 
 If the proxy does not send the address, or `DUYDAS_BEHIND_PROXY` was forgotten for a proxy on the same machine, the server says so in its log.
 

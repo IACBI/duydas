@@ -701,7 +701,7 @@ fn listen(addresses: &[SocketAddr]) -> Result<Vec<TcpListener>, Failure> {
 /// Writes down what the server wants the operator to know, but the same only now and then.
 fn notices() -> impl FnMut(Notice<'_>) + Send + 'static {
     let (mut no_address, mut unknown_proxy) = (Seldom::default(), Seldom::default());
-    let mut not_accepted = Seldom::default();
+    let (mut not_accepted, mut crowded) = (Seldom::default(), Seldom::default());
     move |notice| match notice {
         Notice::NoAddress => {
             if no_address.may() {
@@ -716,6 +716,15 @@ fn notices() -> impl FnMut(Notice<'_>) + Send + 'static {
                     "a request came with X-Forwarded-For from this machine. If there is a proxy, \
                      set DUYDAS_BEHIND_PROXY=yes, or all clients share the limits of one address",
                 );
+            }
+        }
+        Notice::CrowdedAddress(most) => {
+            if crowded.may() {
+                say(&format!(
+                    "a connection was refused, as its address has {most} already, and one address \
+                     may not have more. If all clients come through a proxy, set \
+                     DUYDAS_BEHIND_PROXY=yes"
+                ));
             }
         }
         Notice::NotAccepted(error) => {

@@ -11,6 +11,9 @@
 //! the last four arguments are its own database. **This leaves its users and its channels there**,
 //! so each run needs a new database that is for nothing else.
 //!
+//! One address may have an eighth of the server's connections, unless it has
+//! `DUYDAS_BEHIND_PROXY=yes`. So for more clients than that, it has to be set.
+//!
 //! One thread reads for all the clients of the channel, and their time is in the figures.
 
 #![allow(clippy::print_stdout)]
