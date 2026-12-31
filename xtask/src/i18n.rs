@@ -71,7 +71,11 @@ pub(crate) fn check(root: &Path, strict: bool) -> Result<(), String> {
                 ));
             }
             for var in src.variables.difference(&msg.variables) {
-                // Allowed (e.g. a language without a plural form may drop a count), but suspicious.
+                // A number that only chooses the plural form has its text beside it, and a language
+                // with one form shows that alone.
+                if msg.variables.contains(&format!("{var}Text")) {
+                    continue;
+                }
                 warnings.push(format!("{tag}: `{id}` does not use ${var}"));
             }
         }
