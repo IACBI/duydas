@@ -212,6 +212,26 @@ fn what_does_not_fit_in_a_line_goes_to_the_next() {
 }
 
 #[test]
+fn a_line_can_have_everything_at_its_top() {
+    let tops = |alignment: Option<Alignment>| {
+        let mut ui = ui(alignment, |alignment| {
+            let children = [10.0, 30.0].map(|height| Space::new(50.0, height).into());
+            let line = wrap(children);
+            match *alignment {
+                Some(alignment) => line.align_items(alignment),
+                None => line,
+            }
+            .into()
+        });
+        let root = ui.layout_tree();
+        [0, 1].map(|at: usize| root.children()[at].bounds().y)
+    };
+    assert_eq!(tops(None), [10.0, 0.0]);
+    assert_eq!(tops(Some(Alignment::Start)), [0.0, 0.0]);
+    assert_eq!(tops(Some(Alignment::End)), [20.0, 0.0]);
+}
+
+#[test]
 fn lines_are_as_wide_as_the_widest() {
     let mut ui = ui((), |_| {
         let sizes = [60.0, 50.0, 80.0];

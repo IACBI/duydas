@@ -1044,6 +1044,30 @@ fn the_app_starts_with_the_theme_that_was_chosen() {
     assert!(ui.next_frame().is_some());
 }
 
+/// Nobody can follow a line across a whole wide window.
+#[test]
+fn lines_of_messages_do_not_get_longer_with_the_window() {
+    let content = "kelime ".repeat(80).trim_end().to_owned();
+    let height = |width: u32| {
+        let (mut ui, _commands) = start(UiLocale::SHIPPED[0], (width, 900), 1.0);
+        let messages = vec![HistoryMessage {
+            content: content.clone(),
+            ..written(7)
+        }];
+        let shown = Event::Shown {
+            channel_id: 3,
+            older: None,
+            messages,
+        };
+        hear(&mut ui, shown);
+        let row = walk(&mut ui, |node| node.name.contains("kelime kelime"));
+        row.expect("the message").bounds.height
+    };
+    // More lines in a narrow window, and as many in a very wide one as in a wide one.
+    let (narrow, wide, wider) = (height(900), height(1600), height(2800));
+    assert!(narrow > wide && wide == wider, "{narrow} {wide} {wider}");
+}
+
 /// In a window with room for them, the first screens are around its middle.
 #[test]
 fn the_first_screens_are_in_the_middle() {
