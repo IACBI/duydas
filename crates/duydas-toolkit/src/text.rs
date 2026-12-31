@@ -216,10 +216,12 @@ impl TextSystem {
         if self.shaped.len() > CACHE_ENTRIES || text > CACHE_TEXT {
             self.shaped.retain(|_, e| e.pass >= keep);
         }
-        let text: usize = self.laid.values().map(|e| e.shaped.text().len()).sum();
-        if self.laid.len() > CACHE_ENTRIES || text > CACHE_TEXT {
+        let laid: usize = self.laid.values().map(|e| e.shaped.text().len()).sum();
+        if self.laid.len() > CACHE_ENTRIES || laid > CACHE_TEXT {
             self.laid.retain(|_, e| e.pass >= keep);
         }
+        // What was in use now may be what is too much, and goes once it is not.
+        self.has_new = text.max(laid) > CACHE_TEXT;
     }
 
     /// `text` in `style` at `scale`, with lines broken at `width` physical pixels.

@@ -923,10 +923,14 @@ impl Handler for Busy {
                 ..
             }) => {
                 typing.keys.push((key, pressed, repeat));
-                if !pressed {
+                let client = typing.client.as_mut().expect("client");
+                if !pressed && typing.step == 2 {
                     cx.exit();
+                } else if !pressed {
+                    // The same again: the first time may not use up what helps.
+                    typing.step = 2;
+                    client.key(typing.keyboard, KEY_A, true);
                 } else if !repeat {
-                    let client = typing.client.as_mut().expect("client");
                     client.key(typing.keyboard, KEY_A, false);
                     let due = inner(cx).keyboard.borrow().repeat_deadline();
                     let due = due.expect("a key that repeats");
@@ -947,7 +951,8 @@ fn wayland_a_key_let_go_of_during_a_slow_frame_does_not_repeat() {
     };
     let busy = run(WindowOptions::default(), Busy::default()).expect("run");
     let a = Key::Character('a');
-    assert_eq!(busy.0.keys, [(a, true, false), (a, false, false)]);
+    let tap = [(a, true, false), (a, false, false)];
+    assert_eq!(busy.0.keys, [tap, tap].concat());
 }
 
 /// Plays an input method on its own thread, as the window's loop must run while it types.

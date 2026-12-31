@@ -51,7 +51,8 @@ fn long_texts_are_dropped_when_there_is_much_of_them() {
         assert_eq!((now.shaped, now.laid_out), (shown.shaped, shown.laid_out));
     }
     // And it goes when it is not.
-    pass(&["c"]);
-    pass(&["d"]);
-    assert_eq!(pass(&["e"]).0, "cde".len());
+    for _ in 0..3 {
+        pass(&["label"]);
+    }
+    assert_eq!(pass(&["label"]).0, "label".len());
 }

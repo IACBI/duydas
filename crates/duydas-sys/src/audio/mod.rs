@@ -170,8 +170,8 @@ impl Stream {
         self.inner.status().stats()
     }
 
-    /// Why the stream does not run now, if it does not: it may run again on another default
-    /// device.
+    /// Why the stream does not run now, if it does not: it may run again, on another default
+    /// device or, on Windows, on its own.
     pub fn failed(&self) -> Option<Error> {
         self.inner.status().failed()
     }

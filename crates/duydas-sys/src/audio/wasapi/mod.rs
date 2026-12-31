@@ -41,7 +41,7 @@ use crate::com::{
 const BUFFER: i64 = 200_000;
 
 /// How long the stream's thread sleeps at most when nothing signals: long enough to cost
-/// nothing, short enough to look for a default device again where there was none.
+/// nothing, short enough to look again for a device that was not there.
 const IDLE_MS: u32 = 1_000;
 
 /// What a call's failure means here.

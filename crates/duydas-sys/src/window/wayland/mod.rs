@@ -640,15 +640,15 @@ impl Inner {
             // A stream of Wayland events must not hold wakes back.
             self.poll_wakes();
             if self.repeat_due() {
-                if !full && !listened && self.poll(Some(Duration::ZERO), false) {
+                if !listened && (full || self.poll(Some(Duration::ZERO), false)) {
                     // After a slow frame the key's release may wait unread. Handled first, but
                     // once, or a stream of events would hold the repeats back for good.
                     listened = true;
                     continue;
                 }
-                listened = false;
                 self.repeat_keys();
             }
+            listened = false;
             if let Some(payload) = self.deliver(cx, handler) {
                 return Some(payload);
             }
