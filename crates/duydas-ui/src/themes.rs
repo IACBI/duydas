@@ -220,6 +220,10 @@ mod tests {
             }
             check("accent's text", theme.on_primary, theme.primary, least);
             check("danger's text", theme.background, theme.danger, 4.5);
+            // They may say what is going on.
+            for fill in [theme.primary, theme.danger] {
+                check("disabled button", theme.text, theme.disabled(fill), least);
+            }
             check("selection", theme.text, theme.selection, 4.5);
             if is_contrast {
                 check("border", theme.border, theme.background, 3.0);

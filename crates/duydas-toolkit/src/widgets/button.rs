@@ -299,7 +299,7 @@ impl<M: Clone> Widget<M> for Button<'_, M> {
         // States move the fill away from the label, so the label keeps its contrast.
         let tint = |base: duydas_render::Color| {
             if !enabled {
-                mix(base, theme.background, 0.5)
+                theme.disabled(base)
             } else if pressed {
                 away(base, text, 0.2)
             } else {
@@ -512,7 +512,7 @@ mod tests {
                 }
             }
             for fill in [theme.primary, theme.danger] {
-                let ratio = contrast_ratio(theme.text, mix(fill, theme.background, 0.5));
+                let ratio = contrast_ratio(theme.text, theme.disabled(fill));
                 assert!(ratio >= 4.5, "disabled {fill:?}: {ratio:.2}");
             }
         }

@@ -72,6 +72,12 @@ impl Theme {
         scrollbar: Color::hex(0x87827a),
         danger: Color::hex(0xb3262f),
     };
+
+    /// The fill of a main button that cannot be pressed now, which is `fill` otherwise. What it says
+    /// is in the text color then.
+    pub fn disabled(&self, fill: Color) -> Color {
+        mix(fill, self.background, 0.6)
+    }
 }
 
 impl Default for Theme {

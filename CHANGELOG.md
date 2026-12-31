@@ -202,6 +202,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Fixed
 
+- On Linux, the app no longer asks twice a second to be let in where the desktop's accessibility registry turns every program away. It stops after four times, as ADR 0042 says.
 - A message that is sent quickly does not vanish from the app until the server has passed it on.
 - `duydas-server`: it raises its own limit on open files. Under systemd it was full at about 1,000 clients before, and could then not connect to its database again either.
 - `duydas-toolkit`: a key's release reaches the widget that got its press even when the input method consumed a quick second tap of the key first, and that second tap's repeats stay the input method's.

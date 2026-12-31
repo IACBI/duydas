@@ -1277,6 +1277,18 @@ fn a_program_the_registry_turns_away_joins_again() {
     assert_eq!(read(&role, "u", Reader::u32), 23, "the frame");
 }
 
+/// It does not ask for as long as the window is open.
+#[test]
+fn a_registry_that_only_turns_away_is_left_alone() {
+    let Some(desktop) = Desktop::refusing(true, None, REJOINS) else {
+        return;
+    };
+    let _window = Window::open(&desktop, tree);
+    // The next one would be let in.
+    let wait = PATIENCE * (REJOINS + 4);
+    assert!(desktop.plugs.recv_timeout(wait).is_err());
+}
+
 #[test]
 fn a_screen_reader_hears_the_window_gain_focus_before_it_asks() {
     let Some((_desktop, window, mut client)) = open() else {

@@ -11,7 +11,7 @@ The app had one pair of colors, a dark one and a light one, and only the system 
 
 **There are five themes, each for the dark and for the light:** Amber, which is the one from before and stays the default, Sea, Forest, Lavender and High contrast. Whether it is the dark or the light one comes from the system unless the user chooses. Both choices are in the settings, take effect at once, and are kept on the device.
 
-**A theme is only colors.** Every theme has the same thirteen, so no screen knows which one it has. What each has to fulfil is in tests: 4.5 to 1 for text on every background, 3 to 1 for outlines, scroll bars and the ring of the keyboard, and 7 to 1 for all text in High contrast. The ring never has a color like the accent, nor does the accent look like a warning. In the others, text has less than 17 to 1 to its background, as black on white and white on black tire the eye.
+**A theme is only colors.** Every theme has the same thirteen, so no screen knows which one it has. What each has to fulfil is in tests: 4.5 to 1 for text on every background, 3 to 1 for outlines, scroll bars and the ring of the keyboard, and 7 to 1 for all text in High contrast. That includes what a main button says while it cannot be pressed. The ring never has a color like the accent, nor does the accent look like a warning. In the others, text has less than 17 to 1 to its background, as black on white and white on black tire the eye.
 
 **The logo keeps its own color,** which the user chooses apart from the theme, and the discs of people keep theirs.
 
