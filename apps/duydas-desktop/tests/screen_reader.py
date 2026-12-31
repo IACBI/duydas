@@ -371,7 +371,7 @@ wait_for("what was done", lambda: len(rows()) == 1
 # The settings have a button for the messages, two for pages about the account, and the one that signs
 # out. A second step for signing in: the password, the key for the user's app, and the recovery codes.
 press(settings)
-wait_for("the settings", lambda: len(lists()) == 8 and len(here()) == 4)
+wait_for("the settings", lambda: len(lists()) == 11 and len(here()) == 4)
 press(here()[2])
 wait_for("the field for the password",
          lambda: len(descendants(frame, Atspi.Role.PASSWORD_TEXT)) == 1)
@@ -388,7 +388,7 @@ wait_for("it is on", lambda: len(form()) == 2)
 # Another password, which takes a code now. The page has the button for the messages, the one that
 # shows the new password, and the one that changes it. Closing a page brings the settings back.
 press(here()[0])
-wait_for("the settings again", lambda: len(lists()) == 8 and len(here()) == 4)
+wait_for("the settings again", lambda: len(lists()) == 11 and len(here()) == 4)
 press(here()[1])
 wait_for("the fields for the passwords and a code", lambda: len(form()) == 3)
 check("two passwords", len(descendants(frame, Atspi.Role.PASSWORD_TEXT)) == 2)
@@ -397,7 +397,7 @@ for field, typed in zip(form(), ("123456", PASSWORD, "neun Pferde im Regen")):
 press(here()[2])
 wait_for("the password changed", lambda: not form() and len(here()) == 1)
 press(here()[0])
-wait_for("the settings after that", lambda: len(lists()) == 8)
+wait_for("the settings after that", lambda: len(lists()) == 11)
 press(here()[0])
 wait_for("the messages again", lambda: "#yeni" in one(Atspi.Role.ENTRY).get_name())
 check("the first channel chosen again", Atspi.Action.do_action(genel, 0))
@@ -489,11 +489,12 @@ press(once("the emoji for it", emoji, lambda found: len(found) == 12)[0])
 wait_for("the emoji under it", lambda: len(emoji()) == 1)
 
 # The microphone, the speakers, when the others hear the user, what notifications show, the language,
-# and the shape, the color and the movement of the logo.
+# the theme, whether it is light or dark, the animations, and the shape, the color and the movement of the
+# logo.
 old = (send.get_name(), entry.get_name())
 press(settings)
 microphone, speakers, talk, notices, combo, *logo = once(
-    "eight lists to choose from", lists, lambda found: len(found) == 8)
+    "eleven lists to choose from", lists, lambda found: len(found) == 11)
 in_order((microphone, speakers, talk, notices, combo, *logo))
 check("a microphone chosen", len(microphone.get_attributes().get("valuetext", "")) > 0)
 check("how to talk", len(talk.get_attributes().get("valuetext", "")) > 0)
@@ -504,7 +505,7 @@ label = sign_out.get_name()
 shown = notices.get_attributes().get("valuetext", "")
 check("what notifications show", len(shown) > 0)
 looks = [it.get_attributes().get("valuetext", "") for it in logo]
-check("how the logo is", all(looks))
+check("how the app and its logo look", all(looks))
 check("the menu opened", Atspi.Action.do_action(combo, 0))
 settle()
 check("the menu open", has(combo, Atspi.StateType.EXPANDED))
@@ -523,7 +524,7 @@ check("the menu closed", has(combo, Atspi.StateType.COLLAPSED))
 check("the language changed", combo.get_attributes().get("valuetext") == picked)
 check("heard as collapsed", heard_from(Atspi.Role.COMBO_BOX, "object:state-changed:collapsed"))
 check("the button in the new language", sign_out.get_name() != label)
-check("the logo in the new language", logo[2].get_attributes().get("valuetext") != looks[2])
+check("the logo in the new language", logo[-1].get_attributes().get("valuetext") != looks[-1])
 check("the other list in the new language", notices.get_attributes().get("valuetext") != shown)
 # The menu's options again, now with the other one chosen: none kept from before.
 check("the menu opened again", Atspi.Action.do_action(combo, 0))
@@ -542,7 +543,7 @@ wait_for("the messages in the new language",
          and one(Atspi.Role.ENTRY).get_name() != old[1])
 check("the button that sends in the new language", here()[-1].get_name() != old[0])
 press(settings)
-wait_for("the settings once more", lambda: len(lists()) == 8)
+wait_for("the settings once more", lambda: len(lists()) == 11)
 press(here()[-1])
 wait_for("the form again", lambda: len(form()) == 3)
 check("nothing left in the form", text_of(form()[0]) == "")

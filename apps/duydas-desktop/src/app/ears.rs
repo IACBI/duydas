@@ -30,6 +30,9 @@ const ASTRAY: f32 = 17.0;
 const CLEAR: f32 = 14.0;
 const FADE: f32 = 30.0;
 
+/// The part of the empty room that is above the content.
+const ABOVE_MIDDLE: f32 = 0.42;
+
 /// How fast a sound goes, in logical pixels a second, and how long it is.
 const SPEED: f32 = 430.0;
 const LENGTH: f32 = 560.0;
@@ -45,7 +48,7 @@ const WATCH: Duration = Duration::from_millis(120);
 /// After a pause they go on where they were.
 const LONGEST_STEP: f32 = 0.05;
 
-/// `content` with the ears behind it, wherever it leaves room for them.
+/// `content` in the middle, with the ears behind it, wherever it leaves room for them.
 pub(crate) struct Ears<'a, M> {
     content: Element<'a, M>,
     color: Color,
@@ -375,8 +378,11 @@ impl<M> Widget<M> for Ears<'_, M> {
     fn layout(&self, cx: &mut LayoutCx<'_>, limits: &Limits) -> Node {
         cx.state::<RefCell<State>>();
         let id = cx.child_id(&self.content);
-        let content = cx.layout_child(id, &self.content, limits);
+        let mut content = cx.layout_child(id, &self.content, &limits.loose());
         let size = limits.clamp(content.size());
+        // What is a little above the middle looks as if it were in it.
+        let room = (size.height - content.size().height).max(0.0);
+        content.move_to(0.0, (room * ABOVE_MIDDLE).floor());
         Node::with_children(size, vec![content])
     }
 

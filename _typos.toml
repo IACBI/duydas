@@ -31,6 +31,7 @@ trak = "trak"
 sistem = "sistem"
 paket = "paket"
 soket = "soket"
+tema = "tema"
 # Win32 SDK names (TME_LEAVE, a TrackMouseEvent flag, and NIN_SELECT, what a notification icon says).
 tme = "tme"
 nin = "nin"

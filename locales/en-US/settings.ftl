@@ -44,6 +44,26 @@ talk-purpose = Push-to-talk
 # Names of keys, as they are printed on them or usually called.
 key-right-control = Right Ctrl
 key-scroll-lock = Scroll Lock
+# Heading of the part of the screen with how the app looks. Below it are three lists, each with its label
+# first and then what is in it.
+settings-appearance = Appearance
+settings-theme = Theme
+# What the colors of a theme remind of.
+theme-amber = Amber
+theme-sea = Sea
+theme-forest = Forest
+theme-lavender = Lavender
+# Black and white, for people who find the others hard to read.
+theme-contrast = High contrast
+# Whether the theme is light or dark, or whichever the user's system is.
+settings-brightness = Light or dark
+brightness-system = Same as the system
+brightness-light = Light
+brightness-dark = Dark
+# Whether things on the screen move by themselves. The system can ask for less of that too.
+settings-motion = Animations
+motion-system = Same as the system
+motion-off = Off
 # Heading of the part of the screen with how the app's logo looks, a D with the fold of an ear in it. Below
 # it are three lists, each with its label first and then what is in it.
 settings-logo = Logo

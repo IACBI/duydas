@@ -19,7 +19,7 @@ pub mod space {
 /// Type scale in logical pixels.
 pub mod text {
     /// Captions and hints.
-    pub const CAPTION: f32 = 12.0;
+    pub const CAPTION: f32 = 13.0;
     /// Body text.
     pub const BODY: f32 = 15.0;
     /// Section titles.

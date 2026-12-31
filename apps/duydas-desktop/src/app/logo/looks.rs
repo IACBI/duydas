@@ -10,7 +10,7 @@ use super::{Look, Movement, Shape, Tint};
 
 /// One of the choices, and its name.
 #[derive(Debug, Clone, PartialEq)]
-struct Named<T>(T, String);
+pub(crate) struct Named<T>(pub(crate) T, pub(crate) String);
 
 impl<T> fmt::Display for Named<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -92,7 +92,8 @@ impl Looks {
     }
 }
 
-fn named<T: Copy + PartialEq>(all: &[Named<T>], chosen: T) -> Option<Named<T>> {
+/// The one that is chosen, as a list wants it.
+pub(crate) fn named<T: Copy + PartialEq>(all: &[Named<T>], chosen: T) -> Option<Named<T>> {
     let found = all.iter().find(|it| it.0 == chosen)?;
     Some(Named(chosen, found.1.clone()))
 }

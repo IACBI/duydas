@@ -11,7 +11,7 @@ use duydas_i18n::{Key, Localizer, UiLocale, args};
 use duydas_proto::requests::HistoryMessage;
 use duydas_toolkit::widgets::{
     ButtonStyle, PickList, Text, button, column, container, horizontal_rule, pick_list, row,
-    scrollable, text, vertical_rule,
+    scrollable, text, vertical_rule, wrap,
 };
 use duydas_toolkit::{
     self as toolkit, Alignment, AppCx, ColorScheme, Element, Length, Notice, Padding, Settings,
@@ -21,11 +21,13 @@ use duydas_ui::tokens::{space, text as type_scale};
 
 use crate::backend::{Account, Command, Event, Private, Problem};
 use crate::perf::Probe;
-use crate::settings::{Notices as Shown, Settings as Kept, Talk as Talks, Volumes};
+use crate::settings::{Appearance, Notices as Shown, Settings as Kept, Talk as Talks, Volumes};
+use appearance::Appearances;
 use conversation::{Conversation, Loudness};
 use notices::{Change, Item, Notices};
 use sign_in::Form;
 
+mod appearance;
 pub(crate) mod conversation;
 mod ears;
 mod icons;
@@ -36,7 +38,8 @@ mod notices;
 mod sign_in;
 
 const SIDEBAR_WIDTH: f32 = 260.0;
-const SETTINGS_WIDTH: f32 = 480.0;
+/// Of one part of the settings. In the window that opens at first, two are beside each other.
+const SETTINGS_WIDTH: f32 = 370.0;
 /// The panel with the user's own call scrolls beyond this. Half of the smallest window.
 const TALLEST_CALL: f32 = 240.0;
 /// In characters. With the number of messages below it, that is about what Windows takes.
@@ -45,11 +48,15 @@ const LONGEST_NAME_IN_NOTICE: usize = 32;
 
 pub(crate) struct App {
     l10n: Localizer,
+    /// What the user set in the system.
+    scheme: Option<ColorScheme>,
+    /// For that and what they chose here.
     theme: Theme,
     languages: Vec<Language>,
     kept: Kept,
     ways: Vec<Way>,
     looks: logo::Looks,
+    appearances: Appearances,
     /// The devices for calls that are connected, and the lists of them.
     connected: Connected,
     microphones: Vec<Choice>,
@@ -94,6 +101,8 @@ pub(crate) enum Message {
     Notices(Shown),
     /// The user chose how the logo looks.
     Logo(logo::Look),
+    /// The user chose how the app looks.
+    Appearance(Appearance),
     /// The user chose this microphone for calls, or `None` for that of the system.
     Microphone(Option<String>),
     Speakers(Option<String>),
@@ -250,13 +259,15 @@ impl App {
         probe: Option<Probe>,
     ) -> Self {
         let mut app = Self {
+            scheme: None,
+            theme: kept.appearance.theme(None),
             kept,
             ways: ways(&l10n),
             looks: logo::Looks::all(&l10n),
+            appearances: Appearances::all(&l10n),
             loudness: Loudness::all(&l10n),
             notices: Notices::default(),
             l10n,
-            theme: duydas_ui::theme(None),
             languages: UiLocale::selectable().into_iter().map(Language).collect(),
             connect: Some(connect),
             commands: None,
@@ -803,7 +814,8 @@ impl App {
             let heading = text(l.tr(key)).heading(2).weight(Weight::Semibold);
             let rows = [heading.into()].into_iter().chain(rows);
             let rows = column(rows).spacing(space::SM).width(Length::Fill);
-            Element::from(rows).key(key.id())
+            let rows = container(rows).max_width(SETTINGS_WIDTH);
+            Element::from(rows.width(Length::Fill)).key(key.id())
         };
         let calls = conversation.has_calls();
         let calls = calls.then(|| part(Key::SettingsCalls, self.devices().into()));
@@ -813,10 +825,14 @@ impl App {
             self.caption(Key::SettingsLanguage).into(),
             self.languages().into(),
         ];
+        let captioned = |lists: [(Key, Element<'a, Message>); 3]| {
+            let lists = lists.into_iter();
+            let lists = lists.flat_map(|(key, list)| [self.caption(key).into(), list]);
+            lists.collect::<Vec<_>>()
+        };
         let looks = self.looks.lists(l, self.kept.logo, Message::Logo);
-        let looks = looks
-            .into_iter()
-            .flat_map(|(key, list)| [self.caption(key).into(), list]);
+        let (appearances, now) = (&self.appearances, self.kept.appearance);
+        let appearance = appearances.lists(l, now, Message::Appearance);
         let sign_out = button(text(l.tr(Key::SignOut)))
             .style(ButtonStyle::Secondary)
             .on_press(Message::SignOut)
@@ -830,11 +846,12 @@ impl App {
         account.push(Element::from(sign_out).key("sign-out"));
         let parts = calls.into_iter().chain([
             part(Key::SettingsGeneral, general),
-            part(Key::SettingsLogo, looks.collect()),
+            part(Key::SettingsAppearance, captioned(appearance)),
+            part(Key::SettingsLogo, captioned(looks)),
             part(Key::SettingsAccount, account),
         ]);
-        let parts = column(parts).spacing(space::XL).width(Length::Fill);
-        container(parts).max_width(SETTINGS_WIDTH).into()
+        let parts = wrap(parts).spacing(space::XL);
+        parts.align_items(Alignment::Start).into()
     }
 
     /// The call that the user is in. It is there on each screen: their microphone may be on.
@@ -874,7 +891,7 @@ impl App {
         let l = &self.l10n;
         let (heading, logo) = match head {
             Head::Welcome => (Key::WelcomeHeading, 96.0),
-            Head::Form => (Key::WelcomeHeading, 64.0),
+            Head::Form => (Key::WelcomeHeading, 56.0),
             Head::Says(key) => (key, 96.0),
         };
         let tagline = matches!(head, Head::Welcome)
@@ -899,7 +916,7 @@ impl App {
             ]),
         )
         .spacing(if is_form { space::MD } else { space::LG })
-        .padding(if is_form { space::LG } else { space::XL })
+        .padding(if is_form { space::MD } else { space::XL })
         .width(Length::Fill)
         .align_items(Alignment::Center);
         let color = self.kept.logo.tint.color(self.theme.dark);
@@ -948,6 +965,7 @@ impl toolkit::App for App {
                 self.l10n = Localizer::new(locale);
                 self.ways = ways(&self.l10n);
                 self.looks = logo::Looks::all(&self.l10n);
+                self.appearances = Appearances::all(&self.l10n);
                 self.loudness = Loudness::all(&self.l10n);
                 self.list_devices();
                 self.list_talks();
@@ -960,7 +978,15 @@ impl toolkit::App for App {
                 cx.set_title(self.l10n.tr(Key::AppName));
                 self.say_anew(cx);
             }
-            Message::ColorScheme(scheme) => self.theme = duydas_ui::theme(scheme),
+            Message::ColorScheme(scheme) => {
+                self.scheme = scheme;
+                self.theme = self.kept.appearance.theme(scheme);
+            }
+            Message::Appearance(appearance) => {
+                self.kept.appearance = appearance;
+                self.theme = appearance.theme(self.scheme);
+                self.keep();
+            }
             Message::Notices(shown) => {
                 self.kept.notices = shown;
                 self.keep();
@@ -1058,6 +1084,10 @@ impl toolkit::App for App {
 
     fn theme(&self) -> Theme {
         self.theme
+    }
+
+    fn may_move(&self) -> bool {
+        self.kept.appearance.moves
     }
 
     fn color_scheme_changed(&self, scheme: Option<ColorScheme>) -> Option<Message> {

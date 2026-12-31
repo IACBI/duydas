@@ -19,8 +19,10 @@ use super::conversation::Row;
 use super::sign_in::Field;
 use super::*;
 use crate::backend::{Draft, Offline, Pending, Refusal, State};
+use crate::settings::Brightness;
 use duydas_i18n::local_time;
 use duydas_toolkit::editor::{Action, Unit};
+use duydas_ui::Palette;
 use std::time::{Duration, Instant};
 
 mod running;
@@ -983,6 +985,75 @@ fn the_theme_follows_the_system() {
         ui.event(WindowEvent::ColorSchemeChanged(scheme));
         assert_eq!(ui.app().theme(), theme, "{scheme:?}");
     }
+}
+
+#[test]
+fn whoever_chooses_a_theme_keeps_it_whatever_the_system_says() {
+    let (mut ui, commands) = start(UiLocale::SHIPPED[0], SIZES[0], 1.0);
+    commands.try_iter().count();
+    let choose = |ui: &mut Ui, palette, brightness| {
+        let appearance = Appearance {
+            palette,
+            brightness,
+            ..Appearance::default()
+        };
+        ui.update(Message::Appearance(appearance));
+        draw(ui);
+        let kept = commands.try_iter().last();
+        let is_kept = matches!(kept, Some(Command::Keep(it)) if it.appearance == appearance);
+        assert!(is_kept, "{palette:?} {brightness:?}");
+    };
+    let say = |ui: &mut Ui, scheme| {
+        ui.event(WindowEvent::ColorSchemeChanged(Some(scheme)));
+        ui.app().theme()
+    };
+    choose(&mut ui, Palette::Sea, Brightness::System);
+    for (scheme, is_dark) in [(ColorScheme::Light, false), (ColorScheme::Dark, true)] {
+        assert_eq!(say(&mut ui, scheme), Palette::Sea.theme(is_dark));
+    }
+    for (brightness, is_dark) in [(Brightness::Light, false), (Brightness::Dark, true)] {
+        choose(&mut ui, Palette::Forest, brightness);
+        for scheme in [ColorScheme::Light, ColorScheme::Dark] {
+            assert_eq!(say(&mut ui, scheme), Palette::Forest.theme(is_dark));
+        }
+    }
+    // What the system said last is not forgotten meanwhile.
+    say(&mut ui, ColorScheme::Light);
+    choose(&mut ui, Palette::Amber, Brightness::System);
+    assert_eq!(ui.app().theme(), Theme::LIGHT);
+}
+
+#[test]
+fn the_app_starts_with_the_theme_that_was_chosen() {
+    let appearance = Appearance {
+        palette: Palette::Lavender,
+        brightness: Brightness::Light,
+        moves: false,
+    };
+    let kept = Kept {
+        appearance,
+        ..Kept::default()
+    };
+    let keys = held::Choice::Keys(Vec::new());
+    let (mut ui, _commands) = open_with(kept, keys, UiLocale::SHIPPED[0], SIZES[0], 1.0);
+    assert_eq!(ui.app().theme(), Palette::Lavender.theme(false));
+    // Neither the logo nor the ears ask for a frame.
+    assert_eq!(ui.next_frame(), None);
+    ui.update(Message::Appearance(Appearance::default()));
+    draw(&mut ui);
+    assert!(ui.next_frame().is_some());
+}
+
+/// In a window with room for them, the first screens are around its middle.
+#[test]
+fn the_first_screens_are_in_the_middle() {
+    let (mut ui, _commands) = open(UiLocale::SHIPPED[0], (1280, 1000), 1.0);
+    let heading = say(Key::WelcomeHeading).expect("words");
+    let top = in_tree(&mut ui, &heading).bounds.y;
+    assert!((250..500).contains(&top), "{top}");
+    hear(&mut ui, Event::SignedOut(None));
+    let form = in_tree(&mut ui, &heading).bounds.y;
+    assert!(form > 100 && form < top, "{form}");
 }
 
 fn form(ui: &Ui) -> &Form {

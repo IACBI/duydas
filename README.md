@@ -64,8 +64,8 @@ Still planned ([roadmap](docs/architecture.md#roadmap)): end-to-end encrypted di
 
 **Look and languages**
 
-- A quiet main screen, with light and dark colors that follow the system.
-- Icons, a colored disc with a first letter for each person, smooth scrolling, a logo that moves and a moving background on the sign-in screen. [Motion stops](docs/adr/0123-the-logo-moves.md) on a battery and where the system asks for less of it.
+- A quiet main screen in one of [five themes](docs/adr/0129-themes.md), each light and dark, which follow the system or your own choice. One of them has high contrast.
+- Icons, a colored disc with a first letter for each person, smooth scrolling, a logo that moves and a moving background on the sign-in screen. [Motion stops](docs/adr/0123-the-logo-moves.md) on a battery and where the system asks for less of it, and you can turn it off.
 - English, Turkish and Japanese, with dates, numbers and casing to match (`istanbul` → `İSTANBUL`).
 - Enter does not send while you are composing with an input method, so it can confirm Japanese input. This is [still to be tested](docs/adr/0015-spike-text-and-ime.md) with real input methods.
 
@@ -169,8 +169,8 @@ Henüz yapılmamış, planlanan işler ([yol haritası](docs/architecture.md#roa
 
 **Görünüm ve diller**
 
-- Yalın bir ana ekran; açık ve koyu renkler sistem ayarını izler.
-- Simgeler, herkes için baş harfli renkli bir daire, yumuşak kaydırma, hareket eden bir logo ve giriş ekranında hareketli bir arka plan. Pil kullanılırken ve sistem daha az hareket istediğinde [hareket durur](docs/adr/0123-the-logo-moves.md).
+- Yalın bir ana ekran ve [beş tema](docs/adr/0129-themes.md). Her temanın açık ve koyu hâli var; seçimi sistem ayarına bırakabilir ya da kendiniz yapabilirsiniz. Temalardan biri yüksek karşıtlıklı.
+- Simgeler, herkes için baş harfli renkli bir daire, yumuşak kaydırma, hareket eden bir logo ve giriş ekranında hareketli bir arka plan. Pil kullanılırken ve sistem daha az hareket istediğinde [hareket durur](docs/adr/0123-the-logo-moves.md); animasyonları tümüyle de kapatabilirsiniz.
 - İngilizce, Türkçe ve Japonca; tarihler, sayılar ve büyük harfe çevirme de dile göre (`istanbul` → `İSTANBUL`).
 - IME ile yazarken Enter mesajı göndermez, böylece Japonca girişi Enter ile onaylayabilirsiniz. [Gerçek giriş yöntemleriyle henüz denenmedi](docs/adr/0015-spike-text-and-ime.md).
 

@@ -132,3 +132,4 @@ Each ADR records one decision: context, decision, consequences. Copy [`template.
 | [0126](0126-smooth-scrolling.md) | Smooth scrolling and soft colors | Accepted |
 | [0127](0127-every-screen-looked-at.md) | Every screen looked at | Accepted |
 | [0128](0128-touch.md) | A finger on the screen | Accepted |
+| [0129](0129-themes.md) | Themes, and calmer movements | Accepted |

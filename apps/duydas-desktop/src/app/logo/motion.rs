@@ -341,8 +341,13 @@ impl Motion {
     }
 
     /// So much of it changes that it takes more frames to look smooth.
-    pub(crate) fn is_fast(&self) -> bool {
-        self.is_flowing() || (self.movement == Movement::Curl && self.much > 0.0)
+    pub(crate) fn is_fast(&self, is_large: bool) -> bool {
+        let moves_far = match self.movement {
+            Movement::Curl => true,
+            Movement::Wave => is_large,
+            Movement::Drops => false,
+        };
+        self.is_flowing() || (moves_far && self.much > 0.0)
     }
 
     /// The movement that is to follow, once this one went on for long enough and has come round.
@@ -657,7 +662,7 @@ mod tests {
                 let (mut before, mut most) = (rest.clone(), 0.0f32);
                 for _ in 0..(6.0 / FRAME) as u32 {
                     motion.step(wish(shape, Some(movement), true), FRAME);
-                    if !motion.is_fast() {
+                    if !motion.is_fast(false) {
                         motion.step(wish(shape, Some(movement), true), FRAME);
                     }
                     let now = pixels(&motion);

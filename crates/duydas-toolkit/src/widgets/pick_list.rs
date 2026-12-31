@@ -11,6 +11,7 @@ use super::button::away;
 use crate::Element;
 use crate::access::{AccessCx, label};
 use crate::event::{Event, Key, KeyEvent, PointerButton, Status};
+use crate::fade::Fade;
 use crate::geometry::{Padding, Point, Rect, Size, snap, snap_rect};
 use crate::id::key_of;
 use crate::layout::{Interest, Length, Limits, Node, RowKeys, Sizing};
@@ -75,6 +76,7 @@ struct Opened {
     by_pointer: bool,
     /// The last request for focus that was met.
     focused: Option<u64>,
+    hover: Fade,
 }
 
 const RADIUS: f32 = 6.0;
@@ -177,15 +179,16 @@ where
         let mut text = Node::new(label.size()).paragraph(label);
         let y = ((size.height - text.size().height) / 2.0).max(0.0).floor();
         text.move_to(self.padding.left, y);
-        if let Some(revision) = self.focus {
-            let state = cx.state::<Opened>();
-            if state.focused != self.focus {
-                state.focused = self.focus;
-                cx.request_focus_once(revision);
-            }
+        let state = cx.state::<Opened>();
+        if let Some(revision) = self.focus
+            && state.focused != self.focus
+        {
+            state.focused = self.focus;
+            cx.request_focus_once(revision);
         }
         Node::with_children(size, vec![text]).interest(Interest {
             hover: true,
+            hover_beside: false,
             hover_within: false,
             focusable: true,
             in_row: false,
@@ -205,11 +208,13 @@ where
         let theme = *cx.theme();
         let bounds = node.bounds();
         let open = cx.is_popup_open(node);
-        let fill = if cx.is_hovered(node) || open {
-            away(theme.surface, theme.text, 0.1)
-        } else {
-            theme.surface
+        let is_used = cx.is_hovered(node) || open;
+        let store = cx.store;
+        let much = match store.get::<Opened>(node.id()) {
+            Some(state) => state.hover.amount(cx, is_used, open),
+            None => f32::from(u8::from(is_used)),
         };
+        let fill = away(theme.surface, theme.text, 0.1 * much);
         cx.fill_rounded(bounds, RADIUS, fill);
         let edge = if open { theme.primary } else { theme.outline };
         cx.stroke(bounds, RADIUS, 1.0, edge);

@@ -81,11 +81,13 @@ pub fn button<'a, M>(content: impl Into<Element<'a, M>>) -> Button<'a, M> {
 }
 
 #[derive(Debug, Default)]
-struct State {
+pub(super) struct State {
     pressed: Pressed,
     /// The last [`focus`](Button::focus) that it took.
     focused: Option<u64>,
     hover: Fade,
+    /// Of the check in a [`Checkbox`](super::Checkbox), which is a button too.
+    pub(super) checked: Fade,
 }
 
 /// Whether a click that started on the button is still over it.
@@ -245,6 +247,7 @@ impl<M: Clone> Widget<M> for Button<'_, M> {
         }
         Node::with_children(size, vec![child]).interest(Interest {
             hover: enabled,
+            hover_beside: false,
             hover_within: false,
             focusable: enabled,
             in_row: self.in_row,

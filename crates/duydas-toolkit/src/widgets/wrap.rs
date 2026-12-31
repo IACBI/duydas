@@ -4,15 +4,16 @@ use crate::Element;
 use crate::access::AccessCx;
 use crate::event::{Event, Status};
 use crate::geometry::Size;
-use crate::layout::{Length, Limits, Node, Sizing};
+use crate::layout::{Alignment, Length, Limits, Node, Sizing};
 use crate::widget::{DrawCx, EventCx, LayoutCx, OverlayCx, Widget};
 
-/// Children side by side, in as many lines as it takes, each in the middle of its line's height. One
-/// that fills across is as wide as there is room.
+/// Children side by side, in as many lines as it takes, each in the middle of its line's height unless
+/// it is [told otherwise](Self::align_items). One that fills across is as wide as there is room.
 #[derive(Debug)]
 pub struct Wrap<'a, M> {
     children: Vec<Element<'a, M>>,
     spacing: f32,
+    align_items: Alignment,
 }
 
 /// Children side by side, in as many lines as it takes.
@@ -20,6 +21,7 @@ pub fn wrap<'a, M>(children: impl IntoIterator<Item = Element<'a, M>>) -> Wrap<'
     Wrap {
         children: children.into_iter().collect(),
         spacing: 0.0,
+        align_items: Alignment::Center,
     }
 }
 
@@ -32,6 +34,13 @@ impl<M> Wrap<'_, M> {
         } else {
             0.0
         };
+        self
+    }
+
+    /// Where each child is in the height of its line.
+    #[must_use]
+    pub fn align_items(mut self, alignment: Alignment) -> Self {
+        self.align_items = alignment;
         self
     }
 }
@@ -55,7 +64,8 @@ impl<M> Widget<M> for Wrap<'_, M> {
         let end_line = |line: &mut [Node], top: f32, height: f32| {
             for node in line {
                 let left = node.bounds().x;
-                node.move_to(left, top + ((height - node.size().height) / 2.0).floor());
+                let down = self.align_items.offset(height, node.size().height);
+                node.move_to(left, top + down.floor());
             }
         };
         for (id, child) in ids.into_iter().zip(&self.children) {

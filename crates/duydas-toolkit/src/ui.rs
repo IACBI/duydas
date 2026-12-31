@@ -66,6 +66,8 @@ struct Hit {
     id: Id,
     /// What of it is visible, in physical window pixels.
     rect: IRect,
+    /// Where the part of that begins in which the pointer is on it.
+    hover_from: i32,
     interest: Interest,
     kind: &'static str,
     /// What takes the focus if this has it and goes away.
@@ -74,7 +76,7 @@ struct Hit {
 
 /// The topmost of them there that the pointer can be on.
 fn hovered_in(hits: &[Hit], (x, y): (i32, i32)) -> Option<Id> {
-    let is_it = |h: &&Hit| h.interest.hover && contains(&h.rect, x, y);
+    let is_it = |h: &&Hit| h.interest.hover && x >= h.hover_from && contains(&h.rect, x, y);
     hits.iter().rev().find(is_it).map(|h| h.id)
 }
 
@@ -184,6 +186,7 @@ impl<A: App> UserInterface<A> {
                 interaction: Interaction {
                     window_focused: true,
                     motion_welcome: true,
+                    app_moves: true,
                     ..Interaction::default()
                 },
                 size,
@@ -501,6 +504,7 @@ impl<A: App> UserInterface<A> {
 
     /// Lays the view out and records it into `scene`.
     pub fn draw(&mut self, scene: &mut Scene) {
+        self.core.interaction.app_moves = self.app.may_move();
         self.glide_on();
         let theme = self.app.theme();
         let root = self.app.view();
@@ -1600,6 +1604,10 @@ impl<M> Core<M> {
         let rect = snap_rect(node.bounds, self.scale)
             .translate(0, -translate)
             .intersect(&clip);
+        let inner = match node.clip {
+            Some(c) => rect.intersect(&snap_rect(c, self.scale).translate(0, -translate)),
+            None => rect,
+        };
         // A node a widget made for itself, not through `layout_child`, has no id: it is part of
         // that widget and takes part in no input of its own.
         if let Some(id) = node.id {
@@ -1608,6 +1616,11 @@ impl<M> Core<M> {
                 self.hits.push(Hit {
                     id,
                     rect,
+                    hover_from: if node.interest.hover_beside {
+                        inner.x1
+                    } else {
+                        rect.x0
+                    },
                     interest: node.interest,
                     kind: node.kind,
                     heir,
@@ -1617,13 +1630,9 @@ impl<M> Core<M> {
                 heir = Some(id);
             }
         }
-        let clip = match node.clip {
-            Some(c) => rect.intersect(&snap_rect(c, self.scale).translate(0, -translate)),
-            None => rect,
-        };
         let translate = add_translation(translate, node.scroll);
         for child in &node.children {
-            self.index(child, translate, clip, heir);
+            self.index(child, translate, inner, heir);
         }
     }
 
