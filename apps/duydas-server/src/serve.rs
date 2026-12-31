@@ -188,6 +188,9 @@ pub fn server(
         finish_within: LEAVE_WITHIN,
         ..server::Options::default()
     };
+    if let Some(connections) = rules.connections {
+        options.connections = connections;
+    }
     let own = pool.connections() + listeners.len() + OWN_FILES;
     // If the system does not say, it will when there are too many.
     if let Ok(Some(files)) = files::allow_open((options.connections + own) as u64) {

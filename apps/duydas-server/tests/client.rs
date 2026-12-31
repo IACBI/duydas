@@ -43,6 +43,7 @@ const ROOM: Room = Room {
 const RULES: Rules = Rules {
     sign_up: true,
     behind_proxy: false,
+    connections: None,
     room: ROOM,
 };
 const FIRST: &str = "bir uzun parola, evet";

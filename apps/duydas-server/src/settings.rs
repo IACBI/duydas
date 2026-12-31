@@ -201,6 +201,7 @@ impl Settings {
             room,
             sign_up: values.yes_or_no(SIGN_UP)?.unwrap_or(false),
             behind_proxy: values.yes_or_no(BEHIND_PROXY)?.unwrap_or(false),
+            connections: None,
         };
         let open = listen
             .iter()

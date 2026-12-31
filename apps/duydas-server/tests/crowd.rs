@@ -12,8 +12,9 @@ use duydas_server::password::Passwords;
 use duydas_server::serve::{Database, News, Notice, Rules, server};
 use duydas_server::store::LogId;
 
-/// More than one address gets of all the connections that there can be.
-const MANY: usize = 2100;
+/// All the connections that there can be. An address gets an eighth. They are few, as the system
+/// lends each a port that it keeps for a while after, and the other tests need some too.
+const ALL: usize = 40;
 
 fn start(rules: Rules) -> (SocketAddr, Handle<News>, Receiver<usize>) {
     let nowhere = Config::new(Host::Tcp("127.0.0.1".to_owned(), 1), "nobody", "nothing");
@@ -65,13 +66,17 @@ fn visit(address: SocketAddr) -> Option<TcpStream> {
 
 #[test]
 fn no_address_gets_all_the_connections() {
-    let (address, handle, told) = start(Rules::default());
+    let (address, handle, told) = start(Rules {
+        connections: Some(ALL),
+        ..Rules::default()
+    });
     let mut here = Vec::new();
     while let Some(socket) = visit(address) {
         here.push(socket);
-        assert!(here.len() < MANY, "nobody is refused");
+        assert!(here.len() < ALL, "nobody is refused");
     }
-    assert_eq!(told.recv(), Ok(here.len()));
+    assert_eq!(here.len(), ALL / 8);
+    assert_eq!(told.recv(), Ok(ALL / 8));
     assert!(visit(address).is_none());
     // Whoever goes makes room, once the server has noticed.
     here.pop();
@@ -87,11 +92,12 @@ fn no_address_gets_all_the_connections() {
 fn a_proxy_may_have_them_all() {
     let rules = Rules {
         behind_proxy: true,
+        connections: Some(ALL),
         ..Rules::default()
     };
     let (address, handle, told) = start(rules);
-    let here: Vec<_> = (0..MANY).map_while(|_| visit(address)).collect();
-    assert_eq!(here.len(), MANY);
+    let here: Vec<_> = (0..ALL).map_while(|_| visit(address)).collect();
+    assert_eq!(here.len(), ALL);
     assert!(told.try_recv().is_err());
     handle.stop();
 }

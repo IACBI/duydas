@@ -41,6 +41,7 @@ const ROOM: Room = Room {
 const OPEN: Rules = Rules {
     sign_up: true,
     behind_proxy: false,
+    connections: None,
     room: ROOM,
 };
 const PROTOBUF: (&str, &str) = ("Content-Type", "application/x-protobuf");
