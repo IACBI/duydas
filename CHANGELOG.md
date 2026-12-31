@@ -202,6 +202,13 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Fixed
 
+- The app's memory does not grow with each key typed into a long message, or with long messages that were shown. After 1,000 keys in a draft of 4,000 characters it was 698 MiB, and is 17 MiB (ADR 0130).
+- A message that was written just before the window closed is kept (ADR 0130).
+- Someone who spoke for more than ten minutes while they were not allowed to is heard again once they are (ADR 0130).
+- On Windows, a chosen microphone or loudspeaker is opened again after it failed, also when no other device came or went (ADR 0043).
+- On Wayland, a key that was let go of during a slow frame does not repeat.
+- On X11, the app still notices changed settings after it passed on a long text through the clipboard.
+- `cargo xtask i18n-check` has no warning left, and CI fails if one comes.
 - On Linux, the app no longer asks twice a second to be let in where the desktop's accessibility registry turns every program away. It stops after four times, as ADR 0042 says.
 - A message that is sent quickly does not vanish from the app until the server has passed it on.
 - `duydas-server`: it raises its own limit on open files. Under systemd it was full at about 1,000 clients before, and could then not connect to its database again either.
@@ -218,6 +225,10 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Security
 
+- One address may have an eighth of the server's connections at most, so nobody can keep everybody else out. Behind a proxy, that has to limit them (ADR 0130).
+- A server cannot fill the app's memory with updates that come faster than they are written to the disk (ADR 0130).
+- A message of thousands of joiners does not keep the window from answering (ADR 0130).
+- The name of a file is shown without characters that make its ending look like another one (ADR 0130).
 - On macOS, programs that listen to the keyboard do not get what is typed into a password field, and dead keys work in it (ADR 0078).
 - CI runs clippy on Windows and macOS too, so platform-specific `unsafe` code is linted where it compiles.
 - nextest stops a hung test after 2 minutes.

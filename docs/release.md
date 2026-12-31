@@ -12,6 +12,8 @@ Status: **planned.** Nothing is released yet. This page records the agreed desig
 
 Delta updates are deferred until full-package updates are proven.
 
+The Windows build needs `VCRUNTIME140.dll`, which is not part of Windows. The installer has to bring it, or the build has to link it statically.
+
 ## Update trust (ADR 0010)
 
 The client accepts an update only if signed metadata binds **version, channel, platform, architecture, SHA-256 digest and size**, has not expired, and is not older than the installed version. The downloaded file is verified against that metadata again at installer handoff. The metadata root key is offline; rotation and compromise recovery are documented here before the first signed release. Before the first signed release, tests will cover tampered files, stale metadata, wrong platform, channel or architecture, interrupted downloads and key rotation. Any library shipped in the updater must satisfy ADR 0021.
