@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 use std::fmt;
 
 use duydas_core::search::Query;
+use duydas_core::shown_file_name;
 use duydas_i18n::{Key, Localizer, args, local_time};
 use duydas_proto::requests::{Channel, FoundMessage, FoundMessages, FoundPlace, HistoryMessage};
 use duydas_toolkit::editor::{Action, Content};
@@ -714,7 +715,7 @@ fn around_row<'a>(
     let names = message
         .files
         .iter()
-        .map(|file| quiet(file.name.clone(), theme));
+        .map(|file| quiet(shown_file_name(&file.name).into_owned(), theme));
     let lines = [head.into()].into_iter().chain(mark);
     let lines = lines.chain(content).chain(names);
     let style = ContainerStyle {

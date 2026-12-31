@@ -346,6 +346,61 @@ fn nothing_goes_on_after_the_end() {
     hands.until(|news| matches!(news, News::Ended(End::Stopped)));
 }
 
+#[test]
+fn a_server_that_says_too_much_has_to_wait() {
+    let chat = Chat::new(&[(3, "genel", 2), (9, "oyun", 0)]);
+    let mut hands = Hands::sign_in(&chat);
+    hands.until_shown(3);
+    let count = 3 * MOST_UPDATES;
+    for n in 0..count {
+        chat.write(9, "bora", &n.to_string());
+    }
+    let waiting = |hands: &Hands| hands.live.updates.lock().unwrap_or_default();
+    let start = Instant::now();
+    while waiting(&hands) < MOST_UPDATES && start.elapsed() < PATIENCE {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    // It would go on now if it could.
+    std::thread::sleep(Duration::from_millis(100));
+    let is_message =
+        |work: &Work| matches!(work, Work::News(1, News::Update(Update::Message { .. })));
+    assert_eq!(
+        hands.news.try_iter().filter(is_message).count(),
+        MOST_UPDATES
+    );
+    // They were not heard, only counted.
+    for _ in 0..MOST_UPDATES {
+        hands.live.updates.take();
+    }
+    // None is lost.
+    for n in MOST_UPDATES..count {
+        match hands.next() {
+            News::Update(Update::Message { message, .. }) => {
+                assert_eq!(message.content, n.to_string());
+            }
+            other => panic!("{other:?}"),
+        }
+        hands.live.updates.take();
+    }
+}
+
+#[test]
+fn a_server_that_has_to_wait_does_not_hold_up_the_end() {
+    let chat = Chat::new(&[(3, "genel", 2), (9, "oyun", 0)]);
+    let mut hands = Hands::sign_in(&chat);
+    hands.until_shown(3);
+    for n in 0..2 * MOST_UPDATES {
+        chat.write(9, "bora", &n.to_string());
+    }
+    let start = Instant::now();
+    while hands.live.updates.lock().is_some_and(|n| n < MOST_UPDATES) && start.elapsed() < PATIENCE
+    {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    hands.live.stop();
+    while !matches!(hands.next(), News::Ended(End::Stopped)) {}
+}
+
 /// As after the first sign-in, when the server only says where each channel begins.
 #[test]
 fn a_channel_with_a_new_message_or_two_gets_its_older_ones_too() {

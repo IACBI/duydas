@@ -49,7 +49,7 @@ The shape is there. Today the desktop app runs on the in-house toolkit, without 
 
 These are design requirements. The interface is a function of state, and the call engine does real-time audio (ADR 0056). Messages reach everyone in order and survive lost connections and crashes (ADR 0070, ADR 0076). What someone may write is decided by their roles (ADR 0086).
 
-- **The UI is a function of state.** All I/O happens in `duydas-client`; `duydas-voice` does none itself. The UI receives events through bounded channels and sends commands back.
+- **The UI is a function of state.** All I/O happens in `duydas-client`; `duydas-voice` does none itself. The UI receives events and sends commands back. What waits of the server's updates is limited (ADR 0130).
 - **Message delivery is durable.** The server writes each message and its event-log entry in one transaction and assigns a per-channel sequence number. A new event goes straight to the clients that have the one before it. The others read the log from their last sequence, and one that is too far behind gets an explicit resync (ADR 0070). The client gives each message a random send id: the server writes a message once for each, however often it is sent, and the client finds its own message in the log by it (ADR 0066).
 - **Authorization is asked where the thing is done.** What a user's roles allow is read in one place, within the transaction that does what they ask for (ADR 0086), and who is in a channel within the statement that reads it (ADR 0067). Revocation closes affected live subscriptions and voice sessions.
 - **No hardcoded UI strings.** The build generates `Key` from the English FTL files, and `cargo xtask i18n-check` checks locale coverage and flags literals passed to UI calls.

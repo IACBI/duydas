@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::fmt;
 
 /// The most files that a message has.
@@ -52,13 +53,6 @@ impl std::error::Error for FileNameError {}
 ///
 /// If it cannot.
 pub fn check_file_name(name: &str) -> Result<(), FileNameError> {
-    let misleads = |c: char| {
-        c.is_control()
-            || matches!(c, '/' | '\\')
-            || matches!(c, '\u{200e}' | '\u{200f}' | '\u{61c}')
-            || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-            || matches!(c, '\u{2028}' | '\u{2029}')
-    };
     let fits = !name.is_empty()
         && name.len() <= LONGEST_FILE_NAME
         && name.trim() == name
@@ -67,9 +61,35 @@ pub fn check_file_name(name: &str) -> Result<(), FileNameError> {
     fits.then_some(()).ok_or(FileNameError)
 }
 
+/// The name of someone else's file as it can be shown: without the characters that
+/// [`check_file_name`] refuses, which a server that does not check them may send.
+#[must_use]
+pub fn shown_file_name(name: &str) -> Cow<'_, str> {
+    if name.contains(misleads) {
+        name.replace(misleads, "").into()
+    } else {
+        name.into()
+    }
+}
+
+/// It is not for a name, or makes it look like another one.
+fn misleads(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '/' | '\\')
+        || matches!(c, '\u{200e}' | '\u{200f}' | '\u{61c}')
+        || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+        || matches!(c, '\u{2028}' | '\u{2029}')
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_name_is_shown_without_what_misleads() {
+        assert_eq!(shown_file_name("invoice\u{202e}fdp.exe"), "invoicefdp.exe");
+        assert_eq!(shown_file_name("a\n/b\u{2029}.txt"), "ab.txt");
+    }
 
     #[test]
     fn a_file_has_pieces_of_one_length_and_a_rest() {
@@ -98,6 +118,7 @@ mod tests {
             &longest,
         ] {
             assert_eq!(check_file_name(name), Ok(()), "{name}");
+            assert_eq!(shown_file_name(name), name);
         }
         let too_long = "ş".repeat(128);
         for name in [
