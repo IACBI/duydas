@@ -59,6 +59,10 @@ const MARK_ATTACHMENT_TYPE: u16 = 0xFF00;
 const MAX_NESTING: u8 = 64;
 const MAX_CONTEXT: usize = 64;
 
+/// How many default ignorables one step of a match may pass over. Text has one or two in a row.
+/// Without a limit, a message of thousands of joiners is gone through from each of them again.
+const MAX_PASSED: usize = 32;
+
 /// One glyph of the shaping buffer.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct GlyphInfo {
@@ -1588,6 +1592,7 @@ impl<'a> Apply<'a, '_> {
         context: bool,
         mut matches: impl FnMut(&GlyphInfo) -> bool,
     ) -> Option<usize> {
+        let mut passed = 0;
         for k in from + 1..self.info.len() {
             if !self.spend() {
                 return None;
@@ -1600,9 +1605,10 @@ impl<'a> Apply<'a, '_> {
             if (context || self.masked(info)) && matches(info) {
                 return Some(k);
             }
-            if !self.passable(info, context) {
+            if !self.passable(info, context) || passed == MAX_PASSED {
                 return None;
             }
+            passed += 1;
         }
         None
     }
@@ -1615,6 +1621,7 @@ impl<'a> Apply<'a, '_> {
         context: bool,
         mut matches: impl FnMut(&GlyphInfo) -> bool,
     ) -> Option<usize> {
+        let mut passed = 0;
         for k in (0..from).rev() {
             if !self.spend() {
                 return None;
@@ -1627,9 +1634,10 @@ impl<'a> Apply<'a, '_> {
             if (context || self.masked(info)) && matches(info) {
                 return Some(k);
             }
-            if !self.passable(info, context) {
+            if !self.passable(info, context) || passed == MAX_PASSED {
                 return None;
             }
+            passed += 1;
         }
         None
     }

@@ -47,7 +47,7 @@ HarfBuzz is the reference: browsers, Qt and cosmic-text (through rustybuzz) shap
 - **Hostile fonts cannot make shaping run away.** Every read is bounds-checked, with offsets that stay inside their table, so 32-bit targets cannot overflow either. The work is bounded as HarfBuzz bounds it:
   - a budget of steps per run, 4,096 per character and at least 2²⁰, which every glyph visited, subtable and rule tried, glyph passed over while matching, glyph moved by an edit, cluster merged, mark renumbered, and each glyph a `kern` subtable or fallback positioning goes over spends; when it runs out the remaining lookups do nothing;
   - a buffer at most 32 times the text, and at least 2¹⁴ glyphs;
-  - contexts and ligatures matching at most 64 glyphs, nested at most 64 deep;
+  - contexts and ligatures matching at most 64 glyphs, nested at most 64 deep, and each glyph of a match at most 32 default ignorables away from the last one, which HarfBuzz does not limit (ADR 0130);
   - per font, 2²² coverage entries read for lookup digests (HarfBuzz's set digests, which let a lookup pass over glyphs it cannot apply to) and 2¹⁶ digests kept; per plan, 2²⁰ records read for lookup selection.
 - **Not supported yet:**
   - scripts that need a script-specific shaper: Arabic, Syriac and the other joining scripts, the Indic scripts, Thai, Lao, Khmer, Myanmar, Tibetan and the Universal Shaping Engine's;

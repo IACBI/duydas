@@ -409,3 +409,23 @@ So **four of the six runs on a computer that was not busy are within the budget 
 | With TLS, p99 | 32–38 ms | 23 ms |
 
 The budget is less than 50 ms at p99. With other programs in use, the p99 went up to 51 ms on Linux and 96 ms on Windows. Details: [ADR 0070](adr/0070-gateway.md).
+
+## Baseline: long and hostile text (2026-12-31)
+
+Measured with a program that is not kept: the toolkit without a window at 900 × 700 px, with an allocator that counts. Windows 11, the computer above, which had other work at the same time. The memory is exact, the times are not. Before and after ADR 0130:
+
+| Memory after | Before | After |
+|---|---|---|
+| 1,000 keys typed into a draft of 300 characters | 122 MiB | 12 MiB |
+| The same with 4,000 characters | 698 MiB | 17 MiB |
+| The same with 16,000 characters | 2,213 MiB | 15 MiB |
+| 1,000 messages of 300 characters shown in turn | 87 MiB | 8 MiB |
+| The same with 4,000 characters | 807 MiB | 19 MiB |
+
+A key and its frame took as long as before: 0.7 ms for 300 characters, and 4 ms for 4,000. The most while typing was 24 MiB.
+
+| An emoji and then only joiners | Before | After |
+|---|---|---|
+| Shaping 16 KiB | 302 ms | 19 ms |
+| First frame with 15 messages of 2,000 bytes | 317 ms | 43 ms |
+| First frame with 15 messages of 16 KiB | 6 s | 0.3 s |
