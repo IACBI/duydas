@@ -909,6 +909,38 @@ fn voice_is_where_the_settings_say() {
     assert_eq!(again.kind(), std::io::ErrorKind::AddrInUse);
 }
 
+/// The server, with room for 300 open files.
+#[cfg(unix)]
+fn with_few_files() -> Command {
+    let mut command = Command::new("sh");
+    let script = "ulimit -S -n 100 && ulimit -H -n 300 && exec \"$0\" \"$@\"";
+    command.args(["-c", script, env!("CARGO_BIN_EXE_duydas-server")]);
+    command
+}
+
+#[cfg(unix)]
+#[test]
+fn an_address_gets_only_a_part_of_the_connections() {
+    let Some(config) = empty_database!("duydas_p_crowd") else {
+        return;
+    };
+    let server = Serving::new(&mut with_settings(with_few_files(), &config));
+    // An eighth of the 217 that there can be.
+    let mut clients: Vec<_> = (0..28).map(|_| Browser::new(server.address)).collect();
+    for client in &mut clients {
+        client.say("GET", "/nothing", &[], b"");
+        assert_eq!(client.hear().expect("an answer").status, 404);
+    }
+    let mut next = std::net::TcpStream::connect(server.address).expect("the system takes it");
+    next.set_read_timeout(Some(PATIENCE)).expect("a limit");
+    // It is closed, and not left waiting.
+    match std::io::Read::read(&mut next, &mut [0; 12]) {
+        Ok(count) => assert_eq!(count, 0),
+        Err(error) => assert_eq!(error.kind(), std::io::ErrorKind::ConnectionReset),
+    }
+    server.says("DUYDAS_BEHIND_PROXY=yes");
+}
+
 /// Each client is an open file, and systems begin with room for few, such as 1024.
 #[cfg(unix)]
 #[test]
@@ -920,10 +952,9 @@ fn clients_do_not_take_all_the_files_that_the_system_allows() {
     let Some(config) = empty_database!("duydas_p_files") else {
         return;
     };
-    let mut command = Command::new("sh");
-    let script = "ulimit -S -n 100 && ulimit -H -n 300 && exec \"$0\" \"$@\"";
-    command.args(["-c", script, env!("CARGO_BIN_EXE_duydas-server")]);
-    let server = Serving::new(&mut with_settings(command, &config));
+    // One address gets all of them only if it is a proxy's.
+    let server =
+        Serving::new(with_settings(with_few_files(), &config).env("DUYDAS_BEHIND_PROXY", "yes"));
     // Of the 300, 64 are for itself, 18 for the database and one is where it listens.
     let mut clients: Vec<_> = (0..217).map(|_| Browser::new(server.address)).collect();
     for client in &mut clients {

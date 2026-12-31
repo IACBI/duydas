@@ -388,6 +388,7 @@ pub fn run<A: App + 'static>(settings: Settings, app: A) -> Result<A, Error> {
         ui.set_language(language);
     }
     let runner = Runner {
+        _closing: Closing(ui.sender()),
         ui,
         renderer: Renderer::new(),
         canvas: None,
@@ -419,9 +420,7 @@ pub fn run<A: App + 'static>(settings: Settings, app: A) -> Result<A, Error> {
         dark_title_bar: dark,
         icon,
     };
-    let sender = runner.ui.sender();
     let result = window::run(options, runner);
-    sender.close();
     Ok(result.map_err(Error::Window)?.ui.into_app())
 }
 
@@ -438,7 +437,18 @@ fn icon_images(drawing: &Drawing, color: Color) -> Vec<IconImage> {
     ICON_SIDES.into_iter().filter_map(image).collect()
 }
 
+/// Closes the queue when it is dropped.
+struct Closing<M>(Sender<M>);
+
+impl<M> Drop for Closing<M> {
+    fn drop(&mut self) {
+        self.0.close();
+    }
+}
+
 struct Runner<A: App> {
+    /// Before the app, also when the window is lost: that may wait for a thread that waits for room.
+    _closing: Closing<A::Message>,
     ui: UserInterface<A>,
     renderer: Renderer,
     canvas: Option<Canvas>,

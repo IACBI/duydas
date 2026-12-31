@@ -148,7 +148,7 @@ server {
 
 **Nobody but the proxy may reach the server then.** Otherwise clients can make up where they come from, and the limits on wrong passwords for each address do not hold. If the server listens on an address that others can reach, a firewall or a network of its own has to see to that.
 
-The server lets one address have an eighth of its connections, so that nobody can keep everybody else out. Behind a proxy it cannot tell, as all connections have the proxy's address. That is why the proxy has a limit of its own above. Each person who is online needs one connection, and a few more for a moment. Raise it if more people than that share an address.
+The server lets one address have an eighth of its connections, so that nobody can keep everybody else out. Behind a proxy it cannot tell, as all connections have the proxy's address. That is why the proxy has a limit of its own above. Each person who is online needs one connection, another one during a call if UDP does not get through, and a few more for a moment. Raise it if more people than that share an address.
 
 nginx itself has to have room for much more than that, or it is full before the limit is reached: each of these connections takes two of its [`worker_connections`](https://nginx.org/en/docs/ngx_core_module.html#worker_connections). It counts each IPv6 address by itself, and someone can have many of those. A firewall can limit a whole network.
 

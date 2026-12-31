@@ -1,7 +1,7 @@
 //! The live connection to the server: what others write comes at once, and what was missed
 //! meanwhile comes first (ADR 0070, ADR 0075).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, TryRecvError};
 use std::sync::{Arc, Mutex};
@@ -31,6 +31,10 @@ mod tests;
 const POSITIONS: usize = 1000;
 /// The longest emoji under a message, in bytes. Longer ones than any there is would be something else.
 pub(crate) const LONGEST_EMOJI: usize = 64;
+/// More people in one call, or in all the calls that a server tells of, make no sense either. An
+/// entry that says nothing has two bytes on the way here and many more in memory.
+const MOST_IN_CALL: usize = 1000;
+const MOST_IN_CALLS: usize = 10_000;
 /// A server that has more channels for one user than this makes no sense.
 const MOST_CHANNELS: usize = if cfg!(test) { 1500 } else { 100_000 };
 
@@ -243,6 +247,8 @@ pub struct Gateway {
     log_id: Option<LogId>,
     /// The last event of each channel, without one missing before it.
     positions: BTreeMap<u64, u64>,
+    /// How many are in the call of each channel, as this connection told.
+    in_calls: HashMap<u64, usize>,
     /// How many connections in a row were no good.
     failures: u32,
     /// When another connection of the session took the place of this one.
@@ -328,6 +334,7 @@ impl Gateway {
         Self {
             log_id,
             positions: positions.into_iter().collect(),
+            in_calls: HashMap::new(),
             failures: 0,
             replaced: None,
             pace: Pace::default(),
@@ -419,6 +426,7 @@ impl Gateway {
             Err(over) => return over,
         };
         outbox.connected(wire.nudge());
+        self.in_calls.clear();
         let start = Instant::now();
         let mut line = Line {
             websocket: Connection::client(self.pace.websocket.clone(), start),
@@ -648,8 +656,17 @@ impl Gateway {
                     Stage::Ready { most_in_call, .. } => *most_in_call,
                     Stage::New(_) => 0,
                 };
-                if state.members.len() > most as usize {
+                let count = state.members.len();
+                if count > (most as usize).min(MOST_IN_CALL) {
                     return broken();
+                }
+                if count == 0 {
+                    self.in_calls.remove(&state.channel_id);
+                } else {
+                    self.in_calls.insert(state.channel_id, count);
+                    if self.in_calls.values().sum::<usize>() > MOST_IN_CALLS {
+                        return broken();
+                    }
                 }
                 tell(Update::InCall {
                     channel_id: state.channel_id,
