@@ -3,7 +3,8 @@
 use std::collections::VecDeque;
 use std::fmt;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use duydas_render::{Canvas, Color, Renderer, Scene};
 use duydas_sys::motion;
@@ -145,7 +146,13 @@ impl<M> AppCx<'_, M> {
 /// Sends messages to the app from any thread. Messages are queued, then the event loop wakes
 /// and runs the update for them in order.
 pub struct Sender<M> {
-    inner: Arc<Mutex<Queue<M>>>,
+    inner: Arc<Inner<M>>,
+}
+
+struct Inner<M> {
+    queue: Mutex<Queue<M>>,
+    /// There is room for more, or the loop has ended.
+    taken: Condvar,
 }
 
 /// Wakes the event loop; false once its window is gone.
@@ -182,18 +189,24 @@ impl<M> fmt::Debug for Sender<M> {
 impl<M> Sender<M> {
     pub(crate) fn new() -> Self {
         Self {
-            inner: Arc::new(Mutex::new(Queue {
-                messages: VecDeque::new(),
-                waker: None,
-                notified: false,
-                closed: false,
-            })),
+            inner: Arc::new(Inner {
+                queue: Mutex::new(Queue {
+                    messages: VecDeque::new(),
+                    waker: None,
+                    notified: false,
+                    closed: false,
+                }),
+                taken: Condvar::new(),
+            }),
         }
     }
 
     fn lock(&self) -> MutexGuard<'_, Queue<M>> {
         // A panic while holding the lock leaves a valid queue behind.
-        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+        self.inner
+            .queue
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Queues a message and wakes the event loop. Returns false once the loop has ended; the
@@ -221,6 +234,34 @@ impl<M> Sender<M> {
         true
     }
 
+    /// Like [`send`](Self::send), but waits while `most` messages or more wait already, so that a
+    /// thread cannot fill the memory when it is faster than the app. The event loop's own thread
+    /// would wait for itself, so it may not call this. Once the loop has ended nothing waits.
+    pub fn send_with_room(&self, message: M, most: usize) -> bool {
+        /// Another look, in case the loop could not be woken.
+        const AGAIN: Duration = Duration::from_millis(100);
+        let mut queue = self.lock();
+        while queue.messages.len() >= most.max(1) {
+            if !queue.notified
+                && let Some(wake) = queue.waker.clone()
+            {
+                queue.notified = true;
+                drop(queue);
+                let woken = wake();
+                queue = self.lock();
+                queue.notified &= woken;
+                // It may have taken them meanwhile.
+                if woken {
+                    continue;
+                }
+            }
+            let waited = self.inner.taken.wait_timeout(queue, AGAIN);
+            queue = waited.unwrap_or_else(PoisonError::into_inner).0;
+        }
+        drop(queue);
+        self.send(message)
+    }
+
     /// Lets the sender wake the loop. Returns whether messages already wait, for the loop to
     /// wake itself.
     pub(crate) fn set_proxy(&self, proxy: Proxy) -> bool {
@@ -239,6 +280,7 @@ impl<M> Sender<M> {
         queue.closed = true;
         queue.waker = None;
         queue.messages.clear();
+        self.inner.taken.notify_all();
     }
 
     /// Up to `limit` messages, oldest first, and whether more wait. Senders stay quiet until
@@ -247,6 +289,7 @@ impl<M> Sender<M> {
         let mut queue = self.lock();
         let n = queue.messages.len().min(limit);
         let messages = queue.messages.drain(..n).collect();
+        self.inner.taken.notify_all();
         (messages, !queue.messages.is_empty())
     }
 

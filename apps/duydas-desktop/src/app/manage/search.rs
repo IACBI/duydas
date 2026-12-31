@@ -612,7 +612,7 @@ impl Pages {
         let head = row([head.into(), show])
             .spacing(space::SM)
             .align_items(Alignment::Center);
-        let start = one_line(gist_of(message), LONGEST_START);
+        let start = one_line(&gist_of(message), LONGEST_START);
         let lines = column([head.into(), text(start).size(type_scale::BODY).into()]);
         container(lines)
             .padding(space::SM)

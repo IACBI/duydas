@@ -889,6 +889,15 @@ impl Live {
     }
 
     fn update(&mut self, update: Update, tell: &impl Fn(Event)) {
+        // Or each word of a server about a channel that is not here would be told with all others.
+        if let Update::Gone { channel_id } = update
+            && self.shown != Some(channel_id)
+            && self.cache.timeline(channel_id).is_none()
+            && !self.cache.channels().iter().any(|c| c.id == channel_id)
+            && !self.asked.iter().any(|asked| asked.ask == Ask::Channels)
+        {
+            return;
+        }
         self.cache.apply(&update);
         match update {
             // Those that were written may be gone with the old logs, and if not, they come with the

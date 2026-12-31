@@ -40,8 +40,9 @@ const BYTES: Allowance = Allowance::new(12_000, Duration::from_secs(2));
 const REPORTS: Allowance = Allowance::new(1, Duration::from_secs(5));
 
 /// So many packets may go by unheard before a client is heard again. SRTP takes a jump of 2^15 for
-/// voice from before, and drops it (ADR 0050). Some that got lost on the way here are not counted.
-const UNHEARD: u32 = 30_000;
+/// voice from before, and drops it (ADR 0050). Those that got lost on the way here are
+/// not counted, so there is room for a third of them.
+const UNHEARD: u32 = 20_000;
 
 /// How much may come in a second, and for how many seconds at once.
 #[derive(Clone, Copy)]

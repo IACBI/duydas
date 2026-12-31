@@ -563,15 +563,17 @@ pub(super) fn unsaved(why: Unsaved) -> Key {
 }
 
 /// What a message says, or the name of its first file if it says nothing.
-pub(crate) fn gist<'a>(content: &'a str, mut names: impl Iterator<Item = &'a str>) -> &'a str {
-    if content.trim_start().is_empty() {
-        names.next().unwrap_or(content)
+pub(crate) fn gist<'a>(content: &'a str, mut names: impl Iterator<Item = &'a str>) -> Cow<'a, str> {
+    if content.trim_start().is_empty()
+        && let Some(name) = names.next()
+    {
+        shown_file_name(name)
     } else {
-        content
+        content.into()
     }
 }
 
-pub(crate) fn gist_of(message: &HistoryMessage) -> &str {
+pub(crate) fn gist_of(message: &HistoryMessage) -> Cow<'_, str> {
     let names = message.files.iter().map(|file| &*file.name);
     gist(&message.content, names)
 }

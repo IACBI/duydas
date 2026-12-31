@@ -342,7 +342,8 @@ fn a_file_is_not_shown_with_an_ending_it_does_not_have() {
     hear(&mut ui, with_files(&[(7, name, 1)], ""));
     let plain = "faturafdp.exe";
     assert!(has_row_with(&mut ui, plain));
-    assert!(!has_row_with(&mut ui, name));
+    // Nor in what any button is called.
+    assert!(walk(&mut ui, |node| node.name.contains('\u{202e}')).is_none());
     push(&mut ui, &named(Key::FileSaveLabel, plain));
     let asked = commands.try_iter().next();
     assert!(matches!(&asked, Some(Command::Save { file, .. }) if file.name == name));

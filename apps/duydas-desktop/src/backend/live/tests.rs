@@ -299,6 +299,19 @@ fn a_channel_that_is_gone_is_not_shown_any_more() {
     assert!(hands.has_no_question());
 }
 
+/// All channels are told again each time one goes, so this may not happen for nothing.
+#[test]
+fn a_channel_that_was_never_there_does_not_go() {
+    let chat = Chat::new(&[(3, "genel", 2)]);
+    let mut hands = Hands::sign_in(&chat);
+    hands.until_in(&["genel"]);
+    let mut gone = |channel_id| hands.hear(News::Update(Update::Gone { channel_id }));
+    assert_eq!(gone(77), []);
+    let left = Event::Left(3);
+    assert!(gone(3).contains(&left));
+    assert_eq!(gone(3), []);
+}
+
 #[test]
 fn what_was_not_sent_is_there_at_the_next_start() {
     let name = format!("duydas-unsent-{}", std::process::id());
@@ -351,6 +364,9 @@ fn a_server_that_says_too_much_has_to_wait() {
     let chat = Chat::new(&[(3, "genel", 2), (9, "oyun", 0)]);
     let mut hands = Hands::sign_in(&chat);
     hands.until_shown(3);
+    // All that comes with a new connection is heard once this is.
+    chat.write(9, "bora", "ilk");
+    hands.until(|news| matches!(news, News::Update(Update::Message { .. })));
     let count = 3 * MOST_UPDATES;
     for n in 0..count {
         chat.write(9, "bora", &n.to_string());
