@@ -48,6 +48,8 @@ const BESIDE_TITLE: f32 = 40.0;
 const LONGEST_QUOTE: usize = 80;
 /// A channel's name with more characters is above the buttons and not beside them.
 const LONGEST_BESIDE: usize = 30;
+/// Longer lines of a message are hard to follow: about a hundred characters.
+const WIDEST: f32 = 800.0;
 /// The same above the composer, where the messages have to keep their room in a small window.
 const LONGEST_ABOVE_COMPOSER: usize = 40;
 const LONGEST_NAME_ABOVE_COMPOSER: usize = 16;
@@ -1377,6 +1379,7 @@ impl Conversation {
             };
             let above = if goes_on { space::XS } else { space::SM };
             let parts = column(parts).width(Length::Fill);
+            let parts = container(parts).width(Length::Fill).max_width(WIDEST);
             container(duydas_toolkit::widgets::row([beside, parts.into()]).spacing(space::MD))
                 .padding(Padding {
                     top: above,

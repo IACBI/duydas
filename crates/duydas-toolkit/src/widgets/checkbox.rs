@@ -5,6 +5,7 @@ use std::borrow::Cow;
 use duydas_render::Color;
 use duydas_sys::access::{Node as AccessNode, Role};
 
+use super::button::State;
 use super::{Button, Space, button, row, text};
 use crate::Element;
 use crate::access::{AccessCx, label};
@@ -78,10 +79,13 @@ impl<M: Clone> Widget<M> for Checkbox<'_, M> {
         let Some(square) = content.children().first().map(Node::bounds) else {
             return;
         };
-        if self.is_checked {
-            cx.fill_rounded(square, RADIUS, dim(theme.primary));
-            check(cx, square, theme.on_primary);
-        } else {
+        let store = cx.store;
+        let much = match store.get::<State>(node.id()) {
+            Some(state) => state.checked.amount(cx, self.is_checked, false),
+            None => f32::from(u8::from(self.is_checked)),
+        };
+        let soft = |color: Color| color.with_alpha((f32::from(color.a) * much).round() as u8);
+        if much < 1.0 {
             // The border of other widgets is too faint to be all that there is to see.
             let edge = if cx.is_hovered(node) {
                 theme.text
@@ -89,6 +93,13 @@ impl<M: Clone> Widget<M> for Checkbox<'_, M> {
                 theme.text_muted
             };
             cx.stroke(square, RADIUS, 1.5, dim(edge));
+        }
+        if much > 0.0 {
+            cx.fill_rounded(square, RADIUS, soft(dim(theme.primary)));
+            // Its dots lie on each other, so they cannot be seen through.
+            if self.is_checked {
+                check(cx, square, mix(theme.primary, theme.on_primary, much));
+            }
         }
         if cx.shows_focus(node) {
             cx.stroke(node.bounds(), RADIUS, 2.0, theme.focus);

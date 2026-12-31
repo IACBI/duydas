@@ -39,6 +39,11 @@ pub trait App {
         Theme::DARK
     }
 
+    /// Whether things may move by themselves. If not, nothing does, whatever the system lets.
+    fn may_move(&self) -> bool {
+        true
+    }
+
     /// The message, if any, for what the user set in the system for apps to look like: when it
     /// changes, and before the first frame if there is such a preference.
     fn color_scheme_changed(&self, _scheme: Option<ColorScheme>) -> Option<Self::Message> {

@@ -172,6 +172,8 @@ pub(crate) struct Interaction {
     /// Whether the window has keyboard focus.
     pub(crate) window_focused: bool,
     pub(crate) motion_welcome: bool,
+    /// The app lets things move too.
+    pub(crate) app_moves: bool,
     /// The frames that something asks for are drawn when they are due.
     pub(crate) is_smooth: bool,
     /// The modifier keys held, as of the last key event.
@@ -192,7 +194,7 @@ pub(crate) struct Interaction {
 
 impl Interaction {
     pub(crate) fn may_move(&self) -> bool {
-        self.window_focused && self.motion_welcome
+        self.window_focused && self.motion_welcome && self.app_moves
     }
 }
 
@@ -540,7 +542,7 @@ impl DrawCx<'_> {
     }
 
     /// Whether something may move by itself: only while the user is at the window, has not asked the
-    /// system for less motion, and does not live on a battery.
+    /// system or the app for less motion, and does not live on a battery.
     pub fn may_move(&self) -> bool {
         self.interaction.may_move()
     }

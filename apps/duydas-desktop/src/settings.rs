@@ -9,6 +9,8 @@ use std::path::Path;
 use duydas_client::calls::held::Key;
 use duydas_client::voice::Config;
 use duydas_i18n::UiLocale;
+use duydas_toolkit::{ColorScheme, Theme};
+use duydas_ui::Palette;
 
 use crate::app::logo::{Look, Movement, Shape, Tint};
 
@@ -25,6 +27,9 @@ const MICROPHONE: &str = "microphone";
 const SPEAKERS: &str = "speakers";
 const TALK: &str = "talk";
 const LOGO: &str = "logo";
+const THEME: &str = "theme";
+const BRIGHTNESS: &str = "brightness";
+const MOTION: &str = "motion";
 /// The server and the user that the volumes are for, and then one for each person.
 const VOLUMES_FOR: &str = "volumes-for";
 const VOLUME: &str = "volume";
@@ -135,6 +140,73 @@ impl Talk {
     }
 }
 
+/// Whether the app is dark or light.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum Brightness {
+    /// As the user set it in the system.
+    #[default]
+    System,
+    Light,
+    Dark,
+}
+
+impl Brightness {
+    pub(crate) const ALL: [Self; 3] = [Self::System, Self::Light, Self::Dark];
+
+    const fn name(self) -> &'static str {
+        match self {
+            Self::System => "system",
+            Self::Light => "light",
+            Self::Dark => "dark",
+        }
+    }
+}
+
+const fn palette_name(palette: Palette) -> &'static str {
+    match palette {
+        Palette::Amber => "amber",
+        Palette::Sea => "sea",
+        Palette::Forest => "forest",
+        Palette::Lavender => "lavender",
+        Palette::Contrast => "contrast",
+    }
+}
+
+/// How the app looks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Appearance {
+    pub(crate) palette: Palette,
+    pub(crate) brightness: Brightness,
+    /// Things move by themselves, where the system lets them.
+    pub(crate) moves: bool,
+}
+
+impl Default for Appearance {
+    fn default() -> Self {
+        Self {
+            palette: Palette::default(),
+            brightness: Brightness::default(),
+            moves: true,
+        }
+    }
+}
+
+impl Appearance {
+    /// The colors, with what the user set in the system. The app is dark unless they want it light.
+    pub(crate) fn theme(self, system: Option<ColorScheme>) -> Theme {
+        let is_dark = match self.brightness {
+            Brightness::System => system != Some(ColorScheme::Light),
+            Brightness::Light => false,
+            Brightness::Dark => true,
+        };
+        self.palette.theme(is_dark)
+    }
+}
+
+const fn motion_name(moves: bool) -> &'static str {
+    if moves { "system" } else { "off" }
+}
+
 const fn shape_name(shape: Shape) -> &'static str {
     match shape {
         Shape::Fold => "fold",
@@ -186,6 +258,7 @@ pub(crate) struct Settings {
     pub(crate) talk: Talk,
     /// The logo in the app.
     pub(crate) logo: Look,
+    pub(crate) appearance: Appearance,
     pub(crate) volumes: Volumes,
 }
 
@@ -230,6 +303,17 @@ impl Settings {
                 SPEAKERS => settings.devices.speakers = device(value),
                 TALK => settings.talk = Talk::from_name(value),
                 LOGO => settings.logo = look(value),
+                THEME => {
+                    let chosen = Palette::ALL
+                        .into_iter()
+                        .find(|it| palette_name(*it) == value);
+                    settings.appearance.palette = chosen.unwrap_or_default();
+                }
+                BRIGHTNESS => {
+                    let chosen = Brightness::ALL.into_iter().find(|it| it.name() == value);
+                    settings.appearance.brightness = chosen.unwrap_or_default();
+                }
+                MOTION => settings.appearance.moves = value != motion_name(false),
                 VOLUMES_FOR => {
                     settings.volumes = Volumes {
                         owner: value.to_owned(),
@@ -272,6 +356,18 @@ impl Settings {
         } = self.logo;
         let (shape, tint) = (shape_name(shape), tint_name(tint));
         content += &format!("{LOGO} = {shape} {tint} {}\n", movement_name(movement));
+        let Appearance {
+            palette,
+            brightness,
+            moves,
+        } = self.appearance;
+        for (name, value) in [
+            (THEME, palette_name(palette)),
+            (BRIGHTNESS, brightness.name()),
+            (MOTION, motion_name(moves)),
+        ] {
+            content += &format!("{name} = {value}\n");
+        }
         // Last, as there may be many.
         let Volumes { owner, all } = &self.volumes;
         if !all.is_empty() && !owner.contains(char::is_control) && owner.len() <= LONGEST_OWNER {
@@ -319,24 +415,32 @@ mod tests {
             tint,
             movement,
         };
-        for (language, notices, talk, logo) in [
+        let appearance = |palette, brightness, moves| Appearance {
+            palette,
+            brightness,
+            moves,
+        };
+        for (language, notices, talk, logo, appearance) in [
             (
                 Some(UiLocale::TrTr),
                 Notices::Count,
                 Talk::Held(None),
                 look(Shape::Line, Tint::Amber, Some(Movement::Curl)),
+                appearance(Palette::Sea, Brightness::Dark, false),
             ),
             (
                 None,
                 Notices::Nothing,
                 Talk::Always,
                 look(Shape::Fold, Tint::Olive, Some(Movement::Drops)),
+                appearance(Palette::Contrast, Brightness::Light, true),
             ),
             (
                 Some(UiLocale::JaJp),
                 Notices::Text,
                 Talk::Held(Some(Key::RightControl)),
                 look(Shape::Line, Tint::Pomegranate, None),
+                appearance(Palette::Lavender, Brightness::System, false),
             ),
         ] {
             let settings = Settings {
@@ -348,6 +452,7 @@ mod tests {
                 },
                 talk,
                 logo,
+                appearance,
                 volumes: Volumes {
                     owner: "https://duydas.example:8443 ada lovelace".to_owned(),
                     all: vec![(u64::MAX, 0), (7, 200)],
@@ -383,6 +488,8 @@ mod tests {
             settings
         });
         assert_eq!(parse("microphone =\nspeakers = "), Settings::default());
+        let unknown = "theme = plaid\nbrightness = dim\nmotion = wild";
+        assert_eq!(parse(unknown), Settings::default());
     }
 
     /// A newer app may have keys that this one does not know.

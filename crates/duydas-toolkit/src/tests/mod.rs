@@ -212,6 +212,26 @@ fn what_does_not_fit_in_a_line_goes_to_the_next() {
 }
 
 #[test]
+fn a_line_can_have_everything_at_its_top() {
+    let tops = |alignment: Option<Alignment>| {
+        let mut ui = ui(alignment, |alignment| {
+            let children = [10.0, 30.0].map(|height| Space::new(50.0, height).into());
+            let line = wrap(children);
+            match *alignment {
+                Some(alignment) => line.align_items(alignment),
+                None => line,
+            }
+            .into()
+        });
+        let root = ui.layout_tree();
+        [0, 1].map(|at: usize| root.children()[at].bounds().y)
+    };
+    assert_eq!(tops(None), [10.0, 0.0]);
+    assert_eq!(tops(Some(Alignment::Start)), [0.0, 0.0]);
+    assert_eq!(tops(Some(Alignment::End)), [20.0, 0.0]);
+}
+
+#[test]
 fn lines_are_as_wide_as_the_widest() {
     let mut ui = ui((), |_| {
         let sizes = [60.0, 50.0, 80.0];
@@ -3022,6 +3042,94 @@ fn the_wheel_scrolls_at_once_where_nothing_may_move_and_for_a_touchpad() {
 }
 
 #[test]
+fn the_app_can_keep_everything_still() {
+    struct Still(std::cell::Cell<bool>);
+    impl App for Still {
+        type Message = Msg;
+        fn update(&mut self, _: Msg, _: &mut AppCx<'_, Msg>) {}
+        fn view(&self) -> Element<'_, Msg> {
+            long_view(&())
+        }
+        fn may_move(&self) -> bool {
+            self.0.get()
+        }
+    }
+    let app = Still(std::cell::Cell::new(false));
+    let mut ui = UserInterface::new(app, fonts(), (400, 300), 1.0);
+    let now = Instant::now();
+    ui.set_clock(now);
+    ui.be_smooth();
+    ui.draw(&mut Scene::new());
+    for (moves, offsets) in [(false, 48.0..48.1), (true, 48.1..95.0)] {
+        ui.app().0.set(moves);
+        ui.draw(&mut Scene::new());
+        wheel(&mut ui, 50, 250, -1.0);
+        ui.draw(&mut Scene::new());
+        let offset = ui.layout_tree().offset;
+        assert!(offsets.contains(&offset), "{moves}: {offset}");
+        assert_eq!(ui.next_frame().is_some(), moves);
+    }
+}
+
+/// The bar of what scrolls is wider while the pointer is on it, and only then: over the content it
+/// would come and go with every button.
+#[test]
+fn a_scroll_bar_is_wide_only_under_the_pointer() {
+    let (mut ui, mut now) = gliding();
+    let mut width = |x| {
+        move_to(&mut ui, x, 20);
+        frames(&mut ui, &mut now);
+        let background = Theme::DARK.background;
+        let mut scene = Scene::new();
+        ui.draw(&mut scene);
+        let mut canvas = Canvas::new(400, 300, background).expect("canvas");
+        Renderer::new().render(&mut scene, &mut canvas, background);
+        let empty = u32::from_be_bytes([0, background.r, background.g, background.b]);
+        let is_drawn = |x: &u32| {
+            canvas
+                .pixel(*x, 12)
+                .is_some_and(|it| it & 0xff_ffff != empty)
+        };
+        (380..400).filter(is_drawn).count()
+    };
+    let (away, on_bar, on_content) = (width(200), width(394), width(20));
+    assert!(
+        on_bar > away && away == on_content,
+        "{away} {on_bar} {on_content}"
+    );
+}
+
+/// A row, a check and a halo come and go over several frames, and are at once what they are at first.
+#[test]
+fn what_comes_and_goes_does_so_softly() {
+    let views: [fn(&bool) -> Element<'_, Msg>; 2] = [
+        |is_on| {
+            let inside = Space::new(40.0, 40.0);
+            container(inside)
+                .halo(Theme::DARK.primary, 2.0, *is_on)
+                .into()
+        },
+        |is_on| {
+            let check = crate::widgets::checkbox("a", *is_on);
+            check.on_toggle_maybe(Some(Msg::Add)).into()
+        },
+    ];
+    for view in views {
+        let mut ui = ui_with(false, view, |is_on, _| *is_on = !*is_on, (400, 300), 1.0);
+        let mut now = Instant::now();
+        ui.set_clock(now);
+        ui.be_smooth();
+        ui.draw(&mut Scene::new());
+        assert_eq!(ui.next_frame(), None, "it is there at once");
+        for _ in 0..2 {
+            ui.update(Msg::Add);
+            let count = frames(&mut ui, &mut now).len();
+            assert!((4..20).contains(&count), "{count}");
+        }
+    }
+}
+
+#[test]
 fn a_button_that_comes_back_is_not_as_the_pointer_left_it() {
     let mut ui = ui((), |()| quiet_row(false));
     let mut now = Instant::now();
@@ -3035,8 +3143,18 @@ fn a_button_that_comes_back_is_not_as_the_pointer_left_it() {
     };
     assert!(!at(20, 10) && at(110, 10), "the button changes");
     assert!(!at(111, 10), "it has changed");
-    assert!(!at(20, 200), "nobody sees it any more");
-    assert!(!at(20, 10), "it has nothing to come back from");
+    assert!(at(20, 200), "the row goes softly");
+    assert!(!at(20, 201), "nobody sees it any more");
+    assert!(at(20, 10), "the row comes softly");
+    // The row has only begun to. A fill that the button came back with would be seen at once.
+    let background = Theme::DARK.background;
+    let mut scene = Scene::new();
+    ui.draw(&mut scene);
+    let mut canvas = Canvas::new(400, 300, background).expect("canvas");
+    Renderer::new().render(&mut scene, &mut canvas, background);
+    let empty = u32::from_be_bytes([0, background.r, background.g, background.b]);
+    let beside_text = canvas.pixel(106, 10).expect("in the window");
+    assert_eq!(beside_text & 0xff_ffff, empty);
 }
 
 /// Two that scroll beside each other, and two below each other in one that does.

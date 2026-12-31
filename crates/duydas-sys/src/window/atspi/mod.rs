@@ -569,9 +569,9 @@ enum Source {
 enum Outcome {
     /// It did not find the accessibility bus, or the window went.
     Over,
-    /// It found the bus, but did not join it.
+    /// It found the bus, but did not join it, or the registry turned it away.
     Found,
-    /// It joined the bus, then lost it.
+    /// The registry took it, and then it lost the bus.
     Joined,
 }
 
@@ -607,7 +607,6 @@ fn serve_bus(shared: &Shared, source: &Source, outcome: &mut Outcome) -> io::Res
     }
     let stop = stream.try_clone()?;
     let (mut bus, name) = Connection::join(stream)?;
-    *outcome = Outcome::Joined;
     let mut incoming = bus.incoming()?;
     // A registry that starts again knows no programs: each one is told of the program anew.
     let rule = format!(
@@ -657,6 +656,7 @@ fn serve_bus(shared: &Shared, source: &Source, outcome: &mut Outcome) -> io::Res
                     embed_again(shared, &embed);
                     continue;
                 }
+                *outcome = Outcome::Joined;
                 let mut state = shared.lock();
                 state.desktop = desktop;
                 // In the desktop's tree now, a window that has focus tells it, as on gaining it.

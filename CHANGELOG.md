@@ -191,6 +191,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - The wheel scrolls smoothly, and buttons change their color softly, unless the system is set to less motion or runs on a battery (ADR 0126).
 - Every screen was looked at in three languages, both themes and several window sizes. Fields and lists have an edge that can be seen, what takes something away is red when the app asks about it, what a key leads to is shown with the ring around it, the buttons have clearer words, and the logo stays round while it moves (ADR 0127).
 - A finger on a touch screen scrolls, presses, selects text and moves the window, on Windows and Wayland. What is scrolled goes on for a moment, and the first touch of a message shows its buttons (ADR 0128).
+- Five themes to choose from in the settings, each dark and light, one of them with high contrast; animations can be turned off. Rows, check boxes, lists and the ring around who speaks change softly, scroll bars are thin until the pointer is on them, small text is larger, long messages have shorter lines, the first screens stand in the middle, and the settings have two columns (ADR 0129).
 - `duydas-voice` depends on `duydas-sys` now, for SRTP's cryptography (ADR 0050).
 - The desktop app runs on the in-house toolkit (ADR 0041) instead of Iced. On Windows 11 its first frame comes 28 ms after it starts (1.4 s or more before), it uses 6.5 MB of private memory (246 MB), and its executable is 1 MB (8 MB). The message history is no longer cut off at 200 messages.
 - No third-party crates are left (ADR 0021), and CI refuses any from a registry. Localization (own FTL parser and resolver, hand-written CLDR data for en, tr and ja), permission flags, system language detection, windows, rendering, text and widgets are all written in-house; `duydas-sys` is the only crate allowed `unsafe`.
@@ -201,6 +202,7 @@ All notable changes to this project are documented here. The format follows [Kee
 
 ### Fixed
 
+- On Linux, the app no longer asks twice a second to be let in where the desktop's accessibility registry turns every program away. It stops after four times, as ADR 0042 says.
 - A message that is sent quickly does not vanish from the app until the server has passed it on.
 - `duydas-server`: it raises its own limit on open files. Under systemd it was full at about 1,000 clients before, and could then not connect to its database again either.
 - `duydas-toolkit`: a key's release reaches the widget that got its press even when the input method consumed a quick second tap of the key first, and that second tap's repeats stay the input method's.

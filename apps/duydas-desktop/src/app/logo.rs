@@ -8,7 +8,7 @@ use duydas_toolkit::{
     Color, DrawCx, Drawing, Element, Interest, LayoutCx, Limits, Node, Part, Size, Theme, Widget,
 };
 
-pub(crate) use looks::Looks;
+pub(crate) use looks::{Looks, Named, named};
 use motion::{Motion, Wish};
 pub(crate) use motion::{Movement, Shape};
 
@@ -80,8 +80,10 @@ pub(crate) struct Look {
 
 /// How long after one frame the next one is wanted while much of it changes.
 const FAST_FRAME: Duration = Duration::from_millis(16);
-/// The same while its outline goes about a pixel in that time, or less.
+/// The same while its outline goes about a pixel in that time, or less. What passes through a large one
+/// goes further.
 const FRAME: Duration = Duration::from_millis(33);
+const LARGE: f32 = 48.0;
 /// After a pause it goes on where it was.
 const LONGEST_STEP: f32 = 0.05;
 
@@ -179,7 +181,7 @@ impl<M> Widget<M> for Logo {
             });
         }
         if rests.is_none() {
-            let is_fast = state.motion.is_fast();
+            let is_fast = state.motion.is_fast(self.side >= LARGE);
             cx.draw_again_in(if is_fast { FAST_FRAME } else { FRAME });
         }
     }
@@ -194,6 +196,7 @@ impl<M> From<Logo> for Element<'_, M> {
 #[cfg(test)]
 mod tests {
     use duydas_toolkit::contrast_ratio;
+    use duydas_ui::Palette;
 
     use super::*;
 
@@ -219,10 +222,12 @@ mod tests {
     #[test]
     fn it_can_be_seen_on_the_background() {
         for tint in Tint::ALL {
-            for theme in [Theme::LIGHT, Theme::DARK] {
-                let color = tint.color(theme.dark);
-                assert!(contrast_ratio(color, theme.background) >= 4.5, "{tint:?}");
-                assert!(contrast_ratio(color, theme.panel) >= 4.5, "{tint:?}");
+            for theme in Palette::ALL.map(|it| [it.theme(true), it.theme(false)]) {
+                for theme in theme {
+                    let color = tint.color(theme.dark);
+                    assert!(contrast_ratio(color, theme.background) >= 4.5, "{tint:?}");
+                    assert!(contrast_ratio(color, theme.panel) >= 4.5, "{tint:?}");
+                }
             }
         }
     }

@@ -488,6 +488,7 @@ impl<M: Clone> Widget<M> for TextEditor<'_, M> {
             .scroll(offset)
             .interest(Interest {
                 hover: enabled,
+                hover_beside: false,
                 hover_within: false,
                 focusable: enabled,
                 in_row: false,

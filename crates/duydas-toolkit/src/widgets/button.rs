@@ -81,11 +81,13 @@ pub fn button<'a, M>(content: impl Into<Element<'a, M>>) -> Button<'a, M> {
 }
 
 #[derive(Debug, Default)]
-struct State {
+pub(super) struct State {
     pressed: Pressed,
     /// The last [`focus`](Button::focus) that it took.
     focused: Option<u64>,
     hover: Fade,
+    /// Of the check in a [`Checkbox`](super::Checkbox), which is a button too.
+    pub(super) checked: Fade,
 }
 
 /// Whether a click that started on the button is still over it.
@@ -245,6 +247,7 @@ impl<M: Clone> Widget<M> for Button<'_, M> {
         }
         Node::with_children(size, vec![child]).interest(Interest {
             hover: enabled,
+            hover_beside: false,
             hover_within: false,
             focusable: enabled,
             in_row: self.in_row,
@@ -296,7 +299,7 @@ impl<M: Clone> Widget<M> for Button<'_, M> {
         // States move the fill away from the label, so the label keeps its contrast.
         let tint = |base: duydas_render::Color| {
             if !enabled {
-                mix(base, theme.background, 0.5)
+                theme.disabled(base)
             } else if pressed {
                 away(base, text, 0.2)
             } else {
@@ -509,7 +512,7 @@ mod tests {
                 }
             }
             for fill in [theme.primary, theme.danger] {
-                let ratio = contrast_ratio(theme.text, mix(fill, theme.background, 0.5));
+                let ratio = contrast_ratio(theme.text, theme.disabled(fill));
                 assert!(ratio >= 4.5, "disabled {fill:?}: {ratio:.2}");
             }
         }

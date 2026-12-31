@@ -11,16 +11,17 @@ use duydas_sys::access::{Action, Node as AccessNode, Role};
 use crate::Element;
 use crate::access::{AccessCx, label};
 use crate::event::{Event, Key, PointerButton, Status};
+use crate::fade::Fade;
 use crate::geometry::{Padding, Rect, Size};
 use crate::heights::Heights;
 use crate::id::{Id, key_of};
 use crate::layout::{Interest, Length, Limits, Node, RowKeys, Sizing};
-use crate::theme::mix;
 use crate::widget::{DrawCx, EventCx, LayoutCx, OverlayCx, Widget};
+
+use super::draw_thumb;
 
 /// The scrollbar's column, reserved only while the content overflows.
 const GUTTER: f32 = 10.0;
-const THUMB: f32 = 6.0;
 const MIN_THUMB: f32 = 24.0;
 /// How far the arrow keys scroll.
 const KEY_STEP: f32 = 40.0;
@@ -380,6 +381,8 @@ struct State {
     top: f64,
     /// The bar has its column, at this width.
     column: bool,
+    /// Of the bar.
+    hover: Fade,
     width: f32,
     /// The width at which the rows were found to overflow without the bar's column, and the
     /// content's and the view's heights then: until the content gets shorter or the view
@@ -513,7 +516,7 @@ fn bar(node: &Node, metrics: Bar) -> Option<(Rect, Rect)> {
         .min(track.height);
     let along = (metrics.offset / max).clamp(0.0, 1.0) as f32;
     let y = track.y + along * (track.height - length);
-    let thumb = Rect::new(track.x + (GUTTER - THUMB) / 2.0, y, THUMB, length);
+    let thumb = Rect::new(track.x, y, GUTTER, length);
     Some((track, thumb))
 }
 
@@ -1095,6 +1098,7 @@ impl<'a, T, M: Clone> Widget<M> for VirtualList<'a, T, M> {
             .tagged(layout as u64)
             .interest(Interest {
                 hover: gutter > 0.0,
+                hover_beside: true,
                 focusable: self.focusable || self.browsable,
                 inherits_focus: self.browsable,
                 catches_focus: self.catches_focus,
@@ -1128,13 +1132,9 @@ impl<'a, T, M: Clone> Widget<M> for VirtualList<'a, T, M> {
             }
         });
         if let Some((_, thumb)) = bar(node, batch.bar) {
-            let theme = *cx.theme();
-            let color = if cx.is_captured(node) || cx.is_hovered(node) {
-                mix(theme.scrollbar, theme.text, 0.3)
-            } else {
-                theme.scrollbar
-            };
-            cx.fill_rounded(thumb, THUMB / 2.0, color);
+            let store = cx.store;
+            let hover = store.get::<State>(node.id()).map(|state| &state.hover);
+            draw_thumb(cx, node, thumb, hover);
         }
         if cx.shows_focus(node) && browsed.is_none() {
             let focus = cx.theme().focus;

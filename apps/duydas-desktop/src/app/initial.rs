@@ -9,7 +9,10 @@ pub(crate) const LARGE: f32 = 32.0;
 /// Beside a name in a list.
 pub(crate) const MEDIUM: f32 = 24.0;
 /// Beside a name below a channel.
-pub(crate) const SMALL: f32 = 18.0;
+pub(crate) const SMALL: f32 = 20.0;
+
+/// A smaller letter cannot be read.
+const SMALLEST: f32 = 11.0;
 
 /// The disc and the letter on it, for something dark and for something light.
 type Colors = [(Color, Color); 2];
@@ -88,7 +91,7 @@ pub(crate) fn initial<'a, M: 'a>(
     let letter = letter(l, name);
     let (disc, ink) = of(name)[usize::from(!theme.dark)];
     let letter = text(letter)
-        .size((side * 0.46).round())
+        .size((side * 0.46).round().max(SMALLEST))
         .weight(Weight::Semibold)
         .color(ink)
         // The name is right beside it.
@@ -99,9 +102,9 @@ pub(crate) fn initial<'a, M: 'a>(
         .align_x(Alignment::Center)
         .align_y(Alignment::Center)
         .clip(true)
+        .halo(theme.primary, 2.0, speaks)
         .style(ContainerStyle {
             background: Some(disc),
-            border: speaks.then_some((theme.primary, 2.0)),
             radius: side / 2.0,
             ..ContainerStyle::default()
         })
@@ -112,6 +115,7 @@ pub(crate) fn initial<'a, M: 'a>(
 mod tests {
     use duydas_i18n::UiLocale;
     use duydas_toolkit::contrast_ratio;
+    use duydas_ui::Palette;
 
     use super::*;
 
@@ -135,11 +139,13 @@ mod tests {
     #[test]
     fn every_letter_can_be_read_and_every_disc_seen() {
         for colors in &ALL {
-            for ((disc, ink), theme) in colors.iter().zip([Theme::DARK, Theme::LIGHT]) {
+            for ((disc, ink), is_dark) in colors.iter().zip([true, false]) {
                 assert!(contrast_ratio(*ink, *disc) >= 4.5, "{ink:?} on {disc:?}");
-                for behind in [theme.background, theme.panel, theme.surface] {
-                    let contrast = contrast_ratio(*disc, behind);
-                    assert!(contrast >= 1.2, "{disc:?} on {behind:?}: {contrast}");
+                for theme in Palette::ALL.map(|it| it.theme(is_dark)) {
+                    for behind in [theme.background, theme.panel, theme.surface] {
+                        let contrast = contrast_ratio(*disc, behind);
+                        assert!(contrast >= 1.2, "{disc:?} on {behind:?}: {contrast}");
+                    }
                 }
             }
         }
