@@ -103,9 +103,18 @@ impl Clipboard {
         self.owned = None;
     }
 
+    /// Whether the window watches this one's properties anyway: its own, and the roots', which tell
+    /// of a new scale and of input methods. A connection has one set of events per window, so
+    /// letting go after a transfer would end that too.
+    fn is_watched(&self, conn: &Conn, requestor: Window) -> bool {
+        [self.window, conn.root, conn.first_root()].contains(&requestor)
+    }
+
     /// Stops watching a requestor once no transfer to it is left.
-    fn release(&self, conn: &Conn, requestor: Window) {
-        if requestor != self.window && !self.transfers.iter().any(|t| t.requestor == requestor) {
+    pub(super) fn release(&self, conn: &Conn, requestor: Window) {
+        if !self.is_watched(conn, requestor)
+            && !self.transfers.iter().any(|t| t.requestor == requestor)
+        {
             conn.select_input(requestor, 0);
         }
     }
@@ -274,7 +283,7 @@ impl Clipboard {
         }
         // Watch the requestor's property before announcing the transfer, so no deletion is
         // missed.
-        if requestor != self.window {
+        if !self.is_watched(conn, requestor) {
             conn.select_input(requestor, ffi::PROPERTY_CHANGE_MASK);
         }
         let size = c_ulong::try_from(data.len()).unwrap_or(c_ulong::MAX);

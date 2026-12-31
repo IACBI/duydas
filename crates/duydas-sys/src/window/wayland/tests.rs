@@ -903,6 +903,53 @@ fn wayland_keys_are_named_and_type_through_the_keymap() {
     assert_eq!(typing.chars, "aA");
 }
 
+/// Is busy past the moment at which the key would repeat, while the user lets go of it.
+#[derive(Default)]
+struct Busy(Typing);
+
+impl Handler for Busy {
+    fn event(&mut self, cx: &mut Context, event: Event) {
+        let typing = &mut self.0;
+        match event {
+            Event::Focused(true) if typing.step == 0 => {
+                typing.step = 1;
+                let client = typing.client.as_mut().expect("client");
+                client.key(typing.keyboard, KEY_A, true);
+            }
+            Event::Key(KeyEvent {
+                key,
+                pressed,
+                repeat,
+                ..
+            }) => {
+                typing.keys.push((key, pressed, repeat));
+                if !pressed {
+                    cx.exit();
+                } else if !repeat {
+                    let client = typing.client.as_mut().expect("client");
+                    client.key(typing.keyboard, KEY_A, false);
+                    let due = inner(cx).keyboard.borrow().repeat_deadline();
+                    let due = due.expect("a key that repeats");
+                    let left = due.saturating_duration_since(Instant::now());
+                    std::thread::sleep(left + Duration::from_millis(5));
+                }
+            }
+            Event::Focused(_) | Event::Char(_) => {}
+            event => typing.event(cx, event),
+        }
+    }
+}
+
+#[test]
+fn wayland_a_key_let_go_of_during_a_slow_frame_does_not_repeat() {
+    let Some(_compositor) = compositor() else {
+        return;
+    };
+    let busy = run(WindowOptions::default(), Busy::default()).expect("run");
+    let a = Key::Character('a');
+    assert_eq!(busy.0.keys, [(a, true, false), (a, false, false)]);
+}
+
 /// Plays an input method on its own thread, as the window's loop must run while it types.
 /// Each step is a preedit (text, cursor) and a commit, sent once the input method is active.
 fn input_method(steps: Vec<(Option<&'static str>, i32, Option<&'static str>)>) -> Script {

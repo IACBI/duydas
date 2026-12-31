@@ -566,6 +566,11 @@ impl Inner {
         }
     }
 
+    pub(super) fn repeat_due(&self) -> bool {
+        let deadline = self.keyboard.borrow().repeat_deadline();
+        deadline.is_some_and(|at| at <= Instant::now())
+    }
+
     /// Repeats the held key once its time has come.
     pub(super) fn repeat_keys(&self) {
         let mut keyboard = self.keyboard.borrow_mut();
