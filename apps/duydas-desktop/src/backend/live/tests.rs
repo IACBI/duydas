@@ -299,6 +299,19 @@ fn a_channel_that_is_gone_is_not_shown_any_more() {
     assert!(hands.has_no_question());
 }
 
+/// All channels are told again each time one goes, so this may not happen for nothing.
+#[test]
+fn a_channel_that_was_never_there_does_not_go() {
+    let chat = Chat::new(&[(3, "genel", 2)]);
+    let mut hands = Hands::sign_in(&chat);
+    hands.until_in(&["genel"]);
+    let mut gone = |channel_id| hands.hear(News::Update(Update::Gone { channel_id }));
+    assert_eq!(gone(77), []);
+    let left = Event::Left(3);
+    assert!(gone(3).contains(&left));
+    assert_eq!(gone(3), []);
+}
+
 #[test]
 fn what_was_not_sent_is_there_at_the_next_start() {
     let name = format!("duydas-unsent-{}", std::process::id());
@@ -344,6 +357,64 @@ fn nothing_goes_on_after_the_end() {
     hands.until_shown(3);
     hands.live.stop();
     hands.until(|news| matches!(news, News::Ended(End::Stopped)));
+}
+
+#[test]
+fn a_server_that_says_too_much_has_to_wait() {
+    let chat = Chat::new(&[(3, "genel", 2), (9, "oyun", 0)]);
+    let mut hands = Hands::sign_in(&chat);
+    hands.until_shown(3);
+    // All that comes with a new connection is heard once this is.
+    chat.write(9, "bora", "ilk");
+    hands.until(|news| matches!(news, News::Update(Update::Message { .. })));
+    let count = 3 * MOST_UPDATES;
+    for n in 0..count {
+        chat.write(9, "bora", &n.to_string());
+    }
+    let waiting = |hands: &Hands| hands.live.updates.lock().unwrap_or_default();
+    let start = Instant::now();
+    while waiting(&hands) < MOST_UPDATES && start.elapsed() < PATIENCE {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    // It would go on now if it could.
+    std::thread::sleep(Duration::from_millis(100));
+    let is_message =
+        |work: &Work| matches!(work, Work::News(1, News::Update(Update::Message { .. })));
+    assert_eq!(
+        hands.news.try_iter().filter(is_message).count(),
+        MOST_UPDATES
+    );
+    // They were not heard, only counted.
+    for _ in 0..MOST_UPDATES {
+        hands.live.updates.take();
+    }
+    // None is lost.
+    for n in MOST_UPDATES..count {
+        match hands.next() {
+            News::Update(Update::Message { message, .. }) => {
+                assert_eq!(message.content, n.to_string());
+            }
+            other => panic!("{other:?}"),
+        }
+        hands.live.updates.take();
+    }
+}
+
+#[test]
+fn a_server_that_has_to_wait_does_not_hold_up_the_end() {
+    let chat = Chat::new(&[(3, "genel", 2), (9, "oyun", 0)]);
+    let mut hands = Hands::sign_in(&chat);
+    hands.until_shown(3);
+    for n in 0..2 * MOST_UPDATES {
+        chat.write(9, "bora", &n.to_string());
+    }
+    let start = Instant::now();
+    while hands.live.updates.lock().is_some_and(|n| n < MOST_UPDATES) && start.elapsed() < PATIENCE
+    {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    hands.live.stop();
+    while !matches!(hands.next(), News::Ended(End::Stopped)) {}
 }
 
 /// As after the first sign-in, when the server only says where each channel begins.

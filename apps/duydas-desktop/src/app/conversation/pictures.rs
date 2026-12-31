@@ -4,6 +4,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use duydas_core::shown_file_name;
 use duydas_proto::v1::File;
 use duydas_toolkit::widgets::picture;
 use duydas_toolkit::{Element, Image, Size};
@@ -78,7 +79,7 @@ impl Conversation {
         let factor = factor.min(1.0);
         let size = Size::new(size.width * factor, size.height * factor);
         let shown = picture(image, size).radius(radius::SM);
-        Some(shown.label(file.name.as_str()).into())
+        Some(shown.label(shown_file_name(&file.name)).into())
     }
 
     /// A frame is on the screen. Gives what is to be asked for because of it.

@@ -39,6 +39,11 @@ const BYTES: Allowance = Allowance::new(12_000, Duration::from_secs(2));
 /// A client reports about every four seconds, and once more when it goes.
 const REPORTS: Allowance = Allowance::new(1, Duration::from_secs(5));
 
+/// So many packets may go by unheard before a client is heard again. SRTP takes a jump of 2^15 for
+/// voice from before, and drops it (ADR 0050). Those that got lost on the way here are
+/// not counted, so there is room for a third of them.
+const UNHEARD: u32 = 20_000;
+
 /// How much may come in a second, and for how many seconds at once.
 #[derive(Clone, Copy)]
 struct Allowance {
@@ -107,6 +112,9 @@ pub enum Gone {
     /// Its keys have protected as many packets, or the voice of as many others, as they may. With
     /// a new place it gets new ones.
     KeysSpent,
+    /// It may speak again, but has said so much meanwhile that those who heard it before would take
+    /// its voice for something old. With a new place it begins anew.
+    TooFarAhead,
 }
 
 #[derive(Debug, PartialEq)]
@@ -164,6 +172,9 @@ struct Peer {
     room: Option<u64>,
     ssrc: u32,
     may_speak: bool,
+    /// How much it has said that nobody heard, as it may not speak, since something of it was
+    /// passed on. None if nothing was.
+    unheard: Option<u32>,
     transport: Transport,
     fragment: String,
     /// The address that was found to be its own. It may have lost it to another one since.
@@ -280,6 +291,7 @@ impl Sfu {
             room: Some(room),
             ssrc,
             may_speak: true,
+            unheard: None,
             transport,
             fragment,
             path: None,
@@ -307,9 +319,22 @@ impl Sfu {
     }
 
     /// Whether this client's voice is passed on. It is from the beginning.
-    pub fn set_may_speak(&mut self, id: PeerId, may_speak: bool) {
-        if let Some(peer) = self.peers.get_mut(&id) {
-            peer.may_speak = may_speak;
+    pub fn set_may_speak(
+        &mut self,
+        now: Instant,
+        id: PeerId,
+        may_speak: bool,
+        send: &mut impl Send,
+    ) {
+        let Some(peer) = self.peers.get_mut(&id) else {
+            return;
+        };
+        peer.may_speak = may_speak;
+        if may_speak && peer.unheard.is_some_and(|unheard| unheard >= UNHEARD) {
+            peer.transport.close(now);
+            self.settle(id, send);
+            self.ended.push((id, Gone::TooFarAhead));
+            self.finish(now, send);
         }
     }
 
@@ -629,13 +654,17 @@ impl Peer {
                     && it.header.ssrc == self.ssrc
                     && !it.payload.is_empty()
             });
+        if is_voice && !self.may_speak {
+            self.unheard = self.unheard.map(|unheard| unheard.saturating_add(1));
+            return false;
+        }
         let packets = PACKETS.take(1, self.packets, now);
         let bytes = BYTES.take(packet.len(), self.bytes, now);
-        let may_speak = is_voice && self.may_speak;
-        let (true, Some(packets), Some(bytes)) = (may_speak, packets, bytes) else {
+        let (true, Some(packets), Some(bytes)) = (is_voice, packets, bytes) else {
             return false;
         };
         (self.packets, self.bytes) = (packets, bytes);
+        self.unheard = Some(0);
         true
     }
 

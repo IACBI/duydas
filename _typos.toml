@@ -4,7 +4,6 @@ extend-exclude = [
     "locales/",
     "Cargo.lock",
     "*.svg",
-    "spikes/*/src/corpus.rs",
     "crates/duydas-render/examples/scroll/corpus.rs",
     # Generated from the Unicode Character Database: code points and property values.
     "crates/duydas-text/src/tables.rs",

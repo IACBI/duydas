@@ -323,7 +323,8 @@ impl<F: FnMut(News)> Runner<F> {
                 } => {
                     let joined = self.sfu.join(now, room, &client, &fingerprint);
                     if let Ok(place) = &joined {
-                        self.sfu.set_may_speak(place.peer, may_speak);
+                        let send = &mut sender(&self.sockets, &self.waiting, &mut self.tell.0);
+                        self.sfu.set_may_speak(now, place.peer, may_speak, send);
                         self.places.insert(number, place.peer);
                         self.numbers.insert(place.peer, number);
                     }
@@ -331,7 +332,8 @@ impl<F: FnMut(News)> Runner<F> {
                 }
                 Command::MaySpeak(number, may_speak) => {
                     if let Some(id) = self.places.get(&number) {
-                        self.sfu.set_may_speak(*id, may_speak);
+                        let send = &mut sender(&self.sockets, &self.waiting, &mut self.tell.0);
+                        self.sfu.set_may_speak(now, *id, may_speak, send);
                     }
                 }
                 Command::Leave(number) => {

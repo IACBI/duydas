@@ -18,6 +18,10 @@ use std::process::ExitCode;
 
 use duydas_client::calls::held;
 
+/// So much news waits for the window at most. The thread that tells it waits then, and so does the
+/// server (ADR 0130).
+const MOST_NEWS: usize = 128;
+
 fn main() -> ExitCode {
     let probe = perf::Probe::from_env();
     let keeping = match backend::Keeping::from_env() {
@@ -30,7 +34,7 @@ fn main() -> ExitCode {
     let settings = settings::Settings::read(keeping.folder().as_deref());
     let connect = |sender: duydas_toolkit::Sender<app::Message>| {
         let tell = move |event| {
-            sender.send(app::Message::Backend(event));
+            sender.send_with_room(app::Message::Backend(event), MOST_NEWS);
         };
         let commands = backend::start(keeping, tell).ok()?;
         Some(Box::new(move |command| commands.send(command)) as app::Commands)

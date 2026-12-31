@@ -1,12 +1,13 @@
 //! Files in the messages, and beside the message that the user writes (ADR 0108).
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use duydas_client::attached::{Attached, UploadId};
-use duydas_core::MOST_FILES;
 use duydas_core::permissions::Permissions;
+use duydas_core::{MOST_FILES, shown_file_name};
 use duydas_i18n::{Key, Localizer, args};
 use duydas_proto::requests::HistoryMessage;
 use duydas_proto::v1::File;
@@ -322,7 +323,7 @@ impl Conversation {
         });
         let mut files = written.flat_map(|message| &message.files);
         let file = files.find(|file| file.id == file_id)?.clone();
-        let save = Save::new(file.name.clone(), Saving::Going(0));
+        let save = Save::new(shown_file_name(&file.name).into_owned(), Saving::Going(0));
         self.files.saves.insert(file_id, save);
         self.revision += 1;
         let logs = self.logs;
@@ -396,9 +397,10 @@ impl Conversation {
             }
         };
         // It stays the same one whatever it does, and keeps the keys.
+        let name = shown_file_name(&file.name);
         let button = in_row(l.tr(key))
             .style(ButtonStyle::Text)
-            .label(l.tr_args(label, &args!(name = file.name.as_str())))
+            .label(l.tr_args(label, &args!(name = &*name)))
             .on_press(AppMessage::Conversation(message));
         let all = size(l, file.bytes);
         let (said, color) = match save.map(|save| &save.how) {
@@ -414,7 +416,7 @@ impl Conversation {
             }
             Some(Saving::Not(why)) => (l.tr(unsaved(*why)), theme.danger),
         };
-        let line = [named(&file.name, said, color), button.into()];
+        let line = [named(name, said, color), button.into()];
         let line = row(line).spacing(space::SM).align_items(Alignment::Center);
         // In a wide window the button would be far away from the name.
         let line = container(line).width(Length::Fill).max_width(FILE_WIDTH);
@@ -513,7 +515,11 @@ fn listed<'a>(
 }
 
 /// The name of a file, and something quieter below it.
-fn named<'a>(name: &'a str, said: String, color: duydas_toolkit::Color) -> Element<'a, AppMessage> {
+fn named<'a>(
+    name: impl Into<Cow<'a, str>>,
+    said: String,
+    color: duydas_toolkit::Color,
+) -> Element<'a, AppMessage> {
     column([
         text(name).size(type_scale::BODY).into(),
         text(said).size(type_scale::CAPTION).color(color).into(),
@@ -557,15 +563,17 @@ pub(super) fn unsaved(why: Unsaved) -> Key {
 }
 
 /// What a message says, or the name of its first file if it says nothing.
-pub(crate) fn gist<'a>(content: &'a str, mut names: impl Iterator<Item = &'a str>) -> &'a str {
-    if content.trim_start().is_empty() {
-        names.next().unwrap_or(content)
+pub(crate) fn gist<'a>(content: &'a str, mut names: impl Iterator<Item = &'a str>) -> Cow<'a, str> {
+    if content.trim_start().is_empty()
+        && let Some(name) = names.next()
+    {
+        shown_file_name(name)
     } else {
-        content
+        content.into()
     }
 }
 
-pub(crate) fn gist_of(message: &HistoryMessage) -> &str {
+pub(crate) fn gist_of(message: &HistoryMessage) -> Cow<'_, str> {
     let names = message.files.iter().map(|file| &*file.name);
     gist(&message.content, names)
 }

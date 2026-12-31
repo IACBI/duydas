@@ -323,6 +323,70 @@ fn calls_are_asked_for_on_each_connection() {
     client.stop();
 }
 
+/// Whatever the server says of how many there can be. An empty entry has two bytes.
+#[test]
+fn calls_do_not_have_more_people_than_there_can_be() {
+    let stand_in = gateway(|before, _| {
+        talk(move |talk| {
+            talk.hello();
+            let Frame::Ready(ready) = ready() else {
+                panic!("it is that");
+            };
+            talk.say(Frame::Ready(Ready {
+                max_in_call: u32::MAX,
+                ..ready
+            }));
+            let state = |channel_id, count| {
+                let members = vec![CallMember::default(); count];
+                Frame::CallState(CallState {
+                    channel_id,
+                    members,
+                })
+            };
+            if before == 0 {
+                talk.say(state(1, MOST_IN_CALL + 1));
+                return listen(talk);
+            }
+            if before == 1 {
+                for length in [LONGEST_NAME, LONGEST_NAME + 1] {
+                    let mut frame = state(1, 1);
+                    if let Frame::CallState(state) = &mut frame {
+                        state.members[0].name = "a".repeat(length);
+                    }
+                    talk.say(frame);
+                }
+                return listen(talk);
+            }
+            // One that is over, or told of again, does not count twice.
+            for _ in 0..3 {
+                talk.say(state(1, MOST_IN_CALL));
+            }
+            talk.say(state(2, MOST_IN_CALL));
+            talk.say(state(2, 0));
+            let calls = (MOST_IN_CALLS / MOST_IN_CALL) as u64;
+            for channel_id in 3..=calls + 1 {
+                talk.say(state(channel_id, MOST_IN_CALL));
+            }
+            talk.say(state(2, 1));
+            listen(talk);
+        })
+    });
+    let client = Client::start(&stand_in, &[], quick());
+    let is_online = |update| matches!(update, Update::Online { .. });
+    assert!(is_online(client.next()));
+    assert_eq!(client.lost().0, Reason::NotDuydas);
+    assert!(is_online(client.next()));
+    assert!(matches!(client.next(), Update::InCall { .. }));
+    assert_eq!(client.lost().0, Reason::NotDuydas);
+    assert!(is_online(client.next()));
+    let told = 3 + 2 + MOST_IN_CALLS / MOST_IN_CALL - 1;
+    for _ in 0..told {
+        assert!(matches!(client.next(), Update::InCall { .. }));
+    }
+    assert_eq!(client.lost().0, Reason::NotDuydas);
+    client.stop();
+}
+
 /// Nothing else happens that would have the client look for the second one.
 #[test]
 fn all_that_waits_for_the_server_goes_at_once() {
@@ -573,7 +637,7 @@ fn it_asks_for_what_it_has_and_nothing_else() {
 #[test]
 fn a_server_that_makes_no_sense_is_left() {
     type Say = fn(&mut Talk<'_>);
-    let cases: [(bool, Say); 22] = [
+    let cases: [(bool, Say); 25] = [
         // Nothing can be deleted before it is there.
         (true, |talk| talk.say(deleted(3, 12, 13))),
         (true, |talk| talk.say(deleted(3, 12, 0))),
@@ -609,7 +673,15 @@ fn a_server_that_makes_no_sense_is_left() {
                 ..Ready::default()
             }));
         }),
-        (true, |talk| talk.say(answers_itself())),
+        (true, |talk| talk.say(changed(|m| m.reply_to = 12))),
+        // More than there can be of a message, in little space.
+        (true, |talk| {
+            talk.say(changed(|m| m.files = vec![File::default(); 11]))
+        }),
+        (true, |talk| {
+            talk.say(changed(|m| m.author_name = "a".repeat(1025)))
+        }),
+        (true, |talk| talk.say(changed(|m| m.send_id = vec![1; 65]))),
         // Reactions to what comes later, to nothing, without an emoji, and with a very long one.
         (true, |talk| talk.say(reacted(12, 12, "a", (1, 8, true)))),
         (true, |talk| talk.say(reacted(12, 0, "a", (1, 8, true)))),
@@ -654,12 +726,12 @@ fn a_server_that_makes_no_sense_is_left() {
 }
 
 /// The twelfth event of a channel, a message that answers the twelfth.
-fn answers_itself() -> Frame {
+fn changed(change: fn(&mut MessageCreated)) -> Frame {
     let mut frame = event(3, 12);
     if let Frame::Event(event) = &mut frame
         && let Some(EventKind::MessageCreated(message)) = &mut event.kind
     {
-        message.reply_to = 12;
+        change(message);
     }
     frame
 }

@@ -41,7 +41,7 @@ use crate::com::{
 const BUFFER: i64 = 200_000;
 
 /// How long the stream's thread sleeps at most when nothing signals: long enough to cost
-/// nothing, short enough to look for a default device again where there was none.
+/// nothing, short enough to look again for a device that was not there.
 const IDLE_MS: u32 = 1_000;
 
 /// What a call's failure means here.
@@ -484,7 +484,7 @@ fn run(
         Ok(enumerator) => enumerator,
         Err(error) => return started(Err(error)),
     };
-    // Only a stream on the default device follows it.
+    // Only a stream on the default device follows it. One on a named device is opened again on that.
     let watch = match config.device {
         Some(_) => None,
         None => match Watch::register(&enumerator, kind.flow()) {
@@ -550,7 +550,7 @@ fn run(
             // An event-driven stream that has gone quiet may have lost its device without a word.
             match endpoint.as_ref() {
                 Some(open) => open.probe().err(),
-                None if watch.is_some() => {
+                None => {
                     follow(
                         &apartment,
                         &enumerator,
@@ -564,7 +564,6 @@ fn run(
                     );
                     None
                 }
-                None => None,
             }
         } else {
             None
@@ -573,7 +572,7 @@ fn run(
             drop(endpoint.take());
             status.set_failed(Some(error));
             // Reopening a stream that plays calls back, which must not come after a stop.
-            if watch.is_some() && !stop.is_set() {
+            if !stop.is_set() {
                 follow(
                     &apartment,
                     &enumerator,
@@ -610,8 +609,8 @@ fn find(
     Ok((device, id))
 }
 
-/// Moves a stream on the default device to the default as it is now, if it is not there yet.
-/// `on` is the device it last ran on.
+/// Moves a stream on the default device to the default as it is now, if it is not there yet, and
+/// opens one that has stopped again. `on` is the device it last ran on.
 #[allow(clippy::too_many_arguments)]
 fn follow(
     apartment: &Apartment,

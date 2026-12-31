@@ -997,3 +997,59 @@ fn rooms_stay_apart_whatever_happens() {
     }
     assert!(heard > 1500, "{heard}");
 }
+
+/// SRTP takes a source that has jumped far ahead for one from before, and nobody would hear it.
+#[test]
+fn whoever_said_much_unheard_gets_a_new_place_to_speak_again() {
+    for (unheard, is_too_far) in [(UNHEARD - 1, false), (UNHEARD, true)] {
+        let mut net = Net::new(options());
+        let ids = net.room(1, 2);
+        let may_speak = |net: &mut Net, may_speak| {
+            let id = ids[0];
+            net.with_sfu(|sfu, now, sent| {
+                sfu.set_may_speak(now, id, may_speak, &mut into(sent, now));
+            });
+        };
+        net.say(ids[0]);
+        net.run(SOON);
+        assert_eq!(net.heard(ids[1]).len(), 1);
+        may_speak(&mut net, false);
+        for n in 0..unheard {
+            net.say(ids[0]);
+            if n % 100 == 0 {
+                net.run(Duration::from_millis(1));
+            }
+        }
+        net.run(SOON);
+        assert_eq!(net.heard(ids[1]).len(), 0);
+        // It is said again and again that it may not.
+        may_speak(&mut net, false);
+        assert_eq!(net.events, []);
+        may_speak(&mut net, true);
+        if is_too_far {
+            assert_eq!(net.events, [Event::Gone(ids[0], Gone::TooFarAhead)]);
+            continue;
+        }
+        assert_eq!(net.events, []);
+        let said = net.say(ids[0]);
+        net.run(SOON);
+        assert_eq!(net.heard(ids[1]), [said]);
+    }
+}
+
+/// Nobody has heard it before, so nobody takes it for something old.
+#[test]
+fn whoever_was_never_heard_keeps_the_place() {
+    let mut net = Net::new(options());
+    let ids = net.room(1, 2);
+    let peer = net.sfu.peers.get_mut(&ids[0]).expect("there");
+    peer.may_speak = false;
+    let now = net.now;
+    let own = peer.ssrc;
+    for n in 0..=UNHEARD {
+        assert!(!peer.may_say(&voice(own, n as u16), now));
+    }
+    let id = ids[0];
+    net.with_sfu(|sfu, now, sent| sfu.set_may_speak(now, id, true, &mut into(sent, now)));
+    assert_eq!(net.events, []);
+}

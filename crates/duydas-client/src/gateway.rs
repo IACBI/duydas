@@ -1,16 +1,17 @@
 //! The live connection to the server: what others write comes at once, and what was missed
 //! meanwhile comes first (ADR 0070, ADR 0075).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use duydas_core::MOST_FILES;
 use duydas_net::websocket::{Code, Connection, Event as Came, Limits};
 use duydas_proto::v1::{
-    CallMember, ChannelPosition, ClientFrame, ClientFrameKind, ErrorCode, EventKind, Hello,
+    CallMember, ChannelPosition, ClientFrame, ClientFrameKind, ErrorCode, EventKind, File, Hello,
     MessageCreated, Renew, ServerFrame, ServerFrameKind,
 };
 use duydas_proto::{Message, PROTOCOL_VERSION, close};
@@ -31,8 +32,19 @@ mod tests;
 const POSITIONS: usize = 1000;
 /// The longest emoji under a message, in bytes. Longer ones than any there is would be something else.
 pub(crate) const LONGEST_EMOJI: usize = 64;
+/// The most different emojis under a message. The server has far fewer, and each change of one is
+/// told and written with all of them.
+pub(crate) const MOST_REACTIONS: usize = 100;
+/// The longest name of a user, in bytes, and by far.
+const LONGEST_NAME: usize = 1024;
+/// The longest send_id. Those of this client have 16 bytes.
+const LONGEST_SEND_ID: usize = 64;
+/// More people in one call, or in all the calls that a server tells of, make no sense either. An
+/// entry that says nothing has two bytes on the way here and many more in memory.
+const MOST_IN_CALL: usize = 1000;
+const MOST_IN_CALLS: usize = 10_000;
 /// A server that has more channels for one user than this makes no sense.
-const MOST_CHANNELS: usize = if cfg!(test) { 1500 } else { 100_000 };
+const MOST_CHANNELS: usize = if cfg!(test) { 1500 } else { 10_000 };
 
 /// How much may wait for the server. A server can have answers made without an end, such as to
 /// pings, and take only a little of them now and then.
@@ -243,11 +255,28 @@ pub struct Gateway {
     log_id: Option<LogId>,
     /// The last event of each channel, without one missing before it.
     positions: BTreeMap<u64, u64>,
+    /// How many are in the call of each channel, as this connection told.
+    in_calls: HashMap<u64, usize>,
     /// How many connections in a row were no good.
     failures: u32,
     /// When another connection of the session took the place of this one.
     replaced: Option<Instant>,
     pace: Pace,
+}
+
+/// Whether there can be such a message. It answers an earlier one, and what the cache does not count
+/// as text is small: a file that says nothing has two bytes on the way here and many more in memory.
+pub(crate) fn can_be(
+    sequence: u64,
+    reply_to: u64,
+    author_name: &str,
+    send_id: &[u8],
+    files: &[File],
+) -> bool {
+    reply_to < sequence
+        && author_name.len() <= LONGEST_NAME
+        && send_id.len() <= LONGEST_SEND_ID
+        && files.len() <= MOST_FILES
 }
 
 /// How far a connection is.
@@ -328,6 +357,7 @@ impl Gateway {
         Self {
             log_id,
             positions: positions.into_iter().collect(),
+            in_calls: HashMap::new(),
             failures: 0,
             replaced: None,
             pace: Pace::default(),
@@ -419,6 +449,7 @@ impl Gateway {
             Err(over) => return over,
         };
         outbox.connected(wire.nudge());
+        self.in_calls.clear();
         let start = Instant::now();
         let mut line = Line {
             websocket: Connection::client(self.pace.websocket.clone(), start),
@@ -592,7 +623,9 @@ impl Gateway {
                     Some(EventKind::MessageDeleted(deleted)) => {
                         (1..=sequence).contains(&deleted.sequence)
                     }
-                    Some(EventKind::MessageCreated(message)) => message.reply_to < sequence,
+                    Some(EventKind::MessageCreated(m)) => {
+                        can_be(sequence, m.reply_to, &m.author_name, &m.send_id, &m.files)
+                    }
                     Some(EventKind::ReactionChanged(changed)) => {
                         (1..sequence).contains(&changed.sequence)
                             && (1..=LONGEST_EMOJI).contains(&changed.emoji.len())
@@ -648,8 +681,18 @@ impl Gateway {
                     Stage::Ready { most_in_call, .. } => *most_in_call,
                     Stage::New(_) => 0,
                 };
-                if state.members.len() > most as usize {
+                let count = state.members.len();
+                let is_long = |member: &CallMember| member.name.len() > LONGEST_NAME;
+                if count > (most as usize).min(MOST_IN_CALL) || state.members.iter().any(is_long) {
                     return broken();
+                }
+                if count == 0 {
+                    self.in_calls.remove(&state.channel_id);
+                } else {
+                    self.in_calls.insert(state.channel_id, count);
+                    if self.in_calls.values().sum::<usize>() > MOST_IN_CALLS {
+                        return broken();
+                    }
                 }
                 tell(Update::InCall {
                     channel_id: state.channel_id,

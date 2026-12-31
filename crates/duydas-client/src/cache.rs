@@ -22,7 +22,7 @@ use duydas_proto::v1::{self, ErrorCode};
 use duydas_sys::crypto::{self, HmacSha256, fill_random, wipe};
 
 use crate::attached::Attached;
-use crate::gateway::{LogId, Update};
+use crate::gateway::{LogId, MOST_REACTIONS, Update};
 use crate::outbox::{Outbox, SendId, Unsent};
 use journal::{AROUND, Journal};
 
@@ -732,7 +732,7 @@ impl Cache {
         if let Some(before) = changes.iter_mut().find(|c| c.emoji == change.emoji) {
             change.mine = change.mine.or(before.mine);
             *before = change;
-        } else {
+        } else if changes.len() < MOST_REACTIONS {
             changes.push(change);
         }
     }
@@ -1074,7 +1074,7 @@ impl Change {
                 reaction.count = self.count;
                 reaction.mine = self.mine.unwrap_or(reaction.mine);
             }
-            None if self.count == 0 => {}
+            None if self.count == 0 || reactions.len() >= MOST_REACTIONS => {}
             None => reactions.push(Reaction {
                 emoji: self.emoji.clone(),
                 count: self.count,

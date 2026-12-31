@@ -335,6 +335,24 @@ fn a_file_is_saved_and_shown() {
     assert!(has_button(&mut ui, &of(Key::FileSaveLabel, "kitap.pdf")));
 }
 
+#[test]
+fn a_file_is_not_shown_with_an_ending_it_does_not_have() {
+    let (mut ui, commands) = at_files();
+    let name = "fatura\u{202e}fdp.exe";
+    hear(&mut ui, with_files(&[(7, name, 1)], ""));
+    let plain = "faturafdp.exe";
+    assert!(has_row_with(&mut ui, plain));
+    // Nor in what any button is called.
+    assert!(walk(&mut ui, |node| node.name.contains('\u{202e}')).is_none());
+    push(&mut ui, &named(Key::FileSaveLabel, plain));
+    let asked = commands.try_iter().next();
+    assert!(matches!(&asked, Some(Command::Save { file, .. }) if file.name == name));
+    ui.take_announcements();
+    let path = PathBuf::from("/home/ada/faturafdp.exe");
+    hear(&mut ui, Event::Saved(7, Ok(Private(path))));
+    assert_eq!(ui.take_announcements(), [named(Key::FileSavedName, plain)]);
+}
+
 fn saving(file_id: u64, bytes: u64) -> Event {
     Event::Saving { file_id, bytes }
 }

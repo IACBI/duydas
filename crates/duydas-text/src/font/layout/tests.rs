@@ -932,6 +932,39 @@ fn reverse_chaining_runs_from_the_end() {
 }
 
 #[test]
+fn matches_pass_over_so_many_ignorables_and_no_more() {
+    // 1 becomes 5 between two glyphs 2, whatever joiners (3) are there too.
+    let between = T(vec![
+        W(1),
+        O(coverage(&[1])),
+        W(1),
+        O(coverage(&[2])),
+        W(1),
+        O(coverage(&[2])),
+        W(1),
+        W(5),
+    ]);
+    let table = simple_table(&[TEST], vec![lookup(8, 0, vec![between])]);
+    let run = |before: usize, after: usize| {
+        let joiners = |n| std::iter::repeat_n(3, n);
+        let glyphs = [2].into_iter().chain(joiners(before)).chain([1]);
+        let glyphs: Vec<u16> = glyphs.chain(joiners(after)).chain([2]).collect();
+        let mut info = buffer(&Gdef::default(), &glyphs);
+        for info in info.iter_mut().filter(|info| info.glyph == 3) {
+            info.ignorable = true;
+            info.zwj = true;
+        }
+        run_gsub(&table, &[], &mut info);
+        info[before + 1].glyph
+    };
+    let most = MAX_PASSED;
+    assert_eq!(run(0, 0), 5);
+    assert_eq!(run(most, most), 5);
+    assert_eq!(run(most + 1, 0), 1);
+    assert_eq!(run(0, most + 1), 1);
+}
+
+#[test]
 fn extension_lookups_reach_their_subtables() {
     let table = simple_table(
         &[TEST],

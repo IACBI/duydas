@@ -1727,6 +1727,10 @@ impl Handler for DpiChange {
                     .flat_map(|line| [line, "\n"])
                     .collect();
                 changed.push_str("Xft.dpi:\t144\n");
+                // As after another program had the clipboard's text put on the root.
+                let clipboard = inner.clipboard.borrow();
+                clipboard.release(&inner.conn, inner.conn.root);
+                drop(clipboard);
                 set_resources(&inner.conn, &changed);
                 self.saved = Some(saved);
             }

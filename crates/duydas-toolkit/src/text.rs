@@ -109,6 +109,10 @@ pub struct TextStats {
 /// Entries kept beyond the last two passes, per cache.
 const CACHE_ENTRIES: usize = 2048;
 
+/// Bytes of text kept beyond the last two passes, per cache. A character takes about 150 bytes in
+/// the two together, and each key typed into a draft makes another entry with all of it.
+const CACHE_TEXT: usize = 128 * 1024;
+
 /// Shapes, lays out and draws text, caching each step. Shaping does not depend on the width, so
 /// a resize only lays the cached shapes out again.
 pub(crate) struct TextSystem {
@@ -123,6 +127,8 @@ pub(crate) struct TextSystem {
     stats: TextStats,
     /// Whether any entry is a secret.
     has_secrets: bool,
+    /// Whether there is a new entry since the caches were last looked through.
+    has_new: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -175,6 +181,7 @@ impl TextSystem {
             pass: 0,
             stats: TextStats::default(),
             has_secrets: false,
+            has_new: false,
         }
     }
 
@@ -201,13 +208,20 @@ impl TextSystem {
             self.laid.retain(|_, e| !e.is_secret || e.pass == pass);
             self.has_secrets = self.shaped.values().any(|e| e.is_secret);
         }
+        if !std::mem::take(&mut self.has_new) {
+            return;
+        }
         let keep = self.pass.saturating_sub(1);
-        if self.shaped.len() > CACHE_ENTRIES {
+        let text: usize = self.shaped.values().map(|e| e.text.len()).sum();
+        if self.shaped.len() > CACHE_ENTRIES || text > CACHE_TEXT {
             self.shaped.retain(|_, e| e.pass >= keep);
         }
-        if self.laid.len() > CACHE_ENTRIES {
+        let laid: usize = self.laid.values().map(|e| e.shaped.text().len()).sum();
+        if self.laid.len() > CACHE_ENTRIES || laid > CACHE_TEXT {
             self.laid.retain(|_, e| e.pass >= keep);
         }
+        // What was in use now may be what is too much, and goes once it is not.
+        self.has_new = text.max(laid) > CACHE_TEXT;
     }
 
     /// `text` in `style` at `scale`, with lines broken at `width` physical pixels.
@@ -316,6 +330,7 @@ impl TextSystem {
                     width,
                 });
                 self.stats.laid_out += 1;
+                self.has_new = true;
                 self.laid.insert(
                     layout_key,
                     LaidEntry {

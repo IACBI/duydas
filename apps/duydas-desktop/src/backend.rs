@@ -1,6 +1,7 @@
 //! What waits for the network, the disk or the system's store for secrets: the session and all that
 //! belongs to it, on a thread of its own. The interface sends [`Command`]s and gets [`Event`]s.
 
+use std::cell::RefCell;
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -323,7 +324,7 @@ enum Work {
     End,
 }
 
-/// How long the end of the app waits for the settings to be written.
+/// How long the end of the app waits until all that is to be kept is written.
 const KEEP_WITHIN: Duration = Duration::from_secs(2);
 
 /// To the thread with the session. It ends when this is gone.
@@ -333,6 +334,10 @@ pub(crate) struct Commands {
     settings: Option<Sender<Settings>>,
     /// Ends once all of them are written.
     written: Receiver<()>,
+    /// Ends once everything is done that was asked for before the end.
+    done: Receiver<()>,
+    /// Ends the wait of the last sign-in.
+    sign_in: RefCell<Option<Interrupt>>,
 }
 
 impl Commands {
@@ -345,6 +350,9 @@ impl Commands {
                 let _ = self.settings.as_ref().map(|to| to.send(settings));
             }
             command => {
+                if let Command::SignIn(wanted) = &command {
+                    self.sign_in.replace(Some(wanted.interrupt.clone()));
+                }
                 let _ = self.work.send(Work::Do(command));
             }
         }
@@ -353,10 +361,17 @@ impl Commands {
 
 impl Drop for Commands {
     fn drop(&mut self) {
+        let until = Instant::now() + KEEP_WITHIN;
         self.settings = None;
         // After this, another app may have the folder.
         let _ = self.written.recv_timeout(KEEP_WITHIN);
+        if let Some(sign_in) = self.sign_in.take() {
+            sign_in.stop();
+        }
         let _ = self.work.send(Work::End);
+        // A message that was just written is on this device only after that.
+        let left = until.saturating_duration_since(Instant::now());
+        let _ = self.done.recv_timeout(left);
     }
 }
 
@@ -724,6 +739,7 @@ fn start_in(
     let own = sender.clone();
     let (settings, to_keep) = mpsc::channel::<Settings>();
     let (writing, written) = mpsc::channel();
+    let (doing, done) = mpsc::channel();
     let keep = move |folder: PathBuf| {
         while let Ok(settings) = to_keep.recv() {
             let _ = settings.write(&folder);
@@ -732,11 +748,22 @@ fn start_in(
     };
     std::thread::Builder::new()
         .name("session".to_owned())
-        .spawn(move || run(folder.as_deref(), keeping, keep, &own, &work, &tell))?;
+        .spawn(move || {
+            run(
+                folder.as_deref(),
+                keeping,
+                keep,
+                (&own, &work),
+                doing,
+                &tell,
+            )
+        })?;
     Ok(Commands {
         work: sender,
         settings: Some(settings),
         written,
+        done,
+        sign_in: RefCell::default(),
     })
 }
 
@@ -744,8 +771,8 @@ fn run(
     folder: Option<&Path>,
     keeping: Keeping,
     keep: impl FnOnce(PathBuf) + Send + 'static,
-    own: &Sender<Work>,
-    work: &Receiver<Work>,
+    (own, work): (&Sender<Work>, &Receiver<Work>),
+    doing: Sender<()>,
     tell: &impl Fn(Event),
 ) {
     let _only = match folder.map(OnlyApp::new) {
@@ -788,6 +815,7 @@ fn run(
             Ok(Work::End) | Err(RecvTimeoutError::Disconnected) => break,
         }
     }
+    drop(doing);
     if let Some(live) = worker.live {
         live.stop();
     }
@@ -1026,6 +1054,36 @@ mod tests {
         drop(commands);
         assert_eq!(Settings::read(Some(&folder)), last);
         let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn what_was_written_just_before_the_end_is_kept() {
+        let chat = Chat::new(&[(3, "genel", 1)]);
+        let mut ada = Person::sign_in(&chat, None);
+        ada.until_rows(&["bora: genel 1"]);
+        chat.shut(true);
+        for n in 0..50 {
+            ada.write(&n.to_string());
+        }
+        drop(ada.commands);
+        // Each is told once it is kept.
+        let told = ada.events.try_iter();
+        let kept = told.filter_map(|event| match event {
+            Event::Pending(pending) => pending.last().map(|last| last.content.clone()),
+            _ => None,
+        });
+        assert_eq!(kept.last().as_deref(), Some("49"));
+    }
+
+    #[test]
+    fn the_end_does_not_wait_for_a_sign_in() {
+        let (address, asked) = server(None);
+        let commands = start_in(None, Keeping::Nothing, |_| {}).expect("started");
+        commands.send(ask(address, false).0);
+        asked.recv_timeout(PATIENCE).expect("asked");
+        let start = Instant::now();
+        drop(commands);
+        assert!(start.elapsed() < KEEP_WITHIN);
     }
 
     #[test]

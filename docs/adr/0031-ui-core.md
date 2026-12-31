@@ -44,7 +44,7 @@ Step 5 lands in several pull requests. This ADR covers the first: the core and t
     - rasterized glyphs, in the glyph cache (ADR 0030), kept as the same `Arc<Mask>` from frame to frame;
     - the drawing itself, which the renderer diffs against the previous frame (ADR 0024), so an unchanged widget costs no pixels.
 
-    Both text caches check the full key on a hit, not just its hash. The layout cache's key includes the scale, since the same physical text has other logical metrics at another scale. Once a cache passes 2,048 entries, what the last two layout passes did not use is dropped.
+    Both text caches check the full key on a hit, not just its hash. The layout cache's key includes the scale, since the same physical text has other logical metrics at another scale. Once a cache passes 2,048 entries or 128 KiB of text (ADR 0130), what the last two layout passes did not use is dropped.
 
 - **Widget state lives in a store, keyed by id.**
   - Hover, presses, focus and scroll offsets must survive rebuilds. State belongs to the widget type that made it: a widget of another type in the slot, even for one layout, discards it.

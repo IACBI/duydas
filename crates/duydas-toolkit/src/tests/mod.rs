@@ -2152,6 +2152,36 @@ fn senders_wake_the_loop_once_per_batch() {
 }
 
 #[test]
+fn a_sender_waits_for_room_until_the_loop_took_some_or_has_ended() {
+    let mut ui = ui((), two_buttons);
+    let sender = ui.sender();
+    let waiting = |count: usize| {
+        let start = std::time::Instant::now();
+        while !format!("{sender:?}").contains(&format!("queued: {count} ")) {
+            assert!(start.elapsed().as_secs() < 30, "{sender:?}");
+            std::thread::yield_now();
+        }
+    };
+    std::thread::scope(|scope| {
+        let many = scope.spawn(|| (0..5).all(|_| sender.send_with_room(Msg::Add, 2)));
+        waiting(2);
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        waiting(2);
+        assert!(!ui.process_messages(10));
+        waiting(2);
+        assert!(!ui.process_messages(10));
+        assert!(many.join().expect("no panic"));
+        // The fifth one, and one that finds room only once the loop has ended.
+        assert!(sender.send(Msg::Add));
+        let last = scope.spawn(|| sender.send_with_room(Msg::Add, 2));
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert!(!last.is_finished());
+        sender.close();
+        assert!(!last.join().expect("no panic"));
+    });
+}
+
+#[test]
 fn a_wake_that_fails_lets_the_next_send_try_again() {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};

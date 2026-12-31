@@ -10,7 +10,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use duydas_client::Interrupt;
@@ -34,6 +34,8 @@ use super::{
 
 /// How many messages are asked for at once.
 const PAGE: u32 = 50;
+/// So many updates of the gateway wait at most. If there are more, no more is read from the server.
+const MOST_UPDATES: usize = 512;
 /// The same for entries of the record.
 const ENTRIES: u32 = 50;
 /// So many messages are shown before a message that was found, and as many after it.
@@ -220,6 +222,7 @@ pub(super) struct Live {
     /// Ends what the session waits for.
     session_stop: Interrupt,
     gateway_stop: Interrupt,
+    updates: Arc<Updates>,
     pub(super) calls: Arc<Calls>,
     /// The devices for calls are being looked for, and whether that is to be done once more.
     looks: Option<bool>,
@@ -293,6 +296,7 @@ impl Live {
         let outbox = Outbox::new(cache.unsent().iter().cloned());
         let session = Arc::new(Mutex::new(session));
         let gateway_stop = Interrupt::new();
+        let updates = Arc::new(Updates::new());
         let (asks, wanted) = channel();
         {
             let (session, work) = (Arc::clone(&session), work.clone());
@@ -314,10 +318,12 @@ impl Live {
             let (session, work) = (Arc::clone(&session), work.clone());
             let (outbox, stop) = (outbox.clone(), gateway_stop.clone());
             let calls = Arc::clone(&calls);
+            let updates = Arc::clone(&updates);
             std::thread::Builder::new()
                 .name("gateway".to_owned())
                 .spawn(move || {
                     let end = gateway.run(&session, &outbox, &calls, &stop, &mut |update| {
+                        updates.add();
                         said(&work, number, News::Update(update));
                     });
                     said(&work, number, News::Ended(end));
@@ -340,13 +346,16 @@ impl Live {
                     if is_over {
                         said(&work, number, News::UploadsOver);
                     }
-                })?;
+                })
+                // The gateway's thread would go on for a session that nobody has.
+                .inspect_err(|_| gateway_stop.stop())?;
         }
         let mut live = Self {
             number,
             session,
             session_stop,
             gateway_stop,
+            updates,
             calls,
             looks: None,
             uploads_stop,
@@ -640,7 +649,10 @@ impl Live {
     /// `Some` if it is over with the session, and why.
     pub(super) fn hear(&mut self, news: News, tell: &impl Fn(Event)) -> Option<Problem> {
         match news {
-            News::Update(update) => self.update(update, tell),
+            News::Update(update) => {
+                self.updates.take();
+                self.update(update, tell);
+            }
             News::Ended(End::SignedOut)
             | News::Channels(Err(Error::SignedOut))
             | News::Me(Err(Error::SignedOut))
@@ -865,6 +877,7 @@ impl Live {
         // At once, and not when the server has answered: the microphone is open.
         self.calls.leave();
         self.gateway_stop.stop();
+        self.updates.stop();
         self.session_stop.stop();
     }
 
@@ -878,6 +891,15 @@ impl Live {
     }
 
     fn update(&mut self, update: Update, tell: &impl Fn(Event)) {
+        // Or each word of a server about a channel that is not here would be told with all others.
+        if let Update::Gone { channel_id } = update
+            && self.shown != Some(channel_id)
+            && self.cache.timeline(channel_id).is_none()
+            && !self.cache.channels().iter().any(|c| c.id == channel_id)
+            && !self.asked.iter().any(|asked| asked.ask == Ask::Channels)
+        {
+            return;
+        }
         self.cache.apply(&update);
         match update {
             // Those that were written may be gone with the old logs, and if not, they come with the
@@ -1252,6 +1274,47 @@ fn is_no(page: &Result<Messages, Error>) -> bool {
 
 fn said(work: &Sender<Work>, number: u64, news: News) {
     let _ = work.send(Work::News(number, news));
+}
+
+/// How many updates of the gateway wait. Each has to be written to the disk, so a server could send
+/// them faster than that, and they would take more and more memory.
+struct Updates {
+    /// `None` once nobody takes them any more.
+    waiting: Mutex<Option<usize>>,
+    taken: Condvar,
+}
+
+impl Updates {
+    fn new() -> Self {
+        Self {
+            waiting: Mutex::new(Some(0)),
+            taken: Condvar::new(),
+        }
+    }
+
+    /// Waits until there is room for one more.
+    fn add(&self) {
+        let is_full = |waiting: &mut Option<usize>| waiting.is_some_and(|n| n >= MOST_UPDATES);
+        let waiting = self.lock();
+        let waiting = self.taken.wait_while(waiting, is_full);
+        let mut waiting = waiting.unwrap_or_else(PoisonError::into_inner);
+        *waiting = waiting.map(|n| n + 1);
+    }
+
+    fn take(&self) {
+        let mut waiting = self.lock();
+        *waiting = waiting.map(|n| n.saturating_sub(1));
+        self.taken.notify_one();
+    }
+
+    fn stop(&self) {
+        *self.lock() = None;
+        self.taken.notify_all();
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Option<usize>> {
+        self.waiting.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 fn lock(session: &Mutex<Session>) -> MutexGuard<'_, Session> {

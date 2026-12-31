@@ -399,7 +399,7 @@ impl App {
             sequence: message.sequence,
             author: name(&conversation::author(&self.l10n, message)),
             channel: conversation.channel_name(channel_id).map(name),
-            start: conversation::one_line(conversation::files::gist_of(message), LONGEST_NOTICE),
+            start: conversation::one_line(&conversation::files::gist_of(message), LONGEST_NOTICE),
             is_answer,
         };
         if self.notices.arrived(item) {

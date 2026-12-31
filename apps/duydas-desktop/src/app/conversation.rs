@@ -900,7 +900,7 @@ impl Conversation {
                     author = one_line(&author, LONGEST_NAME_ABOVE_COMPOSER);
                     longest = LONGEST_ABOVE_COMPOSER;
                 }
-                let start = one_line(files::gist_of(message), longest);
+                let start = one_line(&files::gist_of(message), longest);
                 l.tr_args(
                     key,
                     &args!(author = author.as_str(), start = start.as_str()),

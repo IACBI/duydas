@@ -133,3 +133,4 @@ Each ADR records one decision: context, decision, consequences. Copy [`template.
 | [0127](0127-every-screen-looked-at.md) | Every screen looked at | Accepted |
 | [0128](0128-touch.md) | A finger on the screen | Accepted |
 | [0129](0129-themes.md) | Themes, and calmer movements | Accepted |
+| [0130](0130-nobody-takes-everything.md) | Nobody takes everything | Accepted |

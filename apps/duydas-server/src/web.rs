@@ -115,6 +115,9 @@ pub struct Rules {
     /// each request is from. If that is not so, clients can make up where they are, and no limit
     /// for addresses holds.
     pub behind_proxy: bool,
+    /// How many clients can be connected at a time, if not as many as the event loop takes by
+    /// itself.
+    pub connections: Option<usize>,
     /// How much of files the server takes.
     pub room: Room,
 }

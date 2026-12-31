@@ -619,6 +619,8 @@ impl Inner {
     ) -> Option<Box<dyn Any + Send>> {
         // Whether a due frame already waited once for what arrived meanwhile.
         let mut waited = false;
+        // The same for a key that is due to repeat.
+        let mut listened = false;
         loop {
             let mut budget = MAX_BATCH;
             while budget > 0 {
@@ -637,7 +639,16 @@ impl Inner {
             let full = budget == 0;
             // A stream of Wayland events must not hold wakes back.
             self.poll_wakes();
-            self.repeat_keys();
+            if self.repeat_due() {
+                if !listened && (full || self.poll(Some(Duration::ZERO), false)) {
+                    // After a slow frame the key's release may wait unread. Handled first, but
+                    // once, or a stream of events would hold the repeats back for good.
+                    listened = true;
+                    continue;
+                }
+                self.repeat_keys();
+            }
+            listened = false;
             if let Some(payload) = self.deliver(cx, handler) {
                 return Some(payload);
             }

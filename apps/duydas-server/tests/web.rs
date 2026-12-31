@@ -41,6 +41,7 @@ const ROOM: Room = Room {
 const OPEN: Rules = Rules {
     sign_up: true,
     behind_proxy: false,
+    connections: None,
     room: ROOM,
 };
 const PROTOBUF: (&str, &str) = ("Content-Type", "application/x-protobuf");
@@ -1804,7 +1805,7 @@ fn a_deletion_of_which_nobody_knows_is_looked_for() {
 /// The client need not have noticed yet that the connection ends.
 #[test]
 fn a_piece_that_is_not_http_leaves_room_for_others() {
-    in_database!("duydas_w_room", |config| {
+    in_database!("duydas_w_not_http", |config| {
         let server = Running::with(config, None, OPEN);
         let token = tokens(&sign_up(&mut Browser::new(server.address), "ada")).access_token;
         let begin = || {

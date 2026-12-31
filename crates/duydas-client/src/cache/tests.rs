@@ -428,6 +428,32 @@ fn only_so_many_reactions_are_remembered() {
     assert!(cache.distrusted.is_empty());
 }
 
+/// Each change under a message is told and written with all of its emojis.
+#[test]
+fn a_message_has_only_so_many_reactions() {
+    let mut cache = Cache::in_memory();
+    cache.apply(&resync(3, 10));
+    cache.apply(&event(3, 11));
+    let most = MOST_REACTIONS as u64;
+    // One that is here, and one that is not yet.
+    for (message, before) in [(11, 11), (5, 11 + most + 2)] {
+        for number in 1..=most + 1 {
+            let emoji = &format!("{number:03}");
+            cache.apply(&reacted(before + number, message, emoji, 1, None));
+        }
+        // What is there still changes.
+        cache.apply(&reacted(before + most + 2, message, "001", 7, None));
+    }
+    assert_eq!(cache.reacted[&(3, 5)].len(), MOST_REACTIONS);
+    let page = page(11, 10);
+    assert_eq!(cache.add_older(3, 11, &page), Added::All);
+    for message in [11, 5] {
+        let there = under(&cache, message);
+        assert_eq!(there.len(), MOST_REACTIONS);
+        assert_eq!(there[0], ("001".to_owned(), 7, false));
+    }
+}
+
 /// Someone who fills it in one channel does no harm to the others.
 #[test]
 fn the_channel_with_the_most_reactions_pays() {
