@@ -12,15 +12,15 @@ use duydas_net::tls::ClientConfig;
 use duydas_net::websocket::Offer;
 use duydas_proto::Message;
 use duydas_proto::requests::{
-    ChangePassword, Channels, FoundMessage, FoundMessages, FoundPlace, Messages, NewFile, Reaction,
-    Record, Refresh, Search, SignIn, SignUp, Tokens, Upload,
+    ChangePassword, Channels, FoundMessage, FoundMessages, FoundPlace, HistoryMessage, Messages,
+    NewFile, Reaction, Record, Refresh, Search, SignIn, SignUp, Tokens, Upload,
 };
 use duydas_proto::v1::{self, ErrorCode};
 use duydas_sys::crypto::{self, wipe};
 
 use crate::address::Address;
 use crate::attached::Attached;
-use crate::gateway::LONGEST_EMOJI;
+use crate::gateway::{self, LONGEST_EMOJI};
 use crate::secret::{Secret, append, wipe_text};
 use crate::session::VaultError;
 use crate::wire::{ConnectError, Interrupt, Wire};
@@ -304,7 +304,7 @@ impl Server {
         let fits = messages.len() <= limit as usize
             && messages.is_sorted_by(|a, b| a.sequence > b.sequence)
             // This is also what says that no message has the number 0.
-            && messages.iter().all(|message| message.reply_to < message.sequence)
+            && messages.iter().all(can_be)
             && messages.iter().all(|message| are_reactions(&message.reactions))
             && messages
                 .first()
@@ -347,7 +347,7 @@ impl Server {
             let message = found.message.as_ref();
             found.channel_id != 0
                 && (search.channel_id == 0 || search.channel_id == found.channel_id)
-                && message.is_some_and(|message| message.reply_to < message.sequence)
+                && message.is_some_and(can_be)
         };
         let mut numbers = BTreeSet::new();
         let mut is_new = |found: &FoundMessage| {
@@ -785,6 +785,10 @@ fn refusal(answer: &Answer) -> Error {
         code,
         retry_after: answer.retry_after,
     }
+}
+
+fn can_be(m: &HistoryMessage) -> bool {
+    gateway::can_be(m.sequence, m.reply_to, &m.author_name, &m.send_id, &m.files)
 }
 
 /// The server gives each emoji once, in the order of their bytes, and only those that someone put

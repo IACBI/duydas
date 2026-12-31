@@ -347,6 +347,16 @@ fn calls_do_not_have_more_people_than_there_can_be() {
                 talk.say(state(1, MOST_IN_CALL + 1));
                 return listen(talk);
             }
+            if before == 1 {
+                for length in [LONGEST_NAME, LONGEST_NAME + 1] {
+                    let mut frame = state(1, 1);
+                    if let Frame::CallState(state) = &mut frame {
+                        state.members[0].name = "a".repeat(length);
+                    }
+                    talk.say(frame);
+                }
+                return listen(talk);
+            }
             // One that is over, or told of again, does not count twice.
             for _ in 0..3 {
                 talk.say(state(1, MOST_IN_CALL));
@@ -364,6 +374,9 @@ fn calls_do_not_have_more_people_than_there_can_be() {
     let client = Client::start(&stand_in, &[], quick());
     let is_online = |update| matches!(update, Update::Online { .. });
     assert!(is_online(client.next()));
+    assert_eq!(client.lost().0, Reason::NotDuydas);
+    assert!(is_online(client.next()));
+    assert!(matches!(client.next(), Update::InCall { .. }));
     assert_eq!(client.lost().0, Reason::NotDuydas);
     assert!(is_online(client.next()));
     let told = 3 + 2 + MOST_IN_CALLS / MOST_IN_CALL - 1;
@@ -624,7 +637,7 @@ fn it_asks_for_what_it_has_and_nothing_else() {
 #[test]
 fn a_server_that_makes_no_sense_is_left() {
     type Say = fn(&mut Talk<'_>);
-    let cases: [(bool, Say); 22] = [
+    let cases: [(bool, Say); 25] = [
         // Nothing can be deleted before it is there.
         (true, |talk| talk.say(deleted(3, 12, 13))),
         (true, |talk| talk.say(deleted(3, 12, 0))),
@@ -660,7 +673,15 @@ fn a_server_that_makes_no_sense_is_left() {
                 ..Ready::default()
             }));
         }),
-        (true, |talk| talk.say(answers_itself())),
+        (true, |talk| talk.say(changed(|m| m.reply_to = 12))),
+        // More than there can be of a message, in little space.
+        (true, |talk| {
+            talk.say(changed(|m| m.files = vec![File::default(); 11]))
+        }),
+        (true, |talk| {
+            talk.say(changed(|m| m.author_name = "a".repeat(1025)))
+        }),
+        (true, |talk| talk.say(changed(|m| m.send_id = vec![1; 65]))),
         // Reactions to what comes later, to nothing, without an emoji, and with a very long one.
         (true, |talk| talk.say(reacted(12, 12, "a", (1, 8, true)))),
         (true, |talk| talk.say(reacted(12, 0, "a", (1, 8, true)))),
@@ -705,12 +726,12 @@ fn a_server_that_makes_no_sense_is_left() {
 }
 
 /// The twelfth event of a channel, a message that answers the twelfth.
-fn answers_itself() -> Frame {
+fn changed(change: fn(&mut MessageCreated)) -> Frame {
     let mut frame = event(3, 12);
     if let Frame::Event(event) = &mut frame
         && let Some(EventKind::MessageCreated(message)) = &mut event.kind
     {
-        message.reply_to = 12;
+        change(message);
     }
     frame
 }

@@ -8,9 +8,10 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use duydas_core::MOST_FILES;
 use duydas_net::websocket::{Code, Connection, Event as Came, Limits};
 use duydas_proto::v1::{
-    CallMember, ChannelPosition, ClientFrame, ClientFrameKind, ErrorCode, EventKind, Hello,
+    CallMember, ChannelPosition, ClientFrame, ClientFrameKind, ErrorCode, EventKind, File, Hello,
     MessageCreated, Renew, ServerFrame, ServerFrameKind,
 };
 use duydas_proto::{Message, PROTOCOL_VERSION, close};
@@ -31,6 +32,10 @@ mod tests;
 const POSITIONS: usize = 1000;
 /// The longest emoji under a message, in bytes. Longer ones than any there is would be something else.
 pub(crate) const LONGEST_EMOJI: usize = 64;
+/// The longest name of a user, in bytes, and by far.
+const LONGEST_NAME: usize = 1024;
+/// The longest send_id. Those of this client have 16 bytes.
+const LONGEST_SEND_ID: usize = 64;
 /// More people in one call, or in all the calls that a server tells of, make no sense either. An
 /// entry that says nothing has two bytes on the way here and many more in memory.
 const MOST_IN_CALL: usize = 1000;
@@ -254,6 +259,21 @@ pub struct Gateway {
     /// When another connection of the session took the place of this one.
     replaced: Option<Instant>,
     pace: Pace,
+}
+
+/// Whether there can be such a message. It answers an earlier one, and what the cache does not count
+/// as text is small: a file that says nothing has two bytes on the way here and many more in memory.
+pub(crate) fn can_be(
+    sequence: u64,
+    reply_to: u64,
+    author_name: &str,
+    send_id: &[u8],
+    files: &[File],
+) -> bool {
+    reply_to < sequence
+        && author_name.len() <= LONGEST_NAME
+        && send_id.len() <= LONGEST_SEND_ID
+        && files.len() <= MOST_FILES
 }
 
 /// How far a connection is.
@@ -600,7 +620,9 @@ impl Gateway {
                     Some(EventKind::MessageDeleted(deleted)) => {
                         (1..=sequence).contains(&deleted.sequence)
                     }
-                    Some(EventKind::MessageCreated(message)) => message.reply_to < sequence,
+                    Some(EventKind::MessageCreated(m)) => {
+                        can_be(sequence, m.reply_to, &m.author_name, &m.send_id, &m.files)
+                    }
                     Some(EventKind::ReactionChanged(changed)) => {
                         (1..sequence).contains(&changed.sequence)
                             && (1..=LONGEST_EMOJI).contains(&changed.emoji.len())
@@ -657,7 +679,8 @@ impl Gateway {
                     Stage::New(_) => 0,
                 };
                 let count = state.members.len();
-                if count > (most as usize).min(MOST_IN_CALL) {
+                let is_long = |member: &CallMember| member.name.len() > LONGEST_NAME;
+                if count > (most as usize).min(MOST_IN_CALL) || state.members.iter().any(is_long) {
                     return broken();
                 }
                 if count == 0 {

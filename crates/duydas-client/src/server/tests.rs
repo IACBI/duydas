@@ -1,6 +1,7 @@
 use super::*;
 use crate::stand_in::{Reply, StandIn, answer, refuse, written};
-use duydas_proto::requests::{Channel, Entry, HistoryMessage};
+use duydas_proto::requests::{Channel, Entry};
+use duydas_proto::v1::File;
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, TcpListener};
 use std::thread;
@@ -173,6 +174,36 @@ fn a_message_answers_one_before_it() {
         let stand_in = StandIn::new(move |_, _| answer(200, &page));
         let got = stand_in.server().history(&token(), 3, None, 50);
         assert_eq!(got.is_ok(), fits, "{sequence} {reply_to} {got:?}");
+    }
+}
+
+/// A name or a file that says nothing costs little on the way here, and more in memory.
+#[test]
+fn messages_do_not_have_more_than_there_can_be() {
+    let answers = |change: &dyn Fn(&mut HistoryMessage)| {
+        let mut messages = page(&[9], false);
+        change(&mut messages.messages[0]);
+        let found = FoundMessages {
+            messages: vec![FoundMessage {
+                channel_id: 3,
+                message: Some(messages.messages[0].clone()),
+            }],
+            next: None,
+        };
+        let stand_in = StandIn::new(move |_, _| answer(200, &messages));
+        let history = stand_in.server().history(&token(), 3, None, 50);
+        let stand_in = StandIn::new(move |_, _| answer(200, &found));
+        let search = stand_in.server().search(&token(), &Search::default());
+        [history.is_ok(), search.is_ok()]
+    };
+    for (more, fits) in [(0, true), (1, false)] {
+        let fits = [fits; 2];
+        let files = |m: &mut HistoryMessage| m.files = vec![File::default(); 10 + more];
+        assert_eq!(answers(&files), fits);
+        let name = |m: &mut HistoryMessage| m.author_name = "a".repeat(1024 + more);
+        assert_eq!(answers(&name), fits);
+        let send_id = |m: &mut HistoryMessage| m.send_id = vec![1; 64 + more];
+        assert_eq!(answers(&send_id), fits);
     }
 }
 
