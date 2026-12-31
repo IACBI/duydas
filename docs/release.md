@@ -7,7 +7,7 @@ Status: **planned.** Nothing is released yet. This page records the agreed desig
 | Platform | Package | Updates | Signing |
 |---|---|---|---|
 | Windows 10+ | Per-user installer (no admin) via Velopack, full packages | In-app, verified (below) | Authenticode via SignPath Foundation (OSS program, subject to acceptance) |
-| macOS 13+ | Signed app bundle via Velopack | In-app, verified | Developer ID + notarization once an Apple Developer account exists; until then macOS builds are for development only |
+| macOS 11+ | Signed app bundle via Velopack | In-app, verified | Developer ID + notarization once an Apple Developer account exists; until then macOS builds are for development only |
 | Linux | Flatpak on Flathub | Flathub | Flathub signing |
 
 Delta updates are deferred until full-package updates are proven.

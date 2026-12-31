@@ -69,6 +69,8 @@ Still planned ([roadmap](docs/architecture.md#roadmap)): end-to-end encrypted di
 - English, Turkish and Japanese, with dates, numbers and casing to match (`istanbul` → `İSTANBUL`).
 - Enter does not send while you are composing with an input method, so it can confirm Japanese input. This is [still to be tested](docs/adr/0015-spike-text-and-ime.md) with real input methods.
 
+![Six of the ten looks: Amber, Sea, Forest, Lavender twice, and High contrast](docs/images/themes.png)
+
 **Accessibility**
 
 - [Screen reader support](docs/adr/0042-accessibility.md) on Windows, macOS and Linux (Narrator, NVDA, VoiceOver, Orca): reading headings, controls and the message history, writing, sending and changing the language. It has been tested through UI Automation, NSAccessibility and AT-SPI, not yet by listening with a screen reader.
@@ -107,7 +109,7 @@ It needs a server to sign in to: one that you or someone you know runs. To run y
 
 ### Configuration
 
-The app's settings page has the language, notifications, the logo, the microphone and speakers, how you talk in calls, and your account. The server reads its settings from the environment or from a file; they are listed in [Self-hosting](docs/self-hosting.md#settings).
+The app's settings page has the language, notifications, the theme, animations, the logo, the microphone and speakers, how you talk in calls, and your account. The server reads its settings from the environment or from a file; they are listed in [Self-hosting](docs/self-hosting.md#settings).
 
 ### Contributing
 
@@ -174,6 +176,8 @@ Henüz yapılmamış, planlanan işler ([yol haritası](docs/architecture.md#roa
 - İngilizce, Türkçe ve Japonca; tarihler, sayılar ve büyük harfe çevirme de dile göre (`istanbul` → `İSTANBUL`).
 - IME ile yazarken Enter mesajı göndermez, böylece Japonca girişi Enter ile onaylayabilirsiniz. [Gerçek giriş yöntemleriyle henüz denenmedi](docs/adr/0015-spike-text-and-ime.md).
 
+![On görünümden altısı: Kehribar, Deniz, Orman, iki kez Lavanta ve Yüksek karşıtlık](docs/images/themes.png)
+
 **Erişilebilirlik**
 
 - Windows, macOS ve Linux'ta [ekran okuyucu desteği](docs/adr/0042-accessibility.md) (Narrator, NVDA, VoiceOver, Orca): başlıkları, denetimleri ve mesaj geçmişini okuyabilir, mesaj yazıp gönderebilir, dili değiştirebilirsiniz. UI Automation, NSAccessibility ve AT-SPI üzerinden test edildi; bir ekran okuyucuyu dinleyerek henüz denenmedi.
@@ -212,7 +216,7 @@ Giriş yapabilmek için kendinizin ya da bir tanıdığınızın işlettiği bir
 
 ### Yapılandırma
 
-Uygulamanın ayarlar sayfasında dil, bildirimler, logo, mikrofon ve hoparlör, görüşmede nasıl konuşacağınız ve hesabınız bulunur. Sunucu ayarlarını ortam değişkenlerinden ya da bir dosyadan okur; hepsi [kurulum rehberinde](docs/self-hosting.md#settings) listeli.
+Uygulamanın ayarlar sayfasında dil, bildirimler, tema, animasyonlar, logo, mikrofon ve hoparlör, görüşmede nasıl konuşacağınız ve hesabınız bulunur. Sunucu ayarlarını ortam değişkenlerinden ya da bir dosyadan okur; hepsi [kurulum rehberinde](docs/self-hosting.md#settings) listeli.
 
 ### Katkı
 

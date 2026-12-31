@@ -10,7 +10,7 @@ It also records and plays audio, through WASAPI on Windows, CoreAudio on macOS a
 
 It also holds the Opus codec: libopus as released, compiled by the crate's own build script with the platform's C compiler, with SIMD where the CPU has it. Its decoder recovers a lost frame from the next packet's in-band FEC, much closer to what the decoder gives with no loss than concealment gets ([ADR 0045](adr/0045-opus-codec.md)).
 
-The cryptography is here too: Mbed TLS as released, built the same way, with little more than what Duydaş calls compiled in. For voice that is HMAC-SHA-1, AES in counter mode, AES-GCM and random bytes, which SRTP and STUN need ([ADR 0049](adr/0049-cryptography-library.md)), and DTLS 1.2 with P-256 certificates for the handshake that agrees the keys ([ADR 0053](adr/0053-dtls-srtp.md)). For the connection to the server it is TLS 1.3 ([ADR 0061](adr/0061-tls.md)).
+The cryptography is here too: Mbed TLS as released, built the same way, with little more than what Duydaş calls compiled in. For voice that is HMAC-SHA-1, AES in counter mode, AES-GCM and random bytes, which SRTP and STUN need ([ADR 0049](adr/0049-cryptography-library.md)), and DTLS 1.2 with P-256 certificates for the handshake that agrees the keys ([ADR 0053](adr/0053-dtls-srtp.md)). For the connection to the server it is TLS 1.3 ([ADR 0061](adr/0061-tls.md)). The server hashes passwords with Argon2id, from the part of libsodium that is built the same way ([ADR 0068](adr/0068-password-hashing.md)).
 
 ## `duydas-render`
 
@@ -30,7 +30,7 @@ Rasterized glyphs are kept in a cache with a memory budget: in a benchmark of 50
 
 ## `duydas-toolkit`
 
-The UI toolkit that puts these together: layout, buttons, scrolling, keyboard focus and input-method routing, with the same update and view structure as the app ([ADR 0031](adr/0031-ui-core.md)). An idle window does no work. With 200 messages in a scrolling history, a frame where nothing changed takes about 0.8 ms and a scroll step about 1 ms.
+The UI toolkit that puts these together: layout, buttons, scrolling, keyboard focus and input-method routing, with the same update and view structure as the app ([ADR 0031](adr/0031-ui-core.md)). The app has five themes for it ([ADR 0129](adr/0129-themes.md)). What moves by itself stops while nobody looks, on a battery, and where the system or the user asks for it ([ADR 0126](adr/0126-smooth-scrolling.md)). An idle window does no work. With 200 messages in a scrolling history, a frame where nothing changed takes about 0.8 ms and a scroll step about 1 ms.
 
 ## `duydas-voice`
 
