@@ -720,6 +720,62 @@ fn an_invite_is_only_into_channels_that_the_user_is_in() {
     assert_eq!(asked(&commands), [create_invite(1, 7, &[3])]);
 }
 
+/// Very many channels have a list that makes only those in view. It looks the same.
+#[test]
+fn very_many_channels_are_made_as_they_come_into_view() {
+    let many = |count: u64| {
+        let channels = (1..=count).map(|id| channel_of(id, &format!("k{id}")));
+        Event::Channels(channels.collect())
+    };
+    let (mut ui, commands) = start(UiLocale::SHIPPED[0], SIZES[0], 1.0);
+    permit(&mut ui, Permissions::CREATE_INVITES);
+    let button =
+        |ui: &mut Ui, name: &str| walk(ui, |node| node.role == Role::Button && node.name == name);
+    let places = |ui: &mut Ui| {
+        let heading = walk(ui, |node| {
+            node.role == Role::Heading(2) && node.name == "Channels"
+        });
+        let channels = ["#k1", "#k2", "#k7"].map(|name| button(ui, name));
+        let all = [heading].into_iter().chain(channels);
+        all.map(|node| node.expect("in view").bounds)
+            .collect::<Vec<_>>()
+    };
+    hear(&mut ui, many(100));
+    let before = places(&mut ui);
+    hear(&mut ui, many(1000));
+    assert_eq!(places(&mut ui), before);
+    let made = names(&mut ui);
+    let made = made.iter().filter(|name| name.starts_with("#k")).count();
+    assert!((20..100).contains(&made), "{made}");
+
+    // All of them can be reached, and so can the buttons below them.
+    let list = walk(&mut ui, |node| {
+        node.role == Role::List && node.name == "Channels"
+    });
+    let list = list.expect("the list").bounds;
+    let (x, y) = (list.x + 20, list.y + 60);
+    move_to(&mut ui, (x, y));
+    for _ in 0..1000 {
+        let dy = -3.0;
+        ui.event(WindowEvent::Wheel { dx: 0.0, dy, x, y });
+        draw(&mut ui);
+    }
+    for name in [Key::SearchHeading, Key::InvitesHeading] {
+        assert!(!button(&mut ui, &words(name)).expect("below").offscreen);
+    }
+    commands.try_iter().count();
+    push(&mut ui, "#k1000");
+    assert!(matches!(commands.try_recv(), Ok(Command::Show(Some(1000)))));
+    // The user is taken out of it. Once they go on, the keys are at the first one, far above.
+    hear(&mut ui, Event::Left(1000));
+    hear(&mut ui, many(999));
+    assert!(button(&mut ui, "#k1").is_none_or(|first| first.offscreen));
+    open_page(&mut ui, Page::Search);
+    say_to(&mut ui, conversation::Message::Close);
+    assert_eq!(focused(&mut ui), "#k1");
+    assert!(!button(&mut ui, "#k1").expect("made").offscreen);
+}
+
 /// Each of them leads into many channels, and the page is made anew with every move of the pointer.
 #[test]
 fn only_the_invites_near_the_view_are_made() {

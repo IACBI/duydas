@@ -409,6 +409,14 @@ impl Pages {
         self.focus(Keys::Channel(channel_id))
     }
 
+    /// The channel in the list that gets the keys, and which time that is.
+    pub(super) fn channel_with_keys(&self) -> Option<(u64, u64)> {
+        match self.keys {
+            (Keys::Channel(id), revision) => Some((id, revision)),
+            _ => None,
+        }
+    }
+
     fn focus(&self, on: Keys) -> Option<u64> {
         let (keys, revision) = self.keys;
         (keys == on).then_some(revision)
@@ -1061,6 +1069,11 @@ impl Pages {
         };
         let pages = pages.into_iter().filter(|_| self.me.is_some());
         pages.map(open).collect()
+    }
+
+    /// Whether there are any [`buttons`](Self::buttons): the first one is for everybody.
+    pub(super) fn has_buttons(&self) -> bool {
+        self.me.is_some()
     }
 
     /// The buttons that open the pages about the whole server.

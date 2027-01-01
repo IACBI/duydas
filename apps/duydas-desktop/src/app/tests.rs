@@ -712,7 +712,7 @@ fn messages_that_are_dropped_come_again_when_someone_scrolls_to_them() {
     assert_eq!(rows(&ui).len(), 101);
     hear(&mut ui, dropped(3, 51));
     let all = rows(&ui);
-    assert_eq!((all.len(), &*all[0], &*all[50]), (51, "text 51", "yolda"));
+    assert_eq!((all.len(), all[0], all[50]), (51, "text 51", "yolda"));
     assert_eq!(last(&mut ui).expect("in view").bounds, seen);
     scroll_up_to(&mut ui, "text 51");
     assert!(commands.try_iter().any(|c| matches!(c, Command::Older)));

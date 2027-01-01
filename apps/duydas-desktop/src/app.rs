@@ -724,16 +724,27 @@ impl App {
             .weight(Weight::Semibold);
         // In line with the names below it.
         let heading = container(heading).padding(Padding::symmetric(space::XS, space::MD));
-        let channels = conversation.list(l, self.theme, &self.loudness);
-        let manage = conversation
-            .buttons(l)
-            .map(|buttons| [horizontal_rule().into(), buttons.key("manage")]);
-        let rows = [heading.into(), channels.key("channels")];
-        let rows = column(rows.into_iter().chain(manage.into_iter().flatten()))
-            .spacing(space::SM)
-            .padding(space::MD)
-            .width(Length::Fill);
-        let rows = scrollable(rows).width(Length::Fill).height(Length::Fill);
+        let rows = if let Some(list) = conversation.long_list(l, self.theme, &self.loudness) {
+            let heading = container(heading).padding(Padding {
+                bottom: space::SM,
+                ..Padding::all(space::MD)
+            });
+            let rows = [heading.into(), list.key("channels")];
+            let rows = column(rows).width(Length::Fill).height(Length::Fill);
+            Element::from(rows).key("long-rows")
+        } else {
+            let channels = conversation.list(l, self.theme, &self.loudness);
+            let manage = conversation
+                .buttons(l)
+                .map(|buttons| [horizontal_rule().into(), buttons.key("manage")]);
+            let rows = [heading.into(), channels.key("channels")];
+            let rows = column(rows.into_iter().chain(manage.into_iter().flatten()))
+                .spacing(space::SM)
+                .padding(space::MD)
+                .width(Length::Fill);
+            let rows = scrollable(rows).width(Length::Fill).height(Length::Fill);
+            Element::from(rows).key("rows")
+        };
         // With all that can be wrong with it, it is not to take the room of the rest.
         let own_call = self.own_call(conversation).map(|call| {
             let call = scrollable(call).width(Length::Fill).height(Length::Shrink);
@@ -759,7 +770,7 @@ impl App {
             bottom: space::XS,
             ..Padding::all(space::MD)
         });
-        let parts = [brand.into(), Element::from(rows).key("rows")]
+        let parts = [brand.into(), rows]
             .into_iter()
             .chain(own_call)
             .chain([horizontal_rule().into(), self.own_name(conversation)]);
