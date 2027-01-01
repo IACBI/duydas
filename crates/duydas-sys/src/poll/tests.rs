@@ -10,6 +10,8 @@ use super::{Event, Events, Interest, Poller, millis};
 const LONG: Duration = Duration::from_secs(10);
 /// Long enough for an event that should not come to have come.
 const SHORT: Duration = Duration::from_millis(60);
+/// macOS acknowledges a little more about 100 ms after the last byte, and there is room again.
+const FULL_FOR: Duration = Duration::from_millis(250);
 
 fn pair() -> (TcpStream, TcpStream) {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
@@ -63,7 +65,7 @@ fn fill(mut socket: &TcpStream) {
             Ok(0) => panic!("wrote nothing"),
             Err(error) => {
                 assert_eq!(error.kind(), ErrorKind::WouldBlock);
-                if full.get_or_insert_with(Instant::now).elapsed() > SHORT {
+                if full.get_or_insert_with(Instant::now).elapsed() > FULL_FOR {
                     return;
                 }
                 thread::sleep(Duration::from_millis(1));

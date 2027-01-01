@@ -702,6 +702,7 @@ fn listen(addresses: &[SocketAddr]) -> Result<Vec<TcpListener>, Failure> {
 fn notices() -> impl FnMut(Notice<'_>) + Send + 'static {
     let (mut no_address, mut unknown_proxy) = (Seldom::default(), Seldom::default());
     let (mut not_accepted, mut crowded) = (Seldom::default(), Seldom::default());
+    let (mut hasty, mut full) = (Seldom::default(), Seldom::default());
     move |notice| match notice {
         Notice::NoAddress => {
             if no_address.may() {
@@ -725,6 +726,22 @@ fn notices() -> impl FnMut(Notice<'_>) + Send + 'static {
                      may not have more. If all clients come through a proxy, set \
                      DUYDAS_BEHIND_PROXY=yes"
                 ));
+            }
+        }
+        Notice::HastyAddress => {
+            if hasty.may() {
+                say(
+                    "a connection was refused, as its address makes new ones too fast. If all \
+                     clients come through a proxy, set DUYDAS_BEHIND_PROXY=yes",
+                );
+            }
+        }
+        Notice::Crowded => {
+            if full.may() {
+                say(
+                    "there is little room left for new connections, so the oldest ones of clients \
+                     that are not signed in are closed. This may be an attack",
+                );
             }
         }
         Notice::NotAccepted(error) => {

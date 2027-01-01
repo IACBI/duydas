@@ -4,7 +4,7 @@
 //! One thread has all of it, and does one [`Work`] after the other. Others only wait: one for what
 //! the server tells, one for its answers, one uploads files, and one saves some while there are any.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -1161,7 +1161,8 @@ impl Live {
     /// Brings what is still to be shown as the user's own up to date. `written` is a message that
     /// the server has.
     fn refresh_pending(&mut self, written: Option<(SendId, u64, u64)>) {
-        let unsent = self.outbox.messages();
+        let unsent = self.outbox.progress();
+        let waiting: HashSet<_> = unsent.iter().map(|(unsent, _)| unsent.send_id).collect();
         let mut pending = std::mem::take(&mut self.pending);
         for message in &mut pending {
             if let Some((send_id, channel_id, sequence)) = written
@@ -1179,16 +1180,14 @@ impl Live {
             // It leaves the outbox once it is written, and the news of that is still to come.
             State::Waiting | State::Refused(_) => {
                 message.state = State::Waiting;
-                unsent
-                    .iter()
-                    .all(|unsent| unsent.send_id != message.send_id)
+                !waiting.contains(&message.send_id)
             }
         });
-        let unsent = unsent.into_iter().map(|unsent| Pending {
+        let unsent = unsent.into_iter().map(|(unsent, uploaded)| Pending {
             state: unsent.refused.map_or(State::Waiting, |code| {
                 State::Refused(Refusal::of(code, &unsent))
             }),
-            uploaded: self.outbox.uploaded_bytes(&unsent.send_id),
+            uploaded,
             send_id: unsent.send_id,
             channel_id: unsent.channel_id,
             content: unsent.content,

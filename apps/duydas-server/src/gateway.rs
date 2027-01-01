@@ -542,6 +542,10 @@ impl<C: Copy + Eq + Hash> Gateway<C> {
 
     /// These sessions are over. What they sent and is not being written yet never is.
     pub(crate) fn ended(&mut self, sessions: &[SessionId]) {
+        // As after nearly every request.
+        if sessions.is_empty() {
+            return;
+        }
         for waiting in self.lanes.values_mut() {
             waiting.retain(|write| !sessions.contains(&write.session));
         }

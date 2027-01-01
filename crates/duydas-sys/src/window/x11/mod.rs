@@ -31,6 +31,7 @@ use self::conn::{Conn, c_string};
 use self::drop::Drops;
 use self::ffi::{Atom, Window, XEvent};
 use self::ime::Ime;
+pub(super) use self::ime::set_locale;
 use self::keys::ModifierKey;
 use self::present::Masks;
 use super::atspi::Bridge;
@@ -442,6 +443,8 @@ fn run_erased(
     mut handler: Box<dyn ErasedHandler>,
 ) -> Result<Box<dyn ErasedHandler>, Error> {
     let x = ffi::xlib().ok_or(os("dlopen(libX11.so.6)", 0))?;
+    // If nobody did it before. The window starts threads.
+    ime::ensure_locale(x);
     let conn = Conn::open(x).ok_or(os("XOpenDisplay", 0))?;
     let inner = match Inner::create(conn, options) {
         Ok(inner) => Rc::new(inner),
@@ -1052,8 +1055,8 @@ impl Inner {
                 self.button(&button, event.kind() == ffi::BUTTON_PRESS);
             }
             ffi::MOTION_NOTIFY => {
-                // SAFETY: the type says this is a motion event, laid out as a key event.
-                let mut motion = unsafe { event.key };
+                // SAFETY: the type says this is a motion event.
+                let mut motion = unsafe { event.motion };
                 // Only the latest position matters, within the batch.
                 while taken < limit
                     && let Some(next) = self.conn.peek_event()
@@ -1062,7 +1065,7 @@ impl Inner {
                     let next = self.conn.next_event();
                     taken += 1;
                     // SAFETY: the type says this is a motion event.
-                    motion = unsafe { next.key };
+                    motion = unsafe { next.motion };
                 }
                 self.note_time(motion.time);
                 self.push(Event::PointerMoved {

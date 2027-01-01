@@ -36,7 +36,7 @@ pub(crate) const LONGEST_EMOJI: usize = 64;
 /// told and written with all of them.
 pub(crate) const MOST_REACTIONS: usize = 100;
 /// The longest name of a user, in bytes, and by far.
-const LONGEST_NAME: usize = 1024;
+pub(crate) const LONGEST_NAME: usize = 1024;
 /// The longest send_id. Those of this client have 16 bytes.
 const LONGEST_SEND_ID: usize = 64;
 /// More people in one call, or in all the calls that a server tells of, make no sense either. An
@@ -44,7 +44,7 @@ const LONGEST_SEND_ID: usize = 64;
 const MOST_IN_CALL: usize = 1000;
 const MOST_IN_CALLS: usize = 10_000;
 /// A server that has more channels for one user than this makes no sense.
-const MOST_CHANNELS: usize = if cfg!(test) { 1500 } else { 10_000 };
+pub(crate) const MOST_CHANNELS: usize = if cfg!(test) { 1500 } else { 10_000 };
 
 /// How much may wait for the server. A server can have answers made without an end, such as to
 /// pings, and take only a little of them now and then.
@@ -277,6 +277,7 @@ pub(crate) fn can_be(
         && author_name.len() <= LONGEST_NAME
         && send_id.len() <= LONGEST_SEND_ID
         && files.len() <= MOST_FILES
+        && files.iter().all(|file| file.name.len() <= LONGEST_NAME)
 }
 
 /// How far a connection is.
@@ -767,6 +768,9 @@ impl Tokens<'_> {
         let refused = self.refused.take();
         let ask = move || {
             let mut session = lock(&session);
+            if interrupt.is_stopped() {
+                return;
+            }
             if let Some(refused) = refused {
                 session.refused(&refused);
             }

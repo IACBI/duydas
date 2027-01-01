@@ -28,6 +28,10 @@ Budgets are **provisional** until every Phase 0 baseline is in. After that they 
 | Idle network (both directions, heartbeat included) | ≤ 1 KB/min |
 | Server, 2 vCPU / 4 GB | 10k idle sockets; 1k-member channel at 5 msg/s with p99 commit→receipt < 50 ms |
 
+## Calls over a made-up internet (2027-01-01)
+
+`.github/scripts/internet-call.sh` has two clients behind NAT talk through the real server, with the delay and loss of the internet between them. With 40 ms there and back and 1 % lost, 95 % of what was said was played within 107 ms, without what the devices add. That leaves 43 ms of the budget for them. [ADR 0131](adr/0131-strangers-give-way.md) has the other lines, and what this does not show.
+
 ## Baseline: the app (2026-12-08)
 
 The Phase 0 shell on the in-house toolkit, 1100×720 window, release build (thin LTO, `panic = "abort"`). Started 11 times, in turns with the last build on Iced, on the machine below. `cargo xtask perf --runs 11` measures all but the idle CPU.

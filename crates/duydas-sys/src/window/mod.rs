@@ -135,6 +135,14 @@ pub trait Handler {
     fn event(&mut self, cx: &mut Context, event: Event);
 }
 
+/// Sets what holds for the whole process, which [`run`] otherwise does itself. A program that starts
+/// threads before it opens the window calls this first: on Linux it sets the locale, and nobody may
+/// use that meanwhile.
+pub fn prepare() {
+    #[cfg(target_os = "linux")]
+    x11::set_locale();
+}
+
 /// Runs the window until [`Context::exit`] is called, then returns the handler.
 ///
 /// # Errors

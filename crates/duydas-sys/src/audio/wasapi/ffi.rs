@@ -296,7 +296,7 @@ unsafe extern "system" {
         name: *const u16,
     ) -> Handle;
     pub(super) safe fn SetEvent(event: Handle) -> i32;
-    pub(super) safe fn CloseHandle(handle: Handle) -> i32;
+    pub(super) fn CloseHandle(handle: Handle) -> i32;
     pub(super) safe fn GetLastError() -> u32;
     pub(super) fn WaitForSingleObject(handle: Handle, milliseconds: u32) -> u32;
     pub(super) fn WaitForMultipleObjects(

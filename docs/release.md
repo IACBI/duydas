@@ -12,7 +12,7 @@ Status: **planned.** Nothing is released yet. This page records the agreed desig
 
 Delta updates are deferred until full-package updates are proven.
 
-The Windows build needs `VCRUNTIME140.dll`, which is not part of Windows. The installer has to bring it, or the build has to link it statically.
+The Windows programs need nothing that is not part of Windows: the C runtime is linked into them (`.cargo/config.toml`, [ADR 0131](adr/0131-strangers-give-way.md)). Do not set `RUSTFLAGS` for a release build, as it would take the place of that. A test looks for it.
 
 ## Update trust (ADR 0010)
 

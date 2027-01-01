@@ -5,7 +5,7 @@
 //! `Authorization: Bearer`. `GET /v1/voice` does with the ticket of a place in a call, whose voice then
 //! goes through it (ADR 0120). The other requests are in `web` (ADR 0071).
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fmt;
 use std::io;
 use std::mem;
@@ -24,11 +24,12 @@ use duydas_sys::files;
 use crate::account::SessionId;
 use crate::gateway::{Act, Done, Failure, Frame, Gateway, Job, VoiceTicket};
 use crate::jobs;
+use crate::limit::Limit;
 use crate::password::Passwords;
 use crate::store::LogId;
 use crate::voice::{self, Calls, Voice};
 pub use crate::web::Rules;
-use crate::web::{self, Answer, Asked, Changed, Place, Step, Ticket, Web, bearer};
+use crate::web::{self, Answer, Asked, Changed, Place, REMEMBERED, Step, Ticket, Web, bearer};
 
 /// Where the gateway is.
 pub const GATEWAY: &str = "/v1/gateway";
@@ -72,6 +73,8 @@ enum Inner {
     Voice(voice::News),
     /// The gateway wants to tell many of what changed in calls.
     TellCalls,
+    /// There is little room left for new connections.
+    Crowded,
 }
 
 impl News {
@@ -113,6 +116,7 @@ impl fmt::Debug for News {
             Inner::Step(..) => "News(Step)",
             Inner::Voice(_) => "News(Voice)",
             Inner::TellCalls => "News(TellCalls)",
+            Inner::Crowded => "News(Crowded)",
         })
     }
 }
@@ -130,6 +134,10 @@ pub enum Notice<'a> {
     UnknownProxy,
     /// One address has as many connections as it may, so another of its connections was refused.
     CrowdedAddress(usize),
+    /// One address makes new connections too fast, so one of them was refused.
+    HastyAddress,
+    /// There are so many connections that the oldest without a session are closed for new ones.
+    Crowded,
     /// The system did not let the server accept a connection, or wait on it.
     NotAccepted(&'a io::Error),
     /// Only so many clients can be connected at a time, as the system does not let the server have
@@ -144,6 +152,14 @@ const OWN_FILES: usize = 64;
 /// What part of the connections one address may have at once. A whole community can be behind one
 /// address, but none may keep everybody else out.
 const SHARE: usize = 8;
+
+/// How many new connections an address may make at once, and how long until it may make another.
+/// Each one costs a handshake.
+const ARRIVALS: u32 = 2048;
+const ARRIVES_EACH: Duration = Duration::from_millis(50);
+
+/// How often all strangers are looked at while too few of them can be closed.
+const CLEARS_EACH: Duration = Duration::from_millis(50);
 
 type Tell = Box<dyn FnMut(Notice<'_>) + Send>;
 
@@ -201,11 +217,7 @@ pub fn server(
         }
     }
     // Those that come through a proxy all have its address. It has to count them itself.
-    let most_from_one = if rules.behind_proxy {
-        usize::MAX
-    } else {
-        options.connections.div_ceil(SHARE)
-    };
+    let crowd = Crowd::new(options.connections, rules.behind_proxy);
     let handle = Arc::new(OnceLock::new());
     let most_in_call = calls.as_ref().map_or(0, |calls| calls.most_in_call);
     let is_over = Arc::new(AtomicBool::new(false));
@@ -226,7 +238,7 @@ pub fn server(
         gateway: Gateway::new(log, rules.room.longest, most_in_call),
         voice: voice.transpose()?,
         web: Web::new(rules),
-        crowd: Crowd::new(most_from_one),
+        crowd,
         pool,
         passwords,
         tls,
@@ -260,36 +272,102 @@ impl fmt::Debug for Site {
     }
 }
 
-/// How many connections each address has.
-#[derive(Debug)]
+/// Who is connected.
 struct Crowd {
-    most: usize,
+    /// What one address may have, unless all come through a proxy.
+    most: Option<usize>,
     here: HashMap<Place, usize>,
+    arrivals: Limit<Place>,
+    all: usize,
+    /// As many as there can be.
+    connections: usize,
+    /// Those that have shown no token or ticket for a WebSocket, the oldest first.
+    strangers: BTreeSet<Id>,
+    /// The event loop was asked to make room, and has not done it yet.
+    is_clearing: bool,
+    /// Too few could be closed the last time, so it is not tried again before this.
+    rests_until: Option<Instant>,
 }
 
 impl Crowd {
-    fn new(most: usize) -> Self {
+    fn new(connections: usize, behind_proxy: bool) -> Self {
         Self {
-            most,
+            most: (!behind_proxy).then(|| connections.div_ceil(SHARE)),
             here: HashMap::new(),
+            arrivals: Limit::new(ARRIVALS, ARRIVES_EACH, REMEMBERED),
+            all: 0,
+            connections,
+            strangers: BTreeSet::new(),
+            is_clearing: false,
+            rests_until: None,
         }
     }
 
-    /// Whether another one may come. It is counted then.
-    fn enter(&mut self, place: Place) -> bool {
-        let here = self.here.entry(place).or_default();
-        let may = *here < self.most;
-        *here += usize::from(may);
-        may
+    /// Takes another one in, or says why not.
+    fn enter(&mut self, id: Id, place: Place, now: Instant) -> Result<(), Notice<'static>> {
+        let here = self.here.get(&place).copied().unwrap_or_default();
+        if let Some(most) = self.most {
+            if here >= most {
+                return Err(Notice::CrowdedAddress(most));
+            }
+            if self.arrivals.take(place, now).is_some() {
+                return Err(Notice::HastyAddress);
+            }
+        }
+        self.here.insert(place, here + 1);
+        self.all += 1;
+        self.strangers.insert(id);
+        Ok(())
     }
 
-    fn leave(&mut self, place: Place) {
+    /// How many of the strangers that came first are to go, and how many of the last ones stay
+    /// whatever they do.
+    fn surplus(&self) -> (usize, usize) {
+        surplus(self.connections, self.all, self.strangers.len())
+    }
+
+    /// Whether nobody else gets in.
+    fn is_full(&self) -> bool {
+        self.all >= self.connections
+    }
+
+    /// Whether the event loop has to be asked to make room.
+    fn needs_room(&mut self, now: Instant) -> bool {
+        // Nobody comes once it is full, so then it cannot wait for the next one.
+        let rests = !self.is_full() && self.rests_until.is_some_and(|until| now < until);
+        !rests && self.surplus().0 > 0 && !mem::replace(&mut self.is_clearing, true)
+    }
+
+    fn leave(&mut self, id: Id, place: Place) {
+        self.strangers.remove(&id);
+        self.all -= 1;
         if let Some(here) = self.here.get_mut(&place) {
             *here -= 1;
             if *here == 0 {
                 self.here.remove(&place);
             }
         }
+    }
+}
+
+/// What [`Crowd::surplus`] says, where `all` of so many possible connections are taken, and so many
+/// of these by strangers.
+///
+/// An eighth of all connections is kept free of strangers. But where those who are signed in have
+/// that too, someone who is about to sign in still needs a moment, so half of it is for the last
+/// ones that came. If nobody else could even get in, only the very last one stays.
+fn surplus(connections: usize, all: usize, strangers: usize) -> (usize, usize) {
+    let (free, signed_in) = (connections / SHARE, all - strangers);
+    let last = (free / 2).max(1);
+    let most = (connections - free).saturating_sub(signed_in).max(last);
+    let stay = if all >= connections { 1 } else { last };
+    if strangers > most {
+        // Some more, so that this is not done for each one that comes.
+        ((strangers - most + most / 8).min(strangers - stay), stay)
+    } else if all >= connections && strangers > 1 {
+        (1, stay)
+    } else {
+        (0, stay)
     }
 }
 
@@ -313,6 +391,8 @@ pub struct Visitor {
     /// Much waits for it. That counts for this address until the system has it all, or its time is
     /// over.
     taking: Option<(Place, Instant)>,
+    /// One of its answers is long by itself, which only someone who is signed in gets.
+    has_long_answer: bool,
     /// It sends nothing more. Most likely nobody waits for the answer.
     left: bool,
 }
@@ -336,10 +416,30 @@ enum Talk {
     Gone,
 }
 
+/// What is lost with a connection.
+enum Loss {
+    Nothing,
+    /// A request that is still coming, or short answers. Anyone can send the beginning of a
+    /// request, or ask for what is not there and read nothing, so this does not always count.
+    Request,
+    /// Work that the server has done for it, or is doing.
+    Work,
+}
+
 impl Visitor {
     /// Writes for the peer. A stream that failed has nobody to write to.
     fn say(&mut self, output: &[u8]) {
         let _ = self.stream.send(output, &mut self.out);
+    }
+
+    /// What is lost if it is closed.
+    fn loses(&self, link: &Link<'_>) -> Loss {
+        let waits = self.out.len() - self.taken + link.unsent();
+        match &self.talk {
+            Talk::Http(_, None) if waits == 0 && self.stream.input().is_empty() => Loss::Nothing,
+            Talk::Http(..) if !self.has_long_answer => Loss::Request,
+            _ => Loss::Work,
+        }
     }
 
     /// Hands the link what was written, as far as there is room. Says whether that was all.
@@ -557,11 +657,18 @@ impl Site {
             };
             let mut out = Vec::new();
             let mut http = http;
+            if self.crowd.is_full() {
+                // It may have been free when the request came.
+                http.close_after_response();
+            }
             respond(&mut http, &mut out, answer);
+            visitor.has_long_answer |= answer.body().len() > LONG;
             visitor.talk = Talk::Http(http, None);
             visitor.say(&out);
             // The next request may be there already.
             self.read(visitor, link);
+            // It may have been taken at once.
+            visitor.has_long_answer &= visitor.taking.is_some();
         });
     }
 
@@ -665,6 +772,7 @@ impl Site {
             return;
         };
         self.web.token_was_not_wrong(*place);
+        self.crowd.strangers.remove(&link.id());
         let mut out = Vec::new();
         if accept.switch(http, &mut out).is_err() {
             self.gateway.closed(link.id());
@@ -746,6 +854,10 @@ impl Site {
                                 if let Some(notice) = notice {
                                     (self.tell)(notice);
                                 }
+                                if self.crowd.is_full() {
+                                    // Somebody else may wait for the place.
+                                    http.close_after_response();
+                                }
                                 match self.web.ask(&request, visitor.place, link.now()) {
                                     Ok(request) => {
                                         http.limit_body(request.longest_body() as u64);
@@ -792,6 +904,7 @@ impl Site {
                                         link.abort();
                                         return;
                                     }
+                                    self.crowd.strangers.remove(&link.id());
                                     // Without it, only what waits in the system is more.
                                     let _ = link.set_send_buffer(VOICE_BUFFER);
                                     let limits = Limits {
@@ -869,6 +982,8 @@ impl Site {
                 link.set_timer(taking);
             } else {
                 link.close();
+                // Somebody may wait for the place, and its peer may never close its end.
+                self.look_for_room(now);
             }
             return;
         }
@@ -918,6 +1033,70 @@ impl Site {
         }
     }
 
+    /// Has the event loop [make room](Self::make_room), if that is needed.
+    fn look_for_room(&mut self, now: Instant) {
+        if self.crowd.needs_room(now)
+            && let Some(handle) = self.handle.get()
+        {
+            let _ = handle.send(News(Inner::Crowded));
+        }
+    }
+
+    /// Closes the strangers that came first, so that others can still come. Whoever fills the server
+    /// with connections closes their own this way, and someone who signs in needs only a moment.
+    fn make_room(&mut self, connections: &mut Connections<'_, Visitor>) {
+        self.crowd.is_clearing = false;
+        let (mut surplus, last) = self.crowd.surplus();
+        if surplus == 0 {
+            return;
+        }
+        (self.tell)(Notice::Crowded);
+        let strangers = &self.crowd.strangers;
+        let mut with_requests = Vec::new();
+        for &id in strangers.iter().take(strangers.len() - last) {
+            // An answer may be from this very turn, and would be lost.
+            let (loss, link) = if let Some((visitor, mut link)) = connections.get(id) {
+                link.flush();
+                (visitor.loses(&link), Some(link))
+            } else if let Some(mut link) = connections.closing(id) {
+                link.flush();
+                let has_all = link.unsent() == 0;
+                let loss = if has_all {
+                    Loss::Nothing
+                } else {
+                    Loss::Request
+                };
+                (loss, Some(link))
+            } else {
+                // It goes in this turn.
+                (Loss::Nothing, None)
+            };
+            match loss {
+                Loss::Nothing => {
+                    if let Some(mut link) = link {
+                        link.abort();
+                    }
+                    surplus -= 1;
+                    if surplus == 0 {
+                        return;
+                    }
+                }
+                Loss::Request => with_requests.push(id),
+                Loss::Work => {}
+            }
+        }
+        if with_requests.len() < surplus {
+            self.crowd.rests_until = Some(Instant::now() + CLEARS_EACH);
+        }
+        for id in with_requests.into_iter().take(surplus) {
+            if let Some((_, mut link)) = connections.get(id) {
+                link.abort();
+            } else if let Some(mut link) = connections.closing(id) {
+                link.abort();
+            }
+        }
+    }
+
     /// Whether so much waits for a client that nothing more is read from it. It counts for its
     /// address then, and has only so long to take it. A WebSocket has other limits.
     fn holds(&mut self, visitor: &mut Visitor, link: &mut Link<'_>) -> bool {
@@ -933,6 +1112,7 @@ impl Site {
     /// The client has what waited for it, or is gone.
     fn taken(&mut self, visitor: &mut Visitor) {
         if let Some((place, _)) = visitor.taking.take() {
+            visitor.has_long_answer = false;
             self.web.leave(place);
         }
     }
@@ -960,6 +1140,7 @@ fn enter<T>(
     let accept = match websocket::accept(request) {
         Ok(accept) => accept,
         Err(refusal) => {
+            http.close_after_response();
             let _ = refusal.respond(http, out, SystemTime::now());
             return None;
         }
@@ -987,10 +1168,11 @@ impl Service for Site {
             Some(config) => Stream::server(config, link.now(), HANDSHAKE_WITHIN).ok()?,
         };
         let place = Place::new(peer.ip());
-        if !self.crowd.enter(place) {
-            (self.tell)(Notice::CrowdedAddress(self.crowd.most));
+        if let Err(notice) = self.crowd.enter(link.id(), place, link.now()) {
+            (self.tell)(notice);
             return None;
         }
+        self.look_for_room(link.now());
         let mut visitor = Visitor {
             stream,
             peer,
@@ -1001,6 +1183,7 @@ impl Service for Site {
             ending: false,
             until: None,
             taking: None,
+            has_long_answer: false,
             left: false,
             place,
         };
@@ -1087,6 +1270,7 @@ impl Service for Site {
             Inner::AllChanged => self.gateway.all_changed(),
             Inner::Voice(news) => self.gateway.heard(news),
             Inner::TellCalls => self.gateway.tell_calls(),
+            Inner::Crowded => self.make_room(connections),
             Inner::Certificate(tls) => {
                 if self.tls.is_some() {
                     self.tls = Some(tls);
@@ -1152,12 +1336,48 @@ impl Service for Site {
 
     fn closed(&mut self, id: Id, mut visitor: Visitor, _why: Closed) {
         self.taken(&mut visitor);
-        self.crowd.leave(Place::new(visitor.peer.ip()));
+        self.crowd.leave(id, Place::new(visitor.peer.ip()));
         self.gateway.closed(id);
         self.follow(&mut Reach::None);
     }
 
     fn accept_failed(&mut self, error: &io::Error) {
         (self.tell)(Notice::NotAccepted(error));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn there_is_always_a_place_for_the_next_one() {
+        for connections in 1..100 {
+            for all in 1..=connections {
+                for strangers in 0..=all {
+                    let (go, stay) = surplus(connections, all, strangers);
+                    let what = format!("{strangers} strangers of {all}, {connections} places");
+                    assert!(go == 0 || go + stay <= strangers, "{what}: {go}, {stay}");
+                    let is_full = all == connections;
+                    if is_full && strangers > 1 {
+                        assert!(go > 0, "{what}");
+                        // If one of them cannot go, any other can, but for the last.
+                        assert_eq!(stay, 1, "{what}");
+                    }
+                    // Once they are gone, it is not done again for the next one.
+                    if go > 0 && !is_full {
+                        assert_eq!(
+                            surplus(connections, all - go, strangers - go).0,
+                            0,
+                            "{what}"
+                        );
+                    }
+                    // Nobody has to go as long as there is room.
+                    if !is_full && all <= connections - connections / SHARE {
+                        assert_eq!(go, 0, "{what}");
+                    }
+                }
+            }
+        }
     }
 }

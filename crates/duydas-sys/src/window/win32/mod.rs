@@ -1029,6 +1029,10 @@ fn handle(state: &State, hwnd: Handle, msg: u32, wparam: usize, lparam: isize) -
             if let Some(min) = state.min_size.get() {
                 let (width, height) = outer_size(state, min);
                 let info = lparam as *mut ffi::MinMaxInfo;
+                // Any program of the user can send a message, and with anything.
+                if info.is_null() {
+                    return Some(0);
+                }
                 // SAFETY: for WM_GETMINMAXINFO, lparam points to a MINMAXINFO the system owns
                 // for the duration of the message.
                 unsafe {
@@ -1046,8 +1050,12 @@ fn handle(state: &State, hwnd: Handle, msg: u32, wparam: usize, lparam: isize) -
                 scale: state.scale(),
             });
             state.show_icon(hwnd);
+            let suggested = lparam as *const ffi::Rect;
+            if suggested.is_null() {
+                return Some(0);
+            }
             // SAFETY: for WM_DPICHANGED, lparam points to the suggested window RECT.
-            let suggested = unsafe { *(lparam as *const ffi::Rect) };
+            let suggested = unsafe { *suggested };
             // Resizing sends messages synchronously. Hold delivery until the new size is known,
             // so no handler sees the new scale with the old size.
             state.hold.set(state.hold.get() + 1);

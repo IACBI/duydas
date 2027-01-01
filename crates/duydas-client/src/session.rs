@@ -559,6 +559,10 @@ impl Session {
 
     /// An access token as [`access_token`](Self::access_token) gives it, and how long it is used.
     pub(crate) fn access(&mut self) -> Result<(Secret, Instant), Error> {
+        // Whoever waited for the session while the user signed out gets none.
+        if self.is_over() {
+            return Err(Error::SignedOut);
+        }
         let token = self.access_token()?;
         let until = self.access.as_ref().map(|access| access.until);
         Ok((token, until.unwrap_or_else(Instant::now)))
@@ -737,6 +741,9 @@ impl<'a> Beside<'a> {
         let refused = self.refused.take();
         let ask = move || {
             let mut session = lock(&session);
+            if interrupt.is_stopped() {
+                return;
+            }
             if let Some(refused) = refused {
                 session.refused(&refused);
             }

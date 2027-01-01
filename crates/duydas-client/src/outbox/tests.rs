@@ -428,6 +428,155 @@ fn an_upload_that_gets_on_waits_as_at_first() {
     }
 }
 
+/// Or several messages with a part of their files there would take all the places that the server has
+/// for these, and none of them could ever go.
+#[test]
+fn the_files_of_one_message_come_before_those_of_the_next() {
+    let (outbox, now) = (Outbox::default(), Instant::now());
+    let first = with_files(&outbox, 1, vec![file(0), file(0)]);
+    let second = with_files(&outbox, 2, vec![file(0)]);
+    // Nothing of the first one is there, so the next one may go before it.
+    let (send_id, one) = upload(&outbox, now).expect("an upload");
+    assert_eq!(send_id, first);
+    outbox.upload_failed(&first, &one, None, None, now);
+    assert_eq!(upload(&outbox, now).expect("an upload").0, second);
+    let later = now + LONGEST_WAIT;
+    let (send_id, one) = upload(&outbox, later).expect("an upload");
+    assert_eq!(send_id, first);
+    assert!(outbox.uploading(&first, &one, 7, 3));
+    outbox.upload_failed(&first, &one, None, None, later);
+    let NextUpload::Wait(Some(until)) = outbox.next_upload(later) else {
+        panic!("the second one goes");
+    };
+    // Also between its files.
+    let (_, one) = upload(&outbox, until).expect("an upload");
+    assert!(outbox.uploading(&first, &one, 7, 3));
+    outbox.uploaded(&first, &one, 7);
+    let (send_id, other) = upload(&outbox, until).expect("an upload");
+    assert_eq!(send_id, first);
+    outbox.upload_failed(&first, &other, None, None, until);
+    assert!(matches!(
+        outbox.next_upload(until),
+        NextUpload::Wait(Some(_))
+    ));
+    // One that is refused holds up nobody.
+    let gone = Some(ErrorCode::FILE_GONE);
+    outbox.upload_failed(&first, &other, gone, None, until);
+    assert_eq!(upload(&outbox, until).expect("an upload").0, second);
+}
+
+/// As after they were refused and are tried again: all the places that the server has are taken by parts
+/// of messages.
+#[test]
+fn parts_of_messages_make_room_for_each_other() {
+    let (outbox, now) = (Outbox::default(), Instant::now());
+    let first = with_files(&outbox, 1, vec![file(1), file(0)]);
+    let second = with_files(&outbox, 2, vec![file(2), file(0)]);
+    let third = with_files(&outbox, 3, vec![file(3), file(4), file(0)]);
+    let (send_id, one) = upload(&outbox, now).expect("an upload");
+    assert_eq!(send_id, first);
+    let too_many = Some(ErrorCode::TOO_MANY);
+    outbox.upload_failed(&first, &one, too_many, None, now);
+    assert_eq!(given_up(&outbox, now), [3, 4]);
+    // The others wait for the first, which gets its turn again.
+    let NextUpload::Wait(Some(later)) = outbox.next_upload(now) else {
+        panic!("another one goes");
+    };
+    let (send_id, one) = upload(&outbox, later).expect("an upload");
+    assert_eq!(send_id, first);
+    assert!(outbox.uploading(&first, &one, 5, 100));
+    outbox.uploaded(&first, &one, 5);
+    let (send_id, one) = upload(&outbox, later).expect("an upload");
+    assert_eq!(send_id, second);
+    // The first one goes now, so this one only waits.
+    outbox.upload_failed(&second, &one, too_many, None, later);
+    assert_eq!(given_up(&outbox, later), [0; 0]);
+    let refused = outbox.messages().iter().any(|m| m.refused.is_some());
+    assert!(!refused);
+    assert!(outbox.messages().iter().any(|m| m.send_id == third));
+}
+
+/// As where something before the server takes no large pieces.
+#[test]
+fn an_upload_that_never_works_does_not_keep_the_others() {
+    let (outbox, mut now) = (Outbox::default(), Instant::now());
+    let first = with_files(&outbox, 1, vec![file(0)]);
+    let second = with_files(&outbox, 2, vec![file(0)]);
+    let (_, one) = upload(&outbox, now).expect("an upload");
+    assert!(outbox.uploading(&first, &one, 5, 0));
+    for _ in 0..PATIENCE {
+        let (send_id, one) = upload(&outbox, now).expect("an upload");
+        assert_eq!(send_id, first);
+        outbox.upload_failed(&first, &one, None, None, now);
+        if let NextUpload::Wait(Some(later)) = outbox.next_upload(now) {
+            now = later;
+        }
+    }
+    let (send_id, one) = upload(&outbox, now).expect("an upload");
+    assert_eq!(send_id, second);
+    assert!(outbox.uploading(&second, &one, 6, 100));
+    outbox.uploaded(&second, &one, 6);
+}
+
+/// A part of a file that is changed since then takes a place as well.
+#[test]
+fn a_message_waits_for_the_place_of_an_old_part() {
+    let (outbox, now) = (Outbox::default(), Instant::now());
+    let first = with_files(&outbox, 1, vec![file(0)]);
+    let second = with_files(&outbox, 2, vec![file(0)]);
+    let (_, one) = upload(&outbox, now).expect("an upload");
+    assert!(outbox.uploading(&first, &one, 5, 100));
+    outbox.upload_failed(&first, &one, Some(ErrorCode::FILE_GONE), None, now);
+    let (send_id, one) = upload(&outbox, now).expect("an upload");
+    assert_eq!(send_id, second);
+    assert!(outbox.retry(&first));
+    outbox.upload_failed(&second, &one, Some(ErrorCode::TOO_MANY), None, now);
+    assert!(outbox.messages().iter().all(|m| m.refused.is_none()));
+}
+
+/// The server could not be told yet that nobody wants the files of the second message.
+#[test]
+fn a_message_waits_until_the_server_knows_what_was_given_up() {
+    let (outbox, mut now) = (Outbox::default(), Instant::now());
+    let first = with_files(&outbox, 1, vec![file(1), file(0)]);
+    with_files(&outbox, 2, vec![file(2), file(0)]);
+    for _ in 0..2 {
+        let (send_id, one) = upload(&outbox, now).expect("an upload");
+        assert_eq!(send_id, first);
+        outbox.upload_failed(&first, &one, Some(ErrorCode::TOO_MANY), None, now);
+        assert!(outbox.messages().iter().all(|m| m.refused.is_none()));
+        if let NextUpload::GiveUp(file_id) = outbox.next_upload(now) {
+            outbox.give_up_failed(file_id, now);
+        }
+        now += Duration::from_secs(5);
+    }
+}
+
+/// The server knows an upload that goes on by its id, and gives it the number that it had.
+#[test]
+fn an_upload_that_goes_on_is_not_given_up_any_more() {
+    let (outbox, now) = (Outbox::default(), Instant::now());
+    let first = with_files(&outbox, 1, vec![file(1), file(0)]);
+    let second = with_files(&outbox, 2, vec![file(2), file(0)]);
+    let (_, one) = upload(&outbox, now).expect("an upload");
+    assert!(outbox.uploading(&first, &one, 7, 100));
+    outbox.upload_failed(&first, &one, None, None, now);
+    // The second one has to go for it, and the server cannot be told.
+    outbox.upload_failed(&first, &one, Some(ErrorCode::TOO_MANY), None, now);
+    let NextUpload::GiveUp(file_id) = outbox.next_upload(now) else {
+        panic!("nothing is given up");
+    };
+    outbox.give_up_failed(file_id, now);
+    let later = now + LONGEST_WAIT - Duration::from_secs(1);
+    let (send_id, one) = upload(&outbox, later).expect("an upload");
+    assert_eq!(send_id, first);
+    outbox.uploaded(&first, &one, 7);
+    let (send_id, one) = upload(&outbox, later).expect("an upload");
+    assert_eq!(send_id, second);
+    assert!(outbox.uploading(&second, &one, file_id, 100));
+    assert_eq!(given_up(&outbox, later + LONGEST_WAIT), [0; 0]);
+}
+
 /// The server has only so many files of a user that are in no message.
 #[test]
 fn too_many_files_wait_for_those_before() {

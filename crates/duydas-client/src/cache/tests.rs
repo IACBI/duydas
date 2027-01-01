@@ -403,7 +403,8 @@ fn many_short_channels_do_not_keep_everything() {
     let (messages, room) = kept(&cache);
     assert!(messages <= 2 * OF_ALL, "{messages}");
     assert!(room <= 6 * OF_ALL, "{room}");
-    // The one that somebody looks at stays whole, and so does the last one of each.
+    // The one that somebody looks at stays whole. Of another one, not even the last message stays if
+    // it alone is too long: a server could fill the memory with one in each channel.
     let mut cache = Cache::in_memory();
     cache.apply(&resync(1, 0));
     cache.apply(&resync(2, 0));
@@ -417,13 +418,91 @@ fn many_short_channels_do_not_keep_everything() {
     cache.apply(&long);
     cache.apply(&event(2, 2));
     assert_eq!(sequences(&cache, 1), [1, 2]);
-    assert_eq!(sequences(&cache, 2), [1, 2]);
-    // Long texts are counted too: a second one of these is not kept beside the first.
-    if let Update::Message { sequence, .. } = &mut long {
-        *sequence = 3;
+    assert_eq!(sequences(&cache, 2), [2]);
+    // The server still has it.
+    assert_eq!(cache.timelines[&2].older(), Some(2));
+}
+
+/// Nor do pages that come after the user has looked at another channel.
+#[test]
+fn late_pages_do_not_fill_the_memory() {
+    let mut cache = Cache::in_memory();
+    let channels = 2000;
+    for channel_id in 1..=channels {
+        cache.apply(&resync(channel_id, 100));
     }
-    cache.apply(&long);
-    assert_eq!(sequences(&cache, 2), [3]);
+    for channel_id in 1..=channels {
+        let mut late = page(101, 99);
+        for message in &mut late.messages {
+            message.content = "x".repeat(50_000);
+        }
+        assert_eq!(cache.add_older(channel_id, 101, &late), Added::All);
+        let all = cache.timelines.values().flat_map(|t| &t.messages);
+        let text: usize = all.map(text_of).sum();
+        assert!(text <= 2 * TEXT, "{text}");
+    }
+}
+
+/// A server can have thousands of channels, each with one very long message.
+#[test]
+fn one_long_message_in_each_channel_does_not_fill_the_memory() {
+    let mut cache = Cache::in_memory();
+    let channels = 2000;
+    for channel_id in 1..=channels {
+        cache.apply(&resync(channel_id, 0));
+    }
+    for channel_id in 1..=channels {
+        let mut long = event(channel_id, 1);
+        if let Update::Message { message, .. } = &mut long {
+            message.content = "x".repeat(200_000);
+        }
+        cache.apply(&long);
+        let all = cache.timelines.values().flat_map(|t| &t.messages);
+        let text: usize = all.map(text_of).sum();
+        assert!(text <= 2 * TEXT, "{text}");
+    }
+}
+
+/// Nor by deleting them. The channel whose deletions are forgotten takes no page that was asked for
+/// before.
+#[test]
+fn only_so_many_deletions_are_remembered() {
+    let mut cache = Cache::in_memory();
+    cache.apply(&resync(3, 100));
+    cache.apply(&resync(4, 100));
+    cache.apply(&deleted(4, 101, 9));
+    for number in 1..=10 * MOST_REMEMBERED as u64 {
+        cache.apply(&deleted(3, 100 + number, number));
+        assert!(cache.deleted.len() <= MOST_REMEMBERED);
+    }
+    assert_eq!(cache.add_older(3, 101, &page(101, 95)), Added::AskAgain);
+    // The other channel still knows of its own.
+    assert_eq!(cache.add_older(4, 101, &page(101, 101)), Added::All);
+    assert!(!sequences(&cache, 4).contains(&9));
+}
+
+/// What was remembered of reactions would be older than the page that comes after it.
+#[test]
+fn a_page_is_not_changed_by_older_reactions() {
+    let mut cache = Cache::in_memory();
+    cache.apply(&resync(3, 100));
+    cache.apply(&reacted(101, 99, "a", 1, None));
+    let most = MOST_REMEMBERED as u64;
+    for number in 1..=most {
+        cache.apply(&deleted(3, 101 + number, number));
+    }
+    assert!(!cache.distrusted.contains(&3));
+    // Again the same one, for which there is a place.
+    cache.apply(&deleted(3, 102 + most, 1));
+    assert!(!cache.distrusted.contains(&3));
+    cache.apply(&deleted(3, 103 + most, most + 1));
+    assert!(cache.distrusted.contains(&3));
+    cache.apply(&reacted(104 + most, 99, "a", 0, None));
+    assert_eq!(cache.add_older(3, 101, &page(101, 5)), Added::AskAgain);
+    assert_eq!(cache.add_older(3, 101, &page(101, 5)), Added::All);
+    let messages = &cache.timelines[&3].messages;
+    assert_eq!(messages.len(), 5);
+    assert!(messages.iter().all(|m| m.reactions.is_empty()));
 }
 
 /// Nobody can fill the memory by reacting to old messages. A page that was asked for before that may
@@ -434,17 +513,17 @@ fn only_so_many_reactions_are_remembered() {
     cache.apply(&resync(3, 1000));
     cache.apply(&resync(4, 1000));
     cache.apply(&deleted(4, 1001, 9));
-    let most = MOST_REACTED as u64;
+    let most = MOST_REMEMBERED as u64;
     for number in 1..most {
         // The same message more than once counts once.
         cache.apply(&reacted(999 + 2 * number, number, "a", 1, None));
         cache.apply(&reacted(1000 + 2 * number, number, "b", 1, None));
     }
-    assert_eq!(cache.reacted.len(), MOST_REACTED - 1);
+    assert_eq!(cache.reacted.len(), MOST_REMEMBERED - 1);
     let next = 999 + 2 * most;
     cache.apply(&reacted(next, 100, "a", 1, None));
     cache.apply(&reacted(next + 1, 100, "b", 1, None));
-    assert_eq!(cache.reacted.len(), MOST_REACTED);
+    assert_eq!(cache.reacted.len(), MOST_REMEMBERED);
     cache.apply(&reacted(next + 2, 101, "a", 1, None));
     cache.apply(&reacted(next + 3, 102, "a", 1, None));
     assert!(cache.reacted.is_empty());
@@ -504,7 +583,7 @@ fn the_channel_with_the_most_reactions_pays() {
     for channel in [3, 4] {
         cache.apply(&resync(channel, 1000));
     }
-    let most = MOST_REACTED as u64;
+    let most = MOST_REMEMBERED as u64;
     cache.apply(&reacted_in(4, 1001, 990, "a", 1, None));
     for number in 1..most {
         cache.apply(&reacted(1000 + number, number, "a", 1, None));
@@ -790,7 +869,7 @@ fn random_steps(rewrites_fail: bool) -> u64 {
                 assert_eq!(cache.log_id(), before.3, "{step}");
             }
         }
-        assert!(cache.reacted.len() <= MOST_REACTED);
+        assert!(cache.reacted.len() <= MOST_REMEMBERED);
         for (channel_id, timeline) in &cache.timelines {
             let all = timeline.floor + 1..=timeline.position;
             let there = all.filter(|sequence| !gone.contains(&(*channel_id, *sequence)));
@@ -1439,16 +1518,23 @@ fn only_so_much_is_kept() {
     let most = |messages, text| Most { messages, text };
     let timeline = &cache.timelines[&4];
     let text = |of: HistoryMessage| {
-        let names = of.files.iter().map(|file| file.name.len());
-        of.content.len() + names.sum::<usize>()
+        let files = of
+            .files
+            .iter()
+            .map(|file| size_of_val(file) + file.name.len());
+        let reactions = of
+            .reactions
+            .iter()
+            .map(|one| size_of_val(one) + one.emoji.len());
+        let who = of.author_name.len() + of.send_id.len();
+        of.content.len() + who + files.chain(reactions).sum::<usize>()
     };
     let last_two = text(message(999)) + text(message(1000));
     assert!(last_two > text(message(999)) + message(1000).content.len());
     assert_eq!(timeline.too_many(most(10, usize::MAX)), OF_ONE - 10);
     assert_eq!(timeline.too_many(most(10, last_two)), OF_ONE - 2);
     assert_eq!(timeline.too_many(most(10, last_two - 1)), OF_ONE - 1);
-    // The last one stays, however long it is.
-    assert_eq!(timeline.too_many(most(0, 0)), OF_ONE - 1);
+    assert_eq!(timeline.too_many(most(0, 0)), OF_ONE);
     assert_eq!(Timeline::default().too_many(most(0, 0)), 0);
 }
 

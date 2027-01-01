@@ -205,6 +205,10 @@ All notable changes to this project are documented here. The format follows [Kee
 - The app's memory does not grow with each key typed into a long message, or with long messages that were shown. After 1,000 keys in a draft of 4,000 characters it was 698 MiB, and is 17 MiB (ADR 0130).
 - A message that was written just before the window closed is kept (ADR 0130).
 - Someone who spoke for more than ten minutes while they were not allowed to is heard again once they are (ADR 0130).
+- Messages with many files no longer hold each other up after the connection broke while several of them were being sent (ADR 0131).
+- After the network was gone for a moment, a call no longer stays up to a second behind for most of a minute (ADR 0131).
+- The Windows programs start without Microsoft's Visual C++ package (ADR 0131).
+- Voice that goes through a WebSocket comes back sooner if the connection died in the middle of a message (ADR 0131).
 - On Windows, a chosen microphone or loudspeaker is opened again after it failed, also when no other device came or went (ADR 0043).
 - On Wayland, a key that was let go of during a slow frame does not repeat.
 - On X11, the app still notices changed settings after it passed on a long text through the clipboard.
@@ -227,6 +231,8 @@ All notable changes to this project are documented here. The format follows [Kee
 
 - One address may have an eighth of the server's connections at most, so nobody can keep everybody else out. Behind a proxy, that has to limit them (ADR 0130).
 - A server cannot fill the app's memory with updates that come faster than they are written to the disk, nor with messages, calls or names that have more in them than there can be (ADR 0130).
+- Connections from many addresses that are not signed in no longer keep others out of a server: when it is nearly full, the oldest of them are closed for new ones (ADR 0131).
+- A server cannot fill the app's memory with one long message in each of thousands of channels, with the answers to its pings, or with the deletion of old messages (ADR 0131).
 - A message of thousands of joiners does not keep the window from answering (ADR 0130).
 - The name of a file is shown without characters that make its ending look like another one (ADR 0130).
 - On macOS, programs that listen to the keyboard do not get what is typed into a password field, and dead keys work in it (ADR 0078).

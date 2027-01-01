@@ -304,6 +304,32 @@ fn a_server_that_takes_its_time_gets_all() {
     taker.join().expect("no panic");
 }
 
+/// A server that always leaves a little of what waits for it would have all that it took stay here.
+#[test]
+fn what_was_sent_does_not_stay() {
+    // The system takes the connection, and nobody reads.
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a port");
+    let port = listener.local_addr().expect("an address").port();
+    let server = StandIn::new(|_, _| Reply::Nothing);
+    let mut wire = open(&server, &format!("http://127.0.0.1:{port}")).expect("a connection");
+    let content: Vec<u8> = (0..100).collect();
+    for (gone, left) in [(0, 100), (49, 100), (50, 50), (99, 1)] {
+        // The system may still find room for a little after it had none.
+        let is_full = (0..100).any(|_| {
+            (wire.out, wire.gone, wire.stuck) = (Vec::new(), 0, None);
+            while wire.stuck.is_none() {
+                wire.send(&vec![0; 256 * 1024]);
+            }
+            (wire.out, wire.gone) = (content.clone(), gone);
+            wire.flush();
+            wire.unsent() == 100 - gone
+        });
+        assert!(is_full, "the system always takes more");
+        assert_eq!(wire.out.len(), left);
+        assert_eq!(wire.out[wire.gone..], content[gone..]);
+    }
+}
+
 #[test]
 fn the_server_is_told_of_the_end() {
     let own = issue(&Request::default(), None).expect("a certificate");

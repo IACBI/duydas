@@ -71,8 +71,8 @@ pub(super) struct Ime {
 
 /// Makes `LC_CTYPE` a UTF-8 locale if the program never chose one, as XIM needs a locale it
 /// supports. Done once for the process, before the first input method opens; the change is
-/// process-wide.
-fn ensure_locale(x: &'static ffi::Xlib) {
+/// process-wide, so no other thread may use the locale meanwhile.
+pub(in crate::window) fn set_locale() {
     static LOCALE: OnceLock<()> = OnceLock::new();
     LOCALE.get_or_init(|| {
         let is_c = || {
@@ -93,6 +93,14 @@ fn ensure_locale(x: &'static ffi::Xlib) {
             // SAFETY: a constant locale name.
             unsafe { ffi::setlocale(ffi::LC_CTYPE, c"C.UTF-8".as_ptr()) };
         }
+    });
+}
+
+/// The same, and has Xlib use it.
+pub(super) fn ensure_locale(x: &'static ffi::Xlib) {
+    set_locale();
+    static MODIFIERS: OnceLock<()> = OnceLock::new();
+    MODIFIERS.get_or_init(|| {
         // SAFETY: an empty modifier list takes XMODIFIERS from the environment.
         unsafe { (x.XSetLocaleModifiers)(c"".as_ptr()) };
     });

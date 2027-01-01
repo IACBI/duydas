@@ -321,7 +321,8 @@ impl Event {
 
 impl Drop for Event {
     fn drop(&mut self) {
-        CloseHandle(self.0);
+        // SAFETY: the handle is this event's own, and nothing uses it after this.
+        unsafe { CloseHandle(self.0) };
     }
 }
 

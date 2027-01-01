@@ -534,6 +534,7 @@ impl Wire {
                         if self.stuck.is_none() {
                             self.stuck = Instant::now().checked_add(STUCK_AFTER);
                         }
+                        self.drop_sent();
                         return;
                     }
                     _ => self.fail(),
@@ -543,6 +544,21 @@ impl Wire {
         self.forget();
         self.gone = 0;
         self.stuck = None;
+    }
+
+    /// Drops what was sent of what waits. A server that always leaves a little of it would otherwise
+    /// have all that it ever took stay here.
+    fn drop_sent(&mut self) {
+        if self.gone == 0 || self.gone < self.out.len() / 2 {
+            return;
+        }
+        let left = self.out.len() - self.gone;
+        self.out.copy_within(self.gone.., 0);
+        if !self.secure {
+            wipe(&mut self.out[left..]);
+        }
+        self.out.truncate(left);
+        self.gone = 0;
     }
 
     fn forget(&mut self) {
