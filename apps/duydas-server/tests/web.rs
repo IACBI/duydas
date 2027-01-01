@@ -318,7 +318,8 @@ fn a_full_house_still_lets_people_in() {
     });
 }
 
-/// The last places are taken by a request that is being done, and by someone who says nothing.
+/// The last place is taken by someone who says nothing, in the moment when a request is done. That
+/// one still gets its answer, and then there is a place again.
 #[test]
 fn a_place_is_free_once_a_request_is_done() {
     in_database!("duydas_w_last", |config| {
@@ -332,29 +333,37 @@ fn a_place_is_free_once_a_request_is_done() {
         let others = sessions_of(&server, "bora", 7);
         let all = mine.iter().chain(&others);
         let _wires: Vec<_> = all.map(|t| connect(&server, &t.access_token)).collect();
-        let mut new = Browser::new(server.address);
-        let sign_up = SignUp {
-            name: "can".to_owned(),
-            password: FIRST.to_owned(),
-            device: "Masaüstü".to_owned(),
-            ..SignUp::default()
-        };
-        new.say("POST", "/v1/accounts", &[PROTOBUF], &sign_up.encode());
-        let _silent = TcpStream::connect(server.address).expect("taken");
-        assert_eq!(new.hear().expect("an answer").status, 200);
-        let begun = Instant::now();
-        // The server closes it, and then the client does.
-        assert!(new.hear().is_none());
-        drop(new);
         let token = &mine[0].access_token;
-        let channels = ask(
-            &mut Browser::new(server.address),
-            "GET",
-            "/v1/channels",
-            token,
-        );
-        assert_eq!(channels.status, 200);
-        assert!(begun.elapsed() < Duration::from_secs(5));
+        for _ in 0..30 {
+            let connection = &mut open(config);
+            let mut held = connection.begin(Isolation::ReadCommitted).expect("begun");
+            held.batch("LOCK TABLE channels").expect("locked");
+            let bearer = format!("Bearer {token}");
+            let mut new = Browser::new(server.address);
+            let fields = [("Authorization", &*bearer)];
+            new.say("GET", "/v1/channels", &fields, b"");
+            // It is being done when the last one comes, and not still on its way.
+            waiting(
+                config,
+                "SELECT count(*) FROM pg_stat_activity
+                 WHERE datname = current_database() AND wait_event_type = 'Lock'",
+            );
+            let _silent = TcpStream::connect(server.address).expect("taken");
+            held.rollback().expect("the end");
+            assert_eq!(new.hear().expect("an answer").status, 200);
+            let begun = Instant::now();
+            // The server closes it, and then the client does.
+            assert!(new.hear().is_none());
+            drop(new);
+            let channels = ask(
+                &mut Browser::new(server.address),
+                "GET",
+                "/v1/channels",
+                token,
+            );
+            assert_eq!(channels.status, 200);
+            assert!(begun.elapsed() < Duration::from_secs(5));
+        }
     });
 }
 

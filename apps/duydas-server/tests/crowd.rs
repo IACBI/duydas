@@ -185,12 +185,14 @@ fn the_last_place_is_free_after_an_answer() {
 /// Nor can anyone do so by reading no answers, or by never closing their end.
 #[test]
 fn strangers_who_do_not_take_their_answers_give_way() {
+    // Each costs the server some work until the system takes no more answers for it.
+    const FEW: usize = 16;
     let many = b"GET /nothing HTTP/1.1\r\nHost: x\r\n\r\n".repeat(20_000);
     let last = b"GET /nothing HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n".to_vec();
     for (requests, goes_on) in [(many, true), (last, false)] {
         let rules = Rules {
             behind_proxy: true,
-            connections: Some(ALL),
+            connections: Some(FEW),
             ..Rules::default()
         };
         let (address, handle, _told) = start(rules);
@@ -202,12 +204,12 @@ fn strangers_who_do_not_take_their_answers_give_way() {
             while socket.write_all(&requests).is_ok() && goes_on {}
             socket
         };
-        let all: Vec<_> = (0..ALL - 1).map(|_| ask()).collect();
+        let all: Vec<_> = (0..FEW - 1).map(|_| ask()).collect();
         thread::sleep(Duration::from_millis(200));
         let begun = Instant::now();
         // They stay as well.
-        let here: Vec<_> = (0..ALL).map_while(|_| visit(address)).collect();
-        assert_eq!(here.len(), ALL);
+        let here: Vec<_> = (0..FEW).map_while(|_| visit(address)).collect();
+        assert_eq!(here.len(), FEW);
         assert!(
             begun.elapsed() < Duration::from_secs(5),
             "{:?}",

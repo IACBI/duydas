@@ -982,6 +982,8 @@ impl Site {
                 link.set_timer(taking);
             } else {
                 link.close();
+                // Somebody may wait for the place, and its peer may never close its end.
+                self.look_for_room(now);
             }
             return;
         }
@@ -1031,6 +1033,15 @@ impl Site {
         }
     }
 
+    /// Has the event loop [make room](Self::make_room), if that is needed.
+    fn look_for_room(&mut self, now: Instant) {
+        if self.crowd.needs_room(now)
+            && let Some(handle) = self.handle.get()
+        {
+            let _ = handle.send(News(Inner::Crowded));
+        }
+    }
+
     /// Closes the strangers that came first, so that others can still come. Whoever fills the server
     /// with connections closes their own this way, and someone who signs in needs only a moment.
     fn make_room(&mut self, connections: &mut Connections<'_, Visitor>) {
@@ -1043,9 +1054,12 @@ impl Site {
         let strangers = &self.crowd.strangers;
         let mut with_requests = Vec::new();
         for &id in strangers.iter().take(strangers.len() - last) {
-            let (loss, link) = if let Some((visitor, link)) = connections.get(id) {
+            // An answer may be from this very turn, and would be lost.
+            let (loss, link) = if let Some((visitor, mut link)) = connections.get(id) {
+                link.flush();
                 (visitor.loses(&link), Some(link))
-            } else if let Some(link) = connections.closing(id) {
+            } else if let Some(mut link) = connections.closing(id) {
+                link.flush();
                 let has_all = link.unsent() == 0;
                 let loss = if has_all {
                     Loss::Nothing
@@ -1158,11 +1172,7 @@ impl Service for Site {
             (self.tell)(notice);
             return None;
         }
-        if self.crowd.needs_room(link.now())
-            && let Some(handle) = self.handle.get()
-        {
-            let _ = handle.send(News(Inner::Crowded));
-        }
+        self.look_for_room(link.now());
         let mut visitor = Visitor {
             stream,
             peer,

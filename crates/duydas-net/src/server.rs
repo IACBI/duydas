@@ -365,7 +365,7 @@ impl Link<'_> {
     /// Gives the system now what waits for the peer, and not only once the turn is over. For whoever
     /// wants to know from [`Self::unsent`] whether the peer is behind.
     pub fn flush(&mut self) {
-        if self.io.phase == Phase::Open {
+        if matches!(self.io.phase, Phase::Open | Phase::Closing) {
             // An error comes again when the rest is written.
             let _ = self.io.flush();
         }
@@ -422,7 +422,8 @@ impl Link<'_> {
         }
     }
 
-    /// Drops the connection as it is.
+    /// Drops the connection as it is. What the system has is still delivered, but what
+    /// [waits](Self::unsent) is lost.
     pub fn abort(&mut self) {
         self.set_timer(None);
         self.io.phase = Phase::Aborted;
