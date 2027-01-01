@@ -226,8 +226,8 @@ All notable changes to this project are documented here. The format follows [Kee
 - `xtask` decodes every JSON escape in the executable path Cargo reports, so a target directory with unusual characters works.
 - `xtask perf` validates `--runs`, times out when no marker arrives, always cleans up the child process and uses the executable path Cargo reports.
 - The hardcoded-string lint handles multi-line calls, raw strings and comments.
-- An administrator can see and take back the invites even if there are thousands of them (ADR 0132).
-- A channel with very long messages opens about seven times as fast, and a channel that has been open for long stays fast (ADR 0132).
+- An administrator can see and take back the invites even if there are thousands of them, up to 10,000 (ADR 0132).
+- A channel with very long messages opens about seven times as fast, and new messages take less time in a channel that has been open for long (ADR 0132).
 - The server's log says when the database could not do something, or has too much to do (ADR 0132).
 
 ### Security

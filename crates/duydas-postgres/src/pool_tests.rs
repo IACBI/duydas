@@ -209,6 +209,9 @@ fn what_failed_is_told() {
             ("23505", "roles_name_key"),
             ("23505", "roles_pkey"),
             ("22P02", ""),
+            ("42601", ""),
+            ("54000", ""),
+            ("42P01", ""),
         ] {
             peer.expect("Q");
             peer.say(&[&violation("ERROR", code, constraint), READY].concat());
@@ -216,15 +219,22 @@ fn what_failed_is_told() {
         obey(peer);
     });
     let (pool, told) = news(config, options(1));
-    for _ in 0..4 {
+    for _ in 0..7 {
         ask(&pool).expect_err("it failed");
     }
     assert_eq!(ask(&pool), Ok(()));
     drop(pool);
-    // That a name is there already is an answer like others, and the last one may quote somebody.
+    // That a name is there already is an answer like others, and some may quote somebody.
     let all: Vec<_> = told.iter().collect();
     let trouble = |what| format!("trouble: the database: {what}");
-    let expected = ["it failed (53100)", "it failed (23505)", "SQLSTATE 22P02"];
+    let expected = [
+        "it failed (53100)",
+        "it failed (23505)",
+        "SQLSTATE 22P02",
+        "SQLSTATE 42601",
+        "SQLSTATE 54000",
+        "it failed (42P01)",
+    ];
     assert_eq!(all, expected.map(trouble));
 }
 

@@ -23,11 +23,11 @@ The whole project was read once more, for security, speed and what nobody needs.
 
 **The app reads 16 MiB of invites, and up to 10,000 of them.** An empty one takes two bytes on the way and far more in memory. A limit for all users together would let one of them keep the others from inviting.
 
-**The Windows programs get Windows' libraries only from its own directory.** The linker writes that into the program (`/DEPENDENTLOADFLAG`), and libraries that are loaded later were looked for only there before. With a file called `bcrypt.dll` beside it, a program did not start before, and does now.
+**The Windows programs get Windows' libraries only from its own directory.** Microsoft's linker, which the releases are made with, writes that into the program (`/DEPENDENTLOADFLAG`), and libraries that are loaded later were looked for only there before. With a file called `bcrypt.dll` beside it, a program did not start before, and does now.
 
-**What the database could not do is in the server's log,** at most once an hour, and so is a password that could not be hashed. Errors about values have only their code there, since their text can quote what somebody sent. That a name is taken already is no failure.
+**What the database could not do is in the server's log,** at most once an hour, and so is a password that could not be hashed. Where the text of an error could quote what somebody sent, only its code is there. That a name is taken already is no failure.
 
-**The list lays out one row at a time,** from the one that the view is aimed at, and looks after each what is still in reach. What is unchanged at its beginning stays as it is. [The numbers](../performance.md#baseline-long-messages-and-long-lists-2027-01-01): a channel of the longest messages opens in 44 to 67 ms instead of 334 to 383.
+**The list lays out one row at a time,** from the one that the view is aimed at, and looks after each what is still in reach. The rows that are unchanged at its beginning are not looked up again. Each new message still takes longer the more there are, but far less. [The numbers](../performance.md#baseline-long-messages-and-long-lists-2027-01-01): a channel of the longest messages opens in 44 to 67 ms instead of 334 to 383.
 
 ## Alternatives
 
