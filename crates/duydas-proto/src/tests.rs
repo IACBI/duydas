@@ -461,3 +461,14 @@ fn what_users_write_stays_out_of_debug_output() {
     assert!(!format!("{created:?}").contains("sır"));
     assert_eq!(format!("{:?}", ErrorCode::NOT_ALLOWED), "NOT_ALLOWED");
 }
+
+#[test]
+fn a_list_is_counted_before_it_is_read() {
+    // Two empty entries of list 1, a number, and one entry of list 2.
+    let bytes = [0x0A, 0, 0x0A, 0, 0x18, 5, 0x12, 1, b'x'];
+    assert_eq!(crate::count(&bytes, 1), 2);
+    assert_eq!(crate::count(&bytes, 2), 1);
+    assert_eq!(crate::count(&[], 1), 0);
+    // The last entry ends in the middle.
+    assert_eq!(crate::count(&[0x0A, 0, 0x0A, 9], 1), 1);
+}

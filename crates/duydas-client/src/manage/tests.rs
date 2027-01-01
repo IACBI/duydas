@@ -1,8 +1,9 @@
 use duydas_proto::Message;
-use duydas_proto::requests::{Channels, Invites, MOST_INVITES, Tokens};
+use duydas_proto::requests::{Channels, Invites, Tokens};
 use duydas_proto::v1::ErrorCode;
 
 use super::*;
+use crate::server::MOST_INVITES;
 use crate::session::Memory;
 use crate::stand_in::{Reply, StandIn, answer, refuse};
 

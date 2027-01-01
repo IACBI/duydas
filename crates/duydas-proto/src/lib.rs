@@ -10,7 +10,7 @@ mod wire;
 
 #[doc(hidden)]
 pub use wire::Value;
-pub use wire::{DecodeError, Message};
+pub use wire::{DecodeError, Message, count};
 
 /// Protocol major version spoken by this build. Clients and servers support version skew of
 /// one release (N-1); see `docs/architecture.md`.

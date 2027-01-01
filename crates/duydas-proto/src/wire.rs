@@ -14,8 +14,6 @@ pub enum DecodeError {
     Field,
     /// A string is not UTF-8.
     Text,
-    /// A list has more in it than makes sense. What is empty takes two bytes, but much more memory.
-    TooMany,
 }
 
 impl fmt::Display for DecodeError {
@@ -25,7 +23,6 @@ impl fmt::Display for DecodeError {
             Self::Number => "a number in the message is longer than it can be",
             Self::Field => "the message has a field that cannot be",
             Self::Text => "a string in the message is not UTF-8",
-            Self::TooMany => "the message has too many of something",
         })
     }
 }
@@ -75,6 +72,18 @@ pub trait Message: Default {
         }
         Ok(())
     }
+}
+
+/// How many entries a list has in a message that is still in bytes, by the number of its field. An
+/// empty entry takes only two bytes there, and much more once it is read. Counts up to where the bytes
+/// are no message any more.
+#[must_use]
+pub fn count(mut bytes: &[u8], list: u32) -> usize {
+    let numbers = std::iter::from_fn(|| {
+        let has_more = !bytes.is_empty();
+        has_more.then(|| field(&mut bytes).ok()).flatten()
+    });
+    numbers.filter(|(number, _)| *number == list).count()
 }
 
 /// What a field holds.
