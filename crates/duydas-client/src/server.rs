@@ -12,15 +12,15 @@ use duydas_net::tls::ClientConfig;
 use duydas_net::websocket::Offer;
 use duydas_proto::Message;
 use duydas_proto::requests::{
-    ChangePassword, Channels, FoundMessage, FoundMessages, FoundPlace, HistoryMessage, Messages,
-    NewFile, Reaction, Record, Refresh, Search, SignIn, SignUp, Tokens, Upload,
+    ChangePassword, Channel, Channels, FoundMessage, FoundMessages, FoundPlace, HistoryMessage,
+    Messages, NewFile, Reaction, Record, Refresh, Search, SignIn, SignUp, Tokens, Upload,
 };
 use duydas_proto::v1::{self, ErrorCode};
 use duydas_sys::crypto::{self, wipe};
 
 use crate::address::Address;
 use crate::attached::Attached;
-use crate::gateway::{self, LONGEST_EMOJI, MOST_REACTIONS};
+use crate::gateway::{self, LONGEST_EMOJI, LONGEST_NAME, MOST_CHANNELS, MOST_REACTIONS};
 use crate::secret::{Secret, append, wipe_text};
 use crate::session::VaultError;
 use crate::wire::{ConnectError, Interrupt, Wire};
@@ -276,9 +276,10 @@ impl Server {
             Again::Harmless,
         )?;
         let channels: Channels = read(&answer)?;
-        let known = channels.channels.iter().all(|channel| channel.id != 0);
-        let ordered = channels.channels.is_sorted_by(|a, b| a.id < b.id);
-        if known && ordered {
+        let is_one = |channel: &Channel| channel.id != 0 && channel.name.len() <= LONGEST_NAME;
+        let all = &channels.channels;
+        let ordered = all.is_sorted_by(|a, b| a.id < b.id);
+        if ordered && all.len() <= MOST_CHANNELS && all.iter().all(is_one) {
             Ok(channels)
         } else {
             Err(Error::NotDuydas(answer.status.0))

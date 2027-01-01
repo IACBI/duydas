@@ -11,7 +11,8 @@
 //!   since a step in the network's delay would take long to reach the quantile;
 //! - above a frame and a half, the delay shrinks by a frame where that is free: a frame no
 //!   packet came for, as in a pause in sending (DTX);
-//! - above two and a half frames for a second, a frame with a packet is dropped too.
+//! - above two and a half frames for a second, a frame with a packet is dropped too, once a
+//!   second, and faster the further above five frames it is.
 //!
 //! Recovering a lost frame from the next packet's redundancy needs that packet to be there at
 //! the lost one's turn, a frame early. After a loss between two packets that came, the margins
@@ -35,6 +36,10 @@ const IDLE: Duration = Duration::from_secs(1);
 /// How long the delay must stay well above what is needed before frames with packets are
 /// dropped to bring it down.
 const HOLD: Duration = Duration::from_secs(1);
+/// With more frames than this above what is needed, they are dropped faster, as after a stall.
+const FAR: i64 = 4;
+/// So many of them go in that time at most.
+const MOST_DROPS: i64 = 10;
 /// After a packet is lost between two that came, how long the buffer keeps a frame more of
 /// margin, so that the next packet is there to recover a lost one from.
 const LOSSY: Duration = Duration::from_secs(10);
@@ -48,6 +53,13 @@ const RUN_GAP: i64 = 10;
 /// How many frames' time a run may pause, as late packets delivered in bursts do, and still
 /// go on.
 const RUN_STALL: i64 = 25;
+/// How long after the buffer started a burst has it go on from the burst's end: what a network
+/// kept while it delivered nothing comes all at once, and the first of it is the oldest.
+const CATCH_UP: Duration = Duration::from_secs(1);
+/// How many frames further ahead of its turn than the first packet waits is such a burst: some
+/// networks always deliver a quarter of a second at once. Once it is one, fewer go on with it.
+const BURST: i64 = 15;
+const BURST_ON: i64 = 5;
 /// The most a buffer holds, whatever its configuration asks.
 const MAX_DELAY: Duration = Duration::from_secs(10);
 /// The largest payload taken: an RTP packet in one Ethernet frame.
@@ -171,6 +183,10 @@ pub struct JitterBuffer {
     next: i64,
     newest: i64,
     last_arrival: Option<Instant>,
+    /// When the buffer last started to wait for the first packet's turn.
+    started: Instant,
+    /// Since then, a burst had it go on from a later packet.
+    caught_up: bool,
     /// Margins in microseconds, less `shift` as it was when each was taken; the delay's
     /// changes since move them all.
     margins: Vec<i64>,
@@ -179,7 +195,8 @@ pub struct JitterBuffer {
     scratch: Vec<i64>,
     low: Option<i64>,
     stale: bool,
-    excess_since: Option<Instant>,
+    /// The delay is well above what is needed, and from then on a frame with a packet may go.
+    drops_at: Option<Instant>,
     /// Until when losses keep a frame more of margin.
     lossy_until: Option<Instant>,
     /// Late packets in a row, each newer than the one before, the newest of them, and when the
@@ -235,13 +252,15 @@ impl JitterBuffer {
             next: 0,
             newest: -1,
             last_arrival: None,
+            started: now,
+            caught_up: false,
             margins: Vec::with_capacity(WINDOW),
             cursor: 0,
             shift: 0,
             scratch: Vec::with_capacity(WINDOW),
             low: None,
             stale: false,
-            excess_since: None,
+            drops_at: None,
             lossy_until: None,
             late_run: 0,
             late_last: None,
@@ -280,16 +299,20 @@ impl JitterBuffer {
             slot.full = false;
         }
         self.turns.fill(None);
-        self.margins.clear();
-        self.cursor = 0;
-        self.low = None;
-        self.stale = false;
-        self.excess_since = None;
+        self.forget_margins();
         self.late_run = 0;
         self.late_last = None;
         self.late_since = None;
         self.late_at = None;
         self.jump = None;
+    }
+
+    fn forget_margins(&mut self) {
+        self.margins.clear();
+        self.cursor = 0;
+        self.low = None;
+        self.stale = false;
+        self.drops_at = None;
     }
 
     fn index(&self, slot: i64) -> usize {
@@ -321,6 +344,8 @@ impl JitterBuffer {
     fn anchor(&mut self, slot: i64, now: Instant) {
         self.next = slot;
         self.newest = slot - 1;
+        self.started = now;
+        self.caught_up = false;
         self.state = State::Waiting(now + self.config.initial_delay);
     }
 
@@ -339,13 +364,18 @@ impl JitterBuffer {
         }
         let slot = self.slot_of(extended);
         let capacity = self.slots.len() as i64;
-        if slot - self.next >= capacity - 1
-            && matches!(self.state, State::Waiting(_))
+        let first_waits = self.config.initial_delay.as_micros() as i64 / self.frame_us;
+        let burst = if self.caught_up { BURST_ON } else { BURST };
+        // The first packet may be set to wait for longer than that.
+        let has_just_started = matches!(self.state, State::Waiting(_))
+            || now.saturating_duration_since(self.started) < CATCH_UP;
+        if slot - self.next > (first_waits + burst).min(capacity - 2)
+            && has_just_started
             && (1..=RUN_GAP).contains(&(slot - self.newest))
         {
-            // Before the first frame plays, packets that overtook the first moved the start
-            // back further than the ring holds: the oldest go, as when the delay shrinks.
-            let start = slot - (capacity - 2);
+            // The first packet came much later than this one, for when it was sent. So it says
+            // nothing of the delay to keep, and the oldest go, as when the delay shrinks.
+            let start = slot - first_waits.min(capacity - 2);
             for old in self.next..start {
                 if self.holds(old) {
                     let index = self.index(old);
@@ -355,6 +385,8 @@ impl JitterBuffer {
                 self.stats.shrunk += 1;
             }
             self.next = start;
+            self.caught_up = true;
+            self.forget_margins();
         }
         if slot - self.next >= capacity - 1 {
             self.jumped(slot, extended, payload, now);
@@ -385,11 +417,13 @@ impl JitterBuffer {
                 self.anchor(slot, now);
                 self.stats.restarts += 1;
             } else if matches!(self.state, State::Waiting(_))
+                && !self.caught_up
                 && self.newest - slot < capacity - 1
                 && self.played_last.is_none_or(|played| extended > played)
             {
                 // Nothing has played since the start: a packet overtaken by the first is still
-                // in time, unless it is a copy of one that played before.
+                // in time, unless it is a copy of one that played before, or the start was moved
+                // past it.
                 self.next = slot;
             } else {
                 self.too_late(slot, extended, now);
@@ -660,13 +694,13 @@ impl JitterBuffer {
             self.shift += frame;
             self.stats.grown += 1;
             self.stats.concealed += 1;
-            self.excess_since = None;
+            self.drops_at = None;
             return true;
         }
         if low > 2 * frame + hysteresis {
-            self.excess_since.get_or_insert(now);
+            self.drops_at.get_or_insert(now + HOLD);
         } else {
-            self.excess_since = None;
+            self.drops_at = None;
         }
         if low <= frame + hysteresis {
             return false;
@@ -677,9 +711,7 @@ impl JitterBuffer {
             // A loss amid speech, not a pause: its frame can be recovered from the next packet.
             return false;
         }
-        let held_long = self
-            .excess_since
-            .is_some_and(|since| now.saturating_duration_since(since) >= HOLD);
+        let held_long = self.drops_at.is_some_and(|at| at <= now);
         if present && !held_long {
             return false;
         }
@@ -688,7 +720,8 @@ impl JitterBuffer {
             self.played_last = Some(self.slots[index].extended);
             self.slots[index].full = false;
             self.stats.dropped += 1;
-            self.excess_since = None;
+            let more = (low / frame - FAR).clamp(1, MOST_DROPS);
+            self.drops_at = Some(now + HOLD / more as u32);
         }
         self.turns[index] = Some(Turn {
             slot,

@@ -775,7 +775,7 @@ fn run(
     doing: Sender<()>,
     tell: &impl Fn(Event),
 ) {
-    let _only = match folder.map(OnlyApp::new) {
+    let only = match folder.map(OnlyApp::new) {
         Some(Err(cache::Error::InUse)) => return tell(Event::RunsAlready),
         Some(Ok(only)) => Some(only),
         // A folder that cannot be written to does not keep anybody from signing in.
@@ -815,10 +815,12 @@ fn run(
             Ok(Work::End) | Err(RecvTimeoutError::Disconnected) => break,
         }
     }
-    drop(doing);
     if let Some(live) = worker.live {
         live.stop();
     }
+    // Whoever waits for the end may begin anew in the same folder.
+    drop(only);
+    drop(doing);
 }
 
 struct Worker<'a, T> {

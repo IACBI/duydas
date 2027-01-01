@@ -376,6 +376,8 @@ const BATCH: usize = 256;
 /// # Errors
 /// When the fonts cannot be loaded or the window cannot be created.
 pub fn run<A: App + 'static>(settings: Settings, app: A) -> Result<A, Error> {
+    // The app may start threads as soon as it is in the interface.
+    window::prepare();
     let fonts = match settings.fonts {
         Some(fonts) => fonts,
         None => Fonts::system().map_err(Error::Fonts)?,

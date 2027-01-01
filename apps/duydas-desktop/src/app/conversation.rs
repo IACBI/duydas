@@ -798,9 +798,12 @@ impl Conversation {
             if let Some(looked_up) = self.looked_up.get_mut(&sequence) {
                 *looked_up = LookedUp::Gone;
             }
-            let mut all = self.take_written();
-            all.retain(|written| written.message.sequence != sequence);
-            self.set_written(all);
+            let is_it = |row: &Row| matches!(row, Row::Written(written) if written.message.sequence == sequence);
+            if self.rows.iter().any(is_it) {
+                let mut all = self.take_written();
+                all.retain(|written| written.message.sequence != sequence);
+                self.set_written(all);
+            }
             self.choosing = self.choosing.filter(|id| *id != sequence);
         }
     }

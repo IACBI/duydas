@@ -41,5 +41,5 @@ The whole project was read again, part by part, by reviewers who did not know of
 ## Consequences
 
 - `examples/load.rs` with its 10,000 clients needs several addresses, or a server that believes it is behind a proxy.
-- Someone with many addresses can still take all connections. Only what is in front of the server can help against that.
+- Someone with many addresses can still take all connections. [ADR 0131](0131-strangers-give-way.md) changes that.
 - While the window does not answer, the app does not read from the server either. If that takes long, the server closes the connection, and the app connects again.

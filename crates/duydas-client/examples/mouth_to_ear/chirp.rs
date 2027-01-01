@@ -47,10 +47,15 @@ pub(crate) struct Chirps {
 impl Chirps {
     /// Chirps as loud as `level`, from 0 to 1. The first comes after a period.
     pub(crate) fn new(level: f32) -> Self {
+        Self::from(level, LENGTH)
+    }
+
+    /// The same from this sample on, where the first chirp starts at 0.
+    pub(crate) fn from(level: f32, at: usize) -> Self {
         Self {
             chirp: chirp().iter().map(|sample| level * sample).collect(),
             period: PERIOD,
-            at: LENGTH,
+            at: at % PERIOD,
         }
     }
 

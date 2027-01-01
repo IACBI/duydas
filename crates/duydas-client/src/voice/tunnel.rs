@@ -32,6 +32,8 @@ const LONGEST: usize = 2048;
 /// What may wait here, and about as much in the system, before voice is dropped: about two seconds
 /// of it.
 const UNSENT: usize = 8 * 1024;
+/// The same with the answers to the server's pings. One that asks and does not take them is left.
+const MOST_UNSENT: usize = 64 * 1024;
 /// How long the server may be silent until it is pinged, and how long it may take to answer. It
 /// answers a check of ICE every six seconds at most. After 30 seconds without one the call is lost, so
 /// a connection that is dead without anybody saying so has to be noticed well before.
@@ -202,6 +204,8 @@ impl Runner {
         };
         let mut websocket = Connection::client(limits, Instant::now());
         let mut out = Vec::new();
+        // With nothing new, what waits is a part of a frame, and no sign that the server is there.
+        let mut has_come = true;
         loop {
             let is_over = loop {
                 match self.waiting.try_recv() {
@@ -220,7 +224,7 @@ impl Runner {
                 flush(wire, &mut out);
                 return;
             }
-            loop {
+            while has_come {
                 let received = websocket.receive(wire.input(), Instant::now(), &mut out);
                 let Ok((used, event)) = received else {
                     flush(wire, &mut out);
@@ -233,15 +237,18 @@ impl Runner {
                     // The server has nothing to say in words.
                     Some(Event::Text(_)) => {}
                     Some(Event::Close { .. }) => return,
-                    None => break,
+                    None => has_come = false,
                 }
             }
-            if wire.has_ended() || websocket.closes() {
+            if wire.has_ended() || websocket.closes() || wire.unsent() > MOST_UNSENT {
                 return;
             }
             match wire.read(websocket.deadline()) {
                 // The answer to a ping may be in it, however late this thread looks.
-                Ok(true) => continue,
+                Ok(true) => {
+                    has_come = true;
+                    continue;
+                }
                 Ok(false) => {}
                 Err(_) => return,
             }

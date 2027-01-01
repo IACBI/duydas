@@ -29,7 +29,7 @@ use duydas_server::account;
 use duydas_server::file::Room;
 use duydas_server::invite;
 use duydas_server::password::Stored;
-use duydas_server::serve::{GATEWAY, Rules};
+use duydas_server::serve::{GATEWAY, News, Rules};
 use duydas_server::store::Draft;
 use duydas_server::{manage, role, store};
 use duydas_sys::crypto::issue::{Request, issue};
@@ -251,6 +251,111 @@ fn many_channels(config: &Config) {
     let sql = "INSERT INTO channels (name) SELECT repeat('x', 1000) FROM generate_series(1, 2000);
          INSERT INTO channel_members SELECT channels.id, users.id FROM channels, users";
     open(config).batch(sql).expect("channels");
+}
+
+/// Strangers fill the server. Whoever is signed in stays, and others can still sign in.
+#[test]
+fn strangers_do_not_keep_anyone_out() {
+    in_database!("duydas_w_strangers", |config| {
+        let rules = Rules {
+            // All from one address here.
+            behind_proxy: true,
+            connections: Some(40),
+            ..OPEN
+        };
+        let server = Running::with(config, None, rules);
+        let mine = sessions_of(&server, "ada", 2);
+        let mut wire = connect(&server, &mine[0].access_token);
+        let mut strangers = Vec::new();
+        for _ in 0..4 {
+            strangers.extend((0..50).map(|_| TcpStream::connect(server.address).expect("taken")));
+            let browser = &mut Browser::new(server.address);
+            tokens(&sign_in(browser, "ada", FIRST));
+        }
+        drop(connect(&server, &mine[1].access_token));
+        // And the first one still gets what is new.
+        let ada = user_of(config, "ada");
+        store::create_channel(&mut open(config), ada, "genel").expect("a channel");
+        server.tell(News::changed(ada));
+        assert!(matches!(wire.next(), Ok(ServerFrameKind::Resync(_))));
+    });
+}
+
+/// Nearly all connections are of people who are signed in, and the others can still come.
+#[test]
+fn a_full_house_still_lets_people_in() {
+    in_database!("duydas_w_full", |config| {
+        let rules = Rules {
+            behind_proxy: true,
+            connections: Some(24),
+            ..OPEN
+        };
+        let server = Running::with(config, None, rules);
+        // No user may sign in more often at once.
+        let names = ["ada", "bora", "can"];
+        let all = names.map(|name| sessions_of(&server, name, 7));
+        let mut wires = Vec::new();
+        for tokens in all.iter().flatten() {
+            // Strangers as well, who never leave by themselves.
+            let stranger = TcpStream::connect(server.address).expect("taken");
+            wires.push((connect(&server, &tokens.access_token), stranger));
+        }
+        for _ in 0..5 {
+            wires[0].1 = TcpStream::connect(server.address).expect("taken");
+            let browser = &mut Browser::new(server.address);
+            let channels = ask(browser, "GET", "/v1/channels", &all[0][0].access_token);
+            assert_eq!(channels.status, 200);
+        }
+        // Nobody had to go for it who is signed in.
+        for name in names {
+            let user = user_of(config, name);
+            store::create_channel(&mut open(config), user, "genel").expect("a channel");
+            server.tell(News::changed(user));
+        }
+        for (wire, _) in &mut wires {
+            assert!(matches!(wire.next(), Ok(ServerFrameKind::Resync(_))));
+        }
+    });
+}
+
+/// The last places are taken by a request that is being done, and by someone who says nothing.
+#[test]
+fn a_place_is_free_once_a_request_is_done() {
+    in_database!("duydas_w_last", |config| {
+        let rules = Rules {
+            behind_proxy: true,
+            connections: Some(16),
+            ..OPEN
+        };
+        let server = Running::with(config, None, rules);
+        let mine = sessions_of(&server, "ada", 7);
+        let others = sessions_of(&server, "bora", 7);
+        let all = mine.iter().chain(&others);
+        let _wires: Vec<_> = all.map(|t| connect(&server, &t.access_token)).collect();
+        let mut new = Browser::new(server.address);
+        let sign_up = SignUp {
+            name: "can".to_owned(),
+            password: FIRST.to_owned(),
+            device: "Masaüstü".to_owned(),
+            ..SignUp::default()
+        };
+        new.say("POST", "/v1/accounts", &[PROTOBUF], &sign_up.encode());
+        let _silent = TcpStream::connect(server.address).expect("taken");
+        assert_eq!(new.hear().expect("an answer").status, 200);
+        let begun = Instant::now();
+        // The server closes it, and then the client does.
+        assert!(new.hear().is_none());
+        drop(new);
+        let token = &mine[0].access_token;
+        let channels = ask(
+            &mut Browser::new(server.address),
+            "GET",
+            "/v1/channels",
+            token,
+        );
+        assert_eq!(channels.status, 200);
+        assert!(begun.elapsed() < Duration::from_secs(5));
+    });
 }
 
 /// So many sessions of a new user, so that none asks too often.

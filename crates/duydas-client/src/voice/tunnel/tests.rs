@@ -165,6 +165,29 @@ fn one_that_is_silent_is_replaced() {
     way.end();
 }
 
+/// A part of a frame that waits here says nothing about the server, however often voice is sent.
+#[test]
+fn one_that_stops_within_a_frame_is_replaced() {
+    let server = server(|before, talk| {
+        talk.raw(&[before as u8]);
+        talk.bytes(&[0x82]);
+        talk.sleep();
+    });
+    let mut way = way(&server);
+    way.open();
+    assert_eq!(way.next(), [0]);
+    let start = Instant::now();
+    let next = loop {
+        way.line.send(b"voice");
+        if let Ok(datagram) = way.came.recv_timeout(Duration::from_millis(20)) {
+            break datagram.data;
+        }
+        assert!(start.elapsed() < SOON, "it stays");
+    };
+    assert_eq!(next, [1]);
+    way.end();
+}
+
 #[test]
 fn one_that_breaks_is_opened_again_without_what_is_too_late() {
     let (tell, told) = channel();
@@ -286,6 +309,48 @@ fn one_that_is_not_open_ends_at_once() {
     assert_eq!(server.lines(), []);
 }
 
+fn runner(
+    address: Address,
+    trust: Arc<ClientConfig>,
+    interrupt: Interrupt,
+    waiting: Receiver<Vec<u8>>,
+) -> Runner {
+    Runner {
+        server: Server::new(address, trust, interrupt.clone()),
+        ticket: Secret::default(),
+        interrupt,
+        state: Arc::default(),
+        waiting,
+        came: sync_channel(1).0,
+        shared: shared(),
+        voice: thread::current(),
+    }
+}
+
+/// A server that asks without an end and takes little of the answers is left at once, and not only
+/// when it takes nothing for a while.
+#[test]
+fn only_so_many_answers_wait_for_the_server() {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a port");
+    let port = listener.local_addr().expect("an address").port();
+    let address: Address = format!("http://127.0.0.1:{port}").parse().expect("one");
+    let trust = StandIn::new(|_, _| Reply::Nothing).trust();
+    let interrupt = Interrupt::new();
+    let mut wire = Wire::open(&address, &trust, &interrupt).expect("a connection");
+    let (_queue, waiting) = sync_channel(1);
+    let runner = runner(address, trust, interrupt, waiting);
+    while wire.unsent() <= MOST_UNSENT {
+        wire.send(&vec![0; 256 * 1024]);
+    }
+    let start = Instant::now();
+    runner.carry(&mut wire);
+    assert!(
+        start.elapsed() < Duration::from_millis(500),
+        "{:?}",
+        start.elapsed()
+    );
+}
+
 #[test]
 fn voice_is_dropped_while_the_line_is_stuck() {
     // The system takes the connection, and nobody listens to it.
@@ -301,16 +366,7 @@ fn voice_is_dropped_while_the_line_is_stuck() {
         queue.try_send(vec![0; 1000]).expect("room");
     }
     drop(queue);
-    let runner = Runner {
-        server: Server::new(address, trust, interrupt.clone()),
-        ticket: Secret::default(),
-        interrupt,
-        state: Arc::default(),
-        waiting,
-        came: sync_channel(1).0,
-        shared: shared(),
-        voice: thread::current(),
-    };
+    let runner = runner(address, trust, interrupt, waiting);
     runner.carry(&mut wire);
     // The first went out, and the rest is gone, except for one more datagram and the close.
     let (mut peer, _) = listener.accept().expect("a connection");

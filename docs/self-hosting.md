@@ -154,6 +154,20 @@ nginx itself has to have room for much more than that, or it is full before the 
 
 If the proxy does not send the address, or `DUYDAS_BEHIND_PROXY` was forgotten for a proxy on the same machine, the server says so in its log.
 
+## If somebody floods it
+
+If the log says that there is little room left for new connections, somebody may be filling the server with them. It then closes the oldest ones of clients that are not signed in, so whoever is connected stays, and others can still sign in ([ADR 0131](adr/0131-strangers-give-way.md)). If the machine or its line cannot keep up, the server cannot help itself any more:
+
+- Ask whoever hosts the machine whether they filter such floods. Many do so when it is asked for.
+- Let the firewall limit new connections for each address. This allows 20 a second to port 443, and 100 at once:
+
+  ```sh
+  sudo iptables -I INPUT -p tcp --dport 443 --syn -m hashlimit --hashlimit-name duydas \
+    --hashlimit-mode srcip --hashlimit-above 20/second --hashlimit-burst 100 -j DROP
+  ```
+
+  `ip6tables` takes the same with `--hashlimit-srcmask 64`. A whole school or company can be behind one address, so take it out again afterwards.
+
 ## With Docker
 
 There is no image to download yet, but the repository has what it takes to build one, and a file for Compose that starts it with a database ([ADR 0084](adr/0084-container-image.md)). In place of all the steps above, on Linux:

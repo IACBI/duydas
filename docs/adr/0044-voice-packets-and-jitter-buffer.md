@@ -62,7 +62,7 @@ Every packet holds one frame (20 ms of Opus at 48 kHz by default). The caller as
 
 - **It grows by a frame** when the 5% quantile of the margins is below zero, or when three of the last eight margins are. It grows by concealing one more frame before the next packet plays.
 - **It shrinks by a frame** when the quantile is over a frame and a half, at a turn that has no packet and whose next packet has not come either, as in a pause. That costs nothing. A turn whose next packet is there is a loss amid speech, and is recovered instead.
-- **It drops a frame that has a packet** when the quantile has been over two and a half frames for a second.
+- **It drops a frame that has a packet** when the quantile has been over two and a half frames for a second, and then one each second. With more than five frames it goes faster, up to ten in a second, and packets that a network kept during an outage are passed over ([ADR 0131](0131-strangers-give-way.md)).
 
 **Choosing the quantile.** The 5% quantile follows the simulations below. At 1%, a network that delays 2% of packets by 100 to 300 ms kept the delay over 250 ms. At 5% it plays them at 67 ms, with 1.9% of packets late and concealed. A rare spike is cheaper to conceal than to wait for. The rule on three of the last eight catches a step in the network's delay, which the quantile would reach only after a dozen late packets. Spikes seldom come three at once.
 

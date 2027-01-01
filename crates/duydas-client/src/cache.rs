@@ -30,14 +30,13 @@ mod journal;
 #[cfg(test)]
 mod tests;
 
-/// The most messages that are kept of a channel, and of all channels together. Of each channel,
-/// the last one is kept all the same.
+/// The most messages that are kept of a channel, and of all channels together.
 const OF_ONE: usize = 500;
 const OF_ALL: usize = 50_000;
 /// The most bytes of text of all channels together.
 const TEXT: usize = 64 << 20;
 /// Under how many messages that are not here changes are remembered.
-const MOST_REACTED: usize = if cfg!(test) { 8 } else { 1000 };
+const MOST_REMEMBERED: usize = if cfg!(test) { 8 } else { 1000 };
 /// Of how many messages a record is made when everything is written anew.
 const IN_A_RECORD: usize = 100;
 /// The file is written anew when it has twice what is needed and this much more.
@@ -158,9 +157,23 @@ impl fmt::Debug for Timeline {
     }
 }
 
+/// How much memory a message takes that another one may not.
 fn text_of(message: &HistoryMessage) -> usize {
     let names = message.files.iter().map(|file| file.name.len());
-    message.content.len() + names.sum::<usize>()
+    let emojis = message.reactions.iter().map(|one| one.emoji.len());
+    let lists = size_of_val(&*message.files) + size_of_val(&*message.reactions);
+    let who = message.author_name.len() + message.send_id.len();
+    message.content.len() + who + lists + names.chain(emojis).sum::<usize>()
+}
+
+/// The channel with the most of these, by the channel of each.
+fn largest(channels: impl Iterator<Item = u64>) -> Option<u64> {
+    let mut counts = BTreeMap::new();
+    for channel in channels {
+        *counts.entry(channel).or_insert(0) += 1;
+    }
+    let largest = counts.into_iter().max_by_key(|(_, count)| *count);
+    largest.map(|(channel, _)| channel)
 }
 
 impl Timeline {
@@ -190,8 +203,7 @@ impl Timeline {
             text <= most.text
         };
         let last = self.messages.iter().rev().take(most.messages);
-        let fit = last.take_while(fits).count().max(1);
-        self.messages.len().saturating_sub(fit)
+        self.messages.len() - last.take_while(fits).count()
     }
 
     /// Says whether it dropped any.
@@ -530,7 +542,7 @@ impl Cache {
         }
         let deleted = &self.deleted;
         let is_there = |m: &&HistoryMessage| !deleted.contains(&(channel_id, m.sequence));
-        let mut messages = Vec::new();
+        let (mut messages, mut text) = (Vec::new(), 0);
         for message in page.messages.iter().filter(is_there) {
             let mut message = message.clone();
             let changes = self.reacted.get(&(channel_id, message.sequence));
@@ -538,13 +550,16 @@ impl Cache {
                 change.apply(&mut message.reactions);
             }
             messages.push(kept(&message));
+            text += text_of(&message);
             timeline.messages.push_front(message);
         }
         messages.reverse();
+        let came = messages.len();
         let record = timeline.record(channel_id, false, messages);
         // What the server is asked for from now on knows of all this.
         self.forget(channel_id);
         self.keep(&record, false);
+        self.count(came, text);
         Added::All
     }
 
@@ -716,27 +731,38 @@ impl Cache {
             // Also if it is not in memory: the file may have more.
             timeline.deleted = message;
         }
-        if is_older {
-            self.deleted.insert((channel_id, message));
+        if is_older && !self.distrusted.contains(&channel_id) {
+            self.remember_deleted((channel_id, message));
         }
         self.keep(&record, false);
     }
 
+    /// Remembers that a message is deleted that is not here.
+    fn remember_deleted(&mut self, message: (u64, u64)) {
+        if self.deleted.len() >= MOST_REMEMBERED
+            && !self.deleted.contains(&message)
+            && let Some(largest) = largest(self.deleted.iter().map(|(channel, _)| *channel))
+        {
+            self.forget(largest);
+            self.distrusted.insert(largest);
+            if largest == message.0 {
+                return;
+            }
+        }
+        self.deleted.insert(message);
+    }
+
     /// Remembers what happened under a message that is not here.
     fn remember(&mut self, message: (u64, u64), mut change: Change) {
-        if self.reacted.len() >= MOST_REACTED && !self.reacted.contains_key(&message) {
+        if self.reacted.len() >= MOST_REMEMBERED
+            && !self.reacted.contains_key(&message)
             // The one with the most of them pays for it, and not whichever comes next.
-            let mut counts = BTreeMap::new();
-            for (channel, _) in self.reacted.keys() {
-                *counts.entry(*channel).or_insert(0) += 1;
-            }
-            let largest = counts.into_iter().max_by_key(|(_, count)| *count);
-            if let Some((largest, _)) = largest {
-                self.reacted.retain(|(channel, _), _| *channel != largest);
-                self.distrusted.insert(largest);
-                if largest == message.0 {
-                    return;
-                }
+            && let Some(largest) = largest(self.reacted.keys().map(|(channel, _)| *channel))
+        {
+            self.forget(largest);
+            self.distrusted.insert(largest);
+            if largest == message.0 {
+                return;
             }
         }
         let changes = self.reacted.entry(message).or_default();
@@ -756,6 +782,7 @@ impl Cache {
         // A version of the app that does not know this kind of event would leave it out.
         VERSION.clone_into(&mut timeline.left_out_by);
         let place = timeline.place(message);
+        let text = place.map_or(0, |_| size_of::<Reaction>() + change.emoji.len());
         let reactions = place.map(|place| {
             let reactions = &mut timeline.messages[place].reactions;
             change.apply(reactions);
@@ -775,6 +802,7 @@ impl Cache {
             self.remember((channel_id, message), change);
         }
         self.keep(&record, false);
+        self.count(0, text);
     }
 
     fn event(&mut self, channel_id: u64, sequence: u64, message: Option<HistoryMessage>) {
@@ -794,8 +822,13 @@ impl Cache {
         }
         let record = timeline.record(channel_id, false, messages);
         self.keep(&record, false);
-        // Many channels hold too much together before one of them is trimmed.
-        self.came.messages += 1;
+        self.count(1, text);
+    }
+
+    /// Trims all channels after so much came. Many of them hold too much together before one of them
+    /// is trimmed by itself.
+    fn count(&mut self, messages: usize, text: usize) {
+        self.came.messages += messages;
         self.came.text += text;
         if self.came.messages >= OF_ALL || self.came.text >= TEXT {
             self.trim();
@@ -899,13 +932,12 @@ impl Cache {
     /// Everything that is to be kept, as records.
     fn records(&self) -> impl Iterator<Item = Vec<u8>> {
         let timelines = self.timelines.iter().flat_map(|(channel_id, timeline)| {
-            let messages: Vec<_> = timeline.messages.iter().map(kept).collect();
-            let mut pieces: Vec<_> = messages.chunks(IN_A_RECORD).map(<[_]>::to_vec).collect();
-            if pieces.is_empty() {
-                pieces.push(Vec::new());
-            }
-            let last = pieces.len() - 1;
-            pieces.into_iter().enumerate().map(move |(number, piece)| {
+            let messages = &timeline.messages;
+            let last = messages.len().div_ceil(IN_A_RECORD).max(1) - 1;
+            (0..=last).map(move |number| {
+                let from = number * IN_A_RECORD;
+                let piece = messages.range(from..messages.len().min(from + IN_A_RECORD));
+                let piece: Vec<_> = piece.map(kept).collect();
                 // If the file ends after this piece, the others are still missing.
                 let to = piece.last().filter(|_| number != last);
                 let to = to.map_or(timeline.position, |message| message.sequence);

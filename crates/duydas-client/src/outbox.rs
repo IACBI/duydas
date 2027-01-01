@@ -25,6 +25,8 @@ const AT_ONCE: usize = 8;
 /// The wait after the server failed for the first time. It doubles with each more.
 const FIRST_WAIT: Duration = Duration::from_secs(1);
 const LONGEST_WAIT: Duration = Duration::from_secs(60);
+/// How often in a row the upload of a message fails until the others no longer wait for it.
+const PATIENCE: u32 = 4;
 /// The least wait after the user sent too much, whatever the server says. It doubles as long as
 /// none is taken in between.
 const SHORTEST_WAIT: Duration = Duration::from_millis(100);
@@ -292,27 +294,34 @@ impl Outbox {
         messages.all.iter().map(|m| m.message.clone()).collect()
     }
 
+    /// The same, each with how many bytes of its files the server has.
+    #[must_use]
+    pub fn progress(&self) -> Vec<(Unsent, u64)> {
+        let messages = self.lock();
+        let all = messages.all.iter();
+        all.map(|m| (m.message.clone(), m.uploaded_bytes()))
+            .collect()
+    }
+
     /// How many bytes of the message's files the server has.
     #[must_use]
     pub fn uploaded_bytes(&self, send_id: &SendId) -> u64 {
         let messages = self.lock();
-        let Some(place) = messages.find(send_id) else {
-            return 0;
-        };
-        let entry = &messages.all[place];
-        let whole = entry.message.files.iter().filter(|f| f.file_id != 0);
-        let part = entry.going.map_or(0, |(.., bytes)| bytes);
-        whole.fold(part, |sum, file| sum.saturating_add(file.bytes))
+        let place = messages.find(send_id);
+        place.map_or(0, |place| messages.all[place].uploaded_bytes())
     }
 
     /// Sends a refused message once more, after all others. `false` if there is no such one. If one
     /// of its files was changed or gone, they are taken as they are now.
     pub fn retry(&self, send_id: &SendId) -> bool {
         let again = |message: &Unsent| message.refused == Some(ErrorCode::FILE_GONE);
-        let files = self.messages().into_iter();
-        let files = files.filter(|m| m.send_id == *send_id && again(m));
+        let files_of = |messages: &Messages| {
+            let message = &messages.all[messages.find(send_id)?].message;
+            again(message).then(|| message.files.clone())
+        };
+        let files = files_of(&self.lock());
         // This reads from the disk, so it is done while nobody waits for the messages.
-        let mut files: Vec<_> = files.flat_map(|message| message.files).collect();
+        let mut files = files.unwrap_or_default();
         for file in &mut files {
             file.look_again();
         }
@@ -379,12 +388,17 @@ impl Outbox {
             return NextUpload::GiveUp(file_id);
         }
         wait = wait.filter(|_| !messages.given_up.is_empty());
-        for entry in &mut messages.all {
+        // The server keeps only so many files that are in no message yet. Several messages that each
+        // have a part of theirs there could take all the places, and none could ever go. But one that
+        // gets no further does not keep the others for ever.
+        let goes_on = |entry: &Entry| entry.has_begun() && entry.upload_failures < PATIENCE;
+        let begun = messages.all.iter().position(goes_on);
+        for (place, entry) in messages.all.iter_mut().enumerate() {
             let message = &entry.message;
             let Some(file) = message.files.iter().find(|file| file.file_id == 0) else {
                 continue;
             };
-            if message.refused.is_some() {
+            if message.refused.is_some() || begun.is_some_and(|begun| begun != place) {
                 continue;
             }
             match entry.upload_not_before.filter(|until| *until > now) {
@@ -433,6 +447,8 @@ impl Outbox {
             entry.upload_failures = 0;
         }
         (going.1, going.2) = (file_id, there);
+        // It may have been given up before, and the server not told yet.
+        messages.given_up.retain(|other| *other != file_id);
         true
     }
 
@@ -466,13 +482,14 @@ impl Outbox {
         now: Instant,
     ) {
         let mut messages = self.lock();
-        // There is room again once the messages that have them are sent.
-        let have_files = messages.all.iter().any(|entry| {
-            let Unsent { files, refused, .. } = &entry.message;
-            entry.message.send_id != *send_id
-                && refused.is_none()
-                && files.iter().any(|file| file.file_id != 0)
-        });
+        // There is room again once the messages that have them are sent, or the server knows that
+        // nobody wants them.
+        let other = |entry: &Entry| entry.message.send_id != *send_id && entry.has_some();
+        let have_files = !messages.given_up.is_empty()
+            || (messages.all.iter()).any(|entry| entry.message.refused.is_none() && other(entry));
+        if code == Some(ErrorCode::TOO_MANY) {
+            messages.make_places(send_id);
+        }
         let code = code.filter(|code| *code != ErrorCode::TOO_MANY || !have_files);
         let Some(entry) = messages.uploads(send_id, file) else {
             return;
@@ -641,6 +658,23 @@ impl Unsent {
 }
 
 impl Entry {
+    fn uploaded_bytes(&self) -> u64 {
+        let whole = self.message.files.iter().filter(|f| f.file_id != 0);
+        let part = self.going.map_or(0, |(.., bytes)| bytes);
+        whole.fold(part, |sum, file| sum.saturating_add(file.bytes))
+    }
+
+    /// Whether the server has some of its files, or a part of one, and still gets the others.
+    fn has_begun(&self) -> bool {
+        self.message.refused.is_none() && self.has_some() && !self.message.is_uploaded()
+    }
+
+    /// Whether the server has some of its files, or a part of one.
+    fn has_some(&self) -> bool {
+        let has_part = self.going.is_some_and(|(_, file_id, _)| file_id != 0);
+        has_part || self.message.files.iter().any(|file| file.file_id != 0)
+    }
+
     /// Has it wait before it is sent again.
     fn wait(&mut self, wanted: Option<Duration>, now: Instant) {
         self.not_before = Some(now + pause(&mut self.failures, wanted));
@@ -670,6 +704,30 @@ impl Messages {
     fn give_up(&mut self, file_id: u64) {
         if file_id != 0 && !self.given_up.contains(&file_id) {
             self.given_up.push(file_id);
+        }
+    }
+
+    /// Gives up what the server has of another message, if all that it has are parts of some: none of
+    /// them would ever go. That is so after one was refused and is tried again.
+    fn make_places(&mut self, send_id: &SendId) {
+        let has_files = |entry: &Entry| !entry.message.files.is_empty();
+        let goes = |entry: &Entry| {
+            entry.message.refused.is_none() && has_files(entry) && entry.message.is_uploaded()
+        };
+        if self.all.iter().any(goes) {
+            return;
+        }
+        let other = |entry: &Entry| entry.message.send_id != *send_id && entry.has_begun();
+        let Some(place) = self.all.iter().rposition(other) else {
+            return;
+        };
+        let entry = &mut self.all[place];
+        let part = entry.going.map(|(_, file_id, _)| file_id);
+        let whole = entry.message.files.iter().map(|file| file.file_id);
+        let all: Vec<_> = whole.chain(part).collect();
+        entry.forget_files();
+        for file_id in all {
+            self.give_up(file_id);
         }
     }
 

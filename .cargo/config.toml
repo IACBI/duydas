@@ -1,2 +1,7 @@
 [alias]
 xtask = "run --quiet --package xtask --"
+
+# The C runtime goes into the program: `VCRUNTIME140.dll` is not part of Windows. `RUSTFLAGS` would
+# take the place of this, so nothing here may set it.
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = ["-C", "target-feature=+crt-static"]

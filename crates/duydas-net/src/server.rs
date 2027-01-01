@@ -463,6 +463,22 @@ impl<C> Connections<'_, C> {
         };
         Some((&mut slot.connection, link))
     }
+
+    /// A connection that is [closing](Link::close), to see what its peer still has to take, or to
+    /// [drop](Link::abort) it sooner.
+    pub fn closing(&mut self, id: Id) -> Option<Link<'_>> {
+        let slot = self.slots.get_mut(&id.0)?;
+        if !matches!(slot.io.phase, Phase::Closing | Phase::Lingering) {
+            return None;
+        }
+        if !mem::replace(&mut slot.io.touched, true) {
+            self.core.touched.push(id.0);
+        }
+        Some(Link {
+            io: &mut slot.io,
+            core: self.core,
+        })
+    }
 }
 
 enum Command<M> {

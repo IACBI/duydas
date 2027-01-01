@@ -67,7 +67,7 @@ const FOR_PLACE: u32 = 100;
 /// When a client may try again after the server could not do something.
 const RETRY: Duration = Duration::from_secs(1);
 /// Of so many addresses, names and sessions each limit remembers what they did.
-const REMEMBERED: usize = 100_000;
+pub(crate) const REMEMBERED: usize = 100_000;
 
 /// Where a client is, as far as its limits go: an IPv4 address, or the 64 bits of an IPv6 address
 /// that a network has at least, as whoever has one of its addresses has them all.

@@ -929,3 +929,71 @@ fn a_loss_amid_speech_is_recovered_not_skipped() {
     let stats = buffer.stats();
     assert_eq!((stats.recovered, stats.shrunk), (1, 0), "{stats:?}");
 }
+
+/// The network keeps what it could not deliver for a while, and then delivers it all at once.
+/// Nobody wants to hear the last second of it then, and be a second behind for long.
+#[test]
+fn what_waited_in_an_outage_does_not_delay_what_comes_after_it() {
+    for (seed, outage) in [(1, 1.3), (2, 2.0), (3, 5.0), (4, 20.0)] {
+        // How long the line needs for each of them, in ms.
+        for each in [0.0, 0.2, 1.0] {
+            for sends in [always, talking] {
+                let call = Call {
+                    seed,
+                    ..Call::default()
+                };
+                let back = 15.0 + outage;
+                let network = |rng: &mut Rng, sent: f64| {
+                    let usual = 20.0 + 5.0 * rng.unit();
+                    let waits = (back - sent) * 1000.0 + (sent - 15.0) * 50.0 * each;
+                    Some(if (15.0..back).contains(&sent) {
+                        waits + usual
+                    } else {
+                        usual
+                    })
+                };
+                let outcome = call.run(network, sends);
+                let soon = outcome.percentile_until(back + 1.0, back + 4.0, 0.95);
+                assert!(
+                    soon < 150.0,
+                    "{outage} s, {each} ms: {soon} ms, {outcome:?}"
+                );
+            }
+        }
+    }
+}
+
+/// One that comes out of order does not bring back what was passed over.
+#[test]
+fn a_burst_out_of_order_does_not_go_back_to_its_start() {
+    let mut buffer = JitterBuffer::new(Config::default());
+    let start = Instant::now();
+    for n in (0..=17u32).filter(|n| *n != 1).chain([1]) {
+        buffer.push(n * 960, &n.to_le_bytes(), start);
+    }
+    let first = buffer.pop(start + Duration::from_millis(30));
+    assert_eq!(first, Playout::Frame(&16u32.to_le_bytes()));
+    assert_eq!(buffer.stats().late, 1);
+}
+
+/// It may come again, so the delay covers it for a while, and then comes down soon.
+#[test]
+fn a_single_stall_does_not_delay_the_rest_of_the_call() {
+    for stall in [0.3, 0.6, 0.9] {
+        for sends in [always, talking] {
+            let back = 15.0 + stall;
+            let network = |rng: &mut Rng, sent: f64| {
+                let usual = 20.0 + 5.0 * rng.unit();
+                let waits = if (15.0..back).contains(&sent) {
+                    (back - sent) * 1000.0
+                } else {
+                    0.0
+                };
+                Some(waits + usual)
+            };
+            let outcome = Call::default().run(network, sends);
+            let later = outcome.percentile_until(back + 10.0, back + 15.0, 0.95);
+            assert!(later < 130.0, "{stall} s: {later} ms, {outcome:?}");
+        }
+    }
+}

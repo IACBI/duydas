@@ -212,7 +212,7 @@ pub(super) struct XAnyEvent {
     pub(super) window: Window,
 }
 
-/// XKeyEvent; XButtonEvent and XMotionEvent share its layout up to `state`.
+/// XKeyEvent; XButtonEvent has its layout.
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub(super) struct XKeyEvent {
@@ -229,8 +229,29 @@ pub(super) struct XKeyEvent {
     pub(super) x_root: c_int,
     pub(super) y_root: c_int,
     pub(super) state: c_uint,
-    /// The keycode, the button, or for motion `is_hint` in its first byte.
+    /// The keycode, or the button.
     pub(super) keycode: c_uint,
+    pub(super) same_screen: Bool,
+}
+
+/// As XKeyEvent up to `state`, and then a byte with padding behind it that nobody has written.
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub(super) struct XMotionEvent {
+    pub(super) type_: c_int,
+    pub(super) serial: c_ulong,
+    pub(super) send_event: Bool,
+    pub(super) display: *mut Display,
+    pub(super) window: Window,
+    pub(super) root: Window,
+    pub(super) subwindow: Window,
+    pub(super) time: Time,
+    pub(super) x: c_int,
+    pub(super) y: c_int,
+    pub(super) x_root: c_int,
+    pub(super) y_root: c_int,
+    pub(super) state: c_uint,
+    pub(super) is_hint: c_char,
     pub(super) same_screen: Bool,
 }
 
@@ -401,6 +422,7 @@ pub(super) union XEvent {
     pub(super) type_: c_int,
     pub(super) any: XAnyEvent,
     pub(super) key: XKeyEvent,
+    pub(super) motion: XMotionEvent,
     pub(super) crossing: XCrossingEvent,
     pub(super) focus: XFocusChangeEvent,
     pub(super) expose: XExposeEvent,
