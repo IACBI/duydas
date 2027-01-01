@@ -90,8 +90,9 @@ pub struct Connection {
     pub(crate) broken: bool,
     pub(crate) within: Duration,
     limit: usize,
-    /// What the first statement said that failed since [`take_failure`](Self::take_failure).
-    failure: Option<String>,
+    /// The first statement that failed since [`take_failure`](Self::take_failure): its SQLSTATE, if
+    /// the database gave one, and what is for the log.
+    failure: Option<(String, String)>,
 }
 
 impl Connection {
@@ -298,14 +299,15 @@ impl Connection {
             && self.failure.is_none()
             && !error.is_taken()
         {
-            self.failure = Some(error.for_log());
+            let code = error.database().map(|error| error.code().to_owned());
+            self.failure = Some((code.unwrap_or_default(), error.for_log()));
         }
         result
     }
 
     /// Why a statement failed since this was asked last, for the log. Whoever ran it may have
     /// kept that to themselves.
-    pub(crate) fn take_failure(&mut self) -> Option<String> {
+    pub(crate) fn take_failure(&mut self) -> Option<(String, String)> {
         self.failure.take()
     }
 

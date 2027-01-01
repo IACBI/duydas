@@ -336,7 +336,9 @@ impl Pages {
             Some(role) if role.is_everyone => role.name.clone(),
             _ => line(&self.roles.name),
         };
-        if check_role_name(&name).is_err() {
+        // As the server, which takes the name that is there, whatever was allowed before.
+        let is_there = role.is_some_and(|role| role.name == name);
+        if !is_there && check_role_name(&name).is_err() {
             self.tell(Outcome::RoleName);
             self.send_keys(Keys::Field);
             return None;

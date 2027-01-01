@@ -29,7 +29,7 @@ channel-create = Create channel
 #   $channel (String) - channel name without the leading #
 channel-made = #{ $channel } was created.
 # When the name of a new channel is empty or too long.
-channel-name-wrong = A channel's name has 1 to 100 characters.
+channel-name-wrong = A channel's name has 1 to 100 characters, and no invisible ones that change the direction of the text.
 
 # Label of the field for the user name of someone who is to be added to the channel.
 person-name = User name

@@ -97,7 +97,7 @@ role-taken = { $name } does not have the role { $role } any more.
 role-removed = The role was deleted.
 role-saved = Saved.
 # When something was not done, and why.
-role-name-wrong = A role's name has 1 to 100 characters.
+role-name-wrong = A role's name has 1 to 100 characters, and no invisible ones that change the direction of the text.
 role-name-taken = There is already a role with this name.
 # When a role was not changed or deleted.
 role-gone = This role is not there any more, or you may not change it.

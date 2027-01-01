@@ -91,7 +91,7 @@ pub(crate) fn check(root: &Path, strict: bool) -> Result<(), String> {
     let program: Vec<_> = code
         .iter()
         .filter(|(path, _)| !is_test(path.strip_prefix(root).unwrap_or(path)))
-        .map(|(_, text)| strip_comments(&without_tests(text)))
+        .map(|(_, text)| without_tests(&strip_comments(text)))
         .collect();
     for id in source.keys() {
         let variant = format!("Key::{}", schema::variant_name(id));
@@ -197,64 +197,90 @@ fn matching_angle(s: &str) -> Option<usize> {
     None
 }
 
-/// Replaces `//` and `/* */` comments with spaces (keeping newlines, so offsets and line numbers
-/// survive) while leaving string and char literals intact.
+/// Replaces `//` and `/* */` comments with spaces, so offsets and line numbers survive, and leaves
+/// string and char literals intact.
 fn strip_comments(src: &str) -> String {
-    let chars: Vec<char> = src.chars().collect();
+    blank(src, false)
+}
+
+/// Replaces comments with spaces, and what is between the quotes of literals if `literals` says so.
+fn blank(src: &str, literals: bool) -> String {
     let mut out = String::with_capacity(src.len());
-    let mut i = 0;
-    let blank = |c: char| if c == '\n' { '\n' } else { ' ' };
-    while i < chars.len() {
-        match (chars[i], chars.get(i + 1).copied()) {
-            ('/', Some('/')) => {
-                while i < chars.len() && chars[i] != '\n' {
-                    out.push(' ');
-                    i += 1;
-                }
-            }
-            ('/', Some('*')) => {
-                let mut depth = 0usize;
-                while i < chars.len() {
-                    if chars[i] == '/' && chars.get(i + 1) == Some(&'*') {
-                        depth += 1;
-                        out.push_str("  ");
-                        i += 2;
-                    } else if chars[i] == '*' && chars.get(i + 1) == Some(&'/') {
-                        depth -= 1;
-                        out.push_str("  ");
-                        i += 2;
-                        if depth == 0 {
-                            break;
-                        }
-                    } else {
-                        out.push(blank(chars[i]));
-                        i += 1;
-                    }
-                }
-            }
-            ('"', _) => {
-                out.push('"');
-                i += 1;
-                while i < chars.len() && chars[i] != '"' {
-                    if chars[i] == '\\' && i + 1 < chars.len() {
-                        out.push(chars[i]);
-                        i += 1;
-                    }
-                    out.push(chars[i]);
-                    i += 1;
-                }
-                if i < chars.len() {
-                    out.push('"');
-                    i += 1;
-                }
-            }
-            (c, _) => {
+    let mut rest = src;
+    while let Some(c) = rest.chars().next() {
+        let is_word = |c: char| c.is_alphanumeric() || c == '_';
+        let (length, is_comment) = if rest.starts_with("//") {
+            (rest.find('\n').unwrap_or(rest.len()), true)
+        } else if rest.starts_with("/*") {
+            (block_comment(rest), true)
+        } else if let Some(length) = literal(rest) {
+            (length, false)
+        } else {
+            // The whole word, whose last letter could look like the beginning of a raw string.
+            let word = rest.find(|c| !is_word(c)).unwrap_or(rest.len());
+            out.push_str(&rest[..word.max(c.len_utf8())]);
+            rest = &rest[word.max(c.len_utf8())..];
+            continue;
+        };
+        let (piece, after) = rest.split_at(length);
+        for c in piece.chars() {
+            if (is_comment || literals) && c != '\n' {
+                out.extend(std::iter::repeat_n(' ', c.len_utf8()));
+            } else {
                 out.push(c);
-                i += 1;
             }
         }
+        rest = after;
     }
     out
+}
+
+/// How long the block comment is that `code` begins with. They can be in each other.
+fn block_comment(code: &str) -> usize {
+    let (mut depth, mut i) = (0_usize, 0);
+    while i < code.len() {
+        let rest = &code.as_bytes()[i..];
+        if rest.starts_with(b"/*") {
+            depth += 1;
+            i += 2;
+        } else if rest.starts_with(b"*/") {
+            depth -= 1;
+            i += 2;
+            if depth == 0 {
+                return i;
+            }
+        } else {
+            i += 1;
+        }
+    }
+    code.len()
+}
+
+/// How long the string or char literal is that `code` begins with, if there is one.
+fn literal(code: &str) -> Option<usize> {
+    let quoted = |quote: char| {
+        let mut is_escaped = false;
+        let end = code[1..].find(|c| {
+            let is_end = c == quote && !is_escaped;
+            is_escaped = c == '\\' && !is_escaped;
+            is_end
+        });
+        end.map_or(code.len(), |end| end + 2)
+    };
+    if code.starts_with('"') {
+        return Some(quoted('"'));
+    }
+    if let Some(char) = code.strip_prefix('\'') {
+        // Otherwise it is a lifetime.
+        let is_char = char.starts_with('\\') || char.chars().nth(1) == Some('\'');
+        return is_char.then(|| quoted('\''));
+    }
+    let raw = code.strip_prefix('b').unwrap_or(code).strip_prefix('r')?;
+    let text = raw.trim_start_matches('#');
+    let end = format!("\"{}", "#".repeat(raw.len() - text.len()));
+    let text = text.strip_prefix('"')?;
+    let length = text.find(&end).map_or(text.len(), |at| at + end.len());
+    Some(code.len() - text.len() + length)
 }
 
 type LocaleMessages = BTreeMap<String, MessageInfo>;
@@ -316,13 +342,36 @@ fn is_test(path: &Path) -> bool {
             .is_some_and(|name| name == "tests" || name.ends_with("_tests"))
 }
 
-/// A file without the module of its tests, which ends at the first brace at the beginning of a line.
-fn without_tests(text: &str) -> String {
-    let Some((before, tests)) = text.split_once("#[cfg(test)]\nmod tests {\n") else {
-        return text.to_owned();
-    };
-    let after = tests.split_once("\n}\n").map_or("", |(_, after)| after);
-    format!("{before}{after}")
+/// Code without what is only built for tests: modules, functions and `impl`s, whose comments
+/// [`strip_comments`] has taken out.
+fn without_tests(code: &str) -> String {
+    const MARK: &str = "#[cfg(test)]";
+    let bare = blank(code, true);
+    let (mut out, mut done) = (String::with_capacity(code.len()), 0);
+    for (at, _) in bare.match_indices(MARK) {
+        let Some(begin) = bare[at..].find(['{', ';']).map(|i| at + i) else {
+            break;
+        };
+        let item = &bare[at + MARK.len()..begin];
+        let mut words = item.split(|c: char| !c.is_alphanumeric() && c != '_');
+        if at < done || !words.any(|word| ["mod", "fn", "impl"].contains(&word)) {
+            continue;
+        }
+        let mut depth = 0_usize;
+        let end = bare[begin..].find(|c| {
+            match c {
+                '{' => depth += 1,
+                '}' => depth -= 1,
+                _ => {}
+            }
+            depth == 0
+        });
+        out.push_str(&code[done..at]);
+        done = end.map_or(code.len(), |end| begin + end + 1);
+        done += usize::from(code[done..].starts_with('\n'));
+    }
+    out.push_str(&code[done..]);
+    out
 }
 
 fn collect_rust_sources(root: &Path) -> Vec<(PathBuf, String)> {
@@ -388,6 +437,50 @@ mod tests {
         let more = format!("{code}\nfn c() {{}}\n");
         assert_eq!(without_tests(&more), "fn a() {}\n\n\nfn c() {}\n");
         assert_eq!(without_tests("fn a() {}"), "fn a() {}");
+    }
+
+    #[test]
+    fn all_that_is_only_for_tests_is_left_out() {
+        for (code, is_used) in [
+            (
+                "#[cfg(test)]\npub(super) mod tests {\n    Key::A\n}\n",
+                false,
+            ),
+            (
+                "#[cfg(test)]\n#[allow(dead_code)]\nmod more {\n    Key::A\n}\n",
+                false,
+            ),
+            (
+                "mod a {\n    #[cfg(test)]\n    fn b() {\n        Key::A\n    }\n}\n",
+                false,
+            ),
+            (
+                "#[cfg(test)]\nmod a {\n    r#\"\n}\n\"#; Key::A\n}\n",
+                false,
+            ),
+            (
+                "#[cfg(test)]\nmod a {\n    ['}', '\\'', '\"']; Key::A\n}\n",
+                false,
+            ),
+            (
+                "#[cfg(test)]\nmod a {}\n#[cfg(test)]\nmod b {\n    Key::A\n}\n",
+                false,
+            ),
+            ("#[cfg(test)]\nmod a;\nKey::A\n", true),
+            ("#[cfg(test)]\nmod a {\n}\nKey::A\n", true),
+            (
+                "#[cfg(test)]\nmod a {\n    \"{\"\n} // tests\nKey::A\n",
+                true,
+            ),
+            ("/*\n#[cfg(test)]\nmod tests {\n*/\nKey::A\n", true),
+            ("r\"\n#[cfg(test)]\nmod tests {\n\"; Key::A\n", true),
+            ("['\"', '\\\\']; (\"https://x\", Key::A)\n", true),
+            ("fn a<'a>(b: &'a str) { \"a/*b\"; Key::A }\n", true),
+            ("#[cfg(test)]\nuse a::{b, c};\nfn a() { Key::A }\n", true),
+        ] {
+            let program = without_tests(&strip_comments(code));
+            assert_eq!(program.contains("Key::A"), is_used, "{code}");
+        }
     }
 
     #[test]

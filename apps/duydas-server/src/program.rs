@@ -1,6 +1,7 @@
 //! The program that the operator starts (ADR 0072): it serves, and has the commands for users and
 //! channels. What it writes is in English, for operators only.
 
+use std::collections::HashMap;
 use std::env;
 use std::ffi::OsString;
 use std::fs;
@@ -626,20 +627,24 @@ fn serve(settings: Settings) -> Result<(), Failure> {
         connections: settings.connections,
         ..postgres::Options::default()
     };
-    let (mut trouble, mut late) = (Seldom::default(), Seldom::default());
+    let (mut troubles, mut late) = (HashMap::<String, Seldom>::new(), Seldom::default());
     let pool = Pool::new(settings.database, options, move |news| match news {
         postgres::News::Failed { error, left, .. } => say(&format!(
             "cannot connect to the database, {left} other connections are open: {error}"
         )),
         postgres::News::Connected => say("connected to the database again"),
-        postgres::News::Trouble { error, .. } if trouble.may() => {
-            say(&format!(
-                "the database did not do what somebody asked for. This is said at most once an \
-                 hour: {error}"
-            ));
+        postgres::News::Trouble { code, error, .. } => {
+            // By the class of the error, so that searches that take too long hide no full disk.
+            let class = code.get(..2).unwrap_or_default().to_owned();
+            if troubles.entry(class).or_default().may() {
+                say(&format!(
+                    "the database did not do what somebody asked for. This is said at most once an \
+                     hour for each kind of error: {error}"
+                ));
+            }
         }
         postgres::News::Late if late.may() => {
-            say("the database has more to do than it can, so some requests were refused");
+            say("there was no connection to the database in time, so some requests were refused");
         }
         _ => {}
     })?;
@@ -713,7 +718,7 @@ fn notices() -> impl FnMut(Notice<'_>) + Send + 'static {
     let (mut no_address, mut unknown_proxy) = (Seldom::default(), Seldom::default());
     let (mut not_accepted, mut crowded) = (Seldom::default(), Seldom::default());
     let (mut hasty, mut full) = (Seldom::default(), Seldom::default());
-    let mut not_hashed = Seldom::default();
+    let (mut not_hashed, mut busy) = (Seldom::default(), Seldom::default());
     move |notice| match notice {
         Notice::NoAddress => {
             if no_address.may() {
@@ -753,6 +758,11 @@ fn notices() -> impl FnMut(Notice<'_>) + Send + 'static {
                     "there is little room left for new connections, so the oldest ones of clients \
                      that are not signed in are closed. This may be an attack",
                 );
+            }
+        }
+        Notice::BusyDatabase => {
+            if busy.may() {
+                say("the database has more to do than it can, so some requests were refused");
             }
         }
         Notice::NotHashed(error) => {

@@ -607,6 +607,110 @@ fn the_keys_stop_at_the_end_of_a_last_row_that_is_taller_than_the_view() {
     }
 }
 
+/// A list in which rows that were never laid out are thought to be 50 px tall.
+struct Pages {
+    heights: Vec<f32>,
+    browsable: bool,
+    from_end: bool,
+}
+
+fn pages(state: &Pages) -> Element<'_, Msg> {
+    let rows = &state.heights[..];
+    let key = |height: &f32| std::ptr::from_ref(height).addr();
+    let list = virtual_list(rows, key, |height| {
+        crate::widgets::Space::new(100.0, *height).into()
+    });
+    let list = list
+        .estimate(50.0)
+        .follow_end(state.from_end)
+        .label("Pages");
+    if state.browsable {
+        list.browsable(true).into()
+    } else {
+        list.focusable(true).into()
+    }
+}
+
+/// Where the view of [`pages`] begins, from the top of all rows.
+fn pages_offset(ui: &mut UserInterface<Harness<Pages>>) -> f32 {
+    let tree = tree(ui);
+    let first = tree.children(find(&tree, Role::List, "Pages"))[0];
+    let (place, _) = tree.get(first).expect("a row").position.expect("a place");
+    let list = ui.layout_tree();
+    let heights = &ui.app().state.heights[..place as usize - 1];
+    heights.iter().sum::<f32>() + list.offset - list.children()[0].bounds().y
+}
+
+/// How tall the rows really are is only known once they are laid out.
+#[test]
+fn no_page_goes_past_what_nobody_has_seen() {
+    let patterns: [&[f32]; 8] = [
+        &[400.0],
+        &[150.0],
+        &[100.0],
+        &[20.0],
+        &[150.0, 52.0, 52.0],
+        &[280.0, 52.0, 52.0, 52.0, 52.0],
+        &[700.0, 30.0, 30.0],
+        &[299.0, 20.0, 310.0, 90.0],
+    ];
+    let ways = [
+        (true, Key::PageUp),
+        (true, Key::PageDown),
+        (false, Key::PageUp),
+        (false, Key::PageDown),
+    ];
+    for (pattern, (browsable, page)) in patterns.iter().flat_map(|p| ways.map(|way| (p, way))) {
+        let what = format!("{pattern:?}, browsable: {browsable}, {page:?}");
+        let heights: Vec<f32> = pattern.iter().copied().cycle().take(60).collect();
+        let end = heights.iter().sum::<f32>() - 300.0;
+        let from_end = page == Key::PageUp;
+        let state = Pages {
+            heights,
+            browsable,
+            from_end,
+        };
+        let mut ui = super::ui_with(state, pages, |_, _| {}, (400, 300), 1.0);
+        ui.event(window::Event::Access(AccessEvent::Activated));
+        let (mut before, goal) = if from_end { (end, 0.0) } else { (0.0, end) };
+        assert!((pages_offset(&mut ui) - before).abs() < 1.0, "{what}");
+        key(&mut ui, Key::Tab, false);
+        let mut presses = 0;
+        while (before - goal).abs() > 1.0 {
+            key(&mut ui, page, false);
+            let now = pages_offset(&mut ui);
+            let moved = (now - before).abs();
+            assert!(moved <= 300.0, "{what}: from {before} to {now}");
+            before = now;
+            presses += 1;
+            assert!(presses < 400, "{what}: ends at {before}, not at {goal}");
+        }
+    }
+}
+
+#[test]
+fn the_wheel_goes_as_far_as_it_was_turned() {
+    for (heights, from_end, notches) in [
+        (vec![400.0; 30], true, 10.0),
+        (vec![400.0; 30], false, -10.0),
+        (vec![20.0; 90], true, 10.0),
+        (vec![20.0; 90], false, -10.0),
+    ] {
+        let what = format!("{} px, {notches}", heights[0]);
+        let state = Pages {
+            heights,
+            browsable: false,
+            from_end,
+        };
+        let mut ui = super::ui_with(state, pages, |_, _| {}, (400, 300), 1.0);
+        ui.event(window::Event::Access(AccessEvent::Activated));
+        let before = pages_offset(&mut ui);
+        super::wheel(&mut ui, 10, 150, notches);
+        let moved = before - pages_offset(&mut ui);
+        assert!((moved - 48.0 * notches).abs() < 1.0, "{what}: {moved}");
+    }
+}
+
 /// The button is gone, but not the place that the user was at.
 #[test]
 fn the_list_takes_the_focus_of_what_goes_away_in_it() {

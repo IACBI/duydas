@@ -230,6 +230,8 @@ All notable changes to this project are documented here. The format follows [Kee
 - A channel with very long messages opens about seven times as fast, and new messages take less time in a channel that has been open for long (ADR 0132).
 - The server's log says when the database could not do something, or has too much to do (ADR 0132).
 - The scroll bar of an area with little height can be dragged.
+- Page Up and Page Down go through a channel without passing over messages that nobody has seen, and through the rest of a message that is taller than the window before they go to the next one.
+- A role can be changed even if its name has a character that new names may not have. The app also says now which characters those are.
 
 ### Security
 

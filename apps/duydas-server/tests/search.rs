@@ -2,12 +2,14 @@
 
 mod common;
 
+use std::sync::atomic::Ordering;
+use std::thread;
 use std::time::{Duration, Instant};
 
 use common::wire::{Browser, Reply, Running};
 use common::{in_database, open, user};
 use duydas_core::search::Query;
-use duydas_postgres::Connection;
+use duydas_postgres::{Connection, Isolation};
 use duydas_proto::Message;
 use duydas_proto::requests::{FoundMessages, FoundPlace, Search};
 use duydas_proto::v1::{Error, ErrorCode};
@@ -318,6 +320,66 @@ fn session(connection: &mut Connection, name: &str) -> (i64, Tokens) {
     let code = Given::new(String::new());
     let tokens = account::sign_in(connection, user, &password, None, &code, "test");
     (user, tokens.expect("a session").tokens)
+}
+
+/// Each user may look for ten things at once, and a hundred may wait.
+#[test]
+fn the_operator_hears_of_too_many_searches() {
+    in_database!("duydas_q_busy", |config| {
+        let connection = &mut open(config);
+        // One address may not ask for so much at once.
+        let rules = Rules {
+            behind_proxy: true,
+            ..Rules::default()
+        };
+        let server = Running::with(config, None, rules);
+        let users: Vec<_> = (0..12)
+            .map(|n| {
+                let (user, tokens) = session(connection, &format!("user{n}"));
+                store::create_channel(connection, user, "genel").expect("a channel");
+                tokens
+            })
+            .collect();
+        let mut held = connection.begin(Isolation::ReadCommitted).expect("begun");
+        held.batch("LOCK TABLE messages IN ACCESS EXCLUSIVE MODE")
+            .expect("locked");
+        let search = Search {
+            text: "x".to_owned(),
+            ..Search::default()
+        };
+        let mut all = Vec::new();
+        for n in 0..120 {
+            let token = users[n % 12].access.text();
+            let mut browser = Browser::new(server.address);
+            let bearer = format!("Bearer {token}");
+            let fields = [
+                ("Content-Type", "application/x-protobuf"),
+                ("Authorization", &*bearer),
+                (
+                    "X-Forwarded-For",
+                    ["192.0.2.1", "192.0.2.2", "192.0.2.3"][n % 3],
+                ),
+            ];
+            browser.say("POST", "/v1/search", &fields, &search.encode());
+            all.push(browser);
+        }
+        let begun = Instant::now();
+        while !server.is_busy.load(Ordering::Relaxed) {
+            assert!(begun.elapsed() < common::PATIENCE, "nobody is told");
+            thread::sleep(Duration::from_millis(20));
+        }
+        held.rollback().expect("the end");
+        let mut answers = [0; 2];
+        for mut browser in all {
+            match browser.hear().expect("an answer").status {
+                200 => answers[0] += 1,
+                503 => answers[1] += 1,
+                other => panic!("{other}"),
+            }
+        }
+        assert_eq!(answers[0] + answers[1], 120);
+        assert!(answers[0] >= 100 && answers[1] > 0, "{answers:?}");
+    });
 }
 
 #[test]

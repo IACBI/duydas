@@ -720,6 +720,21 @@ fn an_invite_is_only_into_channels_that_the_user_is_in() {
     assert_eq!(asked(&commands), [create_invite(1, 7, &[3])]);
 }
 
+/// Each of them leads into many channels, and the page is made anew with every move of the pointer.
+#[test]
+fn only_the_invites_near_the_view_are_made() {
+    let (mut ui, _commands) = at(Page::Invites);
+    let all = (1..=1000).map(|id| invite(id, "cem", &[3, 9])).collect();
+    answer(&mut ui, Manage::Invites, Ok(Managed::Invites(all)));
+    let made = buttons(&tree(&mut ui), &take_back("#genel, #oyun")).len();
+    assert!((2..40).contains(&made), "{made}");
+}
+
+fn take_back(into: &str) -> String {
+    let label = duydas_i18n::args!(invite = into);
+    Localizer::new(UiLocale::SHIPPED[0]).tr_args(Key::InviteRemoveLabel, &label)
+}
+
 #[test]
 fn invites_say_what_they_are_good_for_and_can_be_taken_back() {
     let (mut ui, commands) = at(Page::Invites);
@@ -749,10 +764,6 @@ fn invites_say_what_they_are_good_for_and_can_be_taken_back() {
         "of oneself"
     );
     asked(&commands);
-    let take_back = |into: &str| {
-        let label = duydas_i18n::args!(invite = into);
-        Localizer::new(UiLocale::SHIPPED[0]).tr_args(Key::InviteRemoveLabel, &label)
-    };
     let first = take_back("#genel, #oyun");
     push(&mut ui, &first);
     let ask = {

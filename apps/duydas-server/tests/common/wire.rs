@@ -3,6 +3,7 @@
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -14,7 +15,7 @@ use duydas_postgres::{Config, Options, Pool};
 use duydas_proto::Message;
 use duydas_proto::v1::{ClientFrame, ClientFrameKind, ServerFrame, ServerFrameKind};
 use duydas_server::password::Passwords;
-use duydas_server::serve::{Database, News, Rules, server};
+use duydas_server::serve::{Database, News, Notice, Rules, server};
 use duydas_server::store::{self, LogId};
 use duydas_server::voice::{Addresses, Calls, Sockets};
 
@@ -26,6 +27,8 @@ pub(crate) struct Running {
     pub(crate) handle: Handle<News>,
     /// The name of its logs.
     pub(crate) log: LogId,
+    /// Whether the operator was told that the database has too much to do.
+    pub(crate) is_busy: Arc<AtomicBool>,
     thread: Option<thread::JoinHandle<()>>,
 }
 
@@ -96,6 +99,8 @@ impl Running {
         let pool = Pool::new(config.clone(), options, |_| {}).expect("a pool");
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("a port");
         let address = listener.local_addr().expect("an address");
+        let is_busy = Arc::new(AtomicBool::new(false));
+        let busy = Arc::clone(&is_busy);
         let server = server(
             vec![listener],
             Database { pool, log },
@@ -103,7 +108,11 @@ impl Running {
             tls,
             rules,
             calls,
-            |_| {},
+            move |notice| {
+                if matches!(notice, Notice::BusyDatabase) {
+                    busy.store(true, Ordering::Relaxed);
+                }
+            },
         )
         .expect("a server");
         let handle = server.handle();
@@ -112,6 +121,7 @@ impl Running {
             address,
             handle,
             log,
+            is_busy,
             thread: Some(thread),
         }
     }
