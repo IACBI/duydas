@@ -1139,12 +1139,9 @@ impl Conversation {
             name = name.focus(revision);
         }
         // Those in the call come and go, and with them what has the keys. So do the buttons of all
-        // channels when there get to be very many of them. Enter does no harm here, but on a page it
-        // would close that. Whoever is taken out of a channel may be typing there, which is not to go
-        // on in this one.
-        let is_messages = self.pages.page == Page::Messages && self.shown.is_some();
-        let catcher = self.calls_in().or(self.shown);
-        let name = name.catch_focus(is_messages && catcher == Some(channel.id));
+        // channels when there get to be very many of them. Enter does no harm at this one, but on a
+        // page it would close that.
+        let name = name.catch_focus(is_shown && self.pages.page == Page::Messages);
         let name = Element::from(name).key("name");
         let members = self.members_of(l, theme, channel.id, loudness);
         let all = [name].into_iter().chain(members);
@@ -1171,8 +1168,13 @@ impl Conversation {
 
     fn fill_side(&mut self) {
         self.side_revision += 1;
+        let was_long = !self.side.is_empty();
         self.side.clear();
-        if self.channels.len() > MOST_CHANNELS_AT_ONCE {
+        let is_long = self.channels.len() > MOST_CHANNELS_AT_ONCE;
+        if is_long != was_long {
+            self.pages.keep_side_keys();
+        }
+        if is_long {
             let channels = self.channels.iter().enumerate();
             let channels = channels.map(|(place, channel)| Side::Channel(channel.id, place));
             self.side.extend(channels);

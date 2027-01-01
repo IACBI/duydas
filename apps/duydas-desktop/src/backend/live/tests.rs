@@ -514,11 +514,19 @@ fn what_a_shown_channel_drops_is_told_and_comes_again() {
     hands.until_shown(3);
     let position = hands.live.cache.positions().find(|(id, _)| *id == 3);
     let position = position.expect("it is known").1;
+    let user_id = hands.live.user_id.expect("signed in");
+    // The last one answers the first one, which is the user's and is dropped then.
     let message = |sequence| Update::Message {
         channel_id: 3,
         sequence,
         message: MessageCreated {
-            content: "a".repeat(4 << 20),
+            author_id: user_id + u64::from(sequence > position + 1),
+            content: "a".repeat((4 << 20) + 1),
+            reply_to: if sequence == position + 8 {
+                position + 1
+            } else {
+                0
+            },
             ..MessageCreated::default()
         },
     };
@@ -539,14 +547,16 @@ fn what_a_shown_channel_drops_is_told_and_comes_again() {
             before,
         },
         Event::Message { message, .. },
-        ..,
+        Event::Arrived {
+            is_answer: true, ..
+        },
     ] = &events[..]
     else {
         panic!("not told");
     };
     assert_eq!(message.sequence, position + 8);
     assert_eq!(hands.live.older_than(3), Some(*before));
-    assert!((position + 1..position + 8).contains(before), "{before}");
+    assert!((position + 2..position + 8).contains(before), "{before}");
 
     // What they get is what comes before the first one now, and they stay where they are.
     let before = *before;
@@ -556,6 +566,22 @@ fn what_a_shown_channel_drops_is_told_and_comes_again() {
         panic!("{events:?}");
     };
     assert!(messages.iter().all(|message| message.sequence < before));
+    assert!(hands.has_no_question());
+}
+
+/// The channel can come to begin again where it did, and the window waits for an answer.
+#[test]
+fn a_question_that_is_over_does_not_stand_for_another_one() {
+    let chat = Chat::new(&[(3, "genel", 60)]);
+    let mut hands = Hands::sign_in(&chat);
+    hands.until_shown(3);
+    hands.live.older();
+    hands.live.asked[0].is_over = true;
+    hands.live.older();
+    let is_it = |news: &News| matches!(news, News::Older { .. });
+    assert!(hands.until(is_it).is_empty());
+    let events = hands.until(is_it);
+    assert!(matches!(&*events, [Event::Older { older: None, .. }]));
     assert!(hands.has_no_question());
 }
 

@@ -1055,15 +1055,7 @@ impl<'a, T, M: Clone> Widget<M> for VirtualList<'a, T, M> {
             // Asked for the end: it holds even if the last measurements moved it.
             state.follow = follow_end;
         }
-        // Away from an end, the next approach to it tells the app again, even when the view got
-        // away by rows added there rather than by scrolling.
-        if state.offset >= state.viewport {
-            state.asked_start = false;
-        }
-        if state.max_offset() - state.offset >= state.viewport {
-            state.asked_end = false;
-        }
-        let was_scrolled = state.toward.is_some();
+        let has_news = state.toward.is_some() || state.asked_start || state.asked_end;
         // Pin the content coordinates to a row near the view, and keep them while the rows in
         // view stay within reach of it. Positions are taken as distances from the pinned row,
         // which stay exact however long the list is.
@@ -1185,7 +1177,7 @@ impl<'a, T, M: Clone> Widget<M> for VirtualList<'a, T, M> {
             bar: metrics,
         };
         self.batches.set(layout, batch);
-        if was_scrolled {
+        if has_news {
             cx.tell_when_drawn();
         }
         let clip = Rect::new(0.0, 0.0, (size.width - gutter).max(0.0), size.height);
@@ -1442,12 +1434,15 @@ impl<T, M: Clone> VirtualList<'_, T, M> {
     /// It goes by `drawn`, as a parent may have laid the list out again in another size.
     fn tell(&self, cx: &mut EventCx<'_, M>, node: &Node, drawn: Bar) {
         let state = cx.state::<State>(node);
+        let above = drawn.offset;
+        let below = drawn.content - drawn.viewport - drawn.offset;
+        // Away from an end, the next approach to it tells the app again, even when the view got
+        // away by rows added there rather than by scrolling.
+        state.asked_start &= above < drawn.viewport;
+        state.asked_end &= below < drawn.viewport;
         let (left, asked, message) = match state.toward.take() {
-            Some(Toward::Start) => (drawn.offset, &mut state.asked_start, &self.on_reach_start),
-            Some(Toward::End) => {
-                let left = drawn.content - drawn.viewport - drawn.offset;
-                (left, &mut state.asked_end, &self.on_reach_end)
-            }
+            Some(Toward::Start) => (above, &mut state.asked_start, &self.on_reach_start),
+            Some(Toward::End) => (below, &mut state.asked_end, &self.on_reach_end),
             None => return,
         };
         if left < drawn.viewport

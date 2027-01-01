@@ -924,6 +924,15 @@ impl Live {
             return;
         }
         let older = self.shown.map(|channel_id| self.older_than(channel_id));
+        // What is answered can be among what the channel drops as the answer comes.
+        let is_answer = match &update {
+            Update::Message {
+                channel_id,
+                message,
+                ..
+            } => self.is_answer(*channel_id, message.reply_to),
+            _ => false,
+        };
         self.cache.apply(&update);
         match update {
             // Those that were written may be gone with the old logs, and if not, they come with the
@@ -1003,7 +1012,7 @@ impl Live {
                 let arrived = (self.user_id.is_some_and(|id| id != message.author_id)).then(|| {
                     Event::Arrived {
                         channel_id,
-                        is_answer: self.is_answer(channel_id, message.reply_to),
+                        is_answer,
                         message: start_of(&message),
                     }
                 });
@@ -1105,7 +1114,7 @@ impl Live {
     /// Whether the message with this number is one of the user's. Of a channel that nobody looks at,
     /// only the last ones are here.
     fn is_answer(&self, channel_id: u64, reply_to: u64) -> bool {
-        let timeline = self.cache.timeline(channel_id);
+        let timeline = self.cache.timeline(channel_id).filter(|_| reply_to != 0);
         timeline.is_some_and(|timeline| {
             let answered = timeline.messages().rev().find(|m| m.sequence == reply_to);
             answered.is_some_and(|message| self.user_id == Some(message.author_id))
@@ -1160,7 +1169,8 @@ impl Live {
 
     fn ask(&mut self, ask: Ask) {
         // What failed comes again by itself.
-        if !self.asked.iter().any(|asked| asked.ask == ask) {
+        let is_asked = |asked: &Asked| asked.ask == ask && !asked.is_over;
+        if !self.asked.iter().any(is_asked) {
             self.asked.push(Asked {
                 ask,
                 has_failed: false,

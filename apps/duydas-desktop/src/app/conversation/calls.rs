@@ -266,13 +266,6 @@ impl Conversation {
         self.tell_volumes()
     }
 
-    /// The channel in whose call the user is or on the way into.
-    pub(super) fn calls_in(&self) -> Option<u64> {
-        let own = self.calls.own.as_ref();
-        let own = own.filter(|own| !matches!(own.stage, Stage::Over(_)));
-        own.map(|own| own.channel_id)
-    }
-
     /// A list whose person went away does not open by itself when they come back.
     fn settle_volume(&mut self) {
         let own = self.calls.own.as_ref().filter(|own| own.stage == Stage::In);

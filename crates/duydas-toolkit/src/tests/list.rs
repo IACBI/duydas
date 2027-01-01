@@ -1359,6 +1359,10 @@ fn the_layout_that_is_drawn_says_whether_an_end_is_near() {
         super::frame(&mut ui);
         assert_eq!(row_at(&mut ui, 1), Some(1010));
         assert_eq!(count(&ui, "reached start"), told);
+        // It is still as near, or comes near now.
+        wheel(&mut ui, 50, 50, if told == 1 { 1.0 } else { 120.0 / 48.0 });
+        super::frame(&mut ui);
+        assert_eq!(count(&ui, "reached start"), 1);
     }
 }
 

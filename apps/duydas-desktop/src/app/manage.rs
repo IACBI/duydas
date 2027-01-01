@@ -901,6 +901,16 @@ impl Pages {
         self.keys.0 = Keys::Stay;
     }
 
+    /// What is beside the messages is all made anew. What got the keys there would take them again,
+    /// wherever the user has gone since.
+    pub(super) fn keep_side_keys(&mut self) {
+        if let Keys::Channel(_) | Keys::VolumeName(_) | Keys::Volumes(_) | Keys::Buttons =
+            self.keys.0
+        {
+            self.keep_keys();
+        }
+    }
+
     /// Whether the keys were last sent to a question, or to where they wait for its answer.
     pub(super) fn has_question_keys(&self) -> bool {
         matches!(self.keys.0, Keys::Ask(_) | Keys::Keep | Keys::Close)
