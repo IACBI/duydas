@@ -13,11 +13,11 @@
 
 ## Decision
 
-**Once 20,000 messages came to the open channel, or 32 MiB of text, that much of it stays.** What goes is what comes from the server again when somebody scrolls there. It happens only then, and not when older messages are loaded: whoever reads far back keeps their place until so many new ones came that they are hardly reading any more. Only a new message does it, and the window hears of it in the same step, so what it has and what the cache has never differ.
+**Once 20,000 messages came to the open channel, or 32 MiB of text, that much of it stays.** What goes is what comes from the server again when somebody scrolls there. It happens only then, and not when older messages are loaded: whoever reads far back keeps their place until so many new ones came that they are hardly reading any more. Only a new message does it, and the window hears of it just before it hears of that message. Older messages that were on their way then would end where nothing is any more, so the app asks for others in their place.
 
-**More than 100 channels have a list that makes only those in view.** It looks the same, pixel for pixel. Tab stops once at the list, and the arrow keys go from channel to channel, as in the messages: nobody wants to press Tab a thousand times. The heading stays above the list, where a screen reader finds it as a heading. The buttons for the server are its last row, as a small window has no room for them beside it.
+**More than 100 channels have a list that makes only those in view.** It looks the same, pixel for pixel. Tab stops once at the list, and the arrow keys go from channel to channel, as in the messages: nobody wants to press Tab a thousand times. The heading stays above the list, where a screen reader finds it as a heading. The buttons for the server are its last row, as a small window has no room for them beside it. What had the keys in the one list is not in the other, so the channel that is shown gets them, or the new list if that channel is out of view.
 
-**A list tells the app that an end is near once a layout knows where the view is.** A widget can ask for that with `LayoutCx::tell_when_drawn`, and gets `Event::Drawn` after the frame. The app hears it one frame later than before, and always at the right page.
+**A list tells the app that an end is near once a layout knows where the view is.** A widget can ask for that with `LayoutCx::tell_when_drawn`, and gets `Event::Drawn` after the frame. The app hears it one frame later than before, and always at the right page. Once another row is the first, the app hears of the start again, as there may be more before it.
 
 ## Alternatives
 
@@ -29,4 +29,5 @@
 
 - The app takes 38 to 49 MB in the channel that took 342 before, and stays there. [The numbers](../performance.md#baseline-an-open-channel-and-very-many-channels-2027-01-02).
 - Somebody who leaves a channel open at an old message finds another one there after 20,000 new ones.
+- When the 101st channel comes, or goes, the list of channels is at its top again.
 - Rows that no layout has seen still count as high as the guess. So "near" is what is known by then, and the app hears again with the next turn of the wheel.
