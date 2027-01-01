@@ -297,9 +297,6 @@ class_methods!(NSCursor {
     arrow = c"arrowCursor"() -> NSCursor;
     i_beam = c"IBeamCursor"() -> NSCursor;
     pointing_hand = c"pointingHandCursor"() -> NSCursor;
-    resize_left_right = c"resizeLeftRightCursor"() -> NSCursor;
-    resize_up_down = c"resizeUpDownCursor"() -> NSCursor;
-    operation_not_allowed = c"operationNotAllowedCursor"() -> NSCursor;
 });
 
 methods!(NSTextInputContext {

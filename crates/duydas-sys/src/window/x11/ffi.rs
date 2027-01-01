@@ -168,10 +168,6 @@ pub(super) mod xn {
 pub(super) const XC_LEFT_PTR: c_uint = 68;
 pub(super) const XC_XTERM: c_uint = 152;
 pub(super) const XC_HAND2: c_uint = 60;
-pub(super) const XC_SB_H_DOUBLE_ARROW: c_uint = 108;
-pub(super) const XC_SB_V_DOUBLE_ARROW: c_uint = 116;
-pub(super) const XC_CIRCLE: c_uint = 24;
-pub(super) const XC_WATCH: c_uint = 150;
 
 // libc.
 pub(super) const LC_CTYPE: c_int = 0;

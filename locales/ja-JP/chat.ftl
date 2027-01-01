@@ -1,7 +1,5 @@
 composer-placeholder = #{ $channel } へメッセージを送信
 composer-hint = Enter で送信 · Shift+Enter で改行
-# Japanese has no grammatical plural; a counter word is used instead.
-message-count = { $countText } 件のメッセージ
 composer-send = 送信
 message-history = メッセージ
 channels-heading = チャンネル

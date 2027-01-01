@@ -76,11 +76,6 @@ impl Paragraph {
         &self.shaped
     }
 
-    /// Physical pixels per logical pixel when it was laid out.
-    pub fn scale(&self) -> f32 {
-        self.scale
-    }
-
     /// The width lines were broken at, in physical pixels.
     pub fn width(&self) -> Option<f32> {
         self.width

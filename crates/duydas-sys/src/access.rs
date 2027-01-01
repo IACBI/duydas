@@ -321,6 +321,18 @@ impl Tree {
         self.entries.get(&id)?.parent
     }
 
+    /// Whether a list is the menu of a combo box, or an item is in one.
+    #[cfg(any(target_os = "linux", target_os = "macos", test))]
+    pub(crate) fn in_menu(&self, id: NodeId) -> bool {
+        let has = |id: Option<NodeId>, role| {
+            id.and_then(|id| self.get(id))
+                .is_some_and(|node| node.role == role)
+        };
+        let is_menu =
+            |id: NodeId| has(Some(id), Role::List) && has(self.parent(id), Role::ComboBox);
+        is_menu(id) || self.parent(id).is_some_and(is_menu)
+    }
+
     /// The sibling `by` places after the node, or before it.
     pub fn sibling(&self, id: NodeId, by: isize) -> Option<NodeId> {
         let entry = self.entries.get(&id)?;
@@ -369,7 +381,7 @@ impl Tree {
     }
 }
 
-fn contains(rect: Rect, x: i32, y: i32) -> bool {
+pub(crate) fn contains(rect: Rect, x: i32, y: i32) -> bool {
     let within = |at: i32, start: i32, length: u32| {
         let along = i64::from(at) - i64::from(start);
         along >= 0 && along < i64::from(length)
@@ -1038,5 +1050,30 @@ pub(crate) mod tests {
         // An empty last line is a line to move to.
         let blank = Plain("a\n");
         assert_eq!(step_range(&blank, TextUnit::Line, 0..2, 1), (2..2, 1));
+    }
+
+    #[test]
+    fn only_the_list_of_a_combo_box_is_a_menu() {
+        let mut tree = Tree::new();
+        let add = |tree: &mut Tree, parent, id, role| {
+            assert!(tree.push(parent, NodeId(id), Node::new(role)));
+            NodeId(id)
+        };
+        let combo = add(&mut tree, NodeId::WINDOW, 1, Role::ComboBox);
+        let menu = add(&mut tree, combo, 2, Role::List);
+        let option = add(&mut tree, menu, 3, Role::ListItem);
+        let part = add(&mut tree, option, 4, Role::Text);
+        let list = add(&mut tree, NodeId::WINDOW, 5, Role::List);
+        let item = add(&mut tree, list, 6, Role::ListItem);
+        for (id, is_in) in [
+            (combo, false),
+            (menu, true),
+            (option, true),
+            (part, false),
+            (list, false),
+            (item, false),
+        ] {
+            assert_eq!(tree.in_menu(id), is_in, "{id:?}");
+        }
     }
 }

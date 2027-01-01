@@ -1,7 +1,5 @@
 //! Divider lines.
 
-use duydas_render::Color;
-
 use crate::Element;
 use crate::geometry::Size;
 use crate::layout::{Length, Limits, Node, Sizing};
@@ -11,41 +9,16 @@ use crate::widget::{DrawCx, LayoutCx, Widget};
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Rule {
     horizontal: bool,
-    thickness: f32,
-    color: Option<Color>,
 }
 
 /// A line across the width, one logical pixel thick.
 pub fn horizontal_rule() -> Rule {
-    Rule {
-        horizontal: true,
-        thickness: 1.0,
-        color: None,
-    }
+    Rule { horizontal: true }
 }
 
 /// A line down the height, one logical pixel thick.
 pub fn vertical_rule() -> Rule {
-    Rule {
-        horizontal: false,
-        ..horizontal_rule()
-    }
-}
-
-impl Rule {
-    /// The thickness in logical pixels; never thinner than one physical pixel.
-    #[must_use]
-    pub fn thickness(mut self, thickness: f32) -> Self {
-        self.thickness = thickness;
-        self
-    }
-
-    /// The color.
-    #[must_use]
-    pub fn color(mut self, color: Color) -> Self {
-        self.color = Some(color);
-        self
-    }
+    Rule { horizontal: false }
 }
 
 impl<M> Widget<M> for Rule {
@@ -53,11 +26,11 @@ impl<M> Widget<M> for Rule {
         if self.horizontal {
             Sizing {
                 width: Length::Fill,
-                height: Length::Fixed(self.thickness),
+                height: Length::Fixed(1.0),
             }
         } else {
             Sizing {
-                width: Length::Fixed(self.thickness),
+                width: Length::Fixed(1.0),
                 height: Length::Fill,
             }
         }
@@ -69,7 +42,7 @@ impl<M> Widget<M> for Rule {
     }
 
     fn draw(&self, cx: &mut DrawCx<'_>, node: &Node) {
-        let color = self.color.unwrap_or(cx.theme().border);
+        let color = cx.theme().border;
         let mut rect = cx.snap(node.bounds());
         // At least one physical pixel, so the line never vanishes at a fractional scale.
         if self.horizontal && rect.height() == 0 {

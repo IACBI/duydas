@@ -6,6 +6,7 @@ use std::net::{Shutdown, TcpListener, TcpStream};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use duydas_core::permissions::Permissions;
 use duydas_core::{Emoji, piece_bytes, pieces};
 use duydas_net::{http, websocket};
 use duydas_proto::Message;
@@ -990,14 +991,14 @@ fn authenticator(data: &mut Data, what: &[&str], body: &[u8]) -> Result<Vec<u8>,
     }
 }
 
-const SEND_MESSAGES: u64 = 1 << 1;
-const MANAGE_MESSAGES: u64 = 1 << 2;
-const MANAGE_CHANNELS: u64 = 1 << 5;
-const MANAGE_ROLES: u64 = 1 << 6;
-const KICK_MEMBERS: u64 = 1 << 7;
-const BAN_MEMBERS: u64 = 1 << 8;
-const CREATE_INVITES: u64 = 1 << 9;
-const ADMINISTRATOR: u64 = 1 << 63;
+const SEND_MESSAGES: u64 = Permissions::SEND_MESSAGES.bits();
+const MANAGE_MESSAGES: u64 = Permissions::MANAGE_MESSAGES.bits();
+const MANAGE_CHANNELS: u64 = Permissions::MANAGE_CHANNELS.bits();
+const MANAGE_ROLES: u64 = Permissions::MANAGE_ROLES.bits();
+const KICK_MEMBERS: u64 = Permissions::KICK_MEMBERS.bits();
+const BAN_MEMBERS: u64 = Permissions::BAN_MEMBERS.bits();
+const CREATE_INVITES: u64 = Permissions::CREATE_INVITES.bits();
+const ADMINISTRATOR: u64 = Permissions::ADMINISTRATOR.bits();
 
 fn needs(data: &Data, permission: u64) -> Result<(), ErrorCode> {
     let may = data.permissions & (permission | ADMINISTRATOR) != 0;

@@ -89,13 +89,6 @@ pub struct VisualRun {
     pub level: u8,
 }
 
-impl VisualRun {
-    /// The run's direction.
-    pub fn direction(&self) -> Direction {
-        Direction::of_level(self.level)
-    }
-}
-
 /// Text with its embedding levels resolved.
 #[derive(Clone, Debug)]
 pub struct Bidi<'a> {
@@ -136,11 +129,6 @@ impl<'a> Bidi<'a> {
             paragraphs,
             levels,
         }
-    }
-
-    /// The text.
-    pub fn text(&self) -> &'a str {
-        self.text
     }
 
     /// The paragraphs, in order. Empty text has one empty paragraph.

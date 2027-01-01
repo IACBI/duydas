@@ -259,10 +259,6 @@ pub(super) const USER_DEFAULT_SCREEN_DPI: u32 = 96;
 pub(super) const IDC_ARROW: usize = 32512;
 pub(super) const IDI_APPLICATION: usize = 32512;
 pub(super) const IDC_IBEAM: usize = 32513;
-pub(super) const IDC_WAIT: usize = 32514;
-pub(super) const IDC_SIZEWE: usize = 32644;
-pub(super) const IDC_SIZENS: usize = 32645;
-pub(super) const IDC_NO: usize = 32648;
 pub(super) const IDC_HAND: usize = 32649;
 
 // Virtual keys.

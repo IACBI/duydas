@@ -4,7 +4,7 @@ use std::borrow::Cow;
 
 use duydas_render::Color;
 use duydas_sys::access::{Node as AccessNode, Role};
-use duydas_text::layout::{Align, LineHeight};
+use duydas_text::layout::Align;
 
 use crate::access::AccessCx;
 use crate::event::{Event, Status};
@@ -24,7 +24,6 @@ pub struct Text<'a> {
     is_unseen: bool,
     is_untold: bool,
     width: Length,
-    height: Length,
 }
 
 /// Text, 15 logical pixels by default, in the surrounding text color.
@@ -38,7 +37,6 @@ pub fn text<'a>(content: impl Into<Cow<'a, str>>) -> Text<'a> {
         is_unseen: false,
         is_untold: false,
         width: Length::Shrink,
-        height: Length::Shrink,
     }
 }
 
@@ -54,13 +52,6 @@ impl Text<'_> {
     #[must_use]
     pub fn weight(mut self, weight: Weight) -> Self {
         self.style.weight = weight;
-        self
-    }
-
-    /// The line height.
-    #[must_use]
-    pub fn line_height(mut self, line_height: LineHeight) -> Self {
-        self.style.line_height = line_height;
         self
     }
 
@@ -116,25 +107,18 @@ impl Text<'_> {
         self.width = width.into();
         self
     }
-
-    /// The height.
-    #[must_use]
-    pub fn height(mut self, height: impl Into<Length>) -> Self {
-        self.height = height.into();
-        self
-    }
 }
 
 impl<M> Widget<M> for Text<'_> {
     fn sizing(&self) -> Sizing {
         Sizing {
             width: self.width,
-            height: self.height,
+            height: Length::Shrink,
         }
     }
 
     fn layout(&self, cx: &mut LayoutCx<'_>, limits: &Limits) -> Node {
-        let limits = limits.width(self.width).height(self.height);
+        let limits = limits.width(self.width);
         let scale = cx.scale();
         let max = limits.max().width;
         let width = max.is_finite().then_some(max * scale);
@@ -146,7 +130,7 @@ impl<M> Widget<M> for Text<'_> {
             }
         };
         let mut paragraph = laid(width);
-        let size = limits.resolve(self.width, self.height, paragraph.size());
+        let size = limits.resolve(self.width, Length::Shrink, paragraph.size());
         // Lines are placed across the width they were broken at; lay them out again at the
         // final width so alignment (and right-to-left text) lands inside the box. The content's
         // own width, in physical pixels exactly, breaks no line that fit before.

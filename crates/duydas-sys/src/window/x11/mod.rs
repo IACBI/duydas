@@ -1730,11 +1730,7 @@ impl Inner {
         let shape = match cursor {
             Cursor::Text => ffi::XC_XTERM,
             Cursor::Pointer => ffi::XC_HAND2,
-            Cursor::ResizeHorizontal => ffi::XC_SB_H_DOUBLE_ARROW,
-            Cursor::ResizeVertical => ffi::XC_SB_V_DOUBLE_ARROW,
-            Cursor::NotAllowed => ffi::XC_CIRCLE,
-            Cursor::Wait => ffi::XC_WATCH,
-            _ => ffi::XC_LEFT_PTR,
+            Cursor::Default => ffi::XC_LEFT_PTR,
         };
         let c = self.conn.font_cursor(shape);
         self.cursors.borrow_mut().insert(cursor, c);

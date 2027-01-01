@@ -6,7 +6,7 @@ use std::thread::{self, JoinHandle};
 use super::*;
 use crate::calls::{self, Why};
 use crate::outbox::New;
-use crate::session::Memory;
+use crate::session::{Memory, lock};
 use crate::stand_in::{Asked, Reply, StandIn, Talk, answer, nobody, refuse, written};
 use crate::voice;
 use duydas_proto::requests::Tokens;

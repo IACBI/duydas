@@ -60,7 +60,6 @@ pub struct TextEditor<'a, M> {
     style: TextStyle,
     padding: Padding,
     width: Length,
-    height: Length,
     max_height: f32,
     reveal: bool,
     focus: Option<u64>,
@@ -80,7 +79,6 @@ pub fn text_editor<'a, M>(content: &'a Content) -> TextEditor<'a, M> {
         style: TextStyle::default(),
         padding: Padding::all(8.0),
         width: Length::Fill,
-        height: Length::Shrink,
         max_height: f32::INFINITY,
         reveal: false,
         focus: None,
@@ -172,13 +170,6 @@ impl<'a, M> TextEditor<'a, M> {
     #[must_use]
     pub fn width(mut self, width: impl Into<Length>) -> Self {
         self.width = width.into();
-        self
-    }
-
-    /// The height; by default, the text's.
-    #[must_use]
-    pub fn height(mut self, height: impl Into<Length>) -> Self {
-        self.height = height.into();
         self
     }
 
@@ -340,15 +331,12 @@ impl<M: Clone> Widget<M> for TextEditor<'_, M> {
     fn sizing(&self) -> Sizing {
         Sizing {
             width: self.width,
-            height: self.height,
+            height: Length::Shrink,
         }
     }
 
     fn layout(&self, cx: &mut LayoutCx<'_>, limits: &Limits) -> Node {
-        let limits = limits
-            .width(self.width)
-            .height(self.height)
-            .max_height(self.max_height);
+        let limits = limits.width(self.width).max_height(self.max_height);
         let scale = cx.scale();
         let padding = self.padding;
         let inner = (limits.max().width - padding.horizontal()).max(0.0);
@@ -408,7 +396,7 @@ impl<M: Clone> Widget<M> for TextEditor<'_, M> {
         let frame = |content: Size| {
             let size = limits.resolve(
                 self.width,
-                self.height,
+                Length::Shrink,
                 Size::new(
                     content.width + padding.horizontal(),
                     content.height + padding.vertical(),

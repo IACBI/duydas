@@ -722,14 +722,6 @@ pub enum Cursor {
     Text,
     /// Hand, for links and buttons.
     Pointer,
-    /// Horizontal resize.
-    ResizeHorizontal,
-    /// Vertical resize.
-    ResizeVertical,
-    /// The action is not allowed.
-    NotAllowed,
-    /// Busy.
-    Wait,
 }
 
 /// Why a window operation failed.

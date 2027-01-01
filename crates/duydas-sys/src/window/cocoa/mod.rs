@@ -616,13 +616,9 @@ fn set_dark_title_bar(window: &NSWindow, dark: bool) {
 
 fn system_cursor(cursor: Cursor) -> NSCursor {
     match cursor {
-        // The system shows its own busy cursor when an app does not answer.
-        Cursor::Default | Cursor::Wait => NSCursor::arrow(),
+        Cursor::Default => NSCursor::arrow(),
         Cursor::Text => NSCursor::i_beam(),
         Cursor::Pointer => NSCursor::pointing_hand(),
-        Cursor::ResizeHorizontal => NSCursor::resize_left_right(),
-        Cursor::ResizeVertical => NSCursor::resize_up_down(),
-        Cursor::NotAllowed => NSCursor::operation_not_allowed(),
     }
 }
 

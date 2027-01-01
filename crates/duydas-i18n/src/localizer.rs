@@ -211,17 +211,17 @@ mod tests {
     fn plurals_follow_locale_rules() {
         let count = |l: &Localizer, n: i64| {
             l.tr_args(
-                Key::MessageCount,
+                Key::RoleUsers,
                 &args!(count = n, countText = l.format_integer(n)),
             )
         };
         let en = Localizer::new(UiLocale::EnUs);
-        assert_eq!(count(&en, 1), "1 message");
-        assert_eq!(count(&en, 1234), "1,234 messages");
+        assert_eq!(count(&en, 1), "1 person");
+        assert_eq!(count(&en, 1234), "1,234 people");
         let tr = Localizer::new(UiLocale::TrTr);
-        assert_eq!(count(&tr, 1234), "1.234 mesaj");
+        assert_eq!(count(&tr, 1234), "1.234 kişi");
         let ja = Localizer::new(UiLocale::JaJp);
-        assert_eq!(count(&ja, 1), "1 件のメッセージ");
+        assert_eq!(count(&ja, 1), "1 人");
     }
 
     #[test]

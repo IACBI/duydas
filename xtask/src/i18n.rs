@@ -15,7 +15,10 @@ const UI_CODE_DIRS: &[&str] = &["apps/duydas-desktop/src", "crates/duydas-ui/src
 const TEXT_SINKS: &[&str] = &[
     "text",
     "button",
-    "tooltip",
+    "label",
+    "tip",
+    "announce",
+    "choose_files",
     "text_input",
     "placeholder",
     "title",
@@ -85,9 +88,14 @@ pub(crate) fn check(root: &Path, strict: bool) -> Result<(), String> {
     }
 
     let code = collect_rust_sources(root);
+    let program: Vec<_> = code
+        .iter()
+        .filter(|(path, _)| !is_test(path.strip_prefix(root).unwrap_or(path)))
+        .map(|(_, text)| strip_comments(&without_tests(text)))
+        .collect();
     for id in source.keys() {
         let variant = format!("Key::{}", schema::variant_name(id));
-        let used = code.iter().any(|(_, text)| {
+        let used = program.iter().any(|text| {
             text.match_indices(&variant).any(|(i, _)| {
                 // `Key::Foo` must not match `Key::FooBar`.
                 !text[i + variant.len()..]
@@ -298,6 +306,25 @@ fn load_locales(
     Ok(locales)
 }
 
+/// Whether a file, from the root of the repository, is only for tests or an example.
+fn is_test(path: &Path) -> bool {
+    let is_apart = |part: &std::ffi::OsStr| part == "tests" || part == "examples";
+    path.iter().any(is_apart)
+        || path
+            .file_stem()
+            .map(|name| name.to_string_lossy())
+            .is_some_and(|name| name == "tests" || name.ends_with("_tests"))
+}
+
+/// A file without the module of its tests, which ends at the first brace at the beginning of a line.
+fn without_tests(text: &str) -> String {
+    let Some((before, tests)) = text.split_once("#[cfg(test)]\nmod tests {\n") else {
+        return text.to_owned();
+    };
+    let after = tests.split_once("\n}\n").map_or("", |(_, after)| after);
+    format!("{before}{after}")
+}
+
 fn collect_rust_sources(root: &Path) -> Vec<(PathBuf, String)> {
     let mut out = Vec::new();
     for top in ["apps", "crates"] {
@@ -327,7 +354,9 @@ fn walk(dir: &Path, out: &mut Vec<(PathBuf, String)>) {
 
 #[cfg(test)]
 mod tests {
-    use super::{literal_sink_calls, strip_comments};
+    use std::path::Path;
+
+    use super::{is_test, literal_sink_calls, strip_comments, without_tests};
 
     fn hit(src: &str) -> bool {
         !literal_sink_calls(&strip_comments(src)).is_empty()
@@ -341,6 +370,24 @@ mod tests {
         assert!(hit(r#"button("Send").on_press(m)"#));
         assert!(hit("text(\n    \"multi-line\"\n)"));
         assert!(hit(r##"text(r#"raw"#)"##));
+        assert!(hit(r#"button(icon).tip("Send")"#));
+    }
+
+    #[test]
+    fn tests_use_no_messages() {
+        for path in [
+            "a/tests/chat/mod.rs",
+            "a/src/app/tests.rs",
+            "a/src/pool_tests.rs",
+        ] {
+            assert!(is_test(Path::new(path)), "{path}");
+        }
+        assert!(!is_test(Path::new("a/src/contests.rs")));
+        let code = "fn a() {}\n\n#[cfg(test)]\nmod tests {\n    fn b() {}\n}\n";
+        assert_eq!(without_tests(code), "fn a() {}\n\n");
+        let more = format!("{code}\nfn c() {{}}\n");
+        assert_eq!(without_tests(&more), "fn a() {}\n\n\nfn c() {}\n");
+        assert_eq!(without_tests("fn a() {}"), "fn a() {}");
     }
 
     #[test]
