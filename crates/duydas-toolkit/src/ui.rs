@@ -1480,6 +1480,10 @@ impl<M> Core<M> {
             let mut catchers = hits.iter().filter(|hit| hit.interest.catches_focus);
             let catcher = || catchers.next_back().map(|hit| hit.id);
             interaction.focused = interaction.focused.or_else(catcher);
+            // Whoever goes by the ring has to see where it is now.
+            if interaction.focus_visible && interaction.focused.is_some() {
+                self.reveal = interaction.focused;
+            }
             self.redraw = true;
         }
         keep(&mut interaction.ime_owner, |i| i.ime);

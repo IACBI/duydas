@@ -796,7 +796,12 @@ fn the_keys_stay_at_the_channels_when_there_are_very_many() {
         press(&mut ui, KeyName::ArrowDown, false);
         assert!(focused(&mut ui).starts_with("#k"));
         hear(&mut ui, many(100));
-        assert_eq!(focused(&mut ui), format!("#k{shown}"));
+        let name = format!("#k{shown}");
+        assert_eq!(focused(&mut ui), name);
+        let button = walk(&mut ui, |node| {
+            node.role == Role::Button && node.name == name
+        });
+        assert!(!button.expect("it has the keys").offscreen);
         // An Enter that was meant for another one changes nothing.
         commands.try_iter().count();
         press(&mut ui, KeyName::Enter, false);
