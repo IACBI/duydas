@@ -40,7 +40,7 @@ Signing out also drops what was not sent. The app has to ask before that.
 
 ### How much is kept
 
-The last 500 messages of each channel, 50,000 of all channels together, and 64 MiB of text. It is looked at from time to time, so there may be somewhat more in between. A channel that the user looks at has all that came or was loaded while they do. What is older comes from the server again.
+The last 500 messages of each channel, 50,000 of all channels together, and 64 MiB of text. It is looked at from time to time, so there may be somewhat more in between. A channel that the user looks at has more: all that was loaded, and of those that came while they do at least the last 20,000, or 32 MiB of text ([ADR 0133](0133-an-open-channel-has-an-end.md)). What is older comes from the server again.
 
 A channel's messages have no gap. If the gateway cannot give all that is missing, the channel begins anew from there, and the app asks for older ones as the user scrolls.
 
