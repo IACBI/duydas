@@ -99,7 +99,7 @@ On Windows:
   - a stream whose callback oversleeps counts a gap, keeps the whole buffer filled from then on, and goes on playing;
   - an unknown device id is `NoDevice`;
   - more than two channels are refused;
-  - a stream on a named device stops with an error when that device is switched off, and plays on it again once it is back, without having moved to another one. Only CI runs this one, in a step of its own, since it switches VB-CABLE off and on.
+  - a stream on a named device stops with an error when the device or the system's audio service goes, and plays on that device again once it is back, without having moved to another one. Only CI runs this one, in a step of its own, since it switches VB-CABLE and the service off and on.
 
   Removing the bound on a capture pass, or the check that keeps a callback from joining its own thread, makes the tests fail.
 

@@ -115,72 +115,89 @@ fn playback_that_runs_dry_queues_more() {
     assert_eq!(stream.failed(), None);
 }
 
-/// A device of the system, switched off until this is dropped.
-struct SwitchedOff(String);
+/// Something of the system that is off until this is dropped.
+struct Off {
+    on: &'static str,
+}
 
-impl SwitchedOff {
-    fn new(device: &str) -> Self {
-        let off = Self(format!(r"SWD\MMDEVAPI\{device}"));
-        off.switch("Disable-PnpDevice");
-        off
-    }
-
-    fn switch(&self, command: &str) {
-        let script = format!(
-            "$ErrorActionPreference = 'Stop'; {command} -InstanceId $env:DUYDAS_DEVICE -Confirm:$false"
-        );
-        let output = Command::new("powershell")
-            .args(["-NoProfile", "-NonInteractive", "-Command", &script])
-            .env("DUYDAS_DEVICE", &self.0)
-            .output()
-            .expect("PowerShell");
-        let said = String::from_utf8_lossy(&output.stderr);
-        assert!(output.status.success(), "{command}: {said}");
+impl Off {
+    fn new(off: &str, on: &'static str) -> Self {
+        // Made first, so that it is on again in any case.
+        let guard = Self { on };
+        powershell(off);
+        guard
     }
 }
 
-impl Drop for SwitchedOff {
+impl Drop for Off {
     fn drop(&mut self) {
-        self.switch("Enable-PnpDevice");
+        powershell(self.on);
     }
 }
 
-/// It switches a device of the system off and on, so it runs only in CI, and there alone.
+fn powershell(script: &str) {
+    let script = format!("$ErrorActionPreference = 'Stop'; {script}");
+    let output = Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .output()
+        .expect("PowerShell");
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{script}: {said}");
+}
+
+macro_rules! cable {
+    ($command:literal) => {
+        concat!(
+            "Get-PnpDevice -Class MEDIA | ",
+            "Where-Object { $_.HardwareID -contains 'VBAudioVACWDM' } | ",
+            $command,
+            " -Confirm:$false"
+        )
+    };
+}
+
+/// It switches parts of the system off and on, so it runs only in CI, and there alone.
 #[test]
-#[ignore = "switches the virtual sound card off and on"]
+#[ignore = "switches the virtual sound card and the system's sound off and on"]
 fn a_named_device_that_comes_back_plays_again() {
     if !required() {
-        return eprintln!("skipped: it would switch a sound device of this machine off");
+        return eprintln!("skipped: it would switch the sound of this machine off");
     }
     let device = route().and_then(|route| route.play_on).expect("VB-CABLE");
-    let config = Config {
-        device: Some(device.clone()),
-        channels: 2,
-    };
-    let inner = super::play(&config, Box::new(|_| {})).expect("the cable");
-    let stream = Stream { inner };
-    let until = |what: &str, is_so: &dyn Fn() -> bool| {
-        let deadline = Instant::now() + Duration::from_secs(20);
-        while !is_so() {
-            let now = (stream.failed(), stream.stats());
-            assert!(Instant::now() < deadline, "{what}: {now:?}");
-            std::thread::sleep(Duration::from_millis(20));
-        }
-    };
-    let plays_on = || {
-        let before = stream.stats().frames;
-        until("it plays", &|| {
-            stream.failed().is_none() && stream.stats().frames > before + u64::from(RATE) / 2
-        });
-    };
-    plays_on();
-    let off = SwitchedOff::new(&device);
-    until("it stops", &|| stream.failed().is_some());
-    // Longer than it takes to look again, so that it finds nothing at least once.
-    std::thread::sleep(Duration::from_millis(2_500));
-    assert!(stream.failed().is_some());
-    drop(off);
-    plays_on();
-    // It waited for its own device, and did not go to another one.
-    assert_eq!(stream.stats().moves, 0);
+    for (off, on) in [
+        (cable!("Disable-PnpDevice"), cable!("Enable-PnpDevice")),
+        ("Stop-Service Audiosrv -Force", "Start-Service Audiosrv"),
+    ] {
+        let config = Config {
+            device: Some(device.clone()),
+            channels: 2,
+        };
+        let inner = super::play(&config, Box::new(|_| {})).expect("the cable");
+        let stream = Stream { inner };
+        let until = |what: &str, is_so: &dyn Fn() -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while !is_so() {
+                let now = (stream.failed(), stream.stats());
+                assert!(Instant::now() < deadline, "{off}: {what}: {now:?}");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        let plays_on = |what| {
+            let before = stream.stats().frames;
+            until(what, &|| {
+                stream.failed().is_none() && stream.stats().frames > before + u64::from(RATE) / 2
+            });
+        };
+        plays_on("it plays");
+        let guard = Off::new(off, on);
+        until("it stops", &|| stream.failed().is_some());
+        // Longer than it takes to look again, so that it finds nothing at least once.
+        std::thread::sleep(Duration::from_millis(2_500));
+        eprintln!("{off}: {:?}", stream.failed());
+        assert!(stream.failed().is_some(), "{off}");
+        drop(guard);
+        plays_on("it plays again");
+        // It waited for its own device, and did not go to another one.
+        assert_eq!(stream.stats().moves, 0, "{off}");
+    }
 }
