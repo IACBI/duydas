@@ -275,7 +275,8 @@ fn literal(code: &str) -> Option<usize> {
         let is_char = char.starts_with('\\') || char.chars().nth(1) == Some('\'');
         return is_char.then(|| quoted('\''));
     }
-    let raw = code.strip_prefix('b').unwrap_or(code).strip_prefix('r')?;
+    let raw = code.strip_prefix(['b', 'c']).unwrap_or(code);
+    let raw = raw.strip_prefix('r')?;
     let text = raw.trim_start_matches('#');
     let end = format!("\"{}", "#".repeat(raw.len() - text.len()));
     let text = text.strip_prefix('"')?;
@@ -349,7 +350,17 @@ fn without_tests(code: &str) -> String {
     let bare = blank(code, true);
     let (mut out, mut done) = (String::with_capacity(code.len()), 0);
     for (at, _) in bare.match_indices(MARK) {
-        let Some(begin) = bare[at..].find(['{', ';']).map(|i| at + i) else {
+        // Not the `;` in the type of an array.
+        let mut inside = 0_usize;
+        let begin = bare[at..].find(|c| {
+            match c {
+                '(' | '[' => inside += 1,
+                ')' | ']' => inside = inside.saturating_sub(1),
+                _ => {}
+            }
+            inside == 0 && matches!(c, '{' | ';')
+        });
+        let Some(begin) = begin.map(|i| at + i) else {
             break;
         };
         let item = &bare[at + MARK.len()..begin];
@@ -466,6 +477,8 @@ mod tests {
                 "#[cfg(test)]\nmod a {}\n#[cfg(test)]\nmod b {\n    Key::A\n}\n",
                 false,
             ),
+            ("#[cfg(test)]\nfn a(_: [u8; 4]) {\n    Key::A\n}\n", false),
+            ("cr#\"\"//\"#; Key::A\n", true),
             ("#[cfg(test)]\nmod a;\nKey::A\n", true),
             ("#[cfg(test)]\nmod a {\n}\nKey::A\n", true),
             (

@@ -480,6 +480,18 @@ impl State {
         })
     }
 
+    /// How far the view of `bar` has to be scrolled to show row `i`.
+    fn offset_to_show(&self, i: usize, bar: Bar) -> f64 {
+        let (top, bottom) = (self.row_top(i), self.row_top(i) + self.row_height(i));
+        if top < bar.offset {
+            top
+        } else if bottom > bar.offset + bar.viewport {
+            (bottom - bar.viewport).min(top)
+        } else {
+            bar.offset
+        }
+    }
+
     /// Scrolls to `offset` and keeps the row now at the view's top there; whether the view
     /// moved. `part` is as for [`settle`](Self::settle).
     fn scroll_to(
@@ -1325,10 +1337,7 @@ impl<'a, T, M: Clone> Widget<M> for VirtualList<'a, T, M> {
 }
 
 impl<T, M: Clone> VirtualList<'_, T, M> {
-    /// Scrolls from where the layout of `node` put the view (`base`) to `offset`, keeping the
-    /// row then at the view's top there through the next layout's measurements, and tells the
-    /// app when scrolling toward an end finds the view near it, even where the view cannot
-    /// move any further.
+    /// Scrolls to `offset`, and tells the app if that is near the end it goes toward.
     fn scroll(
         &self,
         cx: &mut EventCx<'_, M>,
@@ -1337,6 +1346,29 @@ impl<T, M: Clone> VirtualList<'_, T, M> {
         offset: f64,
         toward: Option<Toward>,
     ) {
+        self.go(cx, node, base, offset);
+        let offset = cx.state::<State>(node).offset;
+        self.tell(cx, node, offset, toward);
+    }
+
+    /// Scrolls by this much (see [`go_by`](Self::go_by)), and tells the app as
+    /// [`scroll`](Self::scroll) does.
+    fn scroll_by(
+        &self,
+        cx: &mut EventCx<'_, M>,
+        node: &Node,
+        base: Bar,
+        by: f64,
+        toward: Toward,
+    ) -> f64 {
+        let moved = self.go_by(cx, node, base, by, toward);
+        self.tell(cx, node, base.offset + moved, Some(toward));
+        moved
+    }
+
+    /// Takes the view from where the layout of `node` put it (`base`) to `offset`, keeping the
+    /// row then at the view's top there through the next layout's measurements.
+    fn go(&self, cx: &mut EventCx<'_, M>, node: &Node, base: Bar, offset: f64) {
         // The row may change before the next layout.
         let part = |i, cut| {
             let at = self.batch(node)?.items.iter().position(|&item| item == i)?;
@@ -1347,41 +1379,15 @@ impl<T, M: Clone> VirtualList<'_, T, M> {
         let state = cx.state::<State>(node);
         (state.offset, state.content, state.viewport, state.top) =
             (base.offset, base.content, base.viewport, base.top);
-        let moved = state.scroll_to(offset, self.follow_end, part);
-        let near_start = state.offset < state.viewport;
-        let near_end = state.max_offset() - state.offset < state.viewport;
-        if !near_start {
-            state.asked_start = false;
-        }
-        if !near_end {
-            state.asked_end = false;
-        }
-        let start = match &self.on_reach_start {
-            Some(message) if toward == Some(Toward::Start) && near_start && !state.asked_start => {
-                state.asked_start = true;
-                Some(message.clone())
-            }
-            _ => None,
-        };
-        let end = match &self.on_reach_end {
-            Some(message) if toward == Some(Toward::End) && near_end && !state.asked_end => {
-                state.asked_end = true;
-                Some(message.clone())
-            }
-            _ => None,
-        };
-        if moved {
+        if state.scroll_to(offset, self.follow_end, part) {
             cx.request_redraw();
-        }
-        for message in [start, end].into_iter().flatten() {
-            cx.publish(message);
         }
     }
 
-    /// Scrolls by this much, and tells how much of it was there to scroll. What was not laid out
-    /// yet can be taller than it is thought to be, so the view goes that far from a row that was,
-    /// or it would pass rows that nobody has seen.
-    fn scroll_by(
+    /// Takes the view this much further, and tells how much of it there seems to be. What was not
+    /// laid out yet can be taller than it is thought to be, so the view goes that far from a row
+    /// that was, or it would pass rows that nobody has seen.
+    fn go_by(
         &self,
         cx: &mut EventCx<'_, M>,
         node: &Node,
@@ -1390,7 +1396,7 @@ impl<T, M: Clone> VirtualList<'_, T, M> {
         toward: Toward,
     ) -> f64 {
         let target = base.offset + by;
-        self.scroll(cx, node, base, target, Some(toward));
+        self.go(cx, node, base, target);
         let laid = self.batch(node).map_or(&[][..], |batch| &batch.items);
         let state = cx.state::<State>(node);
         let moved = state.offset - base.offset;
@@ -1413,7 +1419,38 @@ impl<T, M: Clone> VirtualList<'_, T, M> {
             state.anchor = Some((state.keys[near], (state.row_top(near) - target) as f32));
             cx.request_redraw();
         }
-        by
+        moved
+    }
+
+    /// Tells the app when the view goes toward an end and is near it at `offset`, even where it
+    /// cannot move any further.
+    fn tell(&self, cx: &mut EventCx<'_, M>, node: &Node, offset: f64, toward: Option<Toward>) {
+        let state = cx.state::<State>(node);
+        let near_start = offset < state.viewport;
+        let near_end = state.max_offset() - offset < state.viewport;
+        if !near_start {
+            state.asked_start = false;
+        }
+        if !near_end {
+            state.asked_end = false;
+        }
+        let start = match &self.on_reach_start {
+            Some(message) if toward == Some(Toward::Start) && near_start && !state.asked_start => {
+                state.asked_start = true;
+                Some(message.clone())
+            }
+            _ => None,
+        };
+        let end = match &self.on_reach_end {
+            Some(message) if toward == Some(Toward::End) && near_end && !state.asked_end => {
+                state.asked_end = true;
+                Some(message.clone())
+            }
+            _ => None,
+        };
+        for message in [start, end].into_iter().flatten() {
+            cx.publish(message);
+        }
     }
 
     /// Moves from row to row. False when the key has the list scroll instead: it does not move
@@ -1451,24 +1488,31 @@ impl<T, M: Clone> VirtualList<'_, T, M> {
                 Toward::End
             };
             // The rest of a row that is taller than the view comes before any other row.
-            let by = match toward {
-                Toward::Start if tall && top < start - 0.5 => (top - start).max(-page),
-                Toward::End if tall && bottom > end + 0.5 => (bottom - end).min(page),
+            let (by, shown) = match toward {
+                Toward::Start if tall && top < start - 0.5 => ((top - start).max(-page), None),
+                Toward::End if tall && bottom > end + 0.5 => ((bottom - end).min(page), None),
                 // There is no row to go to, and this one is not to begin again.
                 Toward::End if tall && i == last => return false,
                 _ => {
-                    state.reveal = Some(Goal::Page {
+                    let goal = Goal::Page {
                         from: state.keys[i],
                         below: (top - start) as f32,
                         toward,
-                    });
-                    match toward {
+                    };
+                    state.reveal = Some(goal);
+                    let by = match toward {
                         Toward::Start => (top.max(start) - page - start).min(0.0),
                         Toward::End => (top.max(start) + page - end).max(0.0),
-                    }
+                    };
+                    // Which row it is shows at the next layout. The app hears by the one that it
+                    // seems to be.
+                    let to = state.row_of(goal);
+                    (by, to.map(|to| state.offset_to_show(to, base)))
                 }
             };
-            self.scroll_by(cx, node, base, by, toward);
+            let moved = self.go_by(cx, node, base, by, toward);
+            let shown = shown.unwrap_or(base.offset + moved);
+            self.tell(cx, node, shown, Some(toward));
             // Also after a click into the list: from now on they have to see where they are.
             cx.focus(node);
             return true;
@@ -1492,14 +1536,7 @@ impl<T, M: Clone> VirtualList<'_, T, M> {
         (state.current, state.reveal) = (Some(key), Some(Goal::Row(key)));
         // Where the view goes to show the row, from which the app hears of reaching an end, as
         // when scrolling there. The next layout puts the row exactly in view.
-        let (top, height) = (state.row_top(to), state.row_height(to));
-        let offset = if top < start {
-            top
-        } else if top + height > end {
-            (top + height - base.viewport).min(top)
-        } else {
-            base.offset
-        };
+        let offset = state.offset_to_show(to, base);
         self.scroll(cx, node, base, offset, Some(toward));
         cx.focus(node);
         true

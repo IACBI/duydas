@@ -953,6 +953,40 @@ fn the_keys_reaching_an_end_tell_the_app() {
     assert_eq!(log(&ui), [Msg::Toggle("end"), Msg::Toggle("start")]);
 }
 
+/// The next row is the last one, and a page on from the first one is where it begins.
+#[test]
+fn a_page_to_the_last_row_tells_the_app() {
+    fn view(rows: &[u32; 2]) -> Element<'_, Msg> {
+        let row = |_: &u32| crate::widgets::Space::new(10.0, 300.0).into();
+        let list = virtual_list(rows, |id| *id, row).estimate(300.0);
+        let list = list.on_reach_start(Msg::Toggle("start"));
+        list.on_reach_end(Msg::Toggle("end")).browsable(true).into()
+    }
+    let mut ui = super::ui([1, 2], view);
+    key(&mut ui, Key::Tab, false);
+    key(&mut ui, Key::Home, false);
+    let before = log(&ui).len();
+    for (page, end) in [(Key::PageDown, "end"), (Key::PageUp, "start")] {
+        key(&mut ui, page, false);
+        assert_eq!(log(&ui).last(), Some(&Msg::Toggle(end)), "{page:?}");
+    }
+    assert_eq!(log(&ui).len(), before + 2);
+}
+
+/// The list takes only what it can use.
+#[test]
+fn what_the_wheel_has_left_scrolls_what_is_around_the_list() {
+    fn view(rows: &[u32; 7]) -> Element<'_, Msg> {
+        let row = |_: &u32| crate::widgets::Space::new(10.0, 100.0).into();
+        let list = virtual_list(rows, |id| *id, row).estimate(100.0);
+        let below = crate::widgets::Space::new(10.0, 500.0);
+        scrollable(column([list.height(300.0).into(), below.into()])).into()
+    }
+    let mut ui = super::ui(std::array::from_fn(|i| i as u32), view);
+    super::wheel(&mut ui, 10, 150, -10.0);
+    assert_eq!(ui.layout_tree().offset, 80.0);
+}
+
 #[test]
 fn announcements_wait_for_the_window() {
     let mut ui = form_ui(0);
