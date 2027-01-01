@@ -1,11 +1,12 @@
 //! What the shared tests (`audio::tests`) need of WASAPI.
 
+use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use super::super::tests::{Route, or_skip};
-use super::super::{Config, Direction, Error, OnInput, Stream, devices};
+use super::super::tests::{Route, or_skip, required};
+use super::super::{Config, Direction, Error, OnInput, RATE, Stream, devices};
 
 /// A playback stream fills what it keeps queued through the callback before it starts, so the
 /// first call comes before `play` returns.
@@ -112,4 +113,74 @@ fn playback_that_runs_dry_queues_more() {
     }
     assert_eq!(stream.stats().buffer, after.buffer);
     assert_eq!(stream.failed(), None);
+}
+
+/// A device of the system, switched off until this is dropped.
+struct SwitchedOff(String);
+
+impl SwitchedOff {
+    fn new(device: &str) -> Self {
+        let off = Self(format!(r"SWD\MMDEVAPI\{device}"));
+        off.switch("Disable-PnpDevice");
+        off
+    }
+
+    fn switch(&self, command: &str) {
+        let script = format!(
+            "$ErrorActionPreference = 'Stop'; {command} -InstanceId $env:DUYDAS_DEVICE -Confirm:$false"
+        );
+        let output = Command::new("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+            .env("DUYDAS_DEVICE", &self.0)
+            .output()
+            .expect("PowerShell");
+        let said = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{command}: {said}");
+    }
+}
+
+impl Drop for SwitchedOff {
+    fn drop(&mut self) {
+        self.switch("Enable-PnpDevice");
+    }
+}
+
+/// It switches a device of the system off and on, so it runs only in CI, and there alone.
+#[test]
+#[ignore = "switches the virtual sound card off and on"]
+fn a_named_device_that_comes_back_plays_again() {
+    if !required() {
+        return eprintln!("skipped: it would switch a sound device of this machine off");
+    }
+    let device = route().and_then(|route| route.play_on).expect("VB-CABLE");
+    let config = Config {
+        device: Some(device.clone()),
+        channels: 2,
+    };
+    let inner = super::play(&config, Box::new(|_| {})).expect("the cable");
+    let stream = Stream { inner };
+    let until = |what: &str, is_so: &dyn Fn() -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !is_so() {
+            let now = (stream.failed(), stream.stats());
+            assert!(Instant::now() < deadline, "{what}: {now:?}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    let plays_on = || {
+        let before = stream.stats().frames;
+        until("it plays", &|| {
+            stream.failed().is_none() && stream.stats().frames > before + u64::from(RATE) / 2
+        });
+    };
+    plays_on();
+    let off = SwitchedOff::new(&device);
+    until("it stops", &|| stream.failed().is_some());
+    // Longer than it takes to look again, so that it finds nothing at least once.
+    std::thread::sleep(Duration::from_millis(2_500));
+    assert!(stream.failed().is_some());
+    drop(off);
+    plays_on();
+    // It waited for its own device, and did not go to another one.
+    assert_eq!(stream.stats().moves, 0);
 }
