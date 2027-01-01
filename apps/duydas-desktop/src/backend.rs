@@ -447,6 +447,12 @@ pub(crate) enum Event {
         sequence: u64,
         reactions: Vec<Reaction>,
     },
+    /// The messages of that channel before this one are not here any more, as very many came since.
+    /// They are older ones now, which the server still has.
+    Dropped {
+        channel_id: u64,
+        before: u64,
+    },
     /// What comes before the first message of that channel, the oldest first.
     Older {
         channel_id: u64,

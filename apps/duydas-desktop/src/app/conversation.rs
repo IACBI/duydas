@@ -674,6 +674,13 @@ impl Conversation {
                     self.add_pending_rows();
                 }
             }
+            Event::Dropped { channel_id, before } if self.shown == Some(channel_id) => {
+                self.older = Some(before);
+                let mut all = self.take_written();
+                all.retain(|written| written.message.sequence >= before);
+                self.set_written(all);
+                self.choosing = self.choosing.filter(|sequence| *sequence >= before);
+            }
             Event::Older {
                 channel_id,
                 messages,

@@ -6,6 +6,7 @@ use duydas_client::server::Server;
 use duydas_client::session::{Vault, VaultError};
 use duydas_core::Emoji;
 use duydas_core::permissions::Permissions;
+use duydas_proto::v1::MessageCreated;
 
 use super::super::pictures::{png, png_with};
 use super::super::{Command, Keeping, Unattachable, Worker};
@@ -504,6 +505,42 @@ fn older_messages_that_do_not_fit_any_more_leave_what_is_there() {
         panic!("{events:?}");
     };
     assert_eq!(messages.len(), 50);
+}
+
+#[test]
+fn what_a_shown_channel_drops_is_told_and_comes_again() {
+    let chat = Chat::new(&[(3, "genel", 2)]);
+    let mut hands = Hands::sign_in(&chat);
+    hands.until_shown(3);
+    let position = hands.live.cache.positions().find(|(id, _)| *id == 3);
+    let position = position.expect("it is known").1;
+    let message = |sequence| Update::Message {
+        channel_id: 3,
+        sequence,
+        message: MessageCreated {
+            content: "a".repeat(4 << 20),
+            ..MessageCreated::default()
+        },
+    };
+    let mut events = Vec::new();
+    for sequence in position + 1..=position + 8 {
+        assert!(!events.iter().any(|e| matches!(e, Event::Dropped { .. })));
+        events = hands.hear(News::Update(message(sequence)));
+    }
+    let [
+        Event::Message { message, .. },
+        Event::Dropped {
+            channel_id: 3,
+            before,
+        },
+        ..,
+    ] = &events[..]
+    else {
+        panic!("not told");
+    };
+    assert_eq!(message.sequence, position + 8);
+    assert_eq!(hands.live.older_than(3), Some(*before));
+    assert!((position + 1..position + 8).contains(before), "{before}");
 }
 
 /// So many reactions to messages that are not here came that the app does not remember them all. It

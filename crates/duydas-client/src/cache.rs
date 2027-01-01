@@ -35,6 +35,12 @@ const OF_ONE: usize = 500;
 const OF_ALL: usize = 50_000;
 /// The most bytes of text of all channels together.
 const TEXT: usize = 64 << 20;
+/// Once so much came to the channel that the user looks at, this is how much stays of it. Until then
+/// it has all of them, so whoever reads older ones is not taken away from there.
+const OF_SHOWN: Most = Most {
+    messages: if cfg!(test) { 2000 } else { 20_000 },
+    text: 32 << 20,
+};
 /// Under how many messages that are not here changes are remembered.
 const MOST_REMEMBERED: usize = if cfg!(test) { 8 } else { 1000 };
 /// Of how many messages a record is made when everything is written anew.
@@ -213,6 +219,14 @@ impl Timeline {
         if let Some(last) = &last {
             self.floor = last.sequence;
         }
+        // Dropping messages leaves their room. A new one is much faster than `shrink_to`, which took
+        // Windows most of a second for thousands of channels.
+        let messages = &mut self.messages;
+        if messages.capacity() > 2 * messages.len() {
+            let mut fewer = VecDeque::with_capacity(messages.len());
+            fewer.append(messages);
+            *messages = fewer;
+        }
         last.is_some()
     }
 
@@ -283,6 +297,8 @@ pub struct Cache {
     unsent: Vec<Unsent>,
     /// The channel that the user looks at.
     shown: Option<u64>,
+    /// What came to it since it is shown, or since older messages of it were last dropped.
+    came_here: Most,
     /// What came since all channels were last trimmed.
     came: Most,
     file: Option<Kept>,
@@ -652,9 +668,13 @@ impl Cache {
     }
 
     /// The channel that the user looks at. Of all others, only the last messages stay in memory
-    /// too.
+    /// too. This one drops older messages only when a [message](Update::Message) comes, after very
+    /// many of them. [`Timeline::older`] is another one then.
     pub fn show(&mut self, channel_id: Option<u64>) {
         let before = std::mem::replace(&mut self.shown, channel_id);
+        if before != channel_id {
+            self.came_here = Most::default();
+        }
         let most = self.most();
         if let Some(before) = before.filter(|_| before != channel_id)
             && let Some(timeline) = self.timelines.get_mut(&before)
@@ -673,14 +693,6 @@ impl Cache {
         for (channel_id, timeline) in &mut self.timelines {
             if self.shown != Some(*channel_id) {
                 dropped |= timeline.trim(most);
-                // Dropping messages leaves their room. A new one is much faster than `shrink_to`,
-                // which took Windows most of a second for thousands of channels.
-                let messages = &mut timeline.messages;
-                if messages.capacity() > 2 * messages.len() {
-                    let mut fewer = VecDeque::with_capacity(messages.len());
-                    fewer.append(messages);
-                    *messages = fewer;
-                }
             }
         }
         dropped
@@ -709,6 +721,21 @@ impl Cache {
     fn trims_at(&self, channel_id: u64, sequence: u64) -> Option<Most> {
         let is_time = self.shown != Some(channel_id) && sequence.is_multiple_of(IN_A_RECORD as u64);
         is_time.then(|| self.most())
+    }
+
+    /// The same for the channel that the user looks at, to which a message comes with so much text.
+    fn trims_shown(&mut self, channel_id: u64, text: usize) -> Option<Most> {
+        if self.shown != Some(channel_id) {
+            return None;
+        }
+        let came = &mut self.came_here;
+        came.messages += 1;
+        came.text += text;
+        let is_time = came.messages >= OF_SHOWN.messages || came.text >= OF_SHOWN.text;
+        is_time.then(|| {
+            *came = Most::default();
+            OF_SHOWN
+        })
     }
 
     fn delete(&mut self, channel_id: u64, sequence: u64, message: u64) {
@@ -806,7 +833,9 @@ impl Cache {
     }
 
     fn event(&mut self, channel_id: u64, sequence: u64, message: Option<HistoryMessage>) {
+        let text = message.as_ref().map(text_of);
         let trims = self.trims_at(channel_id, sequence);
+        let trims = trims.or_else(|| self.trims_shown(channel_id, text?));
         let Some(timeline) = self.next_event(channel_id, sequence) else {
             return;
         };
@@ -815,14 +844,13 @@ impl Cache {
             VERSION.clone_into(&mut timeline.left_out_by);
         }
         let messages = message.iter().map(kept).collect();
-        let text = message.as_ref().map_or(0, text_of);
         timeline.messages.extend(message);
         if let Some(most) = trims {
             timeline.trim(most);
         }
         let record = timeline.record(channel_id, false, messages);
         self.keep(&record, false);
-        self.count(1, text);
+        self.count(1, text.unwrap_or_default());
     }
 
     /// Trims all channels after so much came. Many of them hold too much together before one of them

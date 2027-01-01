@@ -900,6 +900,7 @@ impl Live {
         {
             return;
         }
+        let older = self.shown.map(|channel_id| self.older_than(channel_id));
         self.cache.apply(&update);
         match update {
             // Those that were written may be gone with the old logs, and if not, they come with the
@@ -989,6 +990,10 @@ impl Live {
                         message,
                         pending,
                     });
+                    let is_other = |now: &u64| older != Some(Some(*now));
+                    if let Some(before) = self.older_than(channel_id).filter(is_other) {
+                        tell(Event::Dropped { channel_id, before });
+                    }
                 } else if let Some(pending) = pending {
                     tell(Event::Pending(pending));
                 }
