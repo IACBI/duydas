@@ -550,7 +550,7 @@ fn run(
             // An event-driven stream that has gone quiet may have lost its device without a word.
             match endpoint.as_ref() {
                 Some(open) => open.probe().err(),
-                None => {
+                None if watch.is_some() => {
                     follow(
                         &apartment,
                         &enumerator,
@@ -564,6 +564,7 @@ fn run(
                     );
                     None
                 }
+                None => None,
             }
         } else {
             None
@@ -572,7 +573,7 @@ fn run(
             drop(endpoint.take());
             status.set_failed(Some(error));
             // Reopening a stream that plays calls back, which must not come after a stop.
-            if !stop.is_set() {
+            if watch.is_some() && !stop.is_set() {
                 follow(
                     &apartment,
                     &enumerator,
