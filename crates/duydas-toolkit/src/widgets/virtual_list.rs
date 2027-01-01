@@ -480,6 +480,13 @@ impl State {
         })
     }
 
+    /// Whether the view goes to the beginning of `row`, which `goal` is. On a page back, the end of
+    /// one that is taller than the view is seen first.
+    fn is_shown(&self, goal: Goal, row: usize) -> bool {
+        let is_back = matches!(goal, Goal::Page { toward, .. } if toward == Toward::Start);
+        !is_back || self.row_height(row) <= self.viewport
+    }
+
     /// How far the view of `bar` has to be scrolled to show row `i`.
     fn offset_to_show(&self, i: usize, bar: Bar) -> f64 {
         let (top, bottom) = (self.row_top(i), self.row_top(i) + self.row_height(i));
@@ -1000,9 +1007,7 @@ impl<'a, T, M: Clone> Widget<M> for VirtualList<'a, T, M> {
         let row = state.reveal.take().and_then(|goal| {
             let row = state.row_of(goal)?;
             state.current = Some(state.keys[row]);
-            // On a page back, the end of a row that is taller than the view is seen first.
-            let is_back = matches!(goal, Goal::Page { toward, .. } if toward == Toward::Start);
-            (!is_back || state.row_height(row) <= viewport).then_some(row)
+            state.is_shown(goal, row).then_some(row)
         });
         if let (None, Some(i)) = (found, row) {
             if !laid.contains_key(&i) {
@@ -1488,7 +1493,7 @@ impl<T, M: Clone> VirtualList<'_, T, M> {
                 Toward::End
             };
             // The rest of a row that is taller than the view comes before any other row.
-            let (by, shown) = match toward {
+            let (by, goal) = match toward {
                 Toward::Start if tall && top < start - 0.5 => ((top - start).max(-page), None),
                 Toward::End if tall && bottom > end + 0.5 => ((bottom - end).min(page), None),
                 // There is no row to go to, and this one is not to begin again.
@@ -1499,20 +1504,26 @@ impl<T, M: Clone> VirtualList<'_, T, M> {
                         below: (top - start) as f32,
                         toward,
                     };
-                    state.reveal = Some(goal);
                     let by = match toward {
                         Toward::Start => (top.max(start) - page - start).min(0.0),
                         Toward::End => (top.max(start) + page - end).max(0.0),
                     };
-                    // Which row it is shows at the next layout. The app hears by the one that it
-                    // seems to be.
-                    let to = state.row_of(goal);
-                    (by, to.map(|to| state.offset_to_show(to, base)))
+                    (by, Some(goal))
                 }
             };
+            state.reveal = goal;
             let moved = self.go_by(cx, node, base, by, toward);
-            let shown = shown.unwrap_or(base.offset + moved);
-            self.tell(cx, node, shown, Some(toward));
+            let view = Bar {
+                offset: base.offset + moved,
+                ..base
+            };
+            // Which row it is shows at the next layout. The app hears by the one that it seems to
+            // be.
+            let state = cx.state::<State>(node);
+            let row = goal.and_then(|goal| Some((goal, state.row_of(goal)?)));
+            let row = row.filter(|&(goal, row)| state.is_shown(goal, row));
+            let offset = row.map_or(view.offset, |(_, row)| state.offset_to_show(row, view));
+            self.tell(cx, node, offset, Some(toward));
             // Also after a click into the list: from now on they have to see where they are.
             cx.focus(node);
             return true;

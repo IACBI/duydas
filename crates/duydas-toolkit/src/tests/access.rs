@@ -973,6 +973,44 @@ fn a_page_to_the_last_row_tells_the_app() {
     assert_eq!(log(&ui).len(), before + 2);
 }
 
+/// The app hears by where the view goes, and only once until it has left the end.
+#[test]
+fn a_page_tells_the_app_by_where_the_view_goes() {
+    fn view(heights: &Vec<f32>) -> Element<'_, Msg> {
+        let key = |height: &f32| std::ptr::from_ref(height).addr();
+        let row = |height: &f32| crate::widgets::Space::new(10.0, *height).into();
+        let list = virtual_list(heights, key, row).on_reach_start(Msg::Toggle("start"));
+        list.on_reach_end(Msg::Toggle("end")).browsable(true).into()
+    }
+    let up = (Key::PageUp, None);
+    for (heights, keys) in [
+        // On the way up, the end of the first row is seen first, and the end is still near.
+        (
+            vec![900.0, 300.0],
+            vec![(Key::End, Some("end")), up, (Key::PageDown, None)],
+        ),
+        // The third row is in view before the page ends.
+        (
+            vec![240.0, 30.0, 120.0, 310.0],
+            vec![
+                (Key::Home, Some("start")),
+                (Key::ArrowDown, None),
+                (Key::PageDown, Some("end")),
+            ],
+        ),
+    ] {
+        let mut ui = super::ui(heights, view);
+        key(&mut ui, Key::Tab, false);
+        for (press, told) in keys {
+            let before = log(&ui).len();
+            key(&mut ui, press, false);
+            ui.layout_tree();
+            let told: Vec<_> = told.into_iter().map(Msg::Toggle).collect();
+            assert_eq!(log(&ui)[before..], told, "{press:?}");
+        }
+    }
+}
+
 /// The list takes only what it can use.
 #[test]
 fn what_the_wheel_has_left_scrolls_what_is_around_the_list() {
