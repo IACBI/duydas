@@ -692,6 +692,9 @@ impl<'a, T, M: Clone> VirtualList<'a, T, M> {
             let near = next.or_else(|| state.keys[..i].iter().rfind(is_here));
             state.current = near.copied();
         }
+        // Beyond another row at an end there may be more, also if the view never was away from there.
+        state.asked_start &= state.keys.first() == keys.first();
+        state.asked_end &= state.keys.last() == keys.last();
         state.keys = keys;
         // Other rows: whether the bar is needed may have changed.
         state.checked = None;
@@ -1260,7 +1263,7 @@ impl<'a, T, M: Clone> Widget<M> for VirtualList<'a, T, M> {
         }
         if cx.is_target(node) {
             if *event == Event::Drawn {
-                self.tell(cx, node);
+                self.tell(cx, node, base);
                 return Status::Ignored;
             }
             return self.targeted(cx, node, event, base);
@@ -1436,17 +1439,18 @@ impl<T, M: Clone> VirtualList<'_, T, M> {
     }
 
     /// Tells the app if the view was scrolled toward an end and is near it, once until it was away.
-    fn tell(&self, cx: &mut EventCx<'_, M>, node: &Node) {
+    /// It goes by `drawn`, as a parent may have laid the list out again in another size.
+    fn tell(&self, cx: &mut EventCx<'_, M>, node: &Node, drawn: Bar) {
         let state = cx.state::<State>(node);
         let (left, asked, message) = match state.toward.take() {
-            Some(Toward::Start) => (state.offset, &mut state.asked_start, &self.on_reach_start),
+            Some(Toward::Start) => (drawn.offset, &mut state.asked_start, &self.on_reach_start),
             Some(Toward::End) => {
-                let left = state.max_offset() - state.offset;
+                let left = drawn.content - drawn.viewport - drawn.offset;
                 (left, &mut state.asked_end, &self.on_reach_end)
             }
             None => return,
         };
-        if left < state.viewport
+        if left < drawn.viewport
             && !*asked
             && let Some(message) = message
         {

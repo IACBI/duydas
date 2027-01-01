@@ -776,6 +776,34 @@ fn very_many_channels_are_made_as_they_come_into_view() {
     assert!(!button(&mut ui, "#k1").expect("made").offscreen);
 }
 
+/// Whoever goes through the channels with the keys is still there when the list becomes another one.
+#[test]
+fn the_keys_stay_at_the_channels_when_there_are_very_many() {
+    let many = |count: u64| {
+        let channels = (1..=count).map(|id| channel_of(id, &format!("k{id}")));
+        Event::Channels(channels.collect())
+    };
+    // The one that is shown gets the keys, or if it is out of view, the list.
+    for (shown, at) in [(3, "#k3"), (90, "Channels")] {
+        let (mut ui, commands) = start(UiLocale::SHIPPED[0], SIZES[0], 1.0);
+        hear(&mut ui, many(100));
+        say_to(&mut ui, conversation::Message::Show(shown));
+        while focused(&mut ui) != "#k7" {
+            press(&mut ui, KeyName::Tab, false);
+        }
+        hear(&mut ui, many(101));
+        assert_eq!(focused(&mut ui), at);
+        press(&mut ui, KeyName::ArrowDown, false);
+        assert!(focused(&mut ui).starts_with("#k"));
+        hear(&mut ui, many(100));
+        assert_eq!(focused(&mut ui), format!("#k{shown}"));
+        // An Enter that was meant for another one changes nothing.
+        commands.try_iter().count();
+        press(&mut ui, KeyName::Enter, false);
+        assert!(commands.try_recv().is_err());
+    }
+}
+
 /// Each of them leads into many channels, and the page is made anew with every move of the pointer.
 #[test]
 fn only_the_invites_near_the_view_are_made() {

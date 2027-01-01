@@ -1138,11 +1138,13 @@ impl Conversation {
         if let Some(revision) = self.pages.channel_focus(channel.id) {
             name = name.focus(revision);
         }
-        // Those in the call come and go, and with them what has the keys. Enter does no harm here, but
-        // on a page it would close that. Whoever is taken out of a channel may be typing there, which
-        // is not to go on in this one.
+        // Those in the call come and go, and with them what has the keys. So do the buttons of all
+        // channels when there get to be very many of them. Enter does no harm here, but on a page it
+        // would close that. Whoever is taken out of a channel may be typing there, which is not to go
+        // on in this one.
         let is_messages = self.pages.page == Page::Messages && self.shown.is_some();
-        let name = name.catch_focus(is_messages && self.is_calling_in(channel.id));
+        let catcher = self.calls_in().or(self.shown);
+        let name = name.catch_focus(is_messages && catcher == Some(channel.id));
         let name = Element::from(name).key("name");
         let members = self.members_of(l, theme, channel.id, loudness);
         let all = [name].into_iter().chain(members);
@@ -1217,6 +1219,7 @@ impl Conversation {
             .estimate(type_scale::BODY * 1.5 + 2.0 * space::SM)
             .revision(self.side_revision)
             .browsable(true)
+            .catch_focus(self.pages.page == Page::Messages && self.shown.is_some())
             .label(l.tr(Key::ChannelsHeading));
         // The one that is to get the keys may be out of view.
         if let Some((id, revision)) = self.pages.channel_with_keys() {

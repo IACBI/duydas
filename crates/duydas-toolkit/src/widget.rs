@@ -245,10 +245,13 @@ impl LayoutCx<'_> {
         }
     }
 
-    /// Sends this widget [`Event::Drawn`](crate::Event::Drawn) if this layout is the one that is
-    /// drawn. What only the layout finds out can go to the app then.
+    /// Sends this widget one [`Event::Drawn`](crate::Event::Drawn) after the frame, if it is in it.
+    /// What only the layout finds out can go to the app then. A parent may lay a widget out more than
+    /// once, so what counts is in the node that comes with the event.
     pub fn tell_when_drawn(&mut self) {
-        self.tells.push(self.id);
+        if !self.tells.contains(&self.id) {
+            self.tells.push(self.id);
+        }
     }
 
     /// The id of the widget laying out.

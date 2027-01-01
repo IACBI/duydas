@@ -48,10 +48,6 @@ pub(super) struct Calls {
     told_volumes: Vec<(u32, f32)>,
     /// Whose volume can be chosen now.
     shows_volume: Option<u64>,
-    /// Whose was closed last with a press. The keys stay at that name, also if a screen reader pressed.
-    closed_volume: Option<u64>,
-    /// Counts how often one was opened or closed. The keys go along each time.
-    volume_visits: u64,
 }
 
 /// How loud someone is heard, in percent, and that in the user's language.
@@ -262,8 +258,7 @@ impl Conversation {
         let before = self.calls.shows_volume.take();
         let closes = before == Some(user_id);
         self.calls.shows_volume = (!closes).then_some(user_id);
-        self.calls.closed_volume = closes.then_some(user_id);
-        self.calls.volume_visits += 1;
+        self.pages.send_keys_to_volume(user_id, !closes);
     }
 
     pub(super) fn set_volume(&mut self, user_id: u64, percent: u16) -> Option<Command> {
@@ -271,10 +266,11 @@ impl Conversation {
         self.tell_volumes()
     }
 
-    /// The user is in the call of this channel or on the way into it.
-    pub(super) fn is_calling_in(&self, channel_id: u64) -> bool {
+    /// The channel in whose call the user is or on the way into.
+    pub(super) fn calls_in(&self) -> Option<u64> {
         let own = self.calls.own.as_ref();
-        own.is_some_and(|own| own.channel_id == channel_id && !matches!(own.stage, Stage::Over(_)))
+        let own = own.filter(|own| !matches!(own.stage, Stage::Over(_)));
+        own.map(|own| own.channel_id)
     }
 
     /// A list whose person went away does not open by itself when they come back.
@@ -282,9 +278,7 @@ impl Conversation {
         let own = self.calls.own.as_ref().filter(|own| own.stage == Stage::In);
         let there = own.and_then(|own| self.calls.members.get(&own.channel_id));
         let is_there = |id: &u64| there.is_some_and(|all| all.iter().any(|it| it.user_id == *id));
-        let shows = self.calls.shows_volume.filter(is_there);
-        let closed = self.calls.closed_volume.filter(is_there);
-        (self.calls.shows_volume, self.calls.closed_volume) = (shows, closed);
+        self.calls.shows_volume = self.calls.shows_volume.filter(is_there);
     }
 
     /// What the call has to know, if that has changed. No two voices on a server have the same source, so
@@ -653,10 +647,10 @@ impl Conversation {
                 .on_press(AppMessage::Conversation(Message::ShowVolume(user_id)))
                 .padding(space::XS)
                 .width(Length::Fill);
-            let name = if self.calls.closed_volume == Some(user_id) {
-                name.focus(self.calls.volume_visits)
-            } else {
-                name
+            let (name_focus, list_focus) = self.pages.volume_focus(user_id);
+            let name = match name_focus {
+                Some(revision) => name.focus(revision),
+                None => name,
             };
             let list = (self.calls.shows_volume == Some(user_id)).then(|| {
                 let chosen = loudness.iter().find(|it| it.0 == volume).cloned();
@@ -664,8 +658,11 @@ impl Conversation {
                     move |it: Loudness| AppMessage::Conversation(Message::Volume(user_id, it.0));
                 let list = pick_list(loudness, chosen, choose)
                     .label(l.tr_args(Key::CallVolumeOf, &name_of))
-                    .focus(self.calls.volume_visits)
                     .width(Length::Fill);
+                let list = match list_focus {
+                    Some(revision) => list.focus(revision),
+                    None => list,
+                };
                 Element::from(list).key("volume")
             });
             let all = [Element::from(name).key("name")].into_iter().chain(list);

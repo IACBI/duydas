@@ -206,6 +206,10 @@ enum Keys {
     Stay,
     /// The channel in the list with this id.
     Channel(u64),
+    /// The name of this person in the call, which opens and closes the list of volumes.
+    VolumeName(u64),
+    /// That list.
+    Volumes(u64),
     /// The first button below the list.
     Buttons,
     /// The button that opens the settings.
@@ -407,6 +411,21 @@ impl Pages {
     /// For the button of this channel in the list.
     pub(super) fn channel_focus(&self, channel_id: u64) -> Option<u64> {
         self.focus(Keys::Channel(channel_id))
+    }
+
+    /// The keys go along when a list of volumes opens or closes, also if a screen reader pressed.
+    pub(super) fn send_keys_to_volume(&mut self, user_id: u64, is_open: bool) {
+        self.send_keys(if is_open {
+            Keys::Volumes(user_id)
+        } else {
+            Keys::VolumeName(user_id)
+        });
+    }
+
+    /// For the name of this person in the call, and for the list of volumes below it.
+    pub(super) fn volume_focus(&self, user_id: u64) -> (Option<u64>, Option<u64>) {
+        let (name, list) = (Keys::VolumeName(user_id), Keys::Volumes(user_id));
+        (self.focus(name), self.focus(list))
     }
 
     /// The channel in the list that gets the keys, and which time that is.

@@ -1364,6 +1364,37 @@ fn the_keys_are_enough_for_a_volume() {
     assert!(!is_in_tree(&mut ui, &list));
 }
 
+/// With very many channels, those out of view are not there. What comes back does not take the keys
+/// from where the user has gone since.
+#[test]
+fn a_volume_that_comes_into_view_leaves_the_keys_where_they_are() {
+    for closes in [false, true] {
+        let (mut ui, _commands) = in_call();
+        permit(&mut ui, Permissions::SEND_MESSAGES);
+        let channels = (3..1000).map(|id| channel_of(id, &format!("k{id}")));
+        hear(&mut ui, Event::Channels(channels.collect()));
+        hear(&mut ui, members(3, &[(1, false, true), (5, false, true)]));
+        let name = change("ğ5");
+        push(&mut ui, &name);
+        if closes {
+            push(&mut ui, &name);
+        }
+        let (x, y) = middle(&mut ui, &name);
+        let wheel = |ui: &mut Ui, dy| {
+            ui.event(WindowEvent::Wheel { dx: 0.0, dy, x, y });
+            draw(ui);
+        };
+        say_to(&mut ui, Say::Choose(7));
+        let there = focused(&mut ui);
+        assert!(![volume_of("ğ5"), name.clone(), String::new()].contains(&there));
+        wheel(&mut ui, -100.0);
+        assert!(!has_button(&mut ui, &name));
+        wheel(&mut ui, 100.0);
+        assert!(has_button(&mut ui, &name));
+        assert_eq!(focused(&mut ui), there);
+    }
+}
+
 /// They may be typing, and a space would press the button of the call's channel.
 #[test]
 fn someone_who_is_taken_out_does_not_get_to_the_calls_channel() {

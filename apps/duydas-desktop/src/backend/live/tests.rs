@@ -509,7 +509,7 @@ fn older_messages_that_do_not_fit_any_more_leave_what_is_there() {
 
 #[test]
 fn what_a_shown_channel_drops_is_told_and_comes_again() {
-    let chat = Chat::new(&[(3, "genel", 2)]);
+    let chat = Chat::new(&[(3, "genel", 60)]);
     let mut hands = Hands::sign_in(&chat);
     hands.until_shown(3);
     let position = hands.live.cache.positions().find(|(id, _)| *id == 3);
@@ -525,14 +525,20 @@ fn what_a_shown_channel_drops_is_told_and_comes_again() {
     let mut events = Vec::new();
     for sequence in position + 1..=position + 8 {
         assert!(!events.iter().any(|e| matches!(e, Event::Dropped { .. })));
+        // The user wants older ones just before.
+        if sequence == position + 8 {
+            assert!(hands.has_no_question());
+            hands.live.older();
+            assert!(!hands.has_no_question());
+        }
         events = hands.hear(News::Update(message(sequence)));
     }
     let [
-        Event::Message { message, .. },
         Event::Dropped {
             channel_id: 3,
             before,
         },
+        Event::Message { message, .. },
         ..,
     ] = &events[..]
     else {
@@ -541,6 +547,16 @@ fn what_a_shown_channel_drops_is_told_and_comes_again() {
     assert_eq!(message.sequence, position + 8);
     assert_eq!(hands.live.older_than(3), Some(*before));
     assert!((position + 1..position + 8).contains(before), "{before}");
+
+    // What they get is what comes before the first one now, and they stay where they are.
+    let before = *before;
+    let is_it = |news: &News| matches!(news, News::Older { before: of, .. } if *of == before);
+    let events = hands.until(is_it);
+    let [Event::Older { messages, .. }] = &*events else {
+        panic!("{events:?}");
+    };
+    assert!(messages.iter().all(|message| message.sequence < before));
+    assert!(hands.has_no_question());
 }
 
 /// So many reactions to messages that are not here came that the app does not remember them all. It
@@ -639,6 +655,7 @@ fn what_was_deleted_while_it_was_looked_up_does_not_come() {
         hands.live.asked.push(Asked {
             ask,
             has_failed: false,
+            is_over: false,
         });
     };
     let old = || News::LookedUp {
