@@ -66,7 +66,7 @@ fn news(config: Config, options: Options) -> (Pool, Receiver<String>) {
         let text = match news {
             News::Failed { error, left } => format!("{left} left: {error}"),
             News::Connected => "connected".to_owned(),
-            News::Trouble { error } => format!("trouble: {error}"),
+            News::Trouble { code, error } => format!("trouble {code}: {error}"),
             News::Late => "late".to_owned(),
         };
         let _ = tell.send(text);
@@ -226,14 +226,14 @@ fn what_failed_is_told() {
     drop(pool);
     // That a name is there already is an answer like others, and some may quote somebody.
     let all: Vec<_> = told.iter().collect();
-    let trouble = |what| format!("trouble: the database: {what}");
+    let trouble = |(code, what)| format!("trouble {code}: the database: {what}");
     let expected = [
-        "it failed (53100)",
-        "it failed (23505)",
-        "SQLSTATE 22P02",
-        "SQLSTATE 42601",
-        "SQLSTATE 54000",
-        "it failed (42P01)",
+        ("53100", "it failed (53100)"),
+        ("23505", "it failed (23505)"),
+        ("22P02", "SQLSTATE 22P02"),
+        ("42601", "SQLSTATE 42601"),
+        ("54000", "SQLSTATE 54000"),
+        ("42P01", "it failed (42P01)"),
     ];
     assert_eq!(all, expected.map(trouble));
 }

@@ -61,7 +61,11 @@ pub enum News<'a> {
     /// A statement of a job failed, but not because something was there already. It is told for
     /// each such job, with its first error.
     #[non_exhaustive]
-    Trouble { error: &'a str },
+    Trouble {
+        /// The SQLSTATE, or nothing if it did not come from the database.
+        code: &'a str,
+        error: &'a str,
+    },
     /// A job was refused, as it had waited too long ([`Refused::Late`]).
     Late,
 }
@@ -322,8 +326,11 @@ impl Shared {
                         return;
                     }
                     let is_done = call(|| job(Ok(&mut connection)));
-                    if let Some(error) = connection.take_failure() {
-                        self.tell(News::Trouble { error: &error });
+                    if let Some((code, error)) = connection.take_failure() {
+                        self.tell(News::Trouble {
+                            code: &code,
+                            error: &error,
+                        });
                     }
                     if !is_done || !connection.is_free() {
                         return;

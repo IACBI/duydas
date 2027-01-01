@@ -11,7 +11,7 @@ impl fmt::Display for ChannelNameError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "a channel's name has 1 to {LONGEST_CHANNEL_NAME} characters, no control characters, and no spaces around it"
+            "a channel's name has 1 to {LONGEST_CHANNEL_NAME} characters, no control characters, nothing that changes the direction of text, and no spaces around it"
         )
     }
 }

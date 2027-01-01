@@ -251,7 +251,8 @@ message Me {
 // Channel, or NOT_ALLOWED, INVALID or TOO_MANY. If it is not known whether it was done, the client
 // looks at its channels before it asks again.
 message NewChannel {
-  // 1 to 100 characters, without control characters, and without spaces around it.
+  // 1 to 100 characters, without control characters or any that change the direction of text, and
+  // without spaces around it.
   string name = 1;
 }
 
@@ -354,7 +355,8 @@ message Role {
 // NO_SUCH_USER. Whoever gives or takes a role has to be allowed all that the other one may do with
 // it, and more. Those who may give roles may also take their own.
 message NewRole {
-  // 1 to 100 characters, without control characters, and without spaces around it.
+  // 1 to 100 characters, without control characters or any that change the direction of text, and
+  // without spaces around it.
   string name = 1;
   uint64 permissions = 2;
 }

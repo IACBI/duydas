@@ -143,6 +143,8 @@ pub enum Notice<'a> {
     HastyAddress,
     /// There are so many connections that the oldest without a session are closed for new ones.
     Crowded,
+    /// So many requests wait for the database that another one was refused.
+    BusyDatabase,
     /// A password could not be checked or hashed, so somebody could not sign in.
     NotHashed(crypto::Error),
     /// The system did not let the server accept a connection, or wait on it.
@@ -656,6 +658,7 @@ impl Site {
                     && let Err((_, ticket)) = self.web.wait_for_database(id, ticket, query)
                 {
                     work.ticket = Some(ticket);
+                    (self.tell)(Notice::BusyDatabase);
                 }
                 self.ask_database();
             }

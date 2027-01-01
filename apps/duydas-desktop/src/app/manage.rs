@@ -43,6 +43,10 @@ pub(super) use second_step::is_blank;
 const ACCOUNTS: [u32; 5] = [1, 5, 10, 25, 100];
 const DAYS: [u32; 5] = [1, 7, 30, 90, 365];
 
+/// More invites than this have a list that scrolls by itself in the page, as making all of them
+/// with every move of the pointer takes too long.
+const MOST_INVITES_AT_ONCE: usize = 50;
+
 const FORM_WIDTH: f32 = 480.0;
 
 /// How wide a list of people and the like is at most: in a wider one the button in a row would be far
@@ -784,6 +788,7 @@ impl Pages {
                     Ok(Managed::Invites(invites)) => List::Here(invites),
                     _ => List::Failed,
                 };
+                self.revision += 1;
                 self.is_failure_untold =
                     self.page == Page::Invites && matches!(self.invites, List::Failed);
                 self.settle_keys();
@@ -947,6 +952,7 @@ impl Pages {
                 self.send_keys_on(Page::Invites, Keys::Invite);
                 if let List::Here(invites) = &mut self.invites {
                     invites.retain(|invite| invite.id != id);
+                    self.revision += 1;
                 }
                 self.tell(Outcome::TakenBack);
             }
@@ -1518,13 +1524,26 @@ impl Pages {
             List::Here(invites) if invites.is_empty() => {
                 parts.push(quiet(l.tr(Key::InvitesNone), theme).key("none"));
             }
-            List::Here(invites) => {
+            List::Here(invites) if invites.len() <= MOST_INVITES_AT_ONCE => {
                 let invites = invites.iter().map(|invite| {
                     let row = self.invite_row(l, theme, place, invite);
                     row.key(invite.id)
                 });
                 let invites = column(invites).spacing(space::XS).width(Length::Fill);
                 parts.push(Element::from(invites).key("list"));
+            }
+            List::Here(invites) => {
+                let list = virtual_list(
+                    invites,
+                    |invite| invite.id,
+                    move |invite| self.invite_row(l, theme, place, invite),
+                )
+                .spacing(space::XS)
+                .estimate(moderation::two_lines() + type_scale::BODY * 1.5 + 3.0 * space::SM)
+                .revision(self.revision)
+                .browsable(true)
+                .label(l.tr(Key::InvitesOpen));
+                parts.push(Element::from(list).key("long-list"));
             }
         }
         parts

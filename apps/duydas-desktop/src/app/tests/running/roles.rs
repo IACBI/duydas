@@ -190,6 +190,26 @@ fn a_role_is_made_with_what_is_chosen() {
     assert_eq!(asked(&commands), [create("b", Permissions::empty())]);
 }
 
+/// It was allowed once, and the server lets a role keep it.
+#[test]
+fn a_role_with_a_name_from_before_can_be_changed() {
+    let old = "צוות\u{200f}";
+    let (mut ui, commands) = at_roles(Page::RoleForm(Some(2)), Permissions::ADMINISTRATOR);
+    let now = role(2, old, Permissions::CREATE_INVITES, 1);
+    answer(&mut ui, Manage::Roles, Ok(Managed::Roles(vec![now])));
+    choose(&mut ui, &words(Key::PermissionCreateInvites));
+    push(&mut ui, &words(Key::RoleSave));
+    let nothing = change(2, old, Permissions::empty());
+    assert_eq!(asked(&commands), std::slice::from_ref(&nothing));
+    answer(&mut ui, nothing, Err(Unmanaged::Failed));
+    ui.take_announcements();
+    // But it is not for a new one.
+    type_text(&mut ui, "x");
+    push(&mut ui, &words(Key::RoleSave));
+    assert_eq!(asked(&commands), []);
+    assert_eq!(ui.take_announcements(), [words(Key::RoleNameWrong)]);
+}
+
 /// The server may know more than this app does.
 #[test]
 fn a_changed_role_keeps_what_the_app_does_not_know() {

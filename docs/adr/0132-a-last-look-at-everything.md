@@ -19,15 +19,15 @@ The whole project was read once more, for security, speed and what nobody needs.
 
 **IPv6 networks of 56 and 48 bits count too.** The first may have a quarter of all connections, and the second half of them. They are twice and four times what an address may have, and so is how fast they may make new ones. Some hosts and mobile networks give each customer only 64 bits, so many people can share a larger network. IPv4 has no such step, since few lines have more than one address. The other limits still count 64 bits: they are for each name or session too, or only make somebody wait.
 
-**Names of channels and roles may not have such characters either.** The check is the same. Joiners are still allowed, as emoji and some languages need them. A name that is there already stays. The name of a device is only seen by the user who has it, so it has no such rule.
+**Names of channels and roles may not have such characters either.** The check is the same. Joiners are still allowed, as emoji and some languages need them. A name that is there already stays, also when something else about the role is changed. The name of a device is only seen by the user who has it, so it has no such rule.
 
-**The app reads 16 MiB of invites, and up to 10,000 of them.** An empty one takes two bytes on the way and far more in memory. A limit for all users together would let one of them keep the others from inviting.
+**The app reads 16 MiB of invites, and up to 10,000 of them.** An empty one takes two bytes on the way and far more in memory. More than 50 have a list that scrolls by itself in the page, as each move of the pointer took 52 ms with a thousand, and now takes less than one. Fewer are all on the page, which then has one scroll bar. A limit for all users together would let one of them keep the others from inviting.
 
 **The Windows programs get Windows' libraries only from its own directory.** Microsoft's linker, which the releases are made with, writes that into the program (`/DEPENDENTLOADFLAG`), and libraries that are loaded later were looked for only there before. With a file called `bcrypt.dll` beside it, a program did not start before, and does now.
 
-**What the database could not do is in the server's log,** at most once an hour, and so is a password that could not be hashed. Where the text of an error could quote what somebody sent, only its code is there. That a name is taken already is no failure.
+**What the database could not do is in the server's log,** at most once an hour for each class of error, so that a search that takes too long does not hide a full disk. So is a password that could not be hashed, and that requests were refused because too many wait. Where the text of an error could quote what somebody sent, only its code is there. That a name is taken already is no failure.
 
-**The list lays out one row at a time,** from the one that the view is aimed at, and looks after each what is still in reach. The rows that are unchanged at its beginning are not looked up again. Each new message still takes longer the more there are, but far less. [The numbers](../performance.md#baseline-long-messages-and-long-lists-2027-01-01): a channel of the longest messages opens in 44 to 67 ms instead of 334 to 383.
+**The list lays out one row at a time,** from the one that the view is aimed at, and looks after each what is still in reach. A page, a click beside the thumb or a turn of the wheel goes on from a row that was laid out, and those on the way are laid out too, so nothing is passed unseen because it was taller than the guess. That holds up to three views at once: whoever goes further is not reading. The rows that are unchanged at its beginning are not looked up again. Each new message still takes longer the more there are, but far less. [The numbers](../performance.md#baseline-long-messages-and-long-lists-2027-01-01): a channel of the longest messages opens in 44 to 67 ms instead of 334 to 383.
 
 ## Alternatives
 

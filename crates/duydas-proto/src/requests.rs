@@ -1199,7 +1199,8 @@ impl Message for Me {
 /// looks at its channels before it asks again.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct NewChannel {
-    /// 1 to 100 characters, without control characters, and without spaces around it.
+    /// 1 to 100 characters, without control characters or any that change the direction of text, and
+    /// without spaces around it.
     pub name: String,
 }
 
@@ -1677,7 +1678,8 @@ impl Message for Role {
 /// it, and more. Those who may give roles may also take their own.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct NewRole {
-    /// 1 to 100 characters, without control characters, and without spaces around it.
+    /// 1 to 100 characters, without control characters or any that change the direction of text, and
+    /// without spaces around it.
     pub name: String,
     pub permissions: u64,
 }
