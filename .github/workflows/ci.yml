@@ -272,6 +272,10 @@ jobs:
         run: cargo nextest run --workspace --locked
         env:
           DUYDAS_TEST_KEYCHAIN: "1"
+      # Not among the others, which use the virtual sound card that it switches off and on.
+      - name: A sound device that goes and comes back
+        if: runner.os == 'Windows'
+        run: cargo nextest run -p duydas-sys --locked --run-ignored only -E 'test(a_named_device_that_comes_back)'
       # Not among the others, as it needs the authorities of the machine it runs on (ADR 0062).
       - name: A public server's certificate, judged by the system
         run: cargo nextest run -p duydas-sys --locked --run-ignored only -E 'test(the_system_trusts_a_public_server)'

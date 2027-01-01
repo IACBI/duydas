@@ -1,11 +1,12 @@
 //! What the shared tests (`audio::tests`) need of WASAPI.
 
+use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use super::super::tests::{Route, or_skip};
-use super::super::{Config, Direction, Error, OnInput, Stream, devices};
+use super::super::tests::{Route, or_skip, required};
+use super::super::{Config, Direction, Error, OnInput, RATE, Stream, devices};
 
 /// A playback stream fills what it keeps queued through the callback before it starts, so the
 /// first call comes before `play` returns.
@@ -112,4 +113,97 @@ fn playback_that_runs_dry_queues_more() {
     }
     assert_eq!(stream.stats().buffer, after.buffer);
     assert_eq!(stream.failed(), None);
+}
+
+/// Something of the system that is off until this is dropped.
+struct Off {
+    on: &'static str,
+}
+
+impl Off {
+    fn new(off: &str, on: &'static str) -> Self {
+        // Made first, so that it is on again in any case.
+        let guard = Self { on };
+        powershell(off);
+        guard
+    }
+}
+
+impl Drop for Off {
+    fn drop(&mut self) {
+        powershell(self.on);
+    }
+}
+
+fn powershell(script: &str) {
+    let script = format!("$ErrorActionPreference = 'Stop'; {script}");
+    let output = Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .output()
+        .expect("PowerShell");
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{script}: {said}");
+}
+
+macro_rules! cable {
+    ($before:literal, $command:literal) => {
+        concat!(
+            $before,
+            "; Get-PnpDevice -Class MEDIA | ",
+            "Where-Object { $_.HardwareID -contains 'VBAudioVACWDM' } | ",
+            $command,
+            " -Confirm:$false; Start-Service Audiosrv"
+        )
+    };
+}
+
+/// It switches parts of the system off and on, so it runs only in CI, and there alone.
+#[test]
+#[ignore = "switches the virtual sound card and the system's sound off and on"]
+fn a_named_device_that_comes_back_plays_again() {
+    if !required() {
+        return eprintln!("skipped: it would switch the sound of this machine off");
+    }
+    let device = route().and_then(|route| route.play_on).expect("VB-CABLE");
+    for (off, on) in [
+        ("Stop-Service Audiosrv -Force", "Start-Service Audiosrv"),
+        // Then there is sound, but not this device. Windows does not switch off a sound card that
+        // plays, so the service, which plays, ends first.
+        (
+            cable!("Stop-Service Audiosrv -Force", "Disable-PnpDevice"),
+            cable!("$null", "Enable-PnpDevice"),
+        ),
+    ] {
+        let config = Config {
+            device: Some(device.clone()),
+            channels: 2,
+        };
+        let inner = super::play(&config, Box::new(|_| {})).expect("the cable");
+        let stream = Stream { inner };
+        let until = |what: &str, is_so: &dyn Fn() -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while !is_so() {
+                let now = (stream.failed(), stream.stats());
+                assert!(Instant::now() < deadline, "{off}: {what}: {now:?}");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        let plays_on = |what| {
+            let before = stream.stats().frames;
+            until(what, &|| {
+                stream.failed().is_none() && stream.stats().frames > before + u64::from(RATE) / 2
+            });
+        };
+        plays_on("it plays");
+        let guard = Off::new(off, on);
+        until("it stops", &|| stream.failed().is_some());
+        // Longer than it takes to look again, so that it finds nothing at least once.
+        std::thread::sleep(Duration::from_millis(2_500));
+        eprintln!("{off}: {:?}", stream.failed());
+        assert!(stream.failed().is_some(), "{off}");
+        drop(guard);
+        plays_on("it plays again");
+        // It waited for its own device, and did not go to another one.
+        assert_eq!(stream.stats().moves, 0, "{off}");
+    }
 }

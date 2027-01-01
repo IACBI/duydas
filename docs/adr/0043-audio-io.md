@@ -98,7 +98,8 @@ On Windows:
   - playback queues a period and a tenth, within its buffer;
   - a stream whose callback oversleeps counts a gap, keeps the whole buffer filled from then on, and goes on playing;
   - an unknown device id is `NoDevice`;
-  - more than two channels are refused.
+  - more than two channels are refused;
+  - a stream on a named device stops with an error when the device or the system's audio service goes, and plays on that device again once it is back, without having moved to another one. Only CI runs this one, in a step of its own, since it switches VB-CABLE and the service off and on.
 
   Removing the bound on a capture pass, or the check that keeps a callback from joining its own thread, makes the tests fail.
 
@@ -136,7 +137,7 @@ CI runs them twice on Ubuntu, against PulseAudio and against PipeWire with pipew
 - When playback first runs dry on Windows, its path gets 11 ms longer for good. The echo canceller is not told, and has to find the echo's new place, which lets some echo through meanwhile (ADR 0047). That happens at most once for each device opened.
 - Raw capture leaves out what a driver does for its own microphone, such as joining an array of several. Microsoft advises against raw streams unless what that means is understood, and warns that such a signal may come in a format the program does not understand; the engine converts ours. Any automatic gain of the driver's goes too, and the voice pipeline has none of its own. On the development machine's microphone, in two short recordings each way, the noise was as loud as before overall (within 2 dB), but about 22 dB louder below 125 Hz and 8 dB louder from there to 250 Hz. The noise suppressor always turns down what is below 75 Hz (ADR 0046); above that it has to learn the noise like any other. Other microphones have not been tried, nor has anyone compared how a voice sounds.
 - Streams do not declare themselves as communications (`AudioCategory_Communications` through `IAudioClient2::SetClientProperties`). They do open the default device for calls, though, and Windows may count that as communication activity and lower other programs' audio, as the user's Sound settings say. Echo cancellation is our own (ADR 0047), not the system's. Declaring the category is how the system's would be asked for, and it is there only where the device's audio effects offer it.
-- Not tested yet: Bluetooth hands-free devices, which switch profile when a communications stream opens; a device unplugged during a test run; and CPU use on Windows and macOS (on Linux it is in ADR 0056).
+- Not tested yet: Bluetooth hands-free devices, which switch profile when a communications stream opens; a real device unplugged during a stream; and CPU use on Windows and macOS (on Linux it is in ADR 0056).
 - macOS runs no resampler of ours for playback, and capture uses the system's AudioConverter, so this step still needs no resampler written in-house.
 - The macOS backend has only run in CI, on virtual devices: the development machine is not a Mac. Not tested there yet: real microphones and speakers, Bluetooth devices, the microphone permission prompt, a device unplugged during a stream, and sleep and wake.
 - On Linux the sound server converts, so the whole device layer still needs no resampler of ours. A system with no sound server, ALSA alone, gets `NoDevice`.
