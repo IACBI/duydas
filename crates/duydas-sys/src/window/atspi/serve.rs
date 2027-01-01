@@ -9,7 +9,8 @@ use std::ops::Range;
 
 use super::{Object, ROOT, Shared, Signal, View, null, path, reference};
 use crate::access::{
-    self, Action, Change, Node, NodeId, Role, TextLayout, TextUnit, Tree, character, enclosing,
+    self, Action, Change, Node, NodeId, Role, TextLayout, TextUnit, Tree, character, contains,
+    enclosing,
 };
 use crate::dbus::{Body, Message, Reader, Writer};
 use crate::window::Rect;
@@ -230,18 +231,6 @@ fn introspect(view: &View, target: &Target<'_>) -> String {
 
 // What an object is
 
-/// Whether a list is the menu of a combo box, or an item is in one.
-fn in_menu(tree: &Tree, id: NodeId) -> bool {
-    let is_menu = |id: NodeId| {
-        tree.get(id).is_some_and(|node| node.role == Role::List)
-            && tree
-                .parent(id)
-                .and_then(|parent| tree.get(parent))
-                .is_some_and(|parent| parent.role == Role::ComboBox)
-    };
-    is_menu(id) || tree.parent(id).is_some_and(is_menu)
-}
-
 fn role_of(tree: &Tree, target: &Target<'_>) -> (u32, &'static str) {
     if target.is_root() {
         return (role::APPLICATION, "application");
@@ -256,9 +245,9 @@ fn role_of(tree: &Tree, target: &Target<'_>) -> (u32, &'static str) {
         Role::TextInput if target.node.protected => (role::PASSWORD_TEXT, "password text"),
         Role::TextInput => (role::ENTRY, "entry"),
         Role::ComboBox => (role::COMBO_BOX, "combo box"),
-        Role::List if in_menu(tree, target.id) => (role::MENU, "menu"),
+        Role::List if tree.in_menu(target.id) => (role::MENU, "menu"),
         Role::List => (role::LIST, "list"),
-        Role::ListItem if in_menu(tree, target.id) => (role::MENU_ITEM, "menu item"),
+        Role::ListItem if tree.in_menu(target.id) => (role::MENU_ITEM, "menu item"),
         Role::ListItem => (role::LIST_ITEM, "list item"),
     }
 }
@@ -329,7 +318,7 @@ fn actions(tree: &Tree, id: NodeId, node: &Node) -> Vec<(&'static str, Action)> 
         Role::ComboBox if node.expanded == Some(true) => vec![("press", Action::Collapse)],
         Role::ComboBox => vec![("press", Action::Expand)],
         // An option is pressed by choosing it; an item stands for its row.
-        Role::ListItem if node.selected.is_some() || !in_menu(tree, id) => {
+        Role::ListItem if node.selected.is_some() || !tree.in_menu(id) => {
             let action = if node.selected.is_some() {
                 Action::Select
             } else {
@@ -652,14 +641,6 @@ fn extents(view: &View, id: NodeId, rect: Rect, coords: u32) -> [i32; 4] {
     let (x, y) = to_coords(view, id, rect.x, rect.y, coords);
     let size = |length: u32| i32::try_from(length).unwrap_or(i32::MAX);
     [x, y, size(rect.width), size(rect.height)]
-}
-
-fn contains(rect: Rect, x: i32, y: i32) -> bool {
-    let within = |at: i32, start: i32, length: u32| {
-        let along = i64::from(at) - i64::from(start);
-        along >= 0 && along < i64::from(length)
-    };
-    within(x, rect.x, rect.width) && within(y, rect.y, rect.height)
 }
 
 fn component(

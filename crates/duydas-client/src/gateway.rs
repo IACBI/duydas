@@ -3,9 +3,8 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, TryRecvError};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError};
 use std::sync::{Arc, Mutex};
-use std::thread;
 use std::time::{Duration, Instant};
 
 use duydas_core::MOST_FILES;
@@ -21,7 +20,7 @@ use crate::calls::Calls;
 use crate::outbox::{Next, Outbox, SendId};
 use crate::secret::{Secret, wipe_text};
 use crate::server::{Error, LONGEST_WAIT, Server};
-use crate::session::{Session, lock};
+use crate::session::{Access, Session, ask_for_access};
 use crate::wire::{Broken, ConnectError, Interrupt, LOOK_EVERY, Nudge, Wire};
 
 #[cfg(test)]
@@ -750,44 +749,19 @@ struct Tokens<'a> {
     coming: Option<Receiver<Result<Access, Error>>>,
 }
 
-/// What a connection needs.
-struct Access {
-    server: Server,
-    token: Secret,
-    until: Instant,
-}
-
 impl Tokens<'_> {
     /// Asks for one, unless one is coming already. The nudge says when it is there.
     fn ask(&mut self, nudge: Option<Nudge>) {
         if self.coming.is_some() {
             return;
         }
-        let (give, coming) = mpsc::channel();
-        let (session, interrupt) = (Arc::clone(self.session), self.interrupt.clone());
         let refused = self.refused.take();
-        let ask = move || {
-            let mut session = lock(&session);
-            if interrupt.is_stopped() {
-                return;
-            }
-            if let Some(refused) = refused {
-                session.refused(&refused);
-            }
-            let access = session.access().map(|(token, until)| Access {
-                server: session.server(&interrupt),
-                token,
-                until,
-            });
-            drop(session);
-            // Nobody may be there any more, and the session has it all the same.
-            let _ = give.send(access);
+        let then = move || {
             if let Some(nudge) = nudge {
                 nudge.wake();
             }
         };
-        // Without a thread, the sender is gone, which counts like an answer that did not come.
-        let _ = thread::Builder::new().name("token".to_owned()).spawn(ask);
+        let coming = ask_for_access(self.session, self.interrupt, refused, Session::server, then);
         self.coming = Some(coming);
     }
 

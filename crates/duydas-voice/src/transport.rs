@@ -263,11 +263,6 @@ impl Transport {
         self.certificate.fingerprint()
     }
 
-    /// Which end of the DTLS handshake this is.
-    pub fn role(&self) -> Role {
-        self.role
-    }
-
     /// What signalling gave of the peer: its ICE credentials and candidates, and its
     /// certificate's fingerprint, all at once. ICE starts here.
     ///

@@ -792,10 +792,6 @@ impl Inner {
         let shape = match self.cursor.get() {
             Cursor::Text => wp_cursor_shape_device_v1::SHAPE_TEXT,
             Cursor::Pointer => wp_cursor_shape_device_v1::SHAPE_POINTER,
-            Cursor::ResizeHorizontal => wp_cursor_shape_device_v1::SHAPE_EW_RESIZE,
-            Cursor::ResizeVertical => wp_cursor_shape_device_v1::SHAPE_NS_RESIZE,
-            Cursor::NotAllowed => wp_cursor_shape_device_v1::SHAPE_NOT_ALLOWED,
-            Cursor::Wait => wp_cursor_shape_device_v1::SHAPE_WAIT,
             Cursor::Default => wp_cursor_shape_device_v1::SHAPE_DEFAULT,
         };
         self.show_cursor(shape);

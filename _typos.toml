@@ -28,8 +28,6 @@ extend-ignore-re = ['b"[A-Za-z0-9 !#]{4}"', '"/Fo', '\b[0-9a-f]{8}\b']
 trak = "trak"
 # Turkish words in the README's Türkçe section that resemble English typos.
 sistem = "sistem"
-paket = "paket"
-soket = "soket"
 tema = "tema"
 # Win32 SDK names (TME_LEAVE, a TrackMouseEvent flag, and NIN_SELECT, what a notification icon says).
 tme = "tme"

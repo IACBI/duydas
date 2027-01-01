@@ -212,7 +212,6 @@ pub(crate) fn error(body: &[u8]) -> DatabaseError {
             b'C' => error.code = text,
             b'M' => error.message = text,
             b'D' => error.detail = text,
-            b'H' => error.hint = text,
             b't' => error.table = text,
             b'n' => error.constraint = text,
             _ => {}

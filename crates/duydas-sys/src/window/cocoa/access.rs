@@ -395,18 +395,6 @@ fn with_text<R>(this: RawId, f: impl FnOnce(&Inner, &Node, &access::Text) -> R) 
     .flatten()
 }
 
-/// Whether a list is the menu of a combo box, or an item is in one.
-fn in_menu(tree: &Tree, id: NodeId) -> bool {
-    let is_menu = |id: NodeId| {
-        tree.get(id).is_some_and(|node| node.role == Role::List)
-            && tree
-                .parent(id)
-                .and_then(|parent| tree.get(parent))
-                .is_some_and(|parent| parent.role == Role::ComboBox)
-    };
-    is_menu(id) || tree.parent(id).is_some_and(is_menu)
-}
-
 fn role_name(tree: &Tree, id: NodeId, node: &Node) -> &'static str {
     match node.role {
         Role::Window => "AXGroup",
@@ -418,9 +406,9 @@ fn role_name(tree: &Tree, id: NodeId, node: &Node) -> &'static str {
         Role::TextInput if node.protected => "AXTextField",
         Role::TextInput => "AXTextArea",
         Role::ComboBox => "AXPopUpButton",
-        Role::List if in_menu(tree, id) => "AXMenu",
+        Role::List if tree.in_menu(id) => "AXMenu",
         Role::List => "AXList",
-        Role::ListItem if in_menu(tree, id) => "AXMenuItem",
+        Role::ListItem if tree.in_menu(id) => "AXMenuItem",
         Role::ListItem => "AXGroup",
     }
 }
@@ -503,7 +491,7 @@ extern "C" fn is_allowed(this: RawId, _: RawSel, selector: RawSel) -> RawBool {
         let node = tree.get(id)?;
         let pressable = match node.role {
             Role::Button | Role::CheckBox | Role::ComboBox => true,
-            Role::ListItem => in_menu(&tree, id),
+            Role::ListItem => tree.in_menu(id),
             _ => false,
         };
         Some(if text_only.contains(&selector) {

@@ -31,7 +31,7 @@ pub use pick_list::{PickList, pick_list};
 pub use picture::{Picture, picture};
 pub use rule::{Rule, horizontal_rule, vertical_rule};
 pub use scrollable::{Scrollable, scrollable};
-pub use space::{Space, horizontal_space, vertical_space};
+pub use space::{Space, horizontal_space};
 pub use squares::{Squares, squares};
 pub use text::{Text, text};
 pub use text_editor::{TextEditor, text_editor, text_input};
@@ -41,6 +41,22 @@ pub use wrap::{Wrap, wrap};
 /// The width of a scroll bar's thumb, and while someone turns to it.
 const THUMB: f32 = 4.0;
 const WIDE_THUMB: f32 = 7.0;
+
+/// Where the thumb of a scroll bar is in a track this long, and its length, which is at least `least`.
+/// The view shows `viewport` of `content`, which is longer, from `offset` on.
+fn place_thumb(track: f32, least: f32, viewport: f64, content: f64, offset: f64) -> (f32, f32) {
+    // A short track keeps room for the thumb to move.
+    let length = ((viewport * viewport / content) as f32)
+        .max(least.min(track / 2.0))
+        .min(track);
+    let most = (content - viewport).max(0.0);
+    let along = if most > 0.0 {
+        (offset / most).clamp(0.0, 1.0) as f32
+    } else {
+        0.0
+    };
+    (along * (track - length), length)
+}
 
 /// Draws the thumb of a scroll bar, in the middle of `room`. It is thin until someone turns to it.
 fn draw_thumb(cx: &mut DrawCx<'_>, node: &Node, room: Rect, hover: Option<&Fade>) {

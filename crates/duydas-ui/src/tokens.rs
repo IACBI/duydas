@@ -12,8 +12,6 @@ pub mod space {
     pub const LG: f32 = 16.0;
     /// 24 px
     pub const XL: f32 = 24.0;
-    /// 32 px
-    pub const XXL: f32 = 32.0;
 }
 
 /// Type scale in logical pixels.

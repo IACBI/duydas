@@ -14,8 +14,8 @@
 //! assert_eq!(l10n.tr(Key::SettingsTitle), "設定");
 //! let shown = l10n.format_integer(1234);
 //! assert_eq!(
-//!     l10n.tr_args(Key::MessageCount, &args!(count = 1234, countText = shown)),
-//!     "1,234 件のメッセージ"
+//!     l10n.tr_args(Key::RoleUsers, &args!(count = 1234, countText = shown)),
+//!     "1,234 人"
 //! );
 //! ```
 
@@ -165,11 +165,6 @@ macro_rules! args {
         $( args.set(stringify!($name), $value); )*
         args
     }};
-}
-
-/// Locale tags that have embedded resources, in the order the build script found them.
-pub fn embedded_locales() -> impl Iterator<Item = &'static str> {
-    EMBEDDED.iter().map(|(tag, _)| *tag)
 }
 
 pub(crate) fn embedded_sources(tag: &str) -> Option<&'static [(&'static str, &'static str)]> {

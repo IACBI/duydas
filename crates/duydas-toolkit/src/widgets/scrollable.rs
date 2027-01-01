@@ -8,7 +8,7 @@ use crate::layout::{Interest, Length, Limits, Node, Sizing};
 use crate::widget::{DrawCx, EventCx, LayoutCx, OverlayCx, Widget};
 use crate::{Element, Id};
 
-use super::draw_thumb;
+use super::{draw_thumb, place_thumb};
 
 /// The scrollbar's column, reserved only while the content overflows.
 const GUTTER: f32 = 10.0;
@@ -138,12 +138,10 @@ fn bar(node: &Node, state: &State) -> Option<(Rect, Rect)> {
         return None;
     }
     let track = Rect::new(bounds.right() - GUTTER, bounds.y, GUTTER, bounds.height);
-    let length = (state.viewport * state.viewport / state.content)
-        .max(MIN_THUMB)
-        .min(track.height);
-    let offset = node.offset;
-    let y = track.y + (offset / max).clamp(0.0, 1.0) * (track.height - length);
-    let thumb = Rect::new(track.x, y, GUTTER, length);
+    let (viewport, content) = (f64::from(state.viewport), f64::from(state.content));
+    let offset = f64::from(node.offset);
+    let (top, length) = place_thumb(track.height, MIN_THUMB, viewport, content, offset);
+    let thumb = Rect::new(track.x, track.y + top, GUTTER, length);
     Some((track, thumb))
 }
 

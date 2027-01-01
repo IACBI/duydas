@@ -38,10 +38,6 @@ fn names(shape: u32) -> &'static [&'static str] {
     match shape {
         s::SHAPE_TEXT => &["text", "xterm"],
         s::SHAPE_POINTER => &["pointer", "hand2", "hand1"],
-        s::SHAPE_NOT_ALLOWED => &["not-allowed", "crossed_circle"],
-        s::SHAPE_WAIT => &["wait", "watch"],
-        s::SHAPE_EW_RESIZE => &["ew-resize", "sb_h_double_arrow"],
-        s::SHAPE_NS_RESIZE => &["ns-resize", "sb_v_double_arrow"],
         s::SHAPE_N_RESIZE => &["n-resize", "top_side"],
         s::SHAPE_S_RESIZE => &["s-resize", "bottom_side"],
         s::SHAPE_E_RESIZE => &["e-resize", "right_side"],

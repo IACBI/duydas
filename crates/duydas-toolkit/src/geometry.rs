@@ -30,9 +30,6 @@ pub struct Size {
 impl Size {
     /// No size.
     pub const ZERO: Self = Self::new(0.0, 0.0);
-    /// No bound in either direction.
-    pub const INFINITE: Self = Self::new(f32::INFINITY, f32::INFINITY);
-
     /// A size from its sides.
     pub const fn new(width: f32, height: f32) -> Self {
         Self { width, height }
@@ -81,21 +78,6 @@ impl Rect {
     /// The bottom edge.
     pub fn bottom(&self) -> f32 {
         self.y + self.height
-    }
-
-    /// Whether the point lies inside: left and top edges included, right and bottom excluded.
-    pub fn contains(&self, point: Point) -> bool {
-        point.x >= self.x && point.x < self.right() && point.y >= self.y && point.y < self.bottom()
-    }
-
-    /// The rectangle with the padding taken off its sides; never negative.
-    pub fn shrink(&self, padding: Padding) -> Self {
-        Self::new(
-            self.x + padding.left,
-            self.y + padding.top,
-            (self.width - padding.horizontal()).max(0.0),
-            (self.height - padding.vertical()).max(0.0),
-        )
     }
 
     /// The part of this rectangle inside `other`: empty (zero-sized, at the nearest edge of

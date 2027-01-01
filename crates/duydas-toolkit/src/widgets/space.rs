@@ -27,11 +27,6 @@ pub fn horizontal_space() -> Space {
     Space::new(Length::Fill, Length::Shrink)
 }
 
-/// Space that fills the height: pushes what follows it in a column to the end.
-pub fn vertical_space() -> Space {
-    Space::new(Length::Shrink, Length::Fill)
-}
-
 impl<M> Widget<M> for Space {
     fn sizing(&self) -> Sizing {
         Sizing {

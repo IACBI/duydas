@@ -688,11 +688,6 @@ impl Inbound {
         })
     }
 
-    /// The profile the context checks for.
-    pub fn profile(&self) -> Profile {
-        self.keys.profile
-    }
-
     /// Checks the SRTP `packet` and writes the RTP packet it holds after what `out` holds. On an
     /// error `out` is as it was, and the context too: a packet counts only once it is
     /// authenticated.

@@ -229,6 +229,7 @@ All notable changes to this project are documented here. The format follows [Kee
 - An administrator can see and take back the invites even if there are thousands of them, up to 10,000 (ADR 0132).
 - A channel with very long messages opens about seven times as fast, and new messages take less time in a channel that has been open for long (ADR 0132).
 - The server's log says when the database could not do something, or has too much to do (ADR 0132).
+- The scroll bar of an area with little height can be dragged.
 
 ### Security
 

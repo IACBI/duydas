@@ -844,11 +844,6 @@ impl<M> EventCx<'_, M> {
         self.interaction.capture == node.id
     }
 
-    /// Whether this widget has keyboard focus.
-    pub fn is_focused(&self, node: &Node) -> bool {
-        self.interaction.focused == node.id
-    }
-
     /// Gives the widget keyboard focus, as Tab would.
     pub fn focus(&mut self, node: &Node) {
         self.interaction.focused = node.id;

@@ -8,6 +8,7 @@ use duydas_sys::access::{Action, Node as AccessNode, Role};
 use duydas_sys::window::Cursor;
 
 use super::button::away;
+use super::place_thumb;
 use crate::Element;
 use crate::access::{AccessCx, label};
 use crate::event::{Event, Key, KeyEvent, PointerButton, Status};
@@ -415,17 +416,9 @@ impl MenuState {
 
     /// The thumb's top and height, in logical pixels from the viewport's top.
     fn thumb(&self) -> (f32, f32) {
-        // A short track keeps room for the thumb to move.
-        let height = (self.viewport * self.viewport / self.content)
-            .max(MIN_THUMB.min(self.viewport / 2.0))
-            .min(self.viewport);
-        let max = self.max_offset();
-        let top = if max > 0.0 {
-            self.offset / max * (self.viewport - height)
-        } else {
-            0.0
-        };
-        (top, height)
+        let (viewport, content) = (f64::from(self.viewport), f64::from(self.content));
+        let offset = f64::from(self.offset);
+        place_thumb(self.viewport, MIN_THUMB, viewport, content, offset)
     }
 }
 

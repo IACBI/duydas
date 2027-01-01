@@ -128,7 +128,6 @@ pub struct DatabaseError {
     pub(crate) code: String,
     pub(crate) message: String,
     pub(crate) detail: String,
-    pub(crate) hint: String,
     pub(crate) table: String,
     pub(crate) constraint: String,
 }
@@ -140,21 +139,11 @@ impl DatabaseError {
         &self.code
     }
 
-    #[must_use]
-    pub fn message(&self) -> &str {
-        &self.message
-    }
-
     /// More about it. It often has values out of the rows, so it does not belong in a log, and
     /// neither `Debug` nor `Display` shows it.
     #[must_use]
     pub fn detail(&self) -> &str {
         &self.detail
-    }
-
-    #[must_use]
-    pub fn hint(&self) -> &str {
-        &self.hint
     }
 
     /// Whether the message is of a kind that only tells of the database and of the statement, which

@@ -1264,10 +1264,6 @@ fn set_os_cursor(cursor: Cursor) {
         Cursor::Default => ffi::IDC_ARROW,
         Cursor::Text => ffi::IDC_IBEAM,
         Cursor::Pointer => ffi::IDC_HAND,
-        Cursor::ResizeHorizontal => ffi::IDC_SIZEWE,
-        Cursor::ResizeVertical => ffi::IDC_SIZENS,
-        Cursor::NotAllowed => ffi::IDC_NO,
-        Cursor::Wait => ffi::IDC_WAIT,
     };
     // SAFETY: a system cursor id passed as MAKEINTRESOURCE; system cursors are shared and never
     // freed.

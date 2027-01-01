@@ -2613,6 +2613,23 @@ fn focus_leaves_a_widget_that_stops_being_focusable() {
 }
 
 #[test]
+fn the_bar_of_a_scrollable_with_little_height_still_drags() {
+    fn view((): &()) -> Element<'_, Msg> {
+        let rows = (0..10).map(|_| label("row"));
+        scrollable(column(rows).width(Length::Fill))
+            .height(20.0)
+            .into()
+    }
+    let mut ui = ui((), view);
+    let scroll = |ui: &mut UserInterface<Harness<()>>| ui.layout_tree().scroll;
+    assert_eq!(scroll(&mut ui), 0);
+    move_to(&mut ui, 395, 5);
+    button_event(&mut ui, true, 395, 5);
+    move_to(&mut ui, 395, 200);
+    assert_eq!(scroll(&mut ui), 220, "ten rows of 24 px in 20 px");
+}
+
+#[test]
 fn a_drag_survives_its_scrollable_changing_how_it_takes_focus() {
     let mut ui = ui_with(
         Morph::default(),
