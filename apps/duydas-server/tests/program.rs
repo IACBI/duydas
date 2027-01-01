@@ -199,7 +199,11 @@ fn greet(address: SocketAddr, name: &str, hello: Hello) -> Wire {
     let reply = sign_in(address, name, PASSWORD);
     assert_eq!(reply.status, 200);
     let tokens = Tokens::decode(&reply.body).expect("tokens");
-    let wire = Wire::open(address, None, GATEWAY, Some(&tokens.access_token));
+    greet_with(address, &tokens.access_token, hello)
+}
+
+fn greet_with(address: SocketAddr, token: &str, hello: Hello) -> Wire {
+    let wire = Wire::open(address, None, GATEWAY, Some(token));
     let mut wire = wire.expect("let in");
     let hello = Hello {
         newest_version: 1,
@@ -955,11 +959,15 @@ fn clients_do_not_take_all_the_files_that_the_system_allows() {
     // One address gets all of them only if it is a proxy's.
     let server =
         Serving::new(with_settings(with_few_files(), &config).env("DUYDAS_BEHIND_PROXY", "yes"));
-    // Of the 300, 64 are for itself, 18 for the database and one is where it listens.
-    let mut clients: Vec<_> = (0..217).map(|_| Browser::new(server.address)).collect();
+    // Of the 300, 64 are for itself, 18 for the database and one is where it listens. They are
+    // signed in, as others would make room.
+    done(&config, &["user", "add", "ada"], PASSWORD);
+    let reply = sign_in(server.address, "ada", PASSWORD);
+    let token = Tokens::decode(&reply.body).expect("tokens").access_token;
+    let connect = |_| greet_with(server.address, &token, Hello::default());
+    let mut clients: Vec<_> = (0..217).map(connect).collect();
     for client in &mut clients {
-        client.say("GET", "/nothing", &[], b"");
-        assert_eq!(client.hear().expect("an answer").status, 404);
+        assert!(matches!(client.next(), Ok(ServerFrameKind::Ready(_))));
     }
     let is_told = |line: &String| line.contains("only 217 clients");
     assert!(server.before.iter().any(is_told), "{:?}", server.before);
@@ -976,7 +984,8 @@ fn clients_do_not_take_all_the_files_that_the_system_allows() {
     next.set_read_timeout(Some(PATIENCE)).expect("a limit");
     next.read_exact(&mut answer).expect("an answer");
     assert_eq!(&answer, b"HTTP/1.1 404");
-    // With as many as there can be, it gets to its database again.
+    // With as many as there can be, it gets to its database again. A place is free after each
+    // answer.
     let ends = "SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity \
                 WHERE datname = current_database() AND pid <> pg_backend_pid()";
     open(&config).batch(ends).expect("ended");
@@ -989,7 +998,8 @@ fn clients_do_not_take_all_the_files_that_the_system_allows() {
     };
     let begun = Instant::now();
     loop {
-        match post(&mut clients[0], "/v1/sessions", &[], &body.encode()).status {
+        let mut browser = Browser::new(server.address);
+        match post(&mut browser, "/v1/sessions", &[], &body.encode()).status {
             401 => break,
             status => assert!(begun.elapsed() < PATIENCE, "{status}"),
         }
