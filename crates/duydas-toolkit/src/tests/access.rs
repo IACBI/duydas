@@ -976,11 +976,12 @@ fn a_page_to_the_last_row_tells_the_app() {
 /// The app hears by where the view goes, and only once until it has left the end.
 #[test]
 fn a_page_tells_the_app_by_where_the_view_goes() {
-    fn view(heights: &Vec<f32>) -> Element<'_, Msg> {
+    fn view(state: &Pages) -> Element<'_, Msg> {
         let key = |height: &f32| std::ptr::from_ref(height).addr();
         let row = |height: &f32| crate::widgets::Space::new(10.0, *height).into();
-        let list = virtual_list(heights, key, row).on_reach_start(Msg::Toggle("start"));
-        list.on_reach_end(Msg::Toggle("end")).browsable(true).into()
+        let list = virtual_list(&state.heights, key, row).on_reach_start(Msg::Toggle("start"));
+        let list = list.on_reach_end(Msg::Toggle("end"));
+        list.browsable(state.browsable).into()
     }
     let up = (Key::PageUp, None);
     for (heights, keys) in [
@@ -999,7 +1000,12 @@ fn a_page_tells_the_app_by_where_the_view_goes() {
             ],
         ),
     ] {
-        let mut ui = super::ui(heights, view);
+        let state = Pages {
+            heights,
+            browsable: true,
+            from_end: false,
+        };
+        let mut ui = super::ui(state, view);
         key(&mut ui, Key::Tab, false);
         for (press, told) in keys {
             let before = log(&ui).len();
