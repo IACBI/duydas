@@ -524,12 +524,14 @@ fn scrolling_near_the_start_asks_for_more_once_until_it_leaves() {
     // is above 300.
     for _ in 0..30 {
         wheel(&mut ui, 100, 100, 1.0);
+        super::frame(&mut ui);
     }
     assert_eq!(asked(&ui), 1);
     ui.update(Msg::Toggle("prepend"));
     // A thousand px more above: away from the start without scrolling.
     for _ in 0..30 {
         wheel(&mut ui, 100, 100, 1.0);
+        super::frame(&mut ui);
     }
     assert_eq!(asked(&ui), 2);
 }
@@ -873,11 +875,13 @@ fn dragging_the_thumb_into_older_rows_asks_for_more_again() {
     super::move_to(&mut ui, 395, 295);
     super::button_event(&mut ui, true, 395, 295);
     super::move_to(&mut ui, 395, -500);
+    super::frame(&mut ui);
     assert_eq!(asked(&ui), 1);
     // The app adds a page, which takes the view away from the start while the thumb is held;
     // dragging on to the top again asks again.
     ui.update(Msg::Toggle("prepend"));
     super::move_to(&mut ui, 395, -600);
+    super::frame(&mut ui);
     assert_eq!(asked(&ui), 2);
     super::button_event(&mut ui, false, 395, -600);
 }
@@ -1204,8 +1208,10 @@ fn tab_shows_a_row_whole_at_a_fraction_of_a_pixel() {
 fn scrolling_away_from_the_end_does_not_say_the_end_was_reached() {
     let mut ui = list_ui(chat(100, 20.0, true));
     wheel(&mut ui, 100, 100, 1.0);
+    super::frame(&mut ui);
     assert_eq!(count(&ui, "reached end"), 0);
     wheel(&mut ui, 100, 100, -1.0);
+    super::frame(&mut ui);
     assert_eq!(count(&ui, "reached end"), 1);
 }
 
@@ -1450,6 +1456,7 @@ fn home_at_the_start_still_asks_for_more() {
     let mut ui = twice_ui(chat(100, 20.0, false), focusable);
     key(&mut ui, Key::Tab, false);
     key(&mut ui, Key::Home, false);
+    super::frame(&mut ui);
     assert_eq!(count(&ui, "reached start"), 1);
 }
 
@@ -1459,8 +1466,10 @@ fn a_message_set_later_is_sent_at_the_next_attempt() {
     rows.ask = false;
     let mut ui = list_ui(rows);
     wheel(&mut ui, 100, 100, 1.0);
+    super::frame(&mut ui);
     ui.update(Msg::Toggle("ask"));
     wheel(&mut ui, 100, 100, 1.0);
+    super::frame(&mut ui);
     assert_eq!(count(&ui, "reached start"), 1);
 }
 
@@ -1722,7 +1731,9 @@ fn a_thumb_dragged_across_says_no_end_was_reached() {
     super::move_to(&mut ui, 395, 10);
     super::button_event(&mut ui, true, 395, 10);
     super::move_to(&mut ui, 300, 10);
+    super::frame(&mut ui);
     super::button_event(&mut ui, false, 300, 10);
+    super::frame(&mut ui);
     assert_eq!(count(&ui, "reached end"), 0);
 }
 
@@ -1783,8 +1794,10 @@ fn a_thumb_moved_across_at_any_offset_says_no_end_was_reached() {
     super::button_event(&mut ui, true, 395, thumb_top + 5);
     for x in [380, 300, 200] {
         super::move_to(&mut ui, x, thumb_top + 5);
+        super::frame(&mut ui);
     }
     super::button_event(&mut ui, false, 200, thumb_top + 5);
+    super::frame(&mut ui);
     assert_eq!(count(&ui, "reached end"), 0);
 }
 

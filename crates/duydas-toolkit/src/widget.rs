@@ -224,6 +224,8 @@ pub struct LayoutCx<'a> {
     pub(crate) focus_taken: &'a mut Option<(Id, u64)>,
     /// A list went to another place because it was asked to.
     pub(crate) has_jumped: bool,
+    /// The widgets that asked to hear of it once this layout is drawn.
+    pub(crate) tells: &'a mut Vec<Id>,
 }
 
 impl LayoutCx<'_> {
@@ -241,6 +243,12 @@ impl LayoutCx<'_> {
             *self.focus_taken = taken;
             self.request_focus();
         }
+    }
+
+    /// Sends this widget [`Event::Drawn`](crate::Event::Drawn) if this layout is the one that is
+    /// drawn. What only the layout finds out can go to the app then.
+    pub fn tell_when_drawn(&mut self) {
+        self.tells.push(self.id);
     }
 
     /// The id of the widget laying out.

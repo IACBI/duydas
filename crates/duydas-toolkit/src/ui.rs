@@ -115,6 +115,8 @@ struct Core<M> {
     is_key_last: bool,
     /// The button that last took focus because it was asked to, and which time that was.
     focus_taken: Option<(Id, u64)>,
+    /// The widgets that asked to hear of it once the last layout is drawn.
+    tells: Vec<Id>,
     /// The button whose press started the capture.
     capture_button: Option<window::PointerButton>,
     /// The type of the widget that captured: a widget of another type in its slot does not
@@ -200,6 +202,7 @@ impl<A: App> UserInterface<A> {
                 is_focus_by_key: false,
                 is_key_last: false,
                 focus_taken: None,
+                tells: Vec::new(),
                 capture_button: None,
                 capture_kind: None,
                 ime_kind: None,
@@ -554,6 +557,14 @@ impl<A: App> UserInterface<A> {
             let (tree, aliases) = core.access_tree(&root, &laid);
             (core.tree, core.aliases) = (Some(tree), aliases);
         }
+        let mut messages = Vec::new();
+        for id in std::mem::take(&mut core.tells) {
+            let (_, more) = core.dispatch(&root, &laid, &Event::Drawn, Some(id), (0.0, 0.0));
+            messages.extend(more);
+        }
+        drop(laid);
+        drop(root);
+        self.update_all(messages);
     }
 
     /// Whether the system lets things move by themselves.
@@ -1399,6 +1410,7 @@ impl<M> Core<M> {
         let resizing = self
             .laid_out
             .is_some_and(|laid_out| laid_out != (self.size, self.scale));
+        self.tells.clear();
         let mut cx = LayoutCx {
             id: Id::ROOT,
             kind: "",
@@ -1413,6 +1425,7 @@ impl<M> Core<M> {
             focus: None,
             focus_taken: &mut self.focus_taken,
             has_jumped: false,
+            tells: &mut self.tells,
         };
         let mut node = cx.layout_child(Id::ROOT, root, &Limits::new(Size::ZERO, size));
         let wants_focus = cx.focus;
@@ -1563,6 +1576,7 @@ impl<M> Core<M> {
             focus: None,
             focus_taken: &mut self.focus_taken,
             has_jumped: false,
+            tells: &mut self.tells,
         };
         let mut popup = cx.layout_child(owner.keyed(POPUP_KEY), &element, &limits);
         if cx.relayout {
