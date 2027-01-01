@@ -74,6 +74,18 @@ pub trait Message: Default {
     }
 }
 
+/// How many entries a list has in a message that is still in bytes, by the number of its field. An
+/// empty entry takes only two bytes there, and much more once it is read. Counts up to where the bytes
+/// are no message any more.
+#[must_use]
+pub fn count(mut bytes: &[u8], list: u32) -> usize {
+    let numbers = std::iter::from_fn(|| {
+        let has_more = !bytes.is_empty();
+        has_more.then(|| field(&mut bytes).ok()).flatten()
+    });
+    numbers.filter(|(number, _)| *number == list).count()
+}
+
 /// What a field holds.
 #[doc(hidden)]
 #[derive(Clone, Copy, Debug)]

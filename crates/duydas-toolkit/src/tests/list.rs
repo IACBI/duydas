@@ -2,6 +2,7 @@
 //! presses the row drawn there and says which it is. The window is 400 by 300; a list that
 //! overflows keeps 10 px at its right for the scroll bar.
 
+use std::cell::Cell;
 use std::time::{Duration, Instant};
 
 use duydas_render::{Canvas, Renderer, Scene};
@@ -221,7 +222,7 @@ fn a_jump_to_what_is_not_there_leaves_the_wheel_alone() {
 }
 
 /// The id of the row a click at `y` presses, if any.
-fn row_at(ui: &mut UserInterface<Harness<Chat>>, y: i32) -> Option<u32> {
+fn row_at<S>(ui: &mut UserInterface<Harness<S>>, y: i32) -> Option<u32> {
     let before = log(ui).len();
     // Far enough apart to be no double click.
     ui.set_clock(Instant::now() + Duration::from_secs(before as u64));
@@ -653,6 +654,116 @@ fn empty_lists_and_repeated_keys_are_fine() {
     let mut ui = list_ui(repeated);
     assert_eq!(row_at(&mut ui, 5), Some(7));
     assert_eq!(row_at(&mut ui, 95), Some(7));
+}
+
+#[test]
+fn rows_out_of_reach_are_not_laid_out_however_low_they_were_thought_to_be() {
+    /// Rows of 400 px in a view of 300, thought to be 48.
+    #[derive(Debug)]
+    struct Tall {
+        rows: Vec<u32>,
+        follow: bool,
+        asked: Cell<usize>,
+    }
+    fn view(tall: &Tall) -> Element<'_, Msg> {
+        let asked = &tall.asked;
+        virtual_list(
+            &tall.rows,
+            |&id| id,
+            |_| {
+                asked.set(asked.get() + 1);
+                Space::new(Length::Fill, 400.0).into()
+            },
+        )
+        .follow_end(tall.follow)
+        .into()
+    }
+    for follow in [false, true] {
+        let tall = Tall {
+            rows: (0..100).collect(),
+            follow,
+            asked: Cell::new(0),
+        };
+        let mut ui = super::ui(tall, view);
+        ui.layout_tree();
+        let first = ui.app().state.asked.take();
+        // Twice, as the scroll bar takes some of the width.
+        assert!((1..=4).contains(&first), "{first} rows to start with");
+        wheel(&mut ui, 10, 150, if follow { 50.0 } else { -50.0 });
+        ui.layout_tree();
+        let after = ui.app().state.asked.take();
+        assert!((1..=6).contains(&after), "{after} rows after a jump");
+    }
+}
+
+#[test]
+fn a_row_is_found_whatever_came_and_went_around_it() {
+    #[derive(Debug, Default)]
+    struct Changing {
+        rows: Vec<u32>,
+        next: u32,
+        random: u32,
+        goal: u32,
+        jumps: u64,
+    }
+    impl Changing {
+        fn below(&mut self, most: usize) -> usize {
+            self.random = self
+                .random
+                .wrapping_mul(1_664_525)
+                .wrapping_add(1_013_904_223);
+            (self.random >> 8) as usize % most
+        }
+    }
+    fn change(state: &mut Changing, message: &Msg) {
+        if *message != Msg::Add {
+            return;
+        }
+        for _ in 0..=state.below(3) {
+            let at = state.below(state.rows.len() + 1);
+            let many = 1 + state.below(20);
+            match state.below(4) {
+                0 if state.rows.len() > 60 => drop(state.rows.drain(at.min(30)..at.min(30) + many)),
+                1 => {
+                    let moved = state.rows.remove(at / 2);
+                    state.rows.insert(at.min(state.rows.len()), moved);
+                }
+                2 => state.rows.extend(state.next..state.next + 5),
+                _ => drop(state.rows.splice(at..at, state.next..state.next + 5)),
+            }
+            state.next += 5;
+        }
+        // So far from both ends that it can be in the middle of the view.
+        let at = 8 + state.below(state.rows.len() - 16);
+        state.goal = state.rows[at];
+        state.jumps += 1;
+    }
+    fn view(state: &Changing) -> Element<'_, Msg> {
+        virtual_list(
+            &state.rows,
+            |&id| id,
+            |&id| {
+                button(Space::new(Length::Fill, 20.0 + 10.0 * (id % 7) as f32))
+                    .padding(0.0)
+                    .width(Length::Fill)
+                    .on_press(Msg::Press(id))
+                    .into()
+            },
+        )
+        .jump(state.jumps, Jump::to(&state.goal))
+        .into()
+    }
+    let state = Changing {
+        rows: (0..40).collect(),
+        next: 40,
+        ..Changing::default()
+    };
+    let mut ui = super::ui_with(state, view, change, (400, 300), 1.0);
+    for round in 0..200 {
+        ui.update(Msg::Add);
+        let goal = ui.app().state.goal;
+        assert_eq!(row_at(&mut ui, 150), Some(goal), "round {round}");
+    }
 }
 
 #[test]

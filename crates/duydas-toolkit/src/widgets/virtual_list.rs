@@ -28,9 +28,6 @@ const KEY_STEP: f32 = 40.0;
 /// Rows within this distance of the view are laid out too, so they are measured before they
 /// come into view.
 const OVERSCAN: f32 = 200.0;
-/// How many times a layout measures the rows around the view again while measurements move
-/// them. The rows in view are measured however many times it takes.
-const PASSES: usize = 6;
 /// Where the pinned row sits in the content coordinates (see [`VirtualList`]), and how far the
 /// rows in view may move from it, either way, before the coordinates are pinned again.
 const PIN: f32 = 65_536.0;
@@ -415,10 +412,15 @@ impl State {
     /// never be laid out again otherwise.
     fn first_at(&self, y: f64) -> usize {
         let mut i = self.row_at(y);
-        while i > 0 && self.heights.height(i - 1) == Some(0.0) {
+        while i > 0 && self.is_flat(i - 1) {
             i -= 1;
         }
         i
+    }
+
+    /// Whether the row has no height.
+    fn is_flat(&self, i: usize) -> bool {
+        self.heights.height(i) == Some(0.0)
     }
 
     /// How tall row `i` is, without the spacing after it.
@@ -583,17 +585,26 @@ impl<'a, T, M: Clone> VirtualList<'a, T, M> {
         if keys == state.keys {
             return;
         }
+        // Most often rows only came at the end, and looking each up takes the longest by far.
+        let pairs = keys.iter().zip(&state.keys);
+        let same = pairs.take_while(|(new, old)| new == old).count();
         let mut heights = Vec::with_capacity(keys.len());
+        heights.extend((0..same).map(|i| state.heights.height(i).unwrap_or(slot)));
         let mut measured = Vec::with_capacity(keys.len());
-        for key in &keys {
+        measured.extend_from_slice(&state.measured[..same]);
+        for key in &keys[same..] {
             let old = state.position(*key);
             heights.push(old.and_then(|i| state.heights.height(i)).unwrap_or(slot));
             measured.push(old.is_some_and(|i| state.measured[i]));
         }
         state.heights = Heights::new(heights);
         state.measured = measured;
-        state.index.clear();
-        for (i, &key) in keys.iter().enumerate() {
+        for key in &state.keys[same..] {
+            if state.index.get(key).is_some_and(|&i| i >= same) {
+                state.index.remove(key);
+            }
+        }
+        for (i, &key) in keys.iter().enumerate().skip(same) {
             state.index.entry(key).or_insert(i);
         }
         // Whoever was at a row that is gone is at the next one, or else at the one before it.
@@ -612,8 +623,8 @@ impl<'a, T, M: Clone> VirtualList<'a, T, M> {
     }
 
     /// Places the view for the heights as they are: the content's geometry, the offset `aim`
-    /// gives, and the rows in and near the view, `first..end`.
-    fn place(&self, state: &mut State, aim: Aim, viewport: f64) -> (f64, (usize, usize)) {
+    /// gives.
+    fn place(&self, state: &mut State, aim: Aim, viewport: f64) -> f64 {
         let n = state.keys.len();
         let spacing = f64::from(self.spacing);
         let rows = if n == 0 {
@@ -640,63 +651,47 @@ impl<'a, T, M: Clone> VirtualList<'a, T, M> {
             Aim::Center(i) => state.row_top(i),
             Aim::End => state.max_offset(),
         };
-        let offset = if offset.is_finite() {
+        if offset.is_finite() {
             offset.clamp(0.0, state.max_offset())
         } else {
             0.0
-        };
-        if n == 0 {
-            return (offset, (0, 0));
         }
-        let overscan = f64::from(OVERSCAN);
-        let first = state.first_at(offset - overscan);
-        let last = state.row_at(offset + viewport + overscan);
-        (offset, (first, last + 1))
     }
 
-    /// Lays out the rows `first..end` not laid out yet, measuring them; whether a height
-    /// changed.
+    /// Lays out row `i`, measuring it.
     fn measure(
         &self,
         cx: &mut LayoutCx<'_>,
         laid: &mut Laid<'a, M>,
         visits: &mut Visits,
-        (first, end): (usize, usize),
+        i: usize,
         width: f32,
-    ) -> bool {
-        let mut changed = false;
-        let keys = &cx.state::<State>().keys;
-        let mut seen: HashSet<u64> = laid.keys().map(|&i| keys[i]).collect();
-        for i in first..end.min(self.items.len()) {
-            if laid.contains_key(&i) {
-                continue;
-            }
-            let key = cx.state::<State>().keys[i];
-            // A repeated key gets its position: ids must not collide.
-            let id = if seen.insert(key) {
-                cx.id().keyed(key)
-            } else {
-                cx.id().child(i)
-            };
-            let element = (self.row)(&self.items[i]);
-            let limits = Limits::new(Size::ZERO, Size::new(width, f32::INFINITY));
-            cx.store.record();
-            let node = cx.layout_child(id, &element, &limits);
-            visits
-                .entry(i)
-                .or_default()
-                .extend(cx.store.take_recorded());
-            let state = cx.state::<State>();
-            changed |= state.heights.set(i, node.size().height + self.spacing);
-            state.measured[i] = true;
-            laid.insert(i, (element, node));
-        }
-        changed
+    ) {
+        let state = cx.state::<State>();
+        let key = state.keys[i];
+        // A repeated key gets its position: ids must not collide.
+        let id = if state.position(key) == Some(i) {
+            cx.id().keyed(key)
+        } else {
+            cx.id().child(i)
+        };
+        let element = (self.row)(&self.items[i]);
+        let limits = Limits::new(Size::ZERO, Size::new(width, f32::INFINITY));
+        cx.store.record();
+        let node = cx.layout_child(id, &element, &limits);
+        visits
+            .entry(i)
+            .or_default()
+            .extend(cx.store.take_recorded());
+        let state = cx.state::<State>();
+        state.heights.set(i, node.size().height + self.spacing);
+        state.measured[i] = true;
+        laid.insert(i, (element, node));
     }
 
-    /// Measures the rows around the view until they stop moving, or for a few passes, then the
-    /// rows in view until all of them are laid out, however many passes that takes: each lays
-    /// out one row more at least. Gives the view's place on the final heights.
+    /// Lays out the rows in and near the view, and gives the view's place on their heights. One at a
+    /// time, from the row that the view is aimed at: each can turn out so tall that those after it are
+    /// out of reach.
     fn cover(
         &self,
         cx: &mut LayoutCx<'_>,
@@ -706,26 +701,40 @@ impl<'a, T, M: Clone> VirtualList<'a, T, M> {
         viewport: f64,
         width: f32,
     ) -> (f64, (usize, usize)) {
-        for _ in 0..PASSES {
-            let (_, window) = self.place(cx.state::<State>(), aim, viewport);
-            if window.0 == window.1 || !self.measure(cx, laid, visits, window, width) {
-                break;
-            }
+        let state = cx.state::<State>();
+        let offset = self.place(state, aim, viewport);
+        if state.keys.is_empty() {
+            return (offset, (0, 0));
         }
+        let overscan = f64::from(OVERSCAN);
+        let last = state.row_at(offset + viewport + overscan);
+        let from = match aim {
+            Aim::Anchor(i, _) | Aim::Center(i) => i,
+            Aim::Offset(_) => state.row_at(offset),
+            Aim::End => last,
+        };
+        // All rows between these two are laid out.
+        let mut first = from.clamp(state.row_at(offset - overscan), last);
+        let mut end = first;
         loop {
+            while laid.contains_key(&end) {
+                end += 1;
+            }
+            while first > 0 && laid.contains_key(&(first - 1)) {
+                first -= 1;
+            }
             let state = cx.state::<State>();
-            let (offset, window) = self.place(state, aim, viewport);
-            if window.0 == window.1 {
-                return (offset, window);
-            }
-            let shown = (
-                state.first_at(offset),
-                (state.row_at(offset + viewport) + 1).min(state.keys.len()),
-            );
-            if (shown.0..shown.1).all(|i| laid.contains_key(&i)) {
-                return (offset, window);
-            }
-            self.measure(cx, laid, visits, shown, width);
+            let offset = self.place(state, aim, viewport);
+            let last = state.row_at(offset + viewport + overscan);
+            let top = offset - overscan;
+            let next = if end <= last {
+                end
+            } else if first > state.row_at(top) || (first > 0 && state.is_flat(first - 1)) {
+                first - 1
+            } else {
+                return (offset, (state.first_at(top), last + 1));
+            };
+            self.measure(cx, laid, visits, next, width);
         }
     }
 

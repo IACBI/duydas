@@ -433,3 +433,23 @@ A key and its frame took as long as before: 0.7 ms for 300 characters, and 4 ms 
 | Shaping 16 KiB | 302 ms | 19 ms |
 | First frame with 15 messages of 2,000 bytes | 317 ms | 43 ms |
 | First frame with 15 messages of 16 KiB | 6 s | 0.3 s |
+
+## Baseline: long messages and long lists (2027-01-01)
+
+Measured with a program that is not kept: the app without a window at 1100 × 720 px, with the fonts of Windows 11, on the computer above. Before and after ADR 0132, three runs of each in turn. The ranges are of the p50 of the three, and for the jumps of the p95, as most of them need no new row.
+
+| All messages have | A channel of 200 is shown, before | After | A jump of 2,400 px among 1,000, before | After |
+|---|---|---|---|---|
+| A line or two | 5–10 ms | 3–6 ms | 6–9 ms | 4–5 ms |
+| 1,000 characters | 25–41 ms | 5–10 ms | 44–75 ms | 10–13 ms |
+| 4,000 characters | 115–149 ms | 13–16 ms | 156–197 ms | 20–27 ms |
+| 16 KB | 334–383 ms | 44–67 ms | 412–431 ms | 65–71 ms |
+
+| Messages in the shown channel | A message comes, with its frame, before | After |
+|---|---|---|
+| 1,000 | 0.9–1.3 ms | 0.7–1.0 ms |
+| 10,000 | 1.3–2.6 ms | 0.8–1.5 ms |
+| 100,000 | 11–22 ms | 4–5 ms |
+| 432,000 | 89–177 ms | 13–18 ms |
+
+The longest messages are still over the 50 ms that nothing may take, by up to 21 ms: one of them alone is higher than the view.

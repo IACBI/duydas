@@ -12,12 +12,12 @@
 use duydas_core::Emoji;
 use duydas_core::permissions::Permissions;
 use duydas_proto::requests::{
-    Bans, Channel, ChannelId, Invite, Invites, MadeInvite, Me, Member, Members, NewChannel,
-    NewInvite, NewMember, NewRole, Record, Role, Roles,
+    Bans, Channel, ChannelId, Invite, MadeInvite, Me, Member, Members, NewChannel, NewInvite,
+    NewMember, NewRole, Record, Role, Roles,
 };
 
 use crate::secret::{Secret, wipe_text};
-use crate::server::{Again, Error};
+use crate::server::{Again, Error, Server};
 use crate::session::Session;
 
 #[cfg(test)]
@@ -171,7 +171,7 @@ impl Session {
     ///
     /// See [`Error`].
     pub fn invites(&mut self) -> Result<Vec<Invite>, Error> {
-        let invites: Invites = self.with_token(|server, token| server.get(token, "/v1/invites"))?;
+        let invites = self.with_token(Server::invites)?;
         Ok(invites.invites)
     }
 

@@ -90,6 +90,8 @@ pub struct Connection {
     pub(crate) broken: bool,
     pub(crate) within: Duration,
     limit: usize,
+    /// What the first statement said that failed since [`take_failure`](Self::take_failure).
+    failure: Option<String>,
 }
 
 impl Connection {
@@ -111,6 +113,7 @@ impl Connection {
             broken: true,
             within: config.statement_within.saturating_add(GRACE),
             limit: config.result,
+            failure: None,
         };
         connection.sign_in(config, until)?;
         Ok(connection)
@@ -291,7 +294,19 @@ impl Connection {
         if self.broken {
             self.wire.shut_down();
         }
+        if let Err(error) = &result
+            && self.failure.is_none()
+            && !error.is_taken()
+        {
+            self.failure = Some(error.for_log());
+        }
         result
+    }
+
+    /// Why a statement failed since this was asked last, for the log. Whoever ran it may have
+    /// kept that to themselves.
+    pub(crate) fn take_failure(&mut self) -> Option<String> {
+        self.failure.take()
     }
 
     /// Whether a command may go out from here.

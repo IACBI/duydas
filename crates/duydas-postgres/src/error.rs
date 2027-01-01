@@ -53,6 +53,25 @@ impl Error {
         }
     }
 
+    /// Whether something is there already that can be there only once, which statements are run to
+    /// find out. The database itself gives out what rows are known by, so that is never there already.
+    /// Primary keys have the name that PostgreSQL gives them.
+    pub(crate) fn is_taken(&self) -> bool {
+        // unique_violation.
+        self.database()
+            .is_some_and(|error| error.code() == "23505" && !error.constraint().ends_with("_pkey"))
+    }
+
+    /// The error for a log, without what somebody may have sent.
+    pub(crate) fn for_log(&self) -> String {
+        match self.database() {
+            Some(error) if !error.is_about_the_database() => {
+                format!("the database: SQLSTATE {}", error.code())
+            }
+            _ => self.to_string(),
+        }
+    }
+
     /// Whether the transaction was given up only because another one was in its way. The same one
     /// may work if it is tried again from its beginning.
     #[must_use]
@@ -136,6 +155,20 @@ impl DatabaseError {
     #[must_use]
     pub fn hint(&self) -> &str {
         &self.hint
+    }
+
+    /// Whether the message is of a kind that only tells of the database and of the statement, which
+    /// never has values in it. Others can quote one.
+    fn is_about_the_database(&self) -> bool {
+        let class = self.code.get(..2).unwrap_or_default();
+        // Connections, constraints, transactions, names, resources, locks, operators, the system and
+        // what is broken inside.
+        let kinds = [
+            "08", "23", "25", "26", "3D", "3F", "40", "53", "55", "57", "58", "XX",
+        ];
+        // What may not be done or is not there. Others of their class and limits can quote a search.
+        let codes = ["42501", "42P01", "42703", "42883"];
+        kinds.contains(&class) || codes.contains(&self.code())
     }
 
     /// The table it is about. Empty for most errors.

@@ -131,7 +131,12 @@ fn row(values: &[&str]) -> Vec<u8> {
 }
 
 pub(crate) fn failure(severity: &str, code: &str) -> Vec<u8> {
-    let body = format!("S{severity}\0V{severity}\0C{code}\0Mit failed\0Dsecret\0\0");
+    violation(severity, code, "")
+}
+
+/// An error about a constraint.
+pub(crate) fn violation(severity: &str, code: &str, constraint: &str) -> Vec<u8> {
+    let body = format!("S{severity}\0V{severity}\0C{code}\0Mit failed\0Dsecret\0n{constraint}\0\0");
     message(b'E', body.as_bytes())
 }
 

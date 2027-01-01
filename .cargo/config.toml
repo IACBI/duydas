@@ -4,4 +4,9 @@ xtask = "run --quiet --package xtask --"
 # The C runtime goes into the program: `VCRUNTIME140.dll` is not part of Windows. `RUSTFLAGS` would
 # take the place of this, so nothing here may set it.
 [target.'cfg(all(windows, target_env = "msvc"))']
-rustflags = ["-C", "target-feature=+crt-static"]
+rustflags = [
+  "-C", "target-feature=+crt-static",
+  # The libraries of Windows come from its own directory, and not from beside the program, where a
+  # browser may have put another one of the same name.
+  "-C", "link-arg=/DEPENDENTLOADFLAG:0x800",
+]

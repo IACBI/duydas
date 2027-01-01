@@ -867,6 +867,22 @@ fn it_stops_while_it_is_starting() {
 }
 
 #[test]
+fn what_the_database_cannot_do_is_in_the_log() {
+    let Some(config) = &empty_database!("duydas_p_trouble") else {
+        return;
+    };
+    let server = Serving::new(&mut program(config));
+    let connection = &mut open(config);
+    connection
+        .batch("ALTER TABLE users RENAME TO people")
+        .expect("renamed");
+    assert_eq!(sign_in(server.address, "ada", PASSWORD).status, 503);
+    let said = server.says("did not do what somebody asked for");
+    assert!(said.contains("42P01"), "{said}");
+    assert!(!said.contains(PASSWORD), "{said}");
+}
+
+#[test]
 fn what_is_wrong_is_said_at_once() {
     let program = || Command::new(env!("CARGO_BIN_EXE_duydas-server"));
     let help = program().arg("help").output().expect("ended");

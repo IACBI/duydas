@@ -69,6 +69,9 @@ const RETRY: Duration = Duration::from_secs(1);
 /// Of so many addresses, names and sessions each limit remembers what they did.
 pub(crate) const REMEMBERED: usize = 100_000;
 
+/// From so many sizes of networks the connections are counted.
+pub(crate) const WIDTHS: usize = 3;
+
 /// Where a client is, as far as its limits go: an IPv4 address, or the 64 bits of an IPv6 address
 /// that a network has at least, as whoever has one of its addresses has them all.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -89,6 +92,16 @@ impl Place {
             IpAddr::V4(address) => Self::V4(address.to_bits()),
             IpAddr::V6(address) => Self::V6((address.to_bits() >> 64) as u64),
         }
+    }
+
+    /// The place itself, and the larger networks that it is in: the 56 and the 48 bits that a line
+    /// with IPv6 often has. Each can only be compared with those of the same size. IPv4 has none,
+    /// as its addresses are too few for one line to have many.
+    pub(crate) fn networks(self) -> impl Iterator<Item = Self> {
+        (0..WIDTHS as u32).map_while(move |width| match self {
+            Self::V4(_) => (width == 0).then_some(self),
+            Self::V6(bits) => Some(Self::V6(bits >> (8 * width))),
+        })
     }
 
     /// What a proxy says about a request. It adds the address that it saw at the end of

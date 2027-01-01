@@ -135,3 +135,4 @@ Each ADR records one decision: context, decision, consequences. Copy [`template.
 | [0129](0129-themes.md) | Themes, and calmer movements | Accepted |
 | [0130](0130-nobody-takes-everything.md) | Nobody takes everything | Accepted |
 | [0131](0131-strangers-give-way.md) | Strangers give way, and what else was left | Accepted |
+| [0132](0132-a-last-look-at-everything.md) | A last look at everything | Accepted |

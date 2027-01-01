@@ -12,7 +12,7 @@ Status: **planned.** Nothing is released yet. This page records the agreed desig
 
 Delta updates are deferred until full-package updates are proven.
 
-The Windows programs need nothing that is not part of Windows: the C runtime is linked into them (`.cargo/config.toml`, [ADR 0131](adr/0131-strangers-give-way.md)). Do not set `RUSTFLAGS` for a release build, as it would take the place of that. A test looks for it.
+The Windows programs need nothing that is not part of Windows: the C runtime is linked into them (`.cargo/config.toml`, [ADR 0131](adr/0131-strangers-give-way.md)). Do not set `RUSTFLAGS` for a release build, as it would take the place of that. A test looks for it. The same file has the linker write into them that Windows' libraries come only from its own directory ([ADR 0132](adr/0132-a-last-look-at-everything.md)).
 
 ## Update trust (ADR 0010)
 

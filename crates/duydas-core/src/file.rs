@@ -1,6 +1,8 @@
 use std::borrow::Cow;
 use std::fmt;
 
+use crate::channel;
+
 /// The most files that a message has.
 pub const MOST_FILES: usize = 10;
 
@@ -72,13 +74,8 @@ pub fn shown_file_name(name: &str) -> Cow<'_, str> {
     }
 }
 
-/// It is not for a name, or makes it look like another one.
 fn misleads(c: char) -> bool {
-    c.is_control()
-        || matches!(c, '/' | '\\')
-        || matches!(c, '\u{200e}' | '\u{200f}' | '\u{61c}')
-        || matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-        || matches!(c, '\u{2028}' | '\u{2029}')
+    matches!(c, '/' | '\\') || channel::misleads(c)
 }
 
 #[cfg(test)]

@@ -19,7 +19,7 @@ use duydas_net::server::{self, Closed, Connections, Handle, Id, Link, Server, Se
 use duydas_net::tls::{ServerConfig, Stream};
 use duydas_net::websocket::{self, Accept, Code, Limits};
 use duydas_postgres::Pool;
-use duydas_sys::files;
+use duydas_sys::{crypto, files};
 
 use crate::account::SessionId;
 use crate::gateway::{Act, Done, Failure, Frame, Gateway, Job, VoiceTicket};
@@ -29,7 +29,9 @@ use crate::password::Passwords;
 use crate::store::LogId;
 use crate::voice::{self, Calls, Voice};
 pub use crate::web::Rules;
-use crate::web::{self, Answer, Asked, Changed, Place, REMEMBERED, Step, Ticket, Web, bearer};
+use crate::web::{
+    self, Answer, Asked, Changed, Place, REMEMBERED, Step, Ticket, WIDTHS, Web, bearer,
+};
 
 /// Where the gateway is.
 pub const GATEWAY: &str = "/v1/gateway";
@@ -75,6 +77,8 @@ enum Inner {
     TellCalls,
     /// There is little room left for new connections.
     Crowded,
+    /// A password could not be checked or hashed.
+    NotHashed(crypto::Error),
 }
 
 impl News {
@@ -117,6 +121,7 @@ impl fmt::Debug for News {
             Inner::Voice(_) => "News(Voice)",
             Inner::TellCalls => "News(TellCalls)",
             Inner::Crowded => "News(Crowded)",
+            Inner::NotHashed(_) => "News(NotHashed)",
         })
     }
 }
@@ -138,6 +143,8 @@ pub enum Notice<'a> {
     HastyAddress,
     /// There are so many connections that the oldest without a session are closed for new ones.
     Crowded,
+    /// A password could not be checked or hashed, so somebody could not sign in.
+    NotHashed(crypto::Error),
     /// The system did not let the server accept a connection, or wait on it.
     NotAccepted(&'a io::Error),
     /// Only so many clients can be connected at a time, as the system does not let the server have
@@ -150,7 +157,8 @@ pub enum Notice<'a> {
 const OWN_FILES: usize = 64;
 
 /// What part of the connections one address may have at once. A whole community can be behind one
-/// address, but none may keep everybody else out.
+/// address, but none may keep everybody else out. A larger network of IPv6 may have twice as much,
+/// and an even larger one twice as much again: one line can have them all, but so can many people.
 const SHARE: usize = 8;
 
 /// How many new connections an address may make at once, and how long until it may make another.
@@ -274,10 +282,8 @@ impl fmt::Debug for Site {
 
 /// Who is connected.
 struct Crowd {
-    /// What one address may have, unless all come through a proxy.
-    most: Option<usize>,
-    here: HashMap<Place, usize>,
-    arrivals: Limit<Place>,
+    /// Where they are, unless all come through a proxy.
+    origins: Option<Origins>,
     all: usize,
     /// As many as there can be.
     connections: usize,
@@ -292,9 +298,7 @@ struct Crowd {
 impl Crowd {
     fn new(connections: usize, behind_proxy: bool) -> Self {
         Self {
-            most: (!behind_proxy).then(|| connections.div_ceil(SHARE)),
-            here: HashMap::new(),
-            arrivals: Limit::new(ARRIVALS, ARRIVES_EACH, REMEMBERED),
+            origins: (!behind_proxy).then(|| Origins::new(connections)),
             all: 0,
             connections,
             strangers: BTreeSet::new(),
@@ -305,16 +309,9 @@ impl Crowd {
 
     /// Takes another one in, or says why not.
     fn enter(&mut self, id: Id, place: Place, now: Instant) -> Result<(), Notice<'static>> {
-        let here = self.here.get(&place).copied().unwrap_or_default();
-        if let Some(most) = self.most {
-            if here >= most {
-                return Err(Notice::CrowdedAddress(most));
-            }
-            if self.arrivals.take(place, now).is_some() {
-                return Err(Notice::HastyAddress);
-            }
+        if let Some(origins) = &mut self.origins {
+            origins.enter(place, now)?;
         }
-        self.here.insert(place, here + 1);
         self.all += 1;
         self.strangers.insert(id);
         Ok(())
@@ -341,10 +338,68 @@ impl Crowd {
     fn leave(&mut self, id: Id, place: Place) {
         self.strangers.remove(&id);
         self.all -= 1;
-        if let Some(here) = self.here.get_mut(&place) {
-            *here -= 1;
-            if *here == 0 {
-                self.here.remove(&place);
+        if let Some(origins) = &mut self.origins {
+            origins.leave(place);
+        }
+    }
+}
+
+/// How many connections come from each address, and from each of the larger networks around it.
+struct Origins([Networks; WIDTHS]);
+
+/// Those of one size.
+struct Networks {
+    /// What each of them may have.
+    most: usize,
+    here: HashMap<Place, usize>,
+    arrivals: Limit<Place>,
+}
+
+impl Origins {
+    fn new(connections: usize) -> Self {
+        Self(std::array::from_fn(|width| {
+            let times = 1 << width;
+            Networks {
+                most: (connections * times).div_ceil(SHARE),
+                here: HashMap::new(),
+                arrivals: Limit::new(
+                    ARRIVALS * times as u32,
+                    ARRIVES_EACH / times as u32,
+                    REMEMBERED,
+                ),
+            }
+        }))
+    }
+
+    /// Takes another one in, or says why not.
+    fn enter(&mut self, place: Place, now: Instant) -> Result<(), Notice<'static>> {
+        // All are asked first, so that whoever is refused takes nothing from anyone.
+        for (networks, place) in self.0.iter().zip(place.networks()) {
+            if networks
+                .here
+                .get(&place)
+                .is_some_and(|here| *here >= networks.most)
+            {
+                return Err(Notice::CrowdedAddress(networks.most));
+            }
+            if networks.arrivals.wait(&place, now).is_some() {
+                return Err(Notice::HastyAddress);
+            }
+        }
+        for (networks, place) in self.0.iter_mut().zip(place.networks()) {
+            *networks.here.entry(place).or_default() += 1;
+            networks.arrivals.take(place, now);
+        }
+        Ok(())
+    }
+
+    fn leave(&mut self, place: Place) {
+        for (networks, place) in self.0.iter_mut().zip(place.networks()) {
+            if let Some(here) = networks.here.get_mut(&place) {
+                *here -= 1;
+                if *here == 0 {
+                    networks.here.remove(&place);
+                }
             }
         }
     }
@@ -488,6 +543,15 @@ struct Work {
 }
 
 impl Work {
+    /// Tells why no password could be checked or hashed, which the client does not hear.
+    fn failed<T>(&self, result: &Result<T, crypto::Error>) {
+        if let Err(error) = result
+            && let Some(handle) = self.handle.get()
+        {
+            let _ = handle.send(News(Inner::NotHashed(*error)));
+        }
+    }
+
     fn tell(&mut self, step: Step) {
         if let Some(ticket) = self.ticket.take()
             && let Some(handle) = self.handle.get()
@@ -601,11 +665,17 @@ impl Site {
                 then,
             } => {
                 let stored = user.as_ref().map(|(_, stored)| stored.clone());
-                let done = move |result| work.tell(web::checked(user, then, result));
+                let done = move |result| {
+                    work.failed(&result);
+                    work.tell(web::checked(user, then, result));
+                };
                 let _ = self.passwords.check(stored, password, done);
             }
             Step::Hash { password, then } => {
-                let done = move |result| work.tell(web::hashed(then, result));
+                let done = move |result| {
+                    work.failed(&result);
+                    work.tell(web::hashed(then, result));
+                };
                 let _ = self.passwords.hash(password, done);
             }
             Step::Answer(answer) => {
@@ -1271,6 +1341,7 @@ impl Service for Site {
             Inner::Voice(news) => self.gateway.heard(news),
             Inner::TellCalls => self.gateway.tell_calls(),
             Inner::Crowded => self.make_room(connections),
+            Inner::NotHashed(error) => (self.tell)(Notice::NotHashed(error)),
             Inner::Certificate(tls) => {
                 if self.tls.is_some() {
                     self.tls = Some(tls);
@@ -1349,6 +1420,69 @@ impl Service for Site {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn place(address: &str) -> Place {
+        Place::new(address.parse().expect("an address"))
+    }
+
+    /// One line can have 256 networks, or even 65,536 of them, but not all the connections.
+    #[test]
+    fn many_networks_of_one_line_count_together() {
+        let now = Instant::now();
+        let mut origins = Origins::new(800);
+        let mut all = Vec::new();
+        for (network, most) in [
+            ("2001:db8:1:1", 100),
+            ("2001:db8:1:2", 100),
+            ("2001:db8:1:3", 0),
+            ("2001:db8:1:ff03", 100),
+            ("2001:db8:1:ee04", 100),
+            ("2001:db8:1:dd05", 0),
+            ("2001:db8:2:1", 100),
+        ] {
+            let place = place(&format!("{network}::1"));
+            for _ in 0..most {
+                assert!(origins.enter(place, now).is_ok(), "{network}");
+                all.push(place);
+            }
+            let refused = origins.enter(place, now);
+            assert!(
+                matches!(refused, Err(Notice::CrowdedAddress(_))),
+                "{network}"
+            );
+        }
+        // Each IPv4 address is for itself.
+        for last in 1..=5 {
+            let place = place(&format!("192.0.2.{last}"));
+            for _ in 0..100 {
+                assert!(origins.enter(place, now).is_ok());
+                all.push(place);
+            }
+            assert!(origins.enter(place, now).is_err());
+        }
+        for place in all {
+            origins.leave(place);
+        }
+        assert!(origins.0.iter().all(|networks| networks.here.is_empty()));
+    }
+
+    #[test]
+    fn many_networks_of_one_line_come_no_faster() {
+        let now = Instant::now();
+        let mut origins = Origins::new(1 << 20);
+        let mut come = |now, networks: u32| {
+            let from = |number: u32| place(&format!("2001:db8:1:{:x}::1", number % networks));
+            (0..20_000)
+                .filter(|number| origins.enter(from(*number), now).is_ok())
+                .count()
+        };
+        assert_eq!(come(now, 256), 2 * ARRIVALS as usize);
+        assert_eq!(come(now, 65_536), 2 * ARRIVALS as usize);
+        // A network gets its next ones twice as fast as an address.
+        let second = Duration::from_secs(1);
+        let next = 2 * second.as_millis() / ARRIVES_EACH.as_millis();
+        assert_eq!(come(now + second, 256) as u128, next);
+    }
 
     #[test]
     fn there_is_always_a_place_for_the_next_one() {

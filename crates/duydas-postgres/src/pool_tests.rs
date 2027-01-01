@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::tests::{IN_TRANSACTION, Peer, READY, failure, message, welcome};
+use crate::tests::{IN_TRANSACTION, Peer, READY, failure, message, violation, welcome};
 use crate::{Config, Connection, Error, Host, Isolation, News, Options, Pool, Refused};
 
 const SOON: Duration = Duration::from_secs(10);
@@ -66,6 +66,8 @@ fn news(config: Config, options: Options) -> (Pool, Receiver<String>) {
         let text = match news {
             News::Failed { error, left } => format!("{left} left: {error}"),
             News::Connected => "connected".to_owned(),
+            News::Trouble { error } => format!("trouble: {error}"),
+            News::Late => "late".to_owned(),
         };
         let _ = tell.send(text);
     });
@@ -175,7 +177,7 @@ fn a_job_that_waited_too_long_is_refused() {
         wait_within: Duration::from_millis(100),
         ..options(1)
     };
-    let pool = quiet(
+    let (pool, heard) = news(
         database(|_, peer| {
             peer.greet();
             obey(peer);
@@ -185,14 +187,55 @@ fn a_job_that_waited_too_long_is_refused() {
     // It has to be connected before it is occupied within that time.
     while ask(&pool).is_err() {}
     let busy = occupy(&pool);
+    heard.try_iter().for_each(drop);
     let (tell, told) = channel();
     pool.run(move |connection| tell.send(set(connection)).expect("someone"))
         .expect("a place");
     thread::sleep(Duration::from_millis(200));
     drop(busy);
     assert_eq!(told.recv_timeout(SOON), Ok(Err("Late".to_owned())));
+    assert_eq!(heard.recv_timeout(SOON).as_deref(), Ok("late"));
     // The connection is as good as before.
     assert_eq!(ask(&pool), Ok(()));
+}
+
+/// Whoever gives the job may say nothing of why it failed, so the pool does.
+#[test]
+fn what_failed_is_told() {
+    let config = database(move |_, peer| {
+        admit(peer);
+        for (code, constraint) in [
+            ("53100", ""),
+            ("23505", "roles_name_key"),
+            ("23505", "roles_pkey"),
+            ("22P02", ""),
+            ("42601", ""),
+            ("54000", ""),
+            ("42P01", ""),
+        ] {
+            peer.expect("Q");
+            peer.say(&[&violation("ERROR", code, constraint), READY].concat());
+        }
+        obey(peer);
+    });
+    let (pool, told) = news(config, options(1));
+    for _ in 0..7 {
+        ask(&pool).expect_err("it failed");
+    }
+    assert_eq!(ask(&pool), Ok(()));
+    drop(pool);
+    // That a name is there already is an answer like others, and some may quote somebody.
+    let all: Vec<_> = told.iter().collect();
+    let trouble = |what| format!("trouble: the database: {what}");
+    let expected = [
+        "it failed (53100)",
+        "it failed (23505)",
+        "SQLSTATE 22P02",
+        "SQLSTATE 42601",
+        "SQLSTATE 54000",
+        "it failed (42P01)",
+    ];
+    assert_eq!(all, expected.map(trouble));
 }
 
 /// A database that is not there refuses what waits and what comes, and is found when it is back.
