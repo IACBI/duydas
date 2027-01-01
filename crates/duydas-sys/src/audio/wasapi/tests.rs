@@ -146,12 +146,13 @@ fn powershell(script: &str) {
 }
 
 macro_rules! cable {
-    ($command:literal) => {
+    ($before:literal, $command:literal) => {
         concat!(
-            "Get-PnpDevice -Class MEDIA | ",
+            $before,
+            "; Get-PnpDevice -Class MEDIA | ",
             "Where-Object { $_.HardwareID -contains 'VBAudioVACWDM' } | ",
             $command,
-            " -Confirm:$false"
+            " -Confirm:$false; Start-Service Audiosrv"
         )
     };
 }
@@ -165,8 +166,13 @@ fn a_named_device_that_comes_back_plays_again() {
     }
     let device = route().and_then(|route| route.play_on).expect("VB-CABLE");
     for (off, on) in [
-        (cable!("Disable-PnpDevice"), cable!("Enable-PnpDevice")),
         ("Stop-Service Audiosrv -Force", "Start-Service Audiosrv"),
+        // Then there is sound, but not this device. Windows does not switch off a sound card that
+        // plays, so the service, which plays, ends first.
+        (
+            cable!("Stop-Service Audiosrv -Force", "Disable-PnpDevice"),
+            cable!("$null", "Enable-PnpDevice"),
+        ),
     ] {
         let config = Config {
             device: Some(device.clone()),
