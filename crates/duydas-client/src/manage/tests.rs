@@ -1,5 +1,5 @@
 use duydas_proto::Message;
-use duydas_proto::requests::{Channels, Tokens};
+use duydas_proto::requests::{Channels, Invites, MOST_INVITES, Tokens};
 use duydas_proto::v1::ErrorCode;
 
 use super::*;
@@ -245,4 +245,39 @@ fn what_no_server_says_is_not_taken() {
         })
     );
     assert!(refused, "{no:?}");
+}
+
+/// An administrator sees them even if fifty people made as many as they can.
+#[test]
+fn a_long_list_of_invites_can_be_read() {
+    let stand_in = StandIn::new(|before, _| match before {
+        0 => tokens(),
+        _ => {
+            let channels = (1..=100).map(|n| ChannelId { id: u64::MAX - n });
+            let invite = Invite {
+                id: u64::MAX,
+                made_by: "a".repeat(32),
+                channels: channels.collect(),
+                ..Invite::default()
+            };
+            let invites = vec![invite; 5000];
+            answer(200, &Invites { invites })
+        }
+    });
+    assert_eq!(session(&stand_in).invites().expect("read").len(), 5000);
+}
+
+/// Each takes two bytes on the way, and many times that in memory.
+#[test]
+fn a_list_of_too_many_invites_is_not_read() {
+    for (count, is_read) in [(MOST_INVITES, true), (MOST_INVITES + 1, false)] {
+        let stand_in = StandIn::new(move |before, _| match before {
+            0 => tokens(),
+            _ => {
+                let invites = vec![Invite::default(); count];
+                answer(200, &Invites { invites })
+            }
+        });
+        assert_eq!(session(&stand_in).invites().is_ok(), is_read);
+    }
 }

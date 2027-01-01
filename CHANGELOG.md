@@ -226,12 +226,18 @@ All notable changes to this project are documented here. The format follows [Kee
 - `xtask` decodes every JSON escape in the executable path Cargo reports, so a target directory with unusual characters works.
 - `xtask perf` validates `--runs`, times out when no marker arrives, always cleans up the child process and uses the executable path Cargo reports.
 - The hardcoded-string lint handles multi-line calls, raw strings and comments.
+- An administrator can see and take back the invites even if there are thousands of them (ADR 0132).
+- A channel with very long messages opens about seven times as fast, and a channel that has been open for long stays fast (ADR 0132).
+- The server's log says when the database could not do something, or has too much to do (ADR 0132).
 
 ### Security
 
 - One address may have an eighth of the server's connections at most, so nobody can keep everybody else out. Behind a proxy, that has to limit them (ADR 0130).
 - A server cannot fill the app's memory with updates that come faster than they are written to the disk, nor with messages, calls or names that have more in them than there can be (ADR 0130).
 - Connections from many addresses that are not signed in no longer keep others out of a server: when it is nearly full, the oldest of them are closed for new ones (ADR 0131).
+- The larger networks of IPv6 that one line can have are limited together, and not only each address (ADR 0132).
+- The names of channels and roles cannot have characters that turn the text around or end the line (ADR 0132).
+- The Windows programs never load one of Windows' libraries from the folder that they are in (ADR 0132).
 - A server cannot fill the app's memory with one long message in each of thousands of channels, with the answers to its pings, or with the deletion of old messages (ADR 0131).
 - A message of thousands of joiners does not keep the window from answering (ADR 0130).
 - The name of a file is shown without characters that make its ending look like another one (ADR 0130).

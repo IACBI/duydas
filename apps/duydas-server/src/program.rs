@@ -626,11 +626,21 @@ fn serve(settings: Settings) -> Result<(), Failure> {
         connections: settings.connections,
         ..postgres::Options::default()
     };
-    let pool = Pool::new(settings.database, options, |news| match news {
+    let (mut trouble, mut late) = (Seldom::default(), Seldom::default());
+    let pool = Pool::new(settings.database, options, move |news| match news {
         postgres::News::Failed { error, left, .. } => say(&format!(
             "cannot connect to the database, {left} other connections are open: {error}"
         )),
         postgres::News::Connected => say("connected to the database again"),
+        postgres::News::Trouble { error, .. } if trouble.may() => {
+            say(&format!(
+                "the database did not do what somebody asked for. This is said at most once an \
+                 hour: {error}"
+            ));
+        }
+        postgres::News::Late if late.may() => {
+            say("the database has more to do than it can, so some requests were refused");
+        }
         _ => {}
     })?;
     let processors = thread::available_parallelism().map_or(1, usize::from);
@@ -703,6 +713,7 @@ fn notices() -> impl FnMut(Notice<'_>) + Send + 'static {
     let (mut no_address, mut unknown_proxy) = (Seldom::default(), Seldom::default());
     let (mut not_accepted, mut crowded) = (Seldom::default(), Seldom::default());
     let (mut hasty, mut full) = (Seldom::default(), Seldom::default());
+    let mut not_hashed = Seldom::default();
     move |notice| match notice {
         Notice::NoAddress => {
             if no_address.may() {
@@ -722,7 +733,7 @@ fn notices() -> impl FnMut(Notice<'_>) + Send + 'static {
         Notice::CrowdedAddress(most) => {
             if crowded.may() {
                 say(&format!(
-                    "a connection was refused, as its address has {most} already, and one address \
+                    "a connection was refused, as its address or network has {most} already, and \
                      may not have more. If all clients come through a proxy, set \
                      DUYDAS_BEHIND_PROXY=yes"
                 ));
@@ -731,7 +742,7 @@ fn notices() -> impl FnMut(Notice<'_>) + Send + 'static {
         Notice::HastyAddress => {
             if hasty.may() {
                 say(
-                    "a connection was refused, as its address makes new ones too fast. If all \
+                    "a connection was refused, as its address or network makes new ones too fast. If all \
                      clients come through a proxy, set DUYDAS_BEHIND_PROXY=yes",
                 );
             }
@@ -742,6 +753,11 @@ fn notices() -> impl FnMut(Notice<'_>) + Send + 'static {
                     "there is little room left for new connections, so the oldest ones of clients \
                      that are not signed in are closed. This may be an attack",
                 );
+            }
+        }
+        Notice::NotHashed(error) => {
+            if not_hashed.may() {
+                say(&format!("a password could not be looked at: {error}"));
             }
         }
         Notice::NotAccepted(error) => {

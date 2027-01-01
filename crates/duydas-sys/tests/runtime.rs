@@ -16,3 +16,25 @@ fn windows_has_all_that_a_program_needs() {
         assert!(!found, "it needs {library}140.dll");
     }
 }
+
+/// Windows would take a library of its own from beside the program first, as from a folder with
+/// downloads.
+#[cfg(all(windows, target_env = "msvc", target_pointer_width = "64"))]
+#[test]
+fn libraries_come_from_the_directory_of_windows() {
+    let program = std::fs::read(std::env::current_exe().expect("a path")).expect("this program");
+    let word = |at: usize| u16::from_le_bytes([program[at], program[at + 1]]) as usize;
+    let long = |at: usize| word(at) | word(at + 2) << 16;
+    let header = long(0x3c);
+    let (sections, optional) = (word(header + 6), header + 24);
+    // The eleventh directory says where the configuration for loading is, once it is loaded.
+    let config = long(optional + 112 + 10 * 8);
+    let first = optional + word(header + 20);
+    let section = (0..sections)
+        .map(|number| first + number * 40)
+        .find(|at| (long(at + 12)..long(at + 12) + long(at + 16)).contains(&config))
+        .expect("a section with it");
+    let config = config - long(section + 12) + long(section + 20);
+    // `DependentLoadFlags` has to be `LOAD_LIBRARY_SEARCH_SYSTEM32`.
+    assert_eq!(word(config + 78), 0x800);
+}

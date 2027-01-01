@@ -1459,6 +1459,9 @@ impl fmt::Debug for MadeInvite {
     }
 }
 
+/// More invites than this are not read.
+pub const MOST_INVITES: usize = 10_000;
+
 /// The answer to GET /v1/invites, with an access token: those that the user made and that did
 /// not run out and are not used up, the oldest first. An administrator gets those of all.
 ///
@@ -1485,6 +1488,9 @@ impl Message for Invites {
 
     fn merge_field(&mut self, number: u32, value: Value<'_>) -> Result<(), DecodeError> {
         match (number, value) {
+            (1, Value::Bytes(_)) if self.invites.len() == MOST_INVITES => {
+                return Err(DecodeError::TooMany);
+            }
             (1, Value::Bytes(value)) => self.invites.push(Invite::decode(value)?),
             _ => {}
         }

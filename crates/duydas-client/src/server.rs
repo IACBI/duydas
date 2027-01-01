@@ -13,7 +13,7 @@ use duydas_net::websocket::Offer;
 use duydas_proto::Message;
 use duydas_proto::requests::{
     ChangePassword, Channel, Channels, FoundMessage, FoundMessages, FoundPlace, HistoryMessage,
-    Messages, NewFile, Reaction, Record, Refresh, Search, SignIn, SignUp, Tokens, Upload,
+    Invites, Messages, NewFile, Reaction, Record, Refresh, Search, SignIn, SignUp, Tokens, Upload,
 };
 use duydas_proto::v1::{self, ErrorCode};
 use duydas_sys::crypto::{self, wipe};
@@ -43,6 +43,9 @@ const SHORT: u64 = 16 * 1024;
 const PAGE: u64 = 384 * 1024;
 /// Bytes of the longest list of channels, which is about ten thousand of them.
 const LIST: u64 = 1024 * 1024;
+/// Bytes of the longest list of invites. Each user can make a hundred, each for a hundred channels,
+/// and an administrator who cannot see them cannot take them back.
+const INVITES: u64 = 16 * 1024 * 1024;
 /// No token is longer, by far.
 const LONGEST_TOKEN: usize = 512;
 /// The longest wait that a server can ask for: a wrong number must not silence the client for days.
@@ -392,6 +395,11 @@ impl Server {
         } else {
             Err(Error::NotDuydas(answer.status.0))
         }
+    }
+
+    pub(crate) fn invites(&mut self, token: &Secret) -> Result<Invites, Error> {
+        let path = "/v1/invites";
+        read(&self.ask("GET", path, Some(token), None, INVITES, Again::Harmless)?)
     }
 
     /// Reads something that is a list, or as short as a list may be.

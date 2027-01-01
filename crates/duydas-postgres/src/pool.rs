@@ -58,6 +58,12 @@ pub enum News<'a> {
     },
     /// A connection could be made after one had failed.
     Connected,
+    /// A statement of a job failed, but not because something was there already. It is told for
+    /// each such job, with its first error.
+    #[non_exhaustive]
+    Trouble { error: &'a str },
+    /// A job was refused, as it had waited too long ([`Refused::Late`]).
+    Late,
 }
 
 /// How much a [`Pool`] takes on.
@@ -306,6 +312,7 @@ impl Shared {
                 Next::Job(given, job) => {
                     if given.elapsed() > self.options.wait_within {
                         call(|| job(Err(Refused::Late)));
+                        self.tell(News::Late);
                         continue;
                     }
                     if !connection.check() {
@@ -314,7 +321,11 @@ impl Shared {
                         self.work.notify_one();
                         return;
                     }
-                    if !call(|| job(Ok(&mut connection))) || !connection.is_free() {
+                    let is_done = call(|| job(Ok(&mut connection)));
+                    if let Some(error) = connection.take_failure() {
+                        self.tell(News::Trouble { error: &error });
+                    }
+                    if !is_done || !connection.is_free() {
                         return;
                     }
                 }
@@ -326,6 +337,11 @@ impl Shared {
                 Next::Close => return,
             }
         }
+    }
+
+    fn tell(&self, news: News<'_>) {
+        let mut teller = lock(&self.teller);
+        call(|| (teller.tell)(news));
     }
 
     fn next(&self) -> Next {
