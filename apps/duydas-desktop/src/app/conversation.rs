@@ -1,5 +1,6 @@
 //! What someone who is signed in sees: their channels, and the messages of one of them.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -231,6 +232,9 @@ pub(crate) struct Conversation {
     /// The rows of the list of very many channels, and how often they changed.
     side: Vec<Side>,
     side_revision: u64,
+    has_long_side: bool,
+    /// That of the last view. Several updates can come before the next one.
+    had_long_side: Cell<bool>,
     /// This device or the server said which ones there are.
     is_known: bool,
     pub(crate) shown: Option<u64>,
@@ -295,6 +299,8 @@ impl Conversation {
             channels: Vec::new(),
             side: Vec::new(),
             side_revision: 0,
+            has_long_side: false,
+            had_long_side: Cell::new(false),
             is_known: false,
             shown: None,
             rows: Vec::new(),
@@ -1131,7 +1137,7 @@ impl Conversation {
             })
             .on_press(AppMessage::Conversation(Message::Show(channel.id)))
             // Nobody wants to go through very many of them to get to what comes next.
-            .in_row(!self.side.is_empty())
+            .in_row(self.has_long_side)
             .names_row(true)
             .width(Length::Fill)
             .padding(Padding::symmetric(space::SM, space::MD));
@@ -1168,18 +1174,30 @@ impl Conversation {
 
     fn fill_side(&mut self) {
         self.side_revision += 1;
-        let was_long = !self.side.is_empty();
         self.side.clear();
-        let is_long = self.channels.len() > MOST_CHANNELS_AT_ONCE;
-        if is_long != was_long {
-            self.pages.keep_side_keys();
-        }
-        if is_long {
+        if self.has_long_side {
             let channels = self.channels.iter().enumerate();
             let channels = channels.map(|(place, channel)| Side::Channel(channel.id, place));
             self.side.extend(channels);
             self.side
                 .extend(self.pages.has_buttons().then_some(Side::Buttons));
+        }
+    }
+
+    /// Goes over to the other list of channels once there are very many, or are not any more. What had
+    /// the keys in the old one is gone then, so it is the one that was last on the screen unless the
+    /// channel that is shown can take them: beside a page, an Enter there would close the page.
+    pub(crate) fn settle_side(&mut self) {
+        let can_take_keys = self.pages.page == Page::Messages && self.shown.is_some();
+        let is_long = if can_take_keys {
+            self.channels.len() > MOST_CHANNELS_AT_ONCE
+        } else {
+            self.had_long_side.get()
+        };
+        if is_long != self.has_long_side {
+            self.has_long_side = is_long;
+            self.pages.keep_side_keys();
+            self.fill_side();
         }
     }
 
@@ -1191,7 +1209,8 @@ impl Conversation {
         theme: Theme,
         loudness: &'a [Loudness],
     ) -> Option<Element<'a, AppMessage>> {
-        if self.side.is_empty() {
+        self.had_long_side.set(self.has_long_side);
+        if !self.has_long_side {
             return None;
         }
         let row = move |side: &'a Side| match side {

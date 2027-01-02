@@ -517,6 +517,7 @@ impl App {
                 let trouble = conversation.trouble(&self.l10n);
                 let had_codes = conversation.has_recovery_codes();
                 let command = conversation.hear(event);
+                conversation.settle_side();
                 let now = conversation.trouble(&self.l10n);
                 if now != trouble {
                     cx.announce(now.unwrap_or_else(|| self.l10n.tr(Key::Online)));
@@ -561,6 +562,7 @@ impl App {
         let was_shown = (conversation.shown, conversation.page(&self.l10n));
         let is_volume = matches!(message, conversation::Message::Volume(..));
         let command = conversation.update(message);
+        conversation.settle_side();
         if is_leaving {
             // The keys stay with the question.
             conversation.settle_call_keys();

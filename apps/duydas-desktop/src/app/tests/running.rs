@@ -776,6 +776,103 @@ fn very_many_channels_are_made_as_they_come_into_view() {
     assert!(!button(&mut ui, "#k1").expect("made").offscreen);
 }
 
+/// Beside a page, or when no channel is shown, nothing could take the keys. So the list stays as it is
+/// until the user is back at the messages of a channel.
+#[test]
+fn the_keys_stay_at_a_channel_beside_a_page() {
+    // The one that is shown is taken away from the user who is at no page.
+    let many = |count: u64, page| {
+        let left = (page == Page::Messages).then_some(3);
+        let ids = (1..).filter(|id| Some(*id) != left);
+        let channels = ids.map(|id| channel_of(id, &format!("k{id}")));
+        Event::Channels(channels.take(count as usize).collect())
+    };
+    let pages = [
+        Page::Search,
+        Page::NewChannel,
+        Page::Invites,
+        Page::Roles,
+        Page::Bans,
+        Page::Record,
+        Page::Settings,
+        Page::People,
+        Page::Messages,
+    ];
+    for page in pages {
+        for (before, after) in [(100, 101), (101, 100)] {
+            let (mut ui, _commands) = start(UiLocale::SHIPPED[0], SIZES[0], 1.0);
+            permit(&mut ui, Permissions::ADMINISTRATOR);
+            hear(&mut ui, many(before, Page::Search));
+            open_page(&mut ui, page);
+            hear(&mut ui, many(before, page));
+            assert_eq!(conversation(&ui).shown.is_none(), page == Page::Messages);
+            let is_long = |ui: &mut Ui| {
+                walk(ui, |node| {
+                    node.role == Role::List && node.name == "Channels"
+                })
+                .is_some()
+            };
+            assert_eq!(is_long(&mut ui), before == 101, "{page:?}");
+            for _ in 0..200 {
+                if ["#k2", "Channels"].contains(&&*focused(&mut ui)) {
+                    break;
+                }
+                press(&mut ui, KeyName::Tab, false);
+            }
+            if before == 101 {
+                press(&mut ui, KeyName::ArrowDown, false);
+            }
+            let at = focused(&mut ui);
+            assert!(at.starts_with("#k"), "{page:?}: {at}");
+            hear(&mut ui, many(after, page));
+            assert_eq!(focused(&mut ui), at, "{page:?}");
+            press(&mut ui, KeyName::ArrowDown, false);
+            press(&mut ui, KeyName::ArrowUp, false);
+            assert_eq!(focused(&mut ui), at, "{page:?}");
+
+            say_to(&mut ui, conversation::Message::Show(5));
+            assert_eq!(is_long(&mut ui), after == 101, "{page:?}");
+            assert_ne!(focused(&mut ui), "", "{page:?}");
+        }
+    }
+}
+
+/// The list would be another one, but before it is drawn nothing can take the keys any more.
+#[test]
+fn the_keys_stay_at_a_channel_whatever_comes_before_the_next_frame() {
+    let without = |gone: Option<u64>, count: usize| {
+        let ids = (1..).filter(|id| Some(*id) != gone);
+        let channels = ids.map(|id| channel_of(id, &format!("k{id}")));
+        Message::Backend(Event::Channels(channels.take(count).collect()))
+    };
+    let open = || Message::Conversation(conversation::Message::Manage(Do::Open(Page::Settings)));
+    for (before, after) in [(100, 101), (101, 100)] {
+        // A page that opens gets the keys itself.
+        let close = Some(words(Key::PageClose));
+        for (next, to) in [
+            (without(Some(3), before), None),
+            (without(Some(3), after), None),
+            (open(), close),
+        ] {
+            let (mut ui, _commands) = start(UiLocale::SHIPPED[0], SIZES[0], 1.0);
+            ui.update(without(None, before));
+            draw(&mut ui);
+            while !["#k2", "Channels"].contains(&&*focused(&mut ui)) {
+                press(&mut ui, KeyName::Tab, false);
+            }
+            for _ in 0..5 * usize::from(before == 101) {
+                press(&mut ui, KeyName::ArrowDown, false);
+            }
+            let at = focused(&mut ui);
+            assert!(at.starts_with("#k") && at != "#k3", "{at}");
+            ui.update(without(None, after));
+            ui.update(next);
+            draw(&mut ui);
+            assert_eq!(focused(&mut ui), to.unwrap_or(at));
+        }
+    }
+}
+
 /// Whoever goes through the channels with the keys is still there when the list becomes another one.
 #[test]
 fn the_keys_stay_at_the_channels_when_there_are_very_many() {
