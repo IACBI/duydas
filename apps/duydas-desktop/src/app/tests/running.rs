@@ -837,6 +837,42 @@ fn the_keys_stay_at_a_channel_beside_a_page() {
     }
 }
 
+/// The list would be another one, but before it is drawn nothing can take the keys any more.
+#[test]
+fn the_keys_stay_at_a_channel_whatever_comes_before_the_next_frame() {
+    let without = |gone: Option<u64>, count: usize| {
+        let ids = (1..).filter(|id| Some(*id) != gone);
+        let channels = ids.map(|id| channel_of(id, &format!("k{id}")));
+        Message::Backend(Event::Channels(channels.take(count).collect()))
+    };
+    let open = || Message::Conversation(conversation::Message::Manage(Do::Open(Page::Settings)));
+    for (before, after) in [(100, 101), (101, 100)] {
+        // A page that opens gets the keys itself.
+        let close = Some(words(Key::PageClose));
+        for (next, to) in [
+            (without(Some(3), before), None),
+            (without(Some(3), after), None),
+            (open(), close),
+        ] {
+            let (mut ui, _commands) = start(UiLocale::SHIPPED[0], SIZES[0], 1.0);
+            ui.update(without(None, before));
+            draw(&mut ui);
+            while !["#k2", "Channels"].contains(&&*focused(&mut ui)) {
+                press(&mut ui, KeyName::Tab, false);
+            }
+            for _ in 0..5 * usize::from(before == 101) {
+                press(&mut ui, KeyName::ArrowDown, false);
+            }
+            let at = focused(&mut ui);
+            assert!(at.starts_with("#k") && at != "#k3", "{at}");
+            ui.update(without(None, after));
+            ui.update(next);
+            draw(&mut ui);
+            assert_eq!(focused(&mut ui), to.unwrap_or(at));
+        }
+    }
+}
+
 /// Whoever goes through the channels with the keys is still there when the list becomes another one.
 #[test]
 fn the_keys_stay_at_the_channels_when_there_are_very_many() {

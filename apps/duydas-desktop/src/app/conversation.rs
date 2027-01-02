@@ -1,5 +1,6 @@
 //! What someone who is signed in sees: their channels, and the messages of one of them.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -232,6 +233,8 @@ pub(crate) struct Conversation {
     side: Vec<Side>,
     side_revision: u64,
     has_long_side: bool,
+    /// That of the last view. Several updates can come before the next one.
+    had_long_side: Cell<bool>,
     /// This device or the server said which ones there are.
     is_known: bool,
     pub(crate) shown: Option<u64>,
@@ -297,6 +300,7 @@ impl Conversation {
             side: Vec::new(),
             side_revision: 0,
             has_long_side: false,
+            had_long_side: Cell::new(false),
             is_known: false,
             shown: None,
             rows: Vec::new(),
@@ -1181,12 +1185,16 @@ impl Conversation {
     }
 
     /// Goes over to the other list of channels once there are very many, or are not any more. What had
-    /// the keys in the old one is gone then, so this waits until the channel that is shown can take
-    /// them: beside a page, an Enter there would close the page.
+    /// the keys in the old one is gone then, so it is the one that was last on the screen unless the
+    /// channel that is shown can take them: beside a page, an Enter there would close the page.
     pub(crate) fn settle_side(&mut self) {
-        let is_long = self.channels.len() > MOST_CHANNELS_AT_ONCE;
         let can_take_keys = self.pages.page == Page::Messages && self.shown.is_some();
-        if can_take_keys && is_long != self.has_long_side {
+        let is_long = if can_take_keys {
+            self.channels.len() > MOST_CHANNELS_AT_ONCE
+        } else {
+            self.had_long_side.get()
+        };
+        if is_long != self.has_long_side {
             self.has_long_side = is_long;
             self.pages.keep_side_keys();
             self.fill_side();
@@ -1201,6 +1209,7 @@ impl Conversation {
         theme: Theme,
         loudness: &'a [Loudness],
     ) -> Option<Element<'a, AppMessage>> {
+        self.had_long_side.set(self.has_long_side);
         if !self.has_long_side {
             return None;
         }
