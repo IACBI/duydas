@@ -224,6 +224,8 @@ pub struct LayoutCx<'a> {
     pub(crate) focus_taken: &'a mut Option<(Id, u64)>,
     /// A list went to another place because it was asked to.
     pub(crate) has_jumped: bool,
+    /// The widgets that asked to hear of it once this layout is drawn.
+    pub(crate) tells: &'a mut Vec<Id>,
 }
 
 impl LayoutCx<'_> {
@@ -240,6 +242,15 @@ impl LayoutCx<'_> {
         if *self.focus_taken != taken {
             *self.focus_taken = taken;
             self.request_focus();
+        }
+    }
+
+    /// Sends this widget one [`Event::Drawn`](crate::Event::Drawn) after the frame, if it is in it.
+    /// What only the layout finds out can go to the app then. A parent may lay a widget out more than
+    /// once, so what counts is in the node that comes with the event.
+    pub fn tell_when_drawn(&mut self) {
+        if !self.tells.contains(&self.id) {
+            self.tells.push(self.id);
         }
     }
 

@@ -13,7 +13,7 @@ use super::{
 use crate::editor::{Action, Content, Position, Selection};
 use crate::text::TextSystem;
 use crate::widgets::{
-    button, column, container, row, scrollable, text, text_editor, text_input, virtual_list,
+    Space, button, column, container, row, scrollable, text, text_editor, text_input, virtual_list,
 };
 use crate::*;
 
@@ -799,6 +799,35 @@ fn a_button_can_take_the_focus_of_what_goes_away() {
     disable(&mut ui, true);
     ui.layout_tree();
     assert_eq!(ui.focused(), Some(close));
+}
+
+/// Whoever goes by the ring sees where it is then. For whoever points, nothing moves.
+#[test]
+fn what_takes_the_focus_of_what_goes_away_comes_into_view() {
+    fn view(fields: &Fields) -> Element<'_, Msg> {
+        let close = button(text("kapat")).on_press(Msg::Send).catch_focus(true);
+        let gap = Space::new(Length::Fill, 900.0);
+        let other = button(text("sil")).on_press(Msg::Send);
+        let other = fields[1].is_empty().then(|| Element::from(other));
+        let parts = [Element::from(close).key("close"), gap.into()].into_iter();
+        scrollable(column(parts.chain(other))).into()
+    }
+    for points in [false, true] {
+        let mut ui = editor_ui("", view);
+        key(&mut ui, Key::Tab, false);
+        let close = ui.focused().expect("the button");
+        key(&mut ui, Key::Tab, false);
+        ui.layout_tree();
+        assert!(ui.layout_tree().offset > 300.0);
+        if points {
+            click(&mut ui, 10, 290);
+        }
+        assert!(ui.focused().is_some_and(|other| other != close));
+        disable(&mut ui, true);
+        ui.layout_tree();
+        assert_eq!(ui.focused(), Some(close));
+        assert_eq!(ui.layout_tree().offset > 300.0, points);
+    }
 }
 
 /// The last one that can takes it: the list, unless it goes too.

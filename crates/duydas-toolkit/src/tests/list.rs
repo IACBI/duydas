@@ -96,6 +96,7 @@ fn apply(chat: &mut Chat, message: &Msg) {
             chat.jump = Some((2, Jump::to(&7u32)));
         }
         "shrink 1080" => chat.rows[80].1 = 15.0,
+        "remove the first ten" => drop(chat.rows.drain(..10)),
         "remove 1010" => chat.rows.retain(|row| row.0 != 1010),
         "keep ten" => chat.rows.truncate(10),
         "ask" => chat.ask = true,
@@ -524,14 +525,30 @@ fn scrolling_near_the_start_asks_for_more_once_until_it_leaves() {
     // is above 300.
     for _ in 0..30 {
         wheel(&mut ui, 100, 100, 1.0);
+        super::frame(&mut ui);
     }
     assert_eq!(asked(&ui), 1);
     ui.update(Msg::Toggle("prepend"));
     // A thousand px more above: away from the start without scrolling.
     for _ in 0..30 {
         wheel(&mut ui, 100, 100, 1.0);
+        super::frame(&mut ui);
     }
     assert_eq!(asked(&ui), 2);
+}
+
+/// The first rows are gone, and may come again, while the view never was away from the start.
+#[test]
+fn another_first_row_asks_for_more_again() {
+    let mut ui = list_ui(chat(100, 20.0, false));
+    for (change, count_of) in [("", 1), ("append", 1), ("remove the first ten", 2)] {
+        ui.update(Msg::Toggle(change));
+        for _ in 0..3 {
+            wheel(&mut ui, 100, 100, 1.0);
+            super::frame(&mut ui);
+        }
+        assert_eq!(count(&ui, "reached start"), count_of, "{change}");
+    }
 }
 
 #[test]
@@ -873,11 +890,13 @@ fn dragging_the_thumb_into_older_rows_asks_for_more_again() {
     super::move_to(&mut ui, 395, 295);
     super::button_event(&mut ui, true, 395, 295);
     super::move_to(&mut ui, 395, -500);
+    super::frame(&mut ui);
     assert_eq!(asked(&ui), 1);
     // The app adds a page, which takes the view away from the start while the thumb is held;
     // dragging on to the top again asks again.
     ui.update(Msg::Toggle("prepend"));
     super::move_to(&mut ui, 395, -600);
+    super::frame(&mut ui);
     assert_eq!(asked(&ui), 2);
     super::button_event(&mut ui, false, 395, -600);
 }
@@ -1204,8 +1223,10 @@ fn tab_shows_a_row_whole_at_a_fraction_of_a_pixel() {
 fn scrolling_away_from_the_end_does_not_say_the_end_was_reached() {
     let mut ui = list_ui(chat(100, 20.0, true));
     wheel(&mut ui, 100, 100, 1.0);
+    super::frame(&mut ui);
     assert_eq!(count(&ui, "reached end"), 0);
     wheel(&mut ui, 100, 100, -1.0);
+    super::frame(&mut ui);
     assert_eq!(count(&ui, "reached end"), 1);
 }
 
@@ -1313,6 +1334,68 @@ impl Widget<Msg> for Sized<'_> {
     fn event(&self, cx: &mut EventCx<'_, Msg>, node: &Node, event: &Event) -> Status {
         cx.forward(std::slice::from_ref(&self.child), node.children(), event)
     }
+}
+
+/// 200 px below the start, that is near in the one that is 300 px high, and not in the other.
+#[test]
+fn the_layout_that_is_drawn_says_whether_an_end_is_near() {
+    fn view(chat: &Chat, (first, second): (f32, f32)) -> Element<'_, Msg> {
+        Element::new(Sized {
+            child: list(chat),
+            first: Size::new(400.0, first),
+            second: Size::new(400.0, second),
+            keep_first: true,
+        })
+    }
+    let high: fn(&Chat) -> Element<'_, Msg> = |chat| view(chat, (300.0, 100.0));
+    let low: fn(&Chat) -> Element<'_, Msg> = |chat| view(chat, (100.0, 300.0));
+    for (view, told) in [(high, 1), (low, 0)] {
+        let mut rows = chat(100, 20.0, false);
+        rows.estimate = 20.0;
+        let mut ui = twice_ui(rows, view);
+        wheel(&mut ui, 50, 50, -248.0 / 48.0);
+        super::frame(&mut ui);
+        wheel(&mut ui, 50, 50, 1.0);
+        super::frame(&mut ui);
+        assert_eq!(row_at(&mut ui, 1), Some(1010));
+        assert_eq!(count(&ui, "reached start"), told);
+        // It is still as near, or comes near now.
+        wheel(&mut ui, 50, 50, if told == 1 { 1.0 } else { 120.0 / 48.0 });
+        super::frame(&mut ui);
+        assert_eq!(count(&ui, "reached start"), 1);
+    }
+}
+
+/// Publishes whenever it is told that it was drawn.
+struct Told;
+
+impl Widget<Msg> for Told {
+    fn layout(&self, cx: &mut LayoutCx<'_>, limits: &Limits) -> Node {
+        cx.tell_when_drawn();
+        Node::new(limits.max())
+    }
+    fn draw(&self, _cx: &mut DrawCx<'_>, _node: &Node) {}
+    fn event(&self, cx: &mut EventCx<'_, Msg>, _node: &Node, event: &Event) -> Status {
+        if *event == Event::Drawn {
+            cx.publish(Msg::Add);
+        }
+        Status::Ignored
+    }
+}
+
+#[test]
+fn a_widget_hears_once_that_it_was_drawn() {
+    let view: fn(&Chat) -> Element<'_, Msg> = |_| {
+        Element::new(Sized {
+            child: Element::new(Told),
+            first: Size::new(400.0, 300.0),
+            second: Size::new(400.0, 100.0),
+            keep_first: false,
+        })
+    };
+    let mut ui = twice_ui(chat(1, 20.0, false), view);
+    super::frame(&mut ui);
+    assert_eq!(log(&ui), [Msg::Add]);
 }
 
 #[test]
@@ -1450,6 +1533,7 @@ fn home_at_the_start_still_asks_for_more() {
     let mut ui = twice_ui(chat(100, 20.0, false), focusable);
     key(&mut ui, Key::Tab, false);
     key(&mut ui, Key::Home, false);
+    super::frame(&mut ui);
     assert_eq!(count(&ui, "reached start"), 1);
 }
 
@@ -1459,8 +1543,10 @@ fn a_message_set_later_is_sent_at_the_next_attempt() {
     rows.ask = false;
     let mut ui = list_ui(rows);
     wheel(&mut ui, 100, 100, 1.0);
+    super::frame(&mut ui);
     ui.update(Msg::Toggle("ask"));
     wheel(&mut ui, 100, 100, 1.0);
+    super::frame(&mut ui);
     assert_eq!(count(&ui, "reached start"), 1);
 }
 
@@ -1722,7 +1808,9 @@ fn a_thumb_dragged_across_says_no_end_was_reached() {
     super::move_to(&mut ui, 395, 10);
     super::button_event(&mut ui, true, 395, 10);
     super::move_to(&mut ui, 300, 10);
+    super::frame(&mut ui);
     super::button_event(&mut ui, false, 300, 10);
+    super::frame(&mut ui);
     assert_eq!(count(&ui, "reached end"), 0);
 }
 
@@ -1783,8 +1871,10 @@ fn a_thumb_moved_across_at_any_offset_says_no_end_was_reached() {
     super::button_event(&mut ui, true, 395, thumb_top + 5);
     for x in [380, 300, 200] {
         super::move_to(&mut ui, x, thumb_top + 5);
+        super::frame(&mut ui);
     }
     super::button_event(&mut ui, false, 200, thumb_top + 5);
+    super::frame(&mut ui);
     assert_eq!(count(&ui, "reached end"), 0);
 }
 

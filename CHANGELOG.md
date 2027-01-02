@@ -231,6 +231,9 @@ All notable changes to this project are documented here. The format follows [Kee
 - The server's log says when the database could not do something, or has too much to do (ADR 0132).
 - The scroll bar of an area with little height can be dragged.
 - Page Up and Page Down go through a channel without passing over messages that nobody has seen, and through the rest of a message that is taller than the window before they go to the next one.
+- The app does not grow any more while a busy channel stays open for days: 44 MB instead of 342 after 432,000 messages (ADR 0133).
+- Typing and the pointer are as fast with thousands of channels as with a few. Tab goes past more than 100 of them, and the arrow keys through them (ADR 0133).
+- The app asks for older messages as soon as the start of the list is near, and not sometimes a page later (ADR 0133).
 - A role can be changed even if its name has a character that new names may not have. The app also says now which characters those are.
 
 ### Security

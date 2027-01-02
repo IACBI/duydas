@@ -37,6 +37,5 @@ The whole project was read once more, for security, speed and what nobody needs.
 
 ## Consequences
 
-- A channel that stays open for days still takes more and more memory: 295 MB after 432,000 messages, which is five a second for a day. The next channel that is shown gives it back (ADR 0077).
-- With thousands of channels for one user, each key takes as long as the whole list of them: 9 ms for the 1,000 that the server allows, but 144 for the 10,000 that the app accepts.
+- A channel that stayed open for days took more and more memory, and with thousands of channels each key took as long as the whole list of them. [ADR 0133](0133-an-open-channel-has-an-end.md) ends both.
 - Somebody with several lines, or with machines in many networks, can still get most of the free places (ADR 0131).

@@ -453,3 +453,23 @@ Measured with a program that is not kept: the app without a window at 1100 × 72
 | 432,000 | 89–177 ms | 13–18 ms |
 
 The longest messages are still over the 50 ms that nothing may take, by up to 21 ms: one of them alone is higher than the view.
+
+## Baseline: an open channel and very many channels (2027-01-02)
+
+Measured with programs that are not kept, on the computer above, in one run each: the app without a window, before and after ADR 0133. In the first, 432,000 messages of a line came to the channel that is shown, which is five a second for a day. What counts is the private memory of the process, read nine times on the way.
+
+| Messages that came | Memory before | After |
+|---|---|---|
+| 48,000 | 48 MB | 33 MB |
+| 240,000 | 201 MB | 47 MB |
+| 432,000 | 342 MB | 44 MB |
+
+It was never over 49 MB. The second has the p50 of 41 keys in the composer, and of 41 moves of the pointer between two channels, each with its frame. The server allows 1,000 channels, and the app accepts 10,000.
+
+| Channels | A key before | After | A move of the pointer before | After |
+|---|---|---|---|---|
+| 100 | 0.95 ms | 0.74 ms | 0.30 ms | 0.22 ms |
+| 1,000 | 3.5 ms | 0.44 ms | 1.9 ms | 0.21 ms |
+| 10,000 | 50 ms | 0.25 ms | 27 ms | 0.13 ms |
+
+With 100 channels nothing changed, so the differences there are those between two runs.

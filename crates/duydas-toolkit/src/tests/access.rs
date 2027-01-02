@@ -948,8 +948,10 @@ fn the_keys_reaching_an_end_tell_the_app() {
     let first = tree.children(find(&tree, Role::List, "Pages"))[0];
     ask(&mut ui, first, AccessAction::Focus);
     key(&mut ui, Key::End, false);
+    super::frame(&mut ui);
     assert_eq!(log(&ui), [Msg::Toggle("end")]);
     key(&mut ui, Key::Home, false);
+    super::frame(&mut ui);
     assert_eq!(log(&ui), [Msg::Toggle("end"), Msg::Toggle("start")]);
 }
 
@@ -965,9 +967,11 @@ fn a_page_to_the_last_row_tells_the_app() {
     let mut ui = super::ui([1, 2], view);
     key(&mut ui, Key::Tab, false);
     key(&mut ui, Key::Home, false);
+    super::frame(&mut ui);
     let before = log(&ui).len();
     for (page, end) in [(Key::PageDown, "end"), (Key::PageUp, "start")] {
         key(&mut ui, page, false);
+        super::frame(&mut ui);
         assert_eq!(log(&ui).last(), Some(&Msg::Toggle(end)), "{page:?}");
     }
     assert_eq!(log(&ui).len(), before + 2);
@@ -999,6 +1003,32 @@ fn a_page_tells_the_app_by_where_the_view_goes() {
                 (Key::PageDown, Some("end")),
             ],
         ),
+        // With the ring around the row, less than a view is left.
+        (
+            vec![180.0, 30.0, 260.0, 300.0],
+            vec![
+                (Key::Home, Some("start")),
+                (Key::ArrowDown, None),
+                (Key::PageDown, Some("end")),
+            ],
+        ),
+        (
+            vec![300.0, 260.0, 30.0, 180.0],
+            vec![
+                (Key::End, Some("end")),
+                (Key::ArrowUp, None),
+                (Key::PageUp, Some("start")),
+            ],
+        ),
+        // Nobody has laid out the last rows yet, which are lower than they are thought to be.
+        (
+            [vec![100.0; 6], vec![10.0; 10]].concat(),
+            vec![
+                (Key::Home, Some("start")),
+                (Key::PageDown, None),
+                (Key::PageDown, Some("end")),
+            ],
+        ),
     ] {
         let state = Pages {
             heights,
@@ -1010,7 +1040,7 @@ fn a_page_tells_the_app_by_where_the_view_goes() {
         for (press, told) in keys {
             let before = log(&ui).len();
             key(&mut ui, press, false);
-            ui.layout_tree();
+            super::frame(&mut ui);
             let told: Vec<_> = told.into_iter().map(Msg::Toggle).collect();
             assert_eq!(log(&ui)[before..], told, "{press:?}");
         }

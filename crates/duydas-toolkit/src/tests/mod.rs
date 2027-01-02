@@ -140,6 +140,11 @@ fn wheel<A: App>(ui: &mut UserInterface<A>, x: i32, y: i32, notches: f32) {
     });
 }
 
+/// Draws, after which the app hears what only the layout finds out.
+fn frame<A: App>(ui: &mut UserInterface<A>) {
+    ui.draw(&mut Scene::new());
+}
+
 fn label(content: &str) -> Element<'_, Msg> {
     text(content).size(16.0).into()
 }

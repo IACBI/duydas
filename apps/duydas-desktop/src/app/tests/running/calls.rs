@@ -1364,6 +1364,82 @@ fn the_keys_are_enough_for_a_volume() {
     assert!(!is_in_tree(&mut ui, &list));
 }
 
+/// With very many channels, those out of view are not there. What comes back does not take the keys
+/// from where the user has gone since.
+#[test]
+fn a_volume_that_comes_into_view_leaves_the_keys_where_they_are() {
+    for closes in [false, true] {
+        let (mut ui, _commands) = in_call();
+        permit(&mut ui, Permissions::SEND_MESSAGES);
+        let channels = (3..1000).map(|id| channel_of(id, &format!("k{id}")));
+        hear(&mut ui, Event::Channels(channels.collect()));
+        hear(&mut ui, members(3, &[(1, false, true), (5, false, true)]));
+        let name = change("ğ5");
+        push(&mut ui, &name);
+        if closes {
+            push(&mut ui, &name);
+        }
+        let (x, y) = middle(&mut ui, &name);
+        let wheel = |ui: &mut Ui, dy| {
+            ui.event(WindowEvent::Wheel { dx: 0.0, dy, x, y });
+            draw(ui);
+        };
+        say_to(&mut ui, Say::Choose(7));
+        let there = focused(&mut ui);
+        assert!(![volume_of("ğ5"), name.clone(), String::new()].contains(&there));
+        wheel(&mut ui, -100.0);
+        assert!(!has_button(&mut ui, &name));
+        wheel(&mut ui, 100.0);
+        assert!(has_button(&mut ui, &name));
+        assert_eq!(focused(&mut ui), there);
+    }
+}
+
+/// The list of the channels is made anew when there get to be very many, or are not any more.
+#[test]
+fn the_keys_stay_where_they_are_when_the_list_is_another_one() {
+    let many = |count: u64| {
+        let channels = (1..=count).map(|id| channel_of(id, &format!("k{id}")));
+        Event::Channels(channels.collect())
+    };
+    for closes in [false, true] {
+        let (mut ui, _commands) = in_call();
+        hear(&mut ui, many(100));
+        hear(&mut ui, members(3, &[(1, false, true), (5, false, true)]));
+        push(&mut ui, &change("ğ5"));
+        if closes {
+            push(&mut ui, &change("ğ5"));
+        }
+        let mute = words(Key::CallMute);
+        while focused(&mut ui) != mute {
+            press(&mut ui, KeyName::Tab, false);
+        }
+        for count in [101, 100] {
+            hear(&mut ui, many(count));
+            assert_eq!(focused(&mut ui), mute, "{count}");
+        }
+    }
+
+    // What had the keys is gone, and an Enter does not go to the call's channel.
+    for (before, after) in [(100, 101), (101, 100)] {
+        let (mut ui, commands) = in_call();
+        hear(&mut ui, many(before));
+        say_to(&mut ui, Say::Show(9));
+        while !focused(&mut ui).starts_with("#k") && focused(&mut ui) != "Channels" {
+            press(&mut ui, KeyName::Tab, false);
+        }
+        if before == 101 {
+            press(&mut ui, KeyName::ArrowDown, false);
+        }
+        assert_ne!(focused(&mut ui), "#k9");
+        hear(&mut ui, many(after));
+        assert_eq!(focused(&mut ui), "#k9");
+        commands.try_iter().count();
+        press(&mut ui, KeyName::Enter, false);
+        assert!(commands.try_recv().is_err());
+    }
+}
+
 /// They may be typing, and a space would press the button of the call's channel.
 #[test]
 fn someone_who_is_taken_out_does_not_get_to_the_calls_channel() {

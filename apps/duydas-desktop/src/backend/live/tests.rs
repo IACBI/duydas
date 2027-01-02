@@ -6,6 +6,7 @@ use duydas_client::server::Server;
 use duydas_client::session::{Vault, VaultError};
 use duydas_core::Emoji;
 use duydas_core::permissions::Permissions;
+use duydas_proto::v1::MessageCreated;
 
 use super::super::pictures::{png, png_with};
 use super::super::{Command, Keeping, Unattachable, Worker};
@@ -506,6 +507,84 @@ fn older_messages_that_do_not_fit_any_more_leave_what_is_there() {
     assert_eq!(messages.len(), 50);
 }
 
+#[test]
+fn what_a_shown_channel_drops_is_told_and_comes_again() {
+    let chat = Chat::new(&[(3, "genel", 60)]);
+    let mut hands = Hands::sign_in(&chat);
+    hands.until_shown(3);
+    let position = hands.live.cache.positions().find(|(id, _)| *id == 3);
+    let position = position.expect("it is known").1;
+    let user_id = hands.live.user_id.expect("signed in");
+    // The last one answers the first one, which is the user's and is dropped then.
+    let message = |sequence| Update::Message {
+        channel_id: 3,
+        sequence,
+        message: MessageCreated {
+            author_id: user_id + u64::from(sequence > position + 1),
+            content: "a".repeat((4 << 20) + 1),
+            reply_to: if sequence == position + 8 {
+                position + 1
+            } else {
+                0
+            },
+            ..MessageCreated::default()
+        },
+    };
+    let mut events = Vec::new();
+    for sequence in position + 1..=position + 8 {
+        assert!(!events.iter().any(|e| matches!(e, Event::Dropped { .. })));
+        // The user wants older ones just before.
+        if sequence == position + 8 {
+            assert!(hands.has_no_question());
+            hands.live.older();
+            assert!(!hands.has_no_question());
+        }
+        events = hands.hear(News::Update(message(sequence)));
+    }
+    let [
+        Event::Dropped {
+            channel_id: 3,
+            before,
+        },
+        Event::Message { message, .. },
+        Event::Arrived {
+            is_answer: true, ..
+        },
+    ] = &events[..]
+    else {
+        panic!("not told");
+    };
+    assert_eq!(message.sequence, position + 8);
+    assert_eq!(hands.live.older_than(3), Some(*before));
+    assert!((position + 2..position + 8).contains(before), "{before}");
+
+    // What they get is what comes before the first one now, and they stay where they are.
+    let before = *before;
+    let is_it = |news: &News| matches!(news, News::Older { before: of, .. } if *of == before);
+    let events = hands.until(is_it);
+    let [Event::Older { messages, .. }] = &*events else {
+        panic!("{events:?}");
+    };
+    assert!(messages.iter().all(|message| message.sequence < before));
+    assert!(hands.has_no_question());
+}
+
+/// The channel can come to begin again where it did, and the window waits for an answer.
+#[test]
+fn a_question_that_is_over_does_not_stand_for_another_one() {
+    let chat = Chat::new(&[(3, "genel", 60)]);
+    let mut hands = Hands::sign_in(&chat);
+    hands.until_shown(3);
+    hands.live.older();
+    hands.live.asked[0].is_over = true;
+    hands.live.older();
+    let is_it = |news: &News| matches!(news, News::Older { .. });
+    assert!(hands.until(is_it).is_empty());
+    let events = hands.until(is_it);
+    assert!(matches!(&*events, [Event::Older { older: None, .. }]));
+    assert!(hands.has_no_question());
+}
+
 /// So many reactions to messages that are not here came that the app does not remember them all. It
 /// asks once more, and the user stays where they are.
 #[test]
@@ -602,6 +681,7 @@ fn what_was_deleted_while_it_was_looked_up_does_not_come() {
         hands.live.asked.push(Asked {
             ask,
             has_failed: false,
+            is_over: false,
         });
     };
     let old = || News::LookedUp {

@@ -1685,6 +1685,69 @@ fn the_folder_is_the_users_own() {
     }
 }
 
+/// A channel that is never left does not grow for ever. What went comes from the server again.
+#[test]
+fn a_shown_channel_drops_older_messages_after_very_many_new_ones() {
+    let folder = Folder::new();
+    let mut cache = folder.open(&key(1));
+    cache.apply(&resync(4, 3000));
+    cache.show(Some(4));
+    // Whoever reads older messages keeps them, however many they are.
+    for before in (501..=3001).rev().step_by(100) {
+        assert_eq!(cache.add_older(4, before, &page(before, 100)), Added::All);
+    }
+    let many = OF_SHOWN.messages as u64;
+    for sequence in 3001..3000 + many {
+        cache.apply(&event(4, sequence));
+    }
+    assert_eq!(sequences(&cache, 4)[0], 401);
+    // A reaction or a deletion drops nothing, as only a message tells the interface of that.
+    cache.apply(&deleted(4, 3000 + many, 3001));
+    assert_eq!(sequences(&cache, 4)[0], 401);
+    cache.apply(&event(4, 3001 + many));
+    let all = sequences(&cache, 4);
+    assert_eq!(all.len(), OF_SHOWN.messages);
+    let first = all[0];
+    let timeline = cache.timeline(4).expect("it is known");
+    assert_eq!(timeline.older(), Some(first));
+    assert!(timeline.messages.capacity() <= 2 * all.len());
+    assert_eq!(cache.add_older(4, 401, &page(401, 100)), Added::DoesNotFit);
+    assert_eq!(cache.add_older(4, first, &page(first, 100)), Added::All);
+    assert_eq!(sequences(&cache, 4)[0], first - 100);
+    // It counts from there on, and from the start if the user comes back.
+    cache.apply(&event(4, 3002 + many));
+    assert_eq!(sequences(&cache, 4)[0], first - 100);
+    assert_eq!(cache.came_here.messages, 1);
+    cache.show(Some(4));
+    assert_eq!(cache.came_here.messages, 1);
+    cache.show(None);
+    cache.show(Some(4));
+    assert_eq!(cache.came_here.messages, 0);
+    let before = state(&cache);
+    drop(cache);
+    assert_eq!(state(&folder.open(&key(1))), before);
+}
+
+#[test]
+fn a_shown_channel_drops_older_messages_after_very_much_text() {
+    let mut cache = Cache::in_memory();
+    cache.apply(&resync(4, 0));
+    cache.show(Some(4));
+    let long = |sequence| {
+        let mut event = event(4, sequence);
+        if let Update::Message { message, .. } = &mut event {
+            message.content = "a".repeat(1 << 20);
+        }
+        event
+    };
+    let most = (OF_SHOWN.text >> 20) as u64;
+    (1..most).for_each(|sequence| cache.apply(&long(sequence)));
+    assert_eq!(sequences(&cache, 4).len() as u64, most - 1);
+    cache.apply(&long(most));
+    // With the names it is a bit more than that.
+    assert_eq!(sequences(&cache, 4), (2..=most).collect::<Vec<_>>());
+}
+
 #[test]
 fn nothing_of_it_is_shown() {
     let folder = Folder::new();

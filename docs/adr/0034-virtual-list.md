@@ -73,7 +73,7 @@ ADR 0031 left the port of that prototype to the in-house toolkit for later. The 
   - That check happens again only when the rows change, the content gets shorter, or the view taller.
 
 - **More history.**
-  - `on_reach_start` is published when scrolling toward the start finds the view within a screenful of it, even at the very start where the view cannot move. The same holds for `on_reach_end`.
+  - `on_reach_start` is published when scrolling toward the start finds the view within a screenful of it, even at the very start where the view cannot move. The same holds for `on_reach_end`. Since [ADR 0133](0133-an-open-channel-has-an-end.md) it is published after the frame, by where the layout put the view.
   - Each is sent once, until the view has been away again, including away by rows added there.
 
 - **Cost** (finding 6).

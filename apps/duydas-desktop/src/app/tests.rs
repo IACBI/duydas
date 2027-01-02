@@ -694,6 +694,37 @@ fn what_is_not_there_yet_comes_after_what_is() {
     assert!(commands.try_recv().is_err(), "there are no older ones");
 }
 
+/// Very many messages came to the channel that is shown. Whoever reads the last ones sees nothing
+/// of it, and the older ones come again.
+#[test]
+fn messages_that_are_dropped_come_again_when_someone_scrolls_to_them() {
+    let (mut ui, commands) = start(UiLocale::SHIPPED[0], SIZES[0], 1.0);
+    hear(&mut ui, shown(3, 1..101, false));
+    hear(
+        &mut ui,
+        Event::Pending(vec![pending(3, "yolda", State::Waiting)]),
+    );
+    let last = |ui: &mut Ui| walk(ui, |node| node.name.ends_with("text 100"));
+    let seen = last(&mut ui).expect("in view").bounds;
+    commands.try_iter().count();
+    let dropped = |channel_id, before| Event::Dropped { channel_id, before };
+    hear(&mut ui, dropped(9, 90));
+    assert_eq!(rows(&ui).len(), 101);
+    hear(&mut ui, dropped(3, 51));
+    let all = rows(&ui);
+    assert_eq!((all.len(), all[0], all[50]), (51, "text 51", "yolda"));
+    assert_eq!(last(&mut ui).expect("in view").bounds, seen);
+    scroll_up_to(&mut ui, "text 51");
+    assert!(commands.try_iter().any(|c| matches!(c, Command::Older)));
+    let older = Event::Older {
+        channel_id: 3,
+        messages: (1..51).map(written).collect(),
+        older: None,
+    };
+    hear(&mut ui, older);
+    assert_eq!(rows(&ui)[..2], ["text 1", "text 2"]);
+}
+
 #[test]
 fn a_message_that_the_server_refuses_can_be_sent_again_or_deleted() {
     let (mut ui, commands) = start(UiLocale::SHIPPED[0], SIZES[1], 1.0);

@@ -64,6 +64,9 @@ pub enum Event {
     /// [`EventCx::cut`](crate::EventCx::cut): the widget removes it now, and only now, so a
     /// clipboard another program keeps locked loses no text.
     Cut(String),
+    /// The view is drawn as this widget laid it out, which it asked to hear of with
+    /// [`LayoutCx::tell_when_drawn`](crate::LayoutCx::tell_when_drawn).
+    Drawn,
     /// Assistive technology asks the widget for something. If no widget takes it, asking for
     /// focus gives it to a focusable widget, and asking to be revealed scrolls it into view.
     Access(Action),

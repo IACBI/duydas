@@ -203,6 +203,8 @@ struct Asked {
     ask: Ask,
     /// It did not work, and is asked for again.
     has_failed: bool,
+    /// The channel dropped messages since, and was asked for others. This answer is of no use.
+    is_over: bool,
 }
 
 /// A picture that is on its way.
@@ -411,6 +413,22 @@ impl Live {
         });
         if let Some(ask) = older {
             self.ask(ask);
+        }
+    }
+
+    /// What is on its way for the channel ends at a message that it does not have any more.
+    fn ask_older_anew(&mut self, channel_id: u64) {
+        let is_it = |ask| matches!(ask, Ask::Older { channel_id: of, .. } if of == channel_id);
+        let mut waits = false;
+        self.asked.retain_mut(|asked| {
+            let is_it = is_it(asked.ask) && !asked.is_over;
+            waits |= is_it;
+            asked.is_over |= is_it;
+            // No answer comes any more to what failed.
+            !(is_it && asked.has_failed)
+        });
+        if waits {
+            self.older();
         }
     }
 
@@ -735,7 +753,12 @@ impl Live {
             } => {
                 // The gateway tells that the channel is gone, if it is.
                 let is_done = page.is_ok() || is_no(&page);
-                self.answered(Ask::Older { channel_id, before }, is_done);
+                let ask = Ask::Older { channel_id, before };
+                let is_it = |asked: &mut Asked| asked.ask == ask && asked.is_over;
+                if self.asked.extract_if(.., is_it).next().is_some() {
+                    return None;
+                }
+                self.answered(ask, is_done);
                 let Ok(page) = page else {
                     return None;
                 };
@@ -900,6 +923,16 @@ impl Live {
         {
             return;
         }
+        let older = self.shown.map(|channel_id| self.older_than(channel_id));
+        // What is answered can be among what the channel drops as the answer comes.
+        let is_answer = match &update {
+            Update::Message {
+                channel_id,
+                message,
+                ..
+            } => self.is_answer(*channel_id, message.reply_to),
+            _ => false,
+        };
         self.cache.apply(&update);
         match update {
             // Those that were written may be gone with the old logs, and if not, they come with the
@@ -979,11 +1012,16 @@ impl Live {
                 let arrived = (self.user_id.is_some_and(|id| id != message.author_id)).then(|| {
                     Event::Arrived {
                         channel_id,
-                        is_answer: self.is_answer(channel_id, message.reply_to),
+                        is_answer,
                         message: start_of(&message),
                     }
                 });
                 if is_shown {
+                    let is_other = |now: &u64| older != Some(Some(*now));
+                    if let Some(before) = self.older_than(channel_id).filter(is_other) {
+                        tell(Event::Dropped { channel_id, before });
+                        self.ask_older_anew(channel_id);
+                    }
                     tell(Event::Message {
                         channel_id,
                         message,
@@ -1076,7 +1114,7 @@ impl Live {
     /// Whether the message with this number is one of the user's. Of a channel that nobody looks at,
     /// only the last ones are here.
     fn is_answer(&self, channel_id: u64, reply_to: u64) -> bool {
-        let timeline = self.cache.timeline(channel_id);
+        let timeline = self.cache.timeline(channel_id).filter(|_| reply_to != 0);
         timeline.is_some_and(|timeline| {
             let answered = timeline.messages().rev().find(|m| m.sequence == reply_to);
             answered.is_some_and(|message| self.user_id == Some(message.author_id))
@@ -1131,10 +1169,12 @@ impl Live {
 
     fn ask(&mut self, ask: Ask) {
         // What failed comes again by itself.
-        if !self.asked.iter().any(|asked| asked.ask == ask) {
+        let is_asked = |asked: &Asked| asked.ask == ask && !asked.is_over;
+        if !self.asked.iter().any(is_asked) {
             self.asked.push(Asked {
                 ask,
                 has_failed: false,
+                is_over: false,
             });
             let _ = self.requests.send(Request::Ask(ask));
         }

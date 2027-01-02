@@ -11,8 +11,8 @@ use duydas_i18n::{Key, LocalTime, Localizer, args, local_time};
 use duydas_proto::requests::{Channel, HistoryMessage};
 use duydas_toolkit::editor::{Action, Content};
 use duydas_toolkit::widgets::{
-    ButtonStyle, ContainerStyle, Jump, Space, button, column, container, row, text, text_editor,
-    virtual_list, wrap,
+    ButtonStyle, ContainerStyle, Jump, Space, button, column, container, horizontal_rule, row,
+    text, text_editor, virtual_list, wrap,
 };
 use duydas_toolkit::{Alignment, Element, Length, Padding, Theme, Weight};
 use duydas_ui::tokens::{radius, space, text as type_scale};
@@ -210,12 +210,27 @@ enum Alert {
     Call(calls::Told),
 }
 
+/// More channels than this have a list that makes only those in view, as making all of them with each
+/// key and each move of the pointer takes too long.
+const MOST_CHANNELS_AT_ONCE: usize = 100;
+
+/// A row of that list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Side {
+    /// The channel with this id, and its place among them.
+    Channel(u64, usize),
+    Buttons,
+}
+
 pub(crate) struct Conversation {
     pub(crate) account: Account,
     status: Status,
     /// How many bytes a message may have, once the server said so.
     longest: Option<usize>,
     channels: Vec<Channel>,
+    /// The rows of the list of very many channels, and how often they changed.
+    side: Vec<Side>,
+    side_revision: u64,
     /// This device or the server said which ones there are.
     is_known: bool,
     pub(crate) shown: Option<u64>,
@@ -278,6 +293,8 @@ impl Conversation {
             status: Status::Connecting,
             longest: None,
             channels: Vec::new(),
+            side: Vec::new(),
+            side_revision: 0,
             is_known: false,
             shown: None,
             rows: Vec::new(),
@@ -625,6 +642,7 @@ impl Conversation {
                     self.try_pictures_again();
                 }
                 self.channels = channels;
+                self.fill_side();
                 // Someone who comes back into a channel does not find there what they left.
                 let is_here = |id: &u64| self.channels.iter().any(|channel| channel.id == *id);
                 self.drafts.retain(|id, _| is_here(id));
@@ -673,6 +691,13 @@ impl Conversation {
                     self.push_written(message.into());
                     self.add_pending_rows();
                 }
+            }
+            Event::Dropped { channel_id, before } if self.shown == Some(channel_id) => {
+                self.older = Some(before);
+                let mut all = self.take_written();
+                all.retain(|written| written.message.sequence >= before);
+                self.set_written(all);
+                self.choosing = self.choosing.filter(|sequence| *sequence >= before);
             }
             Event::Older {
                 channel_id,
@@ -761,6 +786,7 @@ impl Conversation {
             Event::Picture(file_id, picture) => self.hear_picture(file_id, picture),
             Event::Me(me) => {
                 self.pages.know(me);
+                self.fill_side();
                 // Only now it is known whether the last message is the user's own.
                 self.drop_pending_rows();
                 self.add_pending_rows();
@@ -1087,6 +1113,42 @@ impl Conversation {
         self.pages.settings(l, theme, settings)
     }
 
+    /// A channel in the list of them, and who is in its call.
+    fn channel_row<'a>(
+        &'a self,
+        l: &Localizer,
+        theme: Theme,
+        loudness: &'a [Loudness],
+        channel: &Channel,
+    ) -> Element<'a, AppMessage> {
+        let is_open = matches!(self.pages.page, Page::Messages | Page::People);
+        let is_shown = is_open && self.shown == Some(channel.id);
+        let mut name = button(text(format!("#{}", channel.name)).width(Length::Fill))
+            .style(if is_shown {
+                ButtonStyle::RowOpen
+            } else {
+                ButtonStyle::Row
+            })
+            .on_press(AppMessage::Conversation(Message::Show(channel.id)))
+            // Nobody wants to go through very many of them to get to what comes next.
+            .in_row(!self.side.is_empty())
+            .names_row(true)
+            .width(Length::Fill)
+            .padding(Padding::symmetric(space::SM, space::MD));
+        if let Some(revision) = self.pages.channel_focus(channel.id) {
+            name = name.focus(revision);
+        }
+        // Those in the call come and go, and with them what has the keys. So do the buttons of all
+        // channels when there get to be very many of them. Enter does no harm at this one, but on a
+        // page it would close that.
+        let name = name.catch_focus(is_shown && self.pages.page == Page::Messages);
+        let name = Element::from(name).key("name");
+        let members = self.members_of(l, theme, channel.id, loudness);
+        let all = [name].into_iter().chain(members);
+        let all = column(all).spacing(space::XS).width(Length::Fill);
+        all.into()
+    }
+
     /// The channels, one below the other.
     pub(crate) fn list<'a>(
         &'a self,
@@ -1095,35 +1157,77 @@ impl Conversation {
         loudness: &'a [Loudness],
     ) -> Element<'a, AppMessage> {
         let channels = self.channels.iter().map(|channel| {
-            let is_open = matches!(self.pages.page, Page::Messages | Page::People);
-            let is_shown = is_open && self.shown == Some(channel.id);
-            let mut name = button(text(format!("#{}", channel.name)).width(Length::Fill))
-                .style(if is_shown {
-                    ButtonStyle::RowOpen
-                } else {
-                    ButtonStyle::Row
-                })
-                .on_press(AppMessage::Conversation(Message::Show(channel.id)))
-                .width(Length::Fill)
-                .padding(Padding::symmetric(space::SM, space::MD));
-            if let Some(revision) = self.pages.channel_focus(channel.id) {
-                name = name.focus(revision);
-            }
-            // Those in the call come and go, and with them what has the keys. Enter does no harm here, but
-            // on a page it would close that. Whoever is taken out of a channel may be typing there, which
-            // is not to go on in this one.
-            let is_messages = self.pages.page == Page::Messages && self.shown.is_some();
-            let name = name.catch_focus(is_messages && self.is_calling_in(channel.id));
-            let name = Element::from(name).key("name");
-            let members = self.members_of(l, theme, channel.id, loudness);
-            let all = [name].into_iter().chain(members);
-            let all = column(all).spacing(space::XS).width(Length::Fill);
-            Element::from(all).key(channel.id)
+            let row = self.channel_row(l, theme, loudness, channel);
+            row.key(channel.id)
         });
         column(channels)
             .spacing(space::XS)
             .width(Length::Fill)
             .into()
+    }
+
+    fn fill_side(&mut self) {
+        self.side_revision += 1;
+        let was_long = !self.side.is_empty();
+        self.side.clear();
+        let is_long = self.channels.len() > MOST_CHANNELS_AT_ONCE;
+        if is_long != was_long {
+            self.pages.keep_side_keys();
+        }
+        if is_long {
+            let channels = self.channels.iter().enumerate();
+            let channels = channels.map(|(place, channel)| Side::Channel(channel.id, place));
+            self.side.extend(channels);
+            self.side
+                .extend(self.pages.has_buttons().then_some(Side::Buttons));
+        }
+    }
+
+    /// If there are very many channels, a list of them that scrolls by itself, with the buttons below
+    /// them.
+    pub(crate) fn long_list<'a>(
+        &'a self,
+        l: &'a Localizer,
+        theme: Theme,
+        loudness: &'a [Loudness],
+    ) -> Option<Element<'a, AppMessage>> {
+        if self.side.is_empty() {
+            return None;
+        }
+        let row = move |side: &'a Side| match side {
+            Side::Channel(_, place) => self.channel_row(l, theme, loudness, &self.channels[*place]),
+            Side::Buttons => {
+                let buttons = [horizontal_rule().into()]
+                    .into_iter()
+                    .chain(self.buttons(l));
+                let buttons = column(buttons).spacing(space::SM).width(Length::Fill);
+                let padding = Padding {
+                    top: space::SM - space::XS,
+                    ..Padding::default()
+                };
+                container(buttons).padding(padding).into()
+            }
+        };
+        let key = |side: &Side| match side {
+            Side::Channel(id, _) => Side::Channel(*id, 0),
+            Side::Buttons => Side::Buttons,
+        };
+        let mut list = virtual_list(&self.side, key, row)
+            .spacing(space::XS)
+            .padding(Padding {
+                top: 0.0,
+                ..Padding::all(space::MD)
+            })
+            .estimate(type_scale::BODY * 1.5 + 2.0 * space::SM)
+            .revision(self.side_revision)
+            .browsable(true)
+            .catch_focus(self.pages.page == Page::Messages && self.shown.is_some())
+            .label(l.tr(Key::ChannelsHeading));
+        // The one that is to get the keys may be out of view.
+        if let Some((id, revision)) = self.pages.channel_with_keys() {
+            list = list.jump(revision, Jump::to(&Side::Channel(id, 0)));
+        }
+        Some(list.into())
     }
 
     pub(crate) fn view<'a>(&'a self, l: &'a Localizer, theme: &Theme) -> Element<'a, AppMessage> {

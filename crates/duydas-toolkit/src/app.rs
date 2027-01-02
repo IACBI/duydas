@@ -495,12 +495,13 @@ impl<A: App> Runner<A> {
             return;
         };
         self.ui.set_motion_welcome(motion::is_welcome());
+        // Drawing can change the app, and with it the theme, which is for the next frame.
+        let background = self.ui.background();
         self.ui.draw(&mut self.scene);
         self.alarm.set(self.ui.next_frame(), || {
             let proxy = cx.proxy();
             Box::new(move || proxy.wake())
         });
-        let background = self.ui.background();
         self.renderer.render(&mut self.scene, canvas, background);
         if !self.shown {
             // Hidden frames expose the whole window, so this first frame goes up in full.
