@@ -2,7 +2,7 @@
 #
 #     docker build -f apps/duydas-server/Dockerfile -t duydas-server .
 
-FROM rust:1.100.1-slim-trixie@sha256:ad7ede69a91f2774ba938f9beeb7971568f056854f269b7be7b27cfb4d72062e AS build
+FROM rust:1.101.0-slim-trixie@sha256:80ef3a39857119e38e07dec5b547e64e0834a0454a94786fd3b4addf82d18f97 AS build
 WORKDIR /src
 COPY . .
 RUN cargo build --release --locked -p duydas-server
